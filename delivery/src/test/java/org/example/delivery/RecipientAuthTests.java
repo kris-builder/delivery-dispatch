@@ -1,0 +1,221 @@
+package org.example.delivery;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import static org.example.delivery.AuthHttpClient.expect;
+import static org.junit.jupiter.api.Assertions.*;
+
+@Import(TestcontainersConfiguration.class)
+@ActiveProfiles({"recipient-demo", "identity-demo"})
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {"delivery.demo.temporary-password=Demo-Temporary-001", "delivery.recipient.session-timeout=3s"})
+class RecipientAuthTests {
+    private static final String PHONE = "+8610000000101";
+    private static final String OTHER = "+8610000000102";
+    private static final String CHALLENGE = "/recipient-auth/otp-challenges";
+    private static final String LOGIN = "/recipient-auth/login";
+    private static final String SESSION = "/recipient-auth/session";
+
+    @TempDir static Path inbox;
+    @LocalServerPort int port;
+    @Autowired JdbcClient jdbc;
+
+    @DynamicPropertySource
+    static void demoSettings(DynamicPropertyRegistry properties) {
+        properties.add("delivery.recipient.demo-inbox", () -> inbox.toString());
+    }
+
+    @BeforeEach
+    void clearChallenges() {
+        jdbc.sql("DELETE FROM recipient_login_challenge").update();
+        jdbc.sql("UPDATE recipient_account SET verified_at = NULL").update();
+    }
+
+    @Test
+    void recipientLogsInWithSimulatedCodeAndGetsASeparateSession() throws Exception {
+        try (var browser = new AuthHttpClient(port); var employee = new AuthHttpClient(port)) {
+            browser.csrf();
+            String anonymous = browser.sessionId();
+            var sent = expect(202, browser.post(CHALLENGE, Map.of("phone", " 10000000101 "), browser.csrf()));
+            assertTrue(sent.path("expiresAt").asText().endsWith("+08:00"));
+            assertFalse(sent.has("code"));
+            long recipient = jdbc.sql("SELECT id FROM recipient_account WHERE normalized_phone = :phone")
+                    .param("phone", PHONE).query(Long.class).single();
+            String otp = Files.readString(inbox.resolve(recipient + ".txt")).strip();
+            assertTrue(otp.matches("[0-9]{6}"));
+            var signedIn = expect(200, browser.post(LOGIN, Map.of("phone", PHONE,
+                    "challengeId", sent.path("challengeId").asText(), "code", otp), browser.csrf()));
+            assertEquals("RECIPIENT", signedIn.path("type").asText());
+            assertEquals(Long.toString(recipient), signedIn.path("recipientId").asText());
+            assertFalse(signedIn.has("role"));
+            assertFalse(signedIn.has("unitId"));
+            assertNotEquals(anonymous, browser.sessionId());
+            assertEquals(signedIn, expect(200, browser.get("/auth/session")));
+            assertEquals(signedIn, expect(200, browser.get(SESSION)));
+            expect(403, browser.get("/staff/areas"));
+            expect(200, employee.login("dispatcher-zhou", EmployeeSessionTests.TEMP));
+            expect(403, employee.get(SESSION));
+            assertEquals(204, browser.post("/auth/logout", Map.of(), browser.csrf()).statusCode());
+            expect(401, browser.get(SESSION));
+            LocalDateTime verified = jdbc.sql("SELECT verified_at FROM recipient_account WHERE id = :id")
+                    .param("id", recipient).query(LocalDateTime.class).single();
+            var expiresAt = OffsetDateTime.parse(sent.path("expiresAt").asText()).toLocalDateTime();
+            assertFalse(verified.isBefore(expiresAt.minusMinutes(5)));
+            assertTrue(verified.isBefore(expiresAt));
+        }
+    }
+
+    @Test
+    void wrongCodesUseUpAttemptsButCrossPhoneRequestsCannotAuthenticate() throws Exception {
+        try (var browser = new AuthHttpClient(port)) {
+            String challenge = issue(browser, PHONE);
+            String code = readOtp(PHONE);
+            String incorrect = code.equals("123456") ? "654321" : "123456";
+            issue(browser, OTHER);
+            String invalid = expect(401, login(browser, OTHER, challenge, code)).path("code").asText();
+            assertEquals("INVALID_OTP", invalid);
+            for (int attempt = 0; attempt < 5; attempt++) {
+                expect(401, login(browser, PHONE, challenge, incorrect));
+            }
+            expect(401, login(browser, PHONE, challenge, code));
+            expect(401, browser.get(SESSION));
+            assertEquals(5, jdbc.sql("SELECT attempts FROM recipient_login_challenge WHERE challenge_id = :id")
+                    .param("id", challenge).query(Integer.class).single());
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM recipient_account WHERE verified_at IS NOT NULL").query(Integer.class).single());
+        }
+    }
+
+    @Test
+    void challengeSendingHasSameContractAndCooldownForKnownAndUnknownPhones() throws Exception {
+        try (var browser = new AuthHttpClient(port)) {
+            String unknown = "+8610000000199";
+            for (String phone : List.of(PHONE, unknown)) {
+                var payload = Map.of("phone", phone);
+                assertEquals("CSRF_INVALID", expect(403, browser.post(CHALLENGE, payload, null)).path("code").asText());
+                var accepted = expect(202, browser.post(CHALLENGE, payload, browser.csrf()));
+                assertEquals(2, accepted.size());
+                assertTrue(accepted.hasNonNull("challengeId"));
+                assertTrue(accepted.hasNonNull("expiresAt"));
+                assertEquals("RATE_LIMITED", expect(429, browser.post(CHALLENGE, payload, browser.csrf())).path("code").asText());
+            }
+            expect(401, browser.get(SESSION));
+            assertEquals(2, jdbc.sql("SELECT COUNT(*) FROM recipient_account").query(Integer.class).single());
+        }
+    }
+
+    @Test
+    void expiredChallengeCannotEstablishSession() throws Exception {
+        try (var browser = new AuthHttpClient(port)) {
+            String challenge = issue(browser, PHONE);
+            String code = readOtp(PHONE);
+            jdbc.sql("UPDATE recipient_login_challenge SET expires_at = '2026-01-01 00:00:00' WHERE challenge_id = :id")
+                    .param("id", challenge).update();
+            expect(401, login(browser, PHONE, challenge, code));
+            expect(401, browser.get(SESSION));
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM recipient_account WHERE verified_at IS NOT NULL").query(Integer.class).single());
+        }
+    }
+
+    @Test
+    void concurrentUseOfOneCodeEstablishesOnlyOneSession() throws Exception {
+        try (var first = new AuthHttpClient(port); var second = new AuthHttpClient(port);
+             var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            String challenge = issue(first, PHONE);
+            String code = readOtp(PHONE);
+            var start = new CountDownLatch(1);
+            var a = pool.submit(() -> { start.await(); return login(first, PHONE, challenge, code).statusCode(); });
+            var b = pool.submit(() -> { start.await(); return login(second, PHONE, challenge, code).statusCode(); });
+            start.countDown();
+            int firstStatus = a.get();
+            int secondStatus = b.get();
+            assertEquals(List.of(200, 401), java.util.stream.Stream.of(firstStatus, secondStatus).sorted().toList());
+            try (var replay = new AuthHttpClient(port)) {
+                expect(401, login(replay, PHONE, challenge, code));
+                expect(401, replay.get(SESSION));
+            }
+            assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM recipient_login_challenge WHERE consumed_at IS NOT NULL")
+                    .query(Integer.class).single());
+        }
+    }
+
+    @Test
+    void idleRecipientSessionExpiresAndCannotSwitchToEmployeeWhileActive() throws Exception {
+        try (var browser = new AuthHttpClient(port)) {
+            String challenge = issue(browser, OTHER);
+            expect(200, login(browser, OTHER, challenge, readOtp(OTHER)));
+            expect(403, browser.login("dispatcher-zhou", EmployeeSessionTests.TEMP));
+            expect(200, browser.get(SESSION));
+            Thread.sleep(Duration.ofMillis(3500));
+            expect(401, browser.get(SESSION));
+        }
+    }
+
+    @Test
+    void demoSenderNeverDeliversToAnUnlistedAccount() throws Exception {
+        String unlisted = "+8610000000133";
+        jdbc.sql("INSERT INTO recipient_account (normalized_phone) VALUES (:phone)").param("phone", unlisted).update();
+        long id = jdbc.sql("SELECT id FROM recipient_account WHERE normalized_phone = :phone")
+                .param("phone", unlisted).query(Long.class).single();
+        try (var browser = new AuthHttpClient(port)) {
+            String challenge = issue(browser, unlisted);
+            assertFalse(Files.exists(inbox.resolve(id + ".txt")));
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM recipient_login_challenge WHERE challenge_id = :id AND recipient_id IS NOT NULL")
+                    .param("id", challenge).query(Integer.class).single());
+        } finally {
+            jdbc.sql("DELETE FROM recipient_login_challenge WHERE recipient_id = :id").param("id", id).update();
+            jdbc.sql("DELETE FROM recipient_account WHERE id = :id").param("id", id).update();
+        }
+    }
+
+    @Test
+    void failedDemoDeliveryDoesNotUseThePhoneCooldown() throws Exception {
+        long id = jdbc.sql("SELECT id FROM recipient_account WHERE normalized_phone = :phone")
+                .param("phone", PHONE).query(Long.class).single();
+        Path destination = inbox.resolve(id + ".txt");
+        Files.deleteIfExists(destination);
+        Files.createDirectory(destination);
+        try (var browser = new AuthHttpClient(port)) {
+            try {
+                expect(503, browser.post(CHALLENGE, Map.of("phone", PHONE), browser.csrf()));
+            } finally {
+                Files.delete(destination);
+            }
+            assertFalse(issue(browser, PHONE).isBlank());
+            assertTrue(Files.isRegularFile(destination));
+        }
+    }
+
+    private String issue(AuthHttpClient browser, String phone) throws Exception {
+        return expect(202, browser.post(CHALLENGE, Map.of("phone", phone), browser.csrf())).path("challengeId").asText();
+    }
+
+    private String readOtp(String phone) throws Exception {
+        long id = jdbc.sql("SELECT id FROM recipient_account WHERE normalized_phone = :phone")
+                .param("phone", phone).query(Long.class).single();
+        return Files.readString(inbox.resolve(id + ".txt")).strip();
+    }
+
+    private java.net.http.HttpResponse<String> login(AuthHttpClient browser, String phone, String id, String otp) throws Exception {
+        return browser.post(LOGIN, Map.of("phone", phone, "challengeId", id, "code", otp), browser.csrf());
+    }
+}
