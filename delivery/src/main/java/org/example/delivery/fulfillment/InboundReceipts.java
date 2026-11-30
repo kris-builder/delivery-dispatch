@@ -3,13 +3,13 @@ package org.example.delivery.fulfillment;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
-import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 
 import org.example.delivery.fulfillment.InboundAreaMatcher.Match;
 import org.example.delivery.fulfillment.InboundAreaMatcher.PendingReason;
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
@@ -41,13 +41,16 @@ class InboundReceipts {
                 reason == null ? null : PendingReason.valueOf(reason), row.getObject("voided_at") != null);
     };
 
+    private final OperationReceipts operations;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final InboundBatches batches;
     private final Optional<InboundAreaMatcher> matcher;
 
-    InboundReceipts(JdbcClient jdbc, ObjectMapper json, InboundBatches batches, Optional<InboundAreaMatcher> matcher) {
+    InboundReceipts(JdbcClient jdbc, ObjectMapper json, InboundBatches batches,
+                    Optional<InboundAreaMatcher> matcher, OperationReceipts operations) {
         this.jdbc = jdbc;
+        this.operations = operations;
         this.json = json;
         this.batches = batches;
         this.matcher = matcher;
@@ -56,10 +59,10 @@ class InboundReceipts {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Operation scan(EmployeePrincipal employee, long batchId, String waybill, String key) {
         requireOperator(employee);
-        requireOperationKey(key);
+        OperationReceipts.requireOperationKey(key);
         batches.requireBatch(employee.unitId(), batchId);
-        byte[] hash = InboundBatches.hash((batchId + "\n" + waybill).getBytes(StandardCharsets.UTF_8));
-        var operation = reserveOperation(employee.accountId(), COMMAND, key, hash);
+        byte[] hash = OperationReceipts.hash((batchId + "\n" + waybill).getBytes(StandardCharsets.UTF_8));
+        var operation = operations.reserveOperation(employee.accountId(), COMMAND, key, hash);
         if (operation.result() != null) {
             return json.readValue(operation.result(), Operation.class);
         }
@@ -72,7 +75,7 @@ class InboundReceipts {
         Operation response = active.isPresent()
                 ? new Operation(200, active.get().asDuplicate())
                 : new Operation(201, createReceipt(employee, batchId, parcel.id(), waybill, operation.id(), now, false));
-        completeOperation(operation.id(), response, now);
+        operations.completeOperation(operation.id(), response, now);
         return response;
     }
 
@@ -88,7 +91,7 @@ class InboundReceipts {
     @Transactional(readOnly = true)
     public Operation operation(EmployeePrincipal employee, String key) {
         InboundBatches.requireNetworkStaff(employee, false);
-        requireOperationKey(key);
+        OperationReceipts.requireOperationKey(key);
         var operation = jdbc.sql("""
                 SELECT result FROM operation_receipt
                 WHERE actor_type = 'EMPLOYEE' AND actor_id = :actor AND command = :command AND operation_key = :key
@@ -97,31 +100,6 @@ class InboundReceipts {
                 .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND, "OPERATION_NOT_FOUND",
                         "未查到这次操作的已提交结果。"));
         batches.requireBatch(employee.unitId(), Long.parseLong(operation.result().batchId()));
-        return operation;
-    }
-
-    void completeOperation(long id, Object result, LocalDateTime now) {
-        jdbc.sql("UPDATE operation_receipt SET result = :result, committed_at = :now WHERE id = :id")
-                .param("result", json.writeValueAsString(result)).param("now", now).param("id", id).update();
-    }
-
-    StoredOperation reserveOperation(long actor, String command, String key, byte[] hash) {
-        jdbc.sql("""
-                INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash)
-                VALUES ('EMPLOYEE', :actor, :command, :key, :hash)
-                ON DUPLICATE KEY UPDATE id = operation_receipt.id
-                """).param("actor", actor).param("command", command).param("key", key).param("hash", hash).update();
-        var operation = jdbc.sql("""
-                SELECT id, request_hash, result FROM operation_receipt
-                WHERE actor_type = 'EMPLOYEE' AND actor_id = :actor AND command = :command AND operation_key = :key
-                FOR UPDATE
-                """).param("actor", actor).param("command", command).param("key", key)
-                .query((row, i) -> new StoredOperation(row.getLong("id"), row.getBytes("request_hash"), row.getString("result")))
-                .single();
-        if (!Arrays.equals(hash, operation.hash())) {
-            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_REUSED",
-                    "此操作标识已用于不同的请求。");
-        }
         return operation;
     }
 
@@ -254,15 +232,8 @@ class InboundReceipts {
         }
     }
 
-    static void requireOperationKey(String key) {
-        if (key == null || !key.matches("[A-Za-z0-9._~-]{1,64}")) {
-            throw InboundBatches.invalid("请提供有效的操作标识。");
-        }
-    }
-
     private record ExpectedAddress(String phone, String street, String community, String address) {}
     record LockedParcel(long id, String stage) {}
-    record StoredOperation(long id, byte[] hash, String result) {}
     record Operation(int status, Receipt result) {}
     record ReceiptArea(String id, String name) {}
     record Receipt(String status, String receiptId, String batchId, String waybillNo, OffsetDateTime receivedAt,

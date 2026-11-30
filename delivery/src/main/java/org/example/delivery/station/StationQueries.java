@@ -13,6 +13,7 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -123,6 +124,24 @@ public class StationQueries {
                 .query(SHIFT_ROW).optional();
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public PickupShift lockPickupShift(StaffContext staff, long shiftId, List<Long> workerIds) {
+        StationAccess.requireNetworkStaff(jdbc, staff, true);
+        // Scheduling locks the worker before changing shift membership.
+        var workers = jdbc.sql("SELECT w.id, w.display_name " + COURIER_FILTER
+                        + " AND w.id IN (:workers) ORDER BY w.id FOR SHARE")
+                .param("unitId", staff.unitId()).param("workers", workerIds)
+                .query((row, index) -> new Worker(row.getString("id"), row.getString("display_name"))).list();
+        var shift = jdbc.sql(SHIFT_COLUMNS + " FROM duty_shift s WHERE s.unit_id = :unitId AND s.id = :shiftId FOR SHARE")
+                .param("unitId", staff.unitId()).param("shiftId", shiftId).query(SHIFT_ROW).optional().orElse(null);
+        var onDuty = jdbc.sql("""
+                SELECT worker_id FROM shift_member
+                WHERE shift_id = :shiftId AND worker_id IN (:workers) AND duty_status = 'ON_DUTY'
+                FOR SHARE
+                """).param("shiftId", shiftId).param("workers", workerIds).query(String.class).list();
+        return new PickupShift(shift, workers.stream().filter(worker -> onDuty.contains(worker.id())).toList());
+    }
+
     private Page<Worker> queryOnDutyWorkers(StaffContext staff, long shiftId, Instant at, int page, int pageSize) {
         StationAccess.requireNetworkStaff(jdbc, staff, true);
         return queryPage("SELECT w.id, w.display_name ", ON_DUTY_FILTER,
@@ -157,6 +176,8 @@ public class StationQueries {
     public record Worker(String id, String displayName) {}
 
     public record Shift(String shiftId, String code, OffsetDateTime startsAt, OffsetDateTime endsAt) {}
+
+    public record PickupShift(Shift shift, List<Worker> workers) {}
 
     public record ShiftMember(String shiftId, String workerId, String displayName, String code,
                               OffsetDateTime startsAt, OffsetDateTime endsAt, String status, String version) {}

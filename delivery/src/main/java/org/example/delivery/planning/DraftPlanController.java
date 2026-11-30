@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -21,9 +22,11 @@ import org.springframework.web.bind.annotation.RestController;
 class DraftPlanController {
     static final String PATH = "/api/v1/staff/delivery-plans";
     private final DraftPlans drafts;
+    private final DraftReleases releases;
 
-    DraftPlanController(DraftPlans drafts) {
+    DraftPlanController(DraftPlans drafts, DraftReleases releases) {
         this.drafts = drafts;
+        this.releases = releases;
     }
 
     @PostMapping
@@ -36,6 +39,13 @@ class DraftPlanController {
     @GetMapping("/{id}")
     DraftPlanStore.Detail detail(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long id) {
         return drafts.detail(employee, id);
+    }
+
+    @PostMapping("/{id}/releases")
+    DraftReleases.Release release(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long id,
+                                @RequestHeader(value = "Idempotency-Key", required = false) String key,
+                                @RequestBody DraftReleases.Input input) {
+        return releases.publish(employee, id, input, key);
     }
 
     @PatchMapping("/{id}")

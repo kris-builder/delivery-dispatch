@@ -91,7 +91,11 @@ class DraftAdjustmentHttpTests {
                 """).param("plan", migratedId).param("chen", chen).update();
         var flyway = Flyway.configure().dataSource(dataSource).load();
         assertEquals("10", flyway.info().current().getVersion().getVersion());
+        Flyway.configure().dataSource(dataSource).target("13").load().migrate();
+        confirmHome(jdbc, "000726030001");
+        assertEquals("13", flyway.info().current().getVersion().getVersion());
         flyway.migrate();
+        assertEquals("13.1", flyway.info().current().getVersion().getVersion());
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
             var waybills = List.of("000007004001", "000007004002", "000007004003");
             var currentManifest = manifest("PLANNING-ADJUSTMENT", waybills.stream()
@@ -143,8 +147,15 @@ class DraftAdjustmentHttpTests {
             var old = expect(200, dispatcher.get(PLANS + "/" + migratedId));
             assertEquals("0", old.path("version").asText());
             assertEquals("000726030001", line(old, 0).path("waybillNo").asText());
-            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM delivery_agreement WHERE parcel_id = :parcel")
+            assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM delivery_agreement WHERE parcel_id = :parcel")
                     .param("parcel", line(old, 0).path("parcelId").asText()).query(Integer.class).single());
+            assertEquals(false, line(old, 0).path("hasAgreementSnapshot").asBoolean());
+            var conflict = expect(409, dispatcher.post(PLANS + "/" + migratedId + "/releases",
+                    Map.of("expectedVersion", "0", "items", List.of(Map.of(
+                            "parcelId", line(old, 0).path("parcelId").asText(),
+                            "expectedParcelVersion", line(old, 0).path("parcelVersion").asText()))),
+                    dispatcher.csrf(), "legacy-snapshot"));
+            assertTrue(conflict.path("detail").asText().contains("草案缺少配送约定快照"));
             var changed = expect(200, dispatcher.patch(PLANS + "/" + migratedId,
                     adjustment("0", List.of(line(old, 0).path("parcelId").asText()), support), dispatcher.csrf()));
             assertEquals("1", changed.path("version").asText());

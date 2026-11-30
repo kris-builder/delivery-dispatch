@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
@@ -28,22 +29,25 @@ class InboundQuarantines {
     private final ObjectMapper json;
     private final InboundBatches batches;
     private final InboundReceipts receipts;
+    private final OperationReceipts operations;
 
-    InboundQuarantines(JdbcClient jdbc, ObjectMapper json, InboundBatches batches, InboundReceipts receipts) {
+    InboundQuarantines(JdbcClient jdbc, ObjectMapper json, InboundBatches batches, InboundReceipts receipts,
+                       OperationReceipts operations) {
         this.jdbc = jdbc;
         this.json = json;
         this.batches = batches;
         this.receipts = receipts;
+        this.operations = operations;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Quarantine register(EmployeePrincipal employee, long batch, Input input, String key) {
         InboundReceipts.requireOperator(employee);
-        InboundReceipts.requireOperationKey(key);
+        OperationReceipts.requireOperationKey(key);
         batches.requireBatch(employee.unitId(), batch);
         var report = validate(input);
-        byte[] hash = InboundBatches.hash(json.writeValueAsBytes(new Request(batch, report)));
-        var operation = receipts.reserveOperation(employee.accountId(), COMMAND, key, hash);
+        byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new Request(batch, report)));
+        var operation = operations.reserveOperation(employee.accountId(), COMMAND, key, hash);
         if (operation.result() != null) {
             return json.readValue(operation.result(), Quarantine.class);
         }
@@ -51,7 +55,7 @@ class InboundQuarantines {
         Quarantine result = report.kind() == Kind.MISSING_LABEL
                 ? insert(employee, batch, report, null, null, "IN-" + operation.id(), operation.id(), now)
                 : registerKnown(employee, batch, report, operation.id(), now);
-        receipts.completeOperation(operation.id(), result, now);
+        operations.completeOperation(operation.id(), result, now);
         return result;
     }
 

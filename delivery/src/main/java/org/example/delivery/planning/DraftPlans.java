@@ -140,7 +140,7 @@ class DraftPlans {
         return items;
     }
 
-    private static void requireDispatcher(EmployeePrincipal employee) {
+    static void requireDispatcher(EmployeePrincipal employee) {
         if (employee == null || !"NETWORK_DISPATCHER".equals(employee.role())
                 || employee.unitId() != employee.networkId()) {
             throw new SecurityException("Drafts require a network dispatcher");
@@ -151,7 +151,7 @@ class DraftPlans {
         return decimal(input, false, "批次及班次");
     }
 
-    private static long decimal(JsonNode input, boolean allowZero, String field) {
+    static long decimal(JsonNode input, boolean allowZero, String field) {
         if (input != null && input.isTextual()) {
             String value = input.asText();
             try {
@@ -172,7 +172,7 @@ class DraftPlans {
         }
     }
 
-    private static ApiProblems.Failure invalid(String detail) {
+    static ApiProblems.Failure invalid(String detail) {
         return new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", detail);
     }
 
