@@ -86,6 +86,34 @@ class RecipientAuthTests {
     }
 
     @Test
+    void employeeWithValidCsrfCannotIssueOrUseRecipientOtp() throws Exception {
+        try (var employee = new AuthHttpClient(port); var recipient = new AuthHttpClient(port)) {
+            expect(200, employee.login("dispatcher-other", EmployeeSessionTests.TEMP));
+            var passwordChange = Map.of("temporaryPassword", EmployeeSessionTests.TEMP,
+                    "newPassword", EmployeeSessionTests.UPDATED);
+            expect(200, employee.post("/employee-auth/password-changes", passwordChange, employee.csrf()));
+            var employeeSession = expect(200, employee.get("/auth/session"));
+            assertEquals("EMPLOYEE", employeeSession.path("type").asText());
+            assertFalse(employeeSession.path("mustChangePassword").asBoolean());
+            String employeeSessionId = employee.sessionId();
+
+            var deniedChallenge = expect(403, employee.post(CHALLENGE, Map.of("phone", PHONE), employee.csrf()));
+            assertEquals("FORBIDDEN", deniedChallenge.path("code").asText());
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM recipient_login_challenge").query(Integer.class).single());
+
+            String challenge = issue(recipient, PHONE);
+            var deniedLogin = expect(403, login(employee, PHONE, challenge, readOtp(PHONE)));
+            assertEquals("FORBIDDEN", deniedLogin.path("code").asText());
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM recipient_login_challenge
+                    WHERE challenge_id = :id AND attempts = 0 AND consumed_at IS NULL
+                    """).param("id", challenge).query(Integer.class).single());
+            assertEquals(employeeSessionId, employee.sessionId());
+            assertEquals(employeeSession, expect(200, employee.get("/auth/session")));
+        }
+    }
+
+    @Test
     void wrongCodesUseUpAttemptsButCrossPhoneRequestsCannotAuthenticate() throws Exception {
         try (var browser = new AuthHttpClient(port)) {
             String challenge = issue(browser, PHONE);
