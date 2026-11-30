@@ -1,0 +1,67 @@
+package org.example.delivery.operation;
+
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.LocalDateTime;
+import java.util.Arrays;
+
+import org.example.delivery.web.ApiProblems;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+
+@Repository
+@Transactional(propagation = Propagation.MANDATORY)
+public class OperationReceipts {
+    private final JdbcClient jdbc;
+    private final ObjectMapper json;
+
+    OperationReceipts(JdbcClient jdbc, ObjectMapper json) {
+        this.jdbc = jdbc;
+        this.json = json;
+    }
+
+    public void completeOperation(long id, Object result, LocalDateTime now) {
+        jdbc.sql("UPDATE operation_receipt SET result = :result, committed_at = :now WHERE id = :id")
+                .param("result", json.writeValueAsString(result)).param("now", now).param("id", id).update();
+    }
+
+    public StoredOperation reserveOperation(long actor, String command, String key, byte[] hash) {
+        jdbc.sql("""
+                INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash)
+                VALUES ('EMPLOYEE', :actor, :command, :key, :hash)
+                ON DUPLICATE KEY UPDATE id = operation_receipt.id
+                """).param("actor", actor).param("command", command).param("key", key).param("hash", hash).update();
+        var operation = jdbc.sql("""
+                SELECT id, request_hash, result FROM operation_receipt
+                WHERE actor_type = 'EMPLOYEE' AND actor_id = :actor AND command = :command AND operation_key = :key
+                FOR UPDATE
+                """).param("actor", actor).param("command", command).param("key", key)
+                .query((row, i) -> new StoredOperation(row.getLong("id"), row.getBytes("request_hash"), row.getString("result")))
+                .single();
+        if (!Arrays.equals(hash, operation.hash())) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_REUSED",
+                    "此操作标识已用于不同的请求。");
+        }
+        return operation;
+    }
+
+    public static void requireOperationKey(String key) {
+        if (key == null || !key.matches("[A-Za-z0-9._~-]{1,64}")) {
+            throw new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请提供有效的操作标识。");
+        }
+    }
+
+    public static byte[] hash(byte[] data) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(data);
+        } catch (NoSuchAlgorithmException failure) {
+            throw new IllegalStateException("SHA-256 unavailable", failure);
+        }
+    }
+
+    public record StoredOperation(long id, byte[] hash, String result) {}
+}

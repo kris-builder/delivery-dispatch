@@ -22,23 +22,7 @@ test('调整已保存后，候选人刷新失败单独提示', async () => {
     throw new Error('暂时无法连接')
   }
 
-  const filename = 'PlanningDraftPage.vue'
-  const source = readFileSync(new URL('../src/' + filename, import.meta.url), 'utf8')
-  const { descriptor, errors } = parse(source, { filename })
-  assert.deepEqual(errors, [])
-  const { content } = compileScript(descriptor, { id: 'planning-draft-page' })
-  const { outputText } = ts.transpileModule(content, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
-  const dependencies = {
-    vue: { ...vue, onMounted: () => {} },
-    './api': { requestJson },
-    './stationTime': stationTime,
-  }
-  const exports = {}
-  new Function('require', 'exports', outputText)((name) => {
-    assert.ok(Object.hasOwn(dependencies, name), 'unexpected import: ' + name)
-    return dependencies[name]
-  }, exports)
-  const page = exports.default.setup({}, { expose: () => {} })
+  const page = loadPage({ requestJson })
 
   page.draft.value = draft
   page.selected.value = ['12']
@@ -51,3 +35,55 @@ test('调整已保存后，候选人刷新失败单独提示', async () => {
   assert.match(page.error.value, /候选人刷新失败.*暂时无法连接/)
   assert.equal(page.busy.value, false)
 })
+
+test('发布结果未知时，以相同键和票件版本重试', async () => {
+  const draft = { id: '7', version: '0', groups: [{ items: [
+    { parcelId: '12', waybillNo: '00012', parcelVersion: '3', proposedWorkerName: '陈立', hasAgreementSnapshot: true },
+    { parcelId: '15', waybillNo: '00015', parcelVersion: '4', proposedWorkerName: '陈立', hasAgreementSnapshot: true },
+  ] }] }
+  const result = { planVersion: '1', items: [{ parcelId: '12', waybillNo: '00012' }] }
+  const requests = []
+  const page = loadPage({
+    async postJson(path, body, options) {
+      assert.equal(path, '/staff/delivery-plans/7/releases')
+      requests.push({ body, key: options.operationKey })
+      if (requests.length === 1) throw new Error('连接中断')
+      return result
+    },
+    async requestJson(path) {
+      if (path === '/staff/delivery-plans/7') return { ...draft, version: '1' }
+      return { items: [], total: 0 }
+    },
+  })
+  page.draft.value = draft
+  page.selected.value = ['12']
+  await page.publishSelected()
+  assert.match(page.error.value, /结果待确认/)
+  await page.publishSelected()
+  assert.equal(requests.length, 2)
+  assert.ok(requests[0].key)
+  assert.deepEqual(requests[0].body, { expectedVersion: '0', items: [{ parcelId: '12', expectedParcelVersion: '3' }] })
+  assert.deepEqual(requests[1], requests[0])
+  assert.equal(page.draft.value.version, '1')
+  assert.deepEqual(page.releaseResult.value, result)
+})
+
+function loadPage(api) {
+  const filename = 'PlanningDraftPage.vue'
+  const source = readFileSync(new URL('../src/' + filename, import.meta.url), 'utf8')
+  const { descriptor, errors } = parse(source, { filename })
+  assert.deepEqual(errors, [])
+  const { content } = compileScript(descriptor, { id: 'planning-draft-page' })
+  const { outputText } = ts.transpileModule(content, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
+  const dependencies = {
+    vue: { ...vue, onMounted: () => {} },
+    './api': { ApiError: class ApiError extends Error {}, ...api },
+    './stationTime': stationTime,
+  }
+  const exports = {}
+  new Function('require', 'exports', outputText)((name) => {
+    assert.ok(Object.hasOwn(dependencies, name), 'unexpected import: ' + name)
+    return dependencies[name]
+  }, exports)
+  return exports.default.setup({}, { expose: () => {} })
+}

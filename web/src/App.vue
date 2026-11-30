@@ -131,6 +131,7 @@ async function logout() {
     <section v-else class="panel">
       <h1>{{ roleNames[employee.role] }}</h1>
       <p>{{ employee.unitName }}</p>
+      <a v-if="employee.role === 'NETWORK_DISPATCHER'" href="./planning-draft.html">配送草案</a>
     </section>
     <StationQueryPanel
       v-if="employee && !employee.mustChangePassword && ['NETWORK_DISPATCHER', 'NETWORK_OPERATOR'].includes(employee.role)"

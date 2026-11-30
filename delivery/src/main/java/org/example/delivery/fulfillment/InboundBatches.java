@@ -1,7 +1,5 @@
 package org.example.delivery.fulfillment;
 
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -10,6 +8,7 @@ import java.util.List;
 import java.util.Objects;
 
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
@@ -36,7 +35,7 @@ class InboundBatches {
         String sourceNo = requiredText(manifest.sourceBatchNo(), 64, "来源批次号");
         requireTargetNetwork(employee.unitId(), target);
         List<SourceParcel> parcels = validateParcels(manifest.parcels());
-        byte[] fingerprint = hash(json.writeValueAsBytes(parcels));
+        byte[] fingerprint = OperationReceipts.hash(json.writeValueAsBytes(parcels));
         LocalDateTime now = BeijingTime.now();
         jdbc.sql("""
                 INSERT INTO inbound_batch (network_id, source_system, source_batch_no, source_fingerprint, imported_by, imported_at)
@@ -144,14 +143,6 @@ class InboundBatches {
 
     static ApiProblems.Failure invalid(String detail) {
         return new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", detail);
-    }
-
-    static byte[] hash(byte[] data) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(data);
-        } catch (NoSuchAlgorithmException failure) {
-            throw new IllegalStateException("SHA-256 unavailable", failure);
-        }
     }
 
     private void requireTargetNetwork(long unit, String networkCode) {

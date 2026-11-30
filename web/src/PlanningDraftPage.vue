@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
-import { postJson, requestJson } from './api'
+import { computed, onMounted, ref, watch } from 'vue'
+import { ApiError, postJson, requestJson } from './api'
 import { createStationTime } from './stationTime'
 
 type Session = { role: string; mustChangePassword: boolean }
@@ -9,6 +9,7 @@ type Shift = { shiftId: string; code: string; startsAt: string; endsAt: string }
 type Item = {
   parcelId: string; waybillNo: string; parcelVersion: string
   proposedWorkerName: string | null; pendingReason: string | null
+  hasAgreementSnapshot: boolean; released: boolean
 }
 type Group = { areaId: string | null; areaName: string | null; total: number; assigned: number; pending: number; items: Item[] }
 type Worker = { id: string; displayName: string }
@@ -20,6 +21,14 @@ type Draft = {
   id: string; version: string; createdBy: string; createdAt: string; evaluatedAt: string
   batchNumber: string; shiftId: string; total: number; assigned: number; pending: number; groups: Group[]
   adjustments: Adjustment[]
+}
+type Release = {
+  releaseId: string; planVersion: string; publishedAt: string; validUntil: string
+  items: { parcelId: string; waybillNo: string; authorizedWorkerName: string }[]
+}
+type ReleaseAttempt = {
+  planId: string; key: string
+  body: { expectedVersion: string; items: { parcelId: string; expectedParcelVersion: string }[] }
 }
 
 const time = createStationTime()
@@ -40,6 +49,15 @@ const workers = ref<Worker[]>([])
 const selected = ref<string[]>([])
 const supportWorkerId = ref('')
 const reason = ref('')
+const releaseAttempt = ref<ReleaseAttempt | null>(null)
+const releaseResult = ref<Release | null>(null)
+const editingDisabled = computed(() => busy.value || releaseAttempt.value !== null)
+const releaseSelection = computed(() => {
+  const items = draft.value?.groups.flatMap(group => group.items)
+    .filter(item => selected.value.includes(item.parcelId)) ?? []
+  return items.every(item => item.proposedWorkerName && !item.pendingReason && !item.released && item.hasAgreementSnapshot)
+    ? items : []
+})
 const pendingLabels: Record<string, string> = {
   AREA_UNCONFIRMED: '片区待确认',
   NO_REGULAR_WORKER: '无常规责任人',
@@ -102,6 +120,7 @@ onMounted(() => run(async () => {
 function createDraft() {
   return run(async () => {
     draft.value = null
+    releaseResult.value = null
     const saved = await postJson<Draft>('/staff/delivery-plans', {
       batchId: batchId.value, shiftId: shiftId.value, at: queriedAt.value,
     })
@@ -113,6 +132,7 @@ function createDraft() {
 function reopenDraft() {
   return run(async () => {
     await showDraft(await requestJson<Draft>(`/staff/delivery-plans/${encodeURIComponent(reopenId.value)}`))
+    releaseResult.value = null
     status.value = '已重新读取保存的草案。'
   })
 }
@@ -136,12 +156,60 @@ async function showDraft(saved: Draft) {
 }
 
 function toggleGroup(group: Group) {
-  const ids = group.items.map(item => item.parcelId)
+  const ids = group.items.filter(item => !item.released).map(item => item.parcelId)
   if (ids.every(id => selected.value.includes(id))) {
     selected.value = selected.value.filter(id => !ids.includes(id))
   } else {
     selected.value = [...new Set([...selected.value, ...ids])]
   }
+}
+
+function publishSelected() {
+  const current = draft.value
+  if (!current || busy.value) return
+  if (!releaseAttempt.value && releaseSelection.value.length) {
+    releaseAttempt.value = {
+      planId: current.id, key: crypto.randomUUID(),
+      body: {
+        expectedVersion: current.version,
+        items: releaseSelection.value.map(item => ({
+          parcelId: item.parcelId, expectedParcelVersion: item.parcelVersion,
+        })),
+      },
+    }
+  }
+  const attempt = releaseAttempt.value
+  if (!attempt) return
+  return run(async () => {
+    const path = `/staff/delivery-plans/${attempt.planId}`
+    let result: Release
+    try {
+      result = await postJson<Release>(`${path}/releases`, attempt.body, {
+        operationKey: attempt.key, signal: AbortSignal.timeout(8000),
+      })
+    } catch (failure) {
+      if (failure instanceof ApiError && [400, 409].includes(failure.status)) {
+        releaseAttempt.value = null
+        throw failure
+      }
+      const detail = failure instanceof Error ? failure.message : ''
+      throw new Error(`发布结果待确认，请重试原请求。 ${detail}`)
+    }
+    releaseAttempt.value = null
+    releaseResult.value = result
+    current.version = result.planVersion
+    const releasedIds = new Set(result.items.map(item => item.parcelId))
+    for (const item of current.groups.flatMap(group => group.items)) {
+      if (releasedIds.has(item.parcelId)) item.released = true
+    }
+    selected.value = []
+    try {
+      await showDraft(await requestJson<Draft>(path, { signal: AbortSignal.timeout(8000) }))
+    } catch (failure) {
+      const detail = failure instanceof Error ? failure.message : ''
+      error.value = `发布已确认，草案刷新失败。 ${detail}`
+    }
+  })
 }
 
 function assignSupport() {
@@ -192,24 +260,24 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
       <p v-if="!batches.length">当前网点暂无入站批次。</p>
       <form @submit.prevent="createDraft">
         <label>入站批次
-          <select v-model="batchId" :disabled="busy" required>
+          <select v-model="batchId" :disabled="editingDisabled" required>
             <option v-for="batch in batches" :key="batch.id" :value="batch.id">
               {{ batch.sourceBatchNo }} · 已实收 {{ batch.receivedCount }} 票
             </option>
           </select>
         </label>
         <label>北京时间
-          <input v-model="at" type="datetime-local" :disabled="busy" required>
+          <input v-model="at" type="datetime-local" :disabled="editingDisabled" required>
         </label>
-        <button type="button" :disabled="busy" @click="run(queryShifts)">查班次</button>
+        <button type="button" :disabled="editingDisabled" @click="run(queryShifts)">查班次</button>
         <label>班次
-          <select v-model="shiftId" :disabled="busy" required>
+          <select v-model="shiftId" :disabled="editingDisabled" required>
             <option v-for="shift in shifts" :key="shift.shiftId" :value="shift.shiftId">
               {{ shift.code }} · {{ time.formatRange(shift.startsAt, shift.endsAt) }}
             </option>
           </select>
         </label>
-        <button type="submit" :disabled="busy || !batchId || !shiftId || !queriedAt">生成并保存</button>
+        <button type="submit" :disabled="editingDisabled || !batchId || !shiftId || !queriedAt">生成并保存</button>
         <p v-if="queriedAt && !shifts.length">该北京时间暂无有效班次。</p>
       </form>
     </section>
@@ -217,7 +285,7 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
       <h2 id="reopen-title">重新打开</h2>
       <form @submit.prevent="reopenDraft">
         <label>草案编号 <input v-model.trim="reopenId" inputmode="numeric" pattern="[1-9][0-9]*" required></label>
-        <button type="submit" :disabled="busy">查草案</button>
+        <button type="submit" :disabled="editingDisabled">查草案</button>
       </form>
     </section>
     <section v-if="draft" aria-labelledby="draft-title">
@@ -227,38 +295,50 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
       <p>总数 {{ draft.total }} / 已拟派 {{ draft.assigned }} / 待安排 {{ draft.pending }}</p>
       <details v-for="group in draft.groups" :key="group.areaId ?? 'unconfirmed'" open>
         <summary>{{ group.areaName ?? '待分区' }} · 总数 {{ group.total }} / 已拟派 {{ group.assigned }} / 待安排 {{ group.pending }}</summary>
-        <button v-if="group.areaId" type="button" :disabled="busy" @click="toggleGroup(group)">
-          {{ group.items.every(item => selected.includes(item.parcelId)) ? '取消整组选中' : '选中整组' }}
+        <button v-if="group.areaId && group.items.some(item => !item.released)" type="button" :disabled="editingDisabled" @click="toggleGroup(group)">
+          {{ group.items.every(item => item.released || selected.includes(item.parcelId)) ? '取消整组选中' : '选中整组' }}
         </button>
         <table>
           <thead><tr><th scope="col">选择</th><th scope="col">运单号</th><th scope="col">包裹版本</th><th scope="col">拟领件人</th><th scope="col">草案状态</th></tr></thead>
           <tbody><tr v-for="item in group.items" :key="item.parcelId">
             <td>
-              <input v-if="group.areaId" v-model="selected" type="checkbox" :value="item.parcelId"
-                :aria-label="`选择运单 ${item.waybillNo}`" :disabled="busy">
+              <input v-if="group.areaId && !item.released" v-model="selected" type="checkbox" :value="item.parcelId"
+                :aria-label="`选择运单 ${item.waybillNo}`" :disabled="editingDisabled">
             </td>
             <td>{{ item.waybillNo }}</td><td>{{ item.parcelVersion }}</td><td>{{ item.proposedWorkerName ?? '—' }}</td>
-            <td>{{ item.pendingReason ? (pendingLabels[item.pendingReason] ?? item.pendingReason) : '已拟派' }}</td>
+            <td v-if="item.released">已发布</td>
+            <td v-else-if="item.pendingReason">{{ pendingLabels[item.pendingReason] ?? item.pendingReason }}</td>
+            <td v-else>{{ item.hasAgreementSnapshot ? '已拟派' : '需重新生成草案后发布' }}</td>
           </tr></tbody>
         </table>
       </details>
       <h3>调整选中运单</h3>
       <form @submit.prevent="assignSupport">
         <label v-if="workers.length">当班配送员
-          <select v-model="supportWorkerId" :disabled="busy">
+          <select v-model="supportWorkerId" :disabled="editingDisabled">
             <option value="" disabled>请选择</option>
             <option v-for="worker in workers" :key="worker.id" :value="worker.id">{{ worker.displayName }}</option>
           </select>
         </label>
         <p v-else>该班次暂无在岗配送员。</p>
-        <label>调整原因 <input v-model="reason" maxlength="500" :disabled="busy" required></label>
-        <button v-if="workers.length" type="submit" :disabled="busy || !selected.length || !supportWorkerId || !reason.trim()">
+        <label>调整原因 <input v-model="reason" maxlength="500" :disabled="editingDisabled" required></label>
+        <button v-if="workers.length" type="submit" :disabled="editingDisabled || !selected.length || !supportWorkerId || !reason.trim()">
           安排选中 {{ selected.length }} 票
         </button>
-        <button type="button" :disabled="busy || !selected.length || !reason.trim()" @click="holdSelected">
+        <button type="button" :disabled="editingDisabled || !selected.length || !reason.trim()" @click="holdSelected">
           留站选中 {{ selected.length }} 票
         </button>
       </form>
+      <h3>发布领件授权</h3>
+      <button type="button" :disabled="busy || (!releaseAttempt && !releaseSelection.length)" @click="publishSelected">
+        {{ releaseAttempt ? '重试原发布请求' : `确认发布选中 ${releaseSelection.length} 票` }}
+      </button>
+      <p v-if="selected.length && !releaseSelection.length">请选择已拟派且具备约定快照的运单。</p>
+      <div v-if="releaseResult" role="status">
+        <p>发布单 {{ releaseResult.releaseId }} · 草案版本 {{ releaseResult.planVersion }} · 北京时间 {{ time.format(releaseResult.publishedAt) }}</p>
+        <p>授权截止于北京时间 {{ time.format(releaseResult.validUntil) }}</p>
+        <ul><li v-for="item in releaseResult.items" :key="item.parcelId">{{ item.waybillNo }} · {{ item.authorizedWorkerName }}</li></ul>
+      </div>
       <template v-if="draft.adjustments.length">
         <h3>调整记录</h3>
         <table>

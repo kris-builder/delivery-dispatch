@@ -8,6 +8,7 @@ import java.util.List;
 import org.example.delivery.fulfillment.InboundAreaMatcher.PendingReason;
 import org.example.delivery.fulfillment.InboundReceipts.ReceiptArea;
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.station.AreaRules;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
@@ -27,12 +28,15 @@ class AreaAssignments {
     private final ObjectMapper json;
     private final AreaRules rules;
     private final InboundReceipts receipts;
+    private final OperationReceipts operations;
 
-    AreaAssignments(JdbcClient jdbc, ObjectMapper json, AreaRules rules, InboundReceipts receipts) {
+    AreaAssignments(JdbcClient jdbc, ObjectMapper json, AreaRules rules, InboundReceipts receipts,
+                    OperationReceipts operations) {
         this.jdbc = jdbc;
         this.json = json;
         this.rules = rules;
         this.receipts = receipts;
+        this.operations = operations;
     }
 
     @Transactional(readOnly = true)
@@ -54,12 +58,12 @@ class AreaAssignments {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Assignment assign(EmployeePrincipal employee, long parcelId, long areaId, String key) {
         InboundReceipts.requireOperator(employee);
-        InboundReceipts.requireOperationKey(key);
+        OperationReceipts.requireOperationKey(key);
         if (areaId <= 0) {
             throw InboundBatches.invalid("请选择目标片区。");
         }
-        byte[] hash = InboundBatches.hash((parcelId + "\n" + areaId).getBytes(StandardCharsets.UTF_8));
-        var operation = receipts.reserveOperation(employee.accountId(), COMMAND, key, hash);
+        byte[] hash = OperationReceipts.hash((parcelId + "\n" + areaId).getBytes(StandardCharsets.UTF_8));
+        var operation = operations.reserveOperation(employee.accountId(), COMMAND, key, hash);
         var parcel = jdbc.sql("""
                 SELECT waybill_no, address_area_id, pending_area_reason,
                        stage = 'IN_STATION' AND holder_kind = 'NETWORK' AND holder_unit_id = :unit AS in_station
@@ -89,7 +93,7 @@ class AreaAssignments {
             }
             result = applyAssignment(employee, parcelId, areaId, parcel, receipt, operation.id(), now);
         }
-        receipts.completeOperation(operation.id(), result, now);
+        operations.completeOperation(operation.id(), result, now);
         return result;
     }
 

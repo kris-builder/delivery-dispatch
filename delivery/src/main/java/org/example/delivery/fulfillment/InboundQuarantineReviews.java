@@ -7,6 +7,7 @@ import java.util.Arrays;
 
 import org.example.delivery.fulfillment.InboundQuarantines.Kind;
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
@@ -31,22 +32,25 @@ class InboundQuarantineReviews {
     private final ObjectMapper json;
     private final InboundBatches batches;
     private final InboundReceipts receipts;
+    private final OperationReceipts operations;
 
-    InboundQuarantineReviews(JdbcClient jdbc, ObjectMapper json, InboundBatches batches, InboundReceipts receipts) {
+    InboundQuarantineReviews(JdbcClient jdbc, ObjectMapper json, InboundBatches batches, InboundReceipts receipts,
+                             OperationReceipts operations) {
         this.jdbc = jdbc;
         this.json = json;
         this.batches = batches;
         this.receipts = receipts;
+        this.operations = operations;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Review review(EmployeePrincipal employee, long batch, long id, Input input, String key) {
         InboundBatches.requireNetworkStaff(employee, true);
-        InboundReceipts.requireOperationKey(key);
+        OperationReceipts.requireOperationKey(key);
         batches.requireBatch(employee.unitId(), batch);
         var request = validate(input);
-        byte[] hash = InboundBatches.hash(json.writeValueAsBytes(new Request(batch, id, request)));
-        var operation = receipts.reserveOperation(employee.accountId(), COMMAND, key, hash);
+        byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new Request(batch, id, request)));
+        var operation = operations.reserveOperation(employee.accountId(), COMMAND, key, hash);
         if (operation.result() != null) {
             return json.readValue(operation.result(), Review.class);
         }
@@ -70,7 +74,7 @@ class InboundQuarantineReviews {
         } else {
             result = release(employee, id, pending, request, operation.id(), now);
         }
-        receipts.completeOperation(operation.id(), result, now);
+        operations.completeOperation(operation.id(), result, now);
         return result;
     }
 
