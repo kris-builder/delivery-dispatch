@@ -2,7 +2,7 @@
 
 **所属 Spec** `courier/0001`（链接：`../../../docs/specs/courier/0001-trip-delivery-workbench.md`）
 
-**状态** `dev-complete`
+**状态** `batch-verified`
 
 **前置依赖 / Worktree** 前置已合入 PR #18（Courier 0001 候领、领件、装车回库、关趟）；基线 `a16e147`；分支 `codex/courier-04-delivery-results`；工作树由 T3 `--worktree` 自动创建（`C:/Users/L/.t3/worktrees/delivery-dispatch/...`），以 `git rev-parse --show-toplevel` 实际输出为准；独占 Flyway `V16`（如需第二个迁移文件用 `V16_1`）；独立端口与库：`DELIVERY_API_PORT=8081`、Vite `npm run dev -- --port 5174`、`MYSQL_HOST_PORT=3309`、`MYSQL_DATABASE=delivery_courier04`、`docker compose -p dd-courier04`（`.env` 仅本地保留，不提交）。
 
@@ -62,7 +62,7 @@
   - `F-2` | **Low（顺带收敛）** | `delivery/src/test/java/org/example/delivery/CourierTripClosureHttpTests.java:104-192` | 补齐跨角色 `403`（操作员/调度调投递接口、配送员/调度调返站接口）、`delivery_result` 表字段落库断言（`kind`、`destination_snapshot`、`completed_at`）、非法 `reasonCode` / 缺失 `Idempotency-Key` 返回 `400` 及 `ACCESS_BLOCKED` 原因码覆盖。
   - `F-3` | **Low（顺带收敛）** | `web/src/StationReturnPanel.vue:13`、`web/src/CourierWorkbenchPanel.vue:232-235`、`web/tests/courierWorkbench.test.mjs` | `StationReturnPanel` 去掉 `onMounted` 初始抢焦（仅在提交扫码后保持焦点）；`CourierWorkbenchPanel` 遇 `409` 时静默刷新当前趟次并收起 `failureDraft`；在 `web/tests/courierWorkbench.test.mjs` 补充新增投递结果/失败待返站/返站收回组件的单测用例。
 - **本轮返修测试范围（分层纪律）**：仅运行受影响的定向后端测试（`CourierTripClosureHttpTests`，真 MySQL 8.4.13）、`node --test tests/*.test.*` 与 `npm run build`，所有日志重定向至 `logs/`，**不重跑全链路浏览器 E2E**。严禁触碰禁改文件（`EmployeeSecurity.java`、`vite.config.ts`、`api.ts`、`identity/`）且 `App.vue` 保持现有 3 行不变。
-- **复审结论**：待集中返修后由独立 Reviewer 定向复核。
+- **复审结论**：PASS（antigravity / gemini-4-neon，Thread mcp:9700a273-87f7-40c3-bdb9-4c9974795980，复审范围 dc33dbe..8598084；F-1/F-2/F-3 均已验证闭环，0 回归）
 
 ## 交接摘要 (UTF-8)
 
@@ -82,3 +82,13 @@
   - 在 `web/` 执行 `npm run build`，退出码 0，Vue 类型检查与两个 Vite 入口构建通过。完整日志 `logs/fix-web-build.log`。
 - **开发自检**：核对差异仅涉及原票指定的两个组件、两处回归测试和原票，`git diff --cached --check` 通过。
 - **Unverified Items / Blockers**：本轮按分层要求沿用原票浏览器验收证据，独立复审和批次验收待协调者。返修验证无阻塞。
+
+## Batch 04 集成验证
+
+- **Integration Branch** `codex/batch-04-wave1-delivery-and-tracking`
+- **Integration Commit** `e585a62717fdf2370b8c3515d2e004afd8c49b35`（含两轨合并及跨轨测试）。
+- **Integration Tests**（JDK 21、Testcontainers MySQL 8.4.13、Asia/Shanghai）
+  - `delivery/` 执行 `.\mvnw.cmd -Duser.timezone=Asia/Shanghai -Dspring.test.context.cache.maxSize=2 -Dtest=CourierMigrationTests,RecipientMigrationTests,Wave1CrossTrackIntegrationTests test`，退出码 0，3 项通过，0 跳过，日志 `logs/wave1-targeted.log`。验证 V15 存量数据按顺序升级至 V16、V17、V17_1（Flyway 记作 17.1），通过 `Flyway.validate()`。真实 HTTP 验证签收后查件、投递失败后查件、扫码收回后查件及关趟，核对 `+08:00`、`agreedMethod=HOME` 和越权与不存在运单的相同 404 响应体。
+  - `delivery/` 执行 `.\mvnw.cmd -Duser.timezone=Asia/Shanghai -Dspring.test.context.cache.maxSize=2 verify`，退出码 0，127 项通过，0 失败、0 错误、0 跳过。日志 `logs/backend-verify.log`，产物 `delivery/target/delivery-0.0.1-SNAPSHOT.jar`。
+  - `web/` 执行 `npm ci`、`node --test tests/*.test.*`、`npm run build`，退出码均为 0。前端 22 项通过，0 跳过，Vue 类型检查通过，构建生成 `index.html`、`planning-draft.html` 和 `recipient.html`。日志 `logs/frontend-install.log`、`logs/frontend-tests.log`、`logs/frontend-build.log`。已核对 `App.vue` 保留返站面板及收件人会话和入口。
+- **Unverified Items / Blockers**：浏览器实测沿用票内单轨证据，本批次新增跨轨真实 HTTP 验证。真实扫码枪及用户实测待验收。无批次验证阻塞。

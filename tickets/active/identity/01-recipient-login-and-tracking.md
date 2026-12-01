@@ -2,7 +2,7 @@
 
 **所属 Spec** `identity/0002` + `tracking/0001`（链接：`../../../docs/specs/identity/0002-recipient-accounts-and-access.md`、`../../../docs/specs/tracking/0001-recipient-parcel-tracking.md`）
 
-**状态** `dev-complete`
+**状态** `batch-verified`
 
 **前置依赖 / Worktree** 基线 `a16e147`，且必须合并 `codex/identity-0001`（`f7fcf3a`）；分支 `codex/identity-01-recipient-tracking`；工作树由 T3 `--worktree` 自动创建（`C:/Users/L/.t3/worktrees/delivery-dispatch/...`），以 `git rev-parse --show-toplevel` 实际输出为准；**开发第一步**先在新建分支执行 `git merge --no-ff codex/identity-0001`，并用 `git mv` 将 `V14__create_recipient_login.sql` 重命名为 `V17__create_recipient_login.sql`，运行 `RecipientAuthTests` 及既有员工权限测试确认 `EmployeeSecurity` 合并后语义正确；独占 Flyway `V17`（如需第二个迁移文件用 `V17_1`）；独立端口与库：`DELIVERY_API_PORT=8082`、Vite `npm run dev -- --port 5175`、`MYSQL_HOST_PORT=3310`、`MYSQL_DATABASE=delivery_identity01`、`docker compose -p dd-identity01`（`.env` 仅本地保留，不提交）。
 
@@ -67,3 +67,13 @@
 - 收件人用模拟验证码登录后，可以在独立页面查看本人运单和北京时间履约进度。查件只取会话中的已验证手机号。为兼容旧清单，服务端同时精确匹配该号码的 `+86` 和 11 位国内格式。
 - 已有履约记录才对本人开放。时间线按事件时间和 ID 排序，公开入站、领件、送达、未妥投返站中及网点收回，可显示已确认的约定方式。详情仅投影公开字段。
 - 开发工作在当前分支本地提交。主协调者接续独立审查，并在合入 Track A 后用真实投递、未妥投与返站写入复验时间线和跨轨迁移。
+
+## Batch 04 集成验证
+
+- **Integration Branch** `codex/batch-04-wave1-delivery-and-tracking`
+- **Integration Commit** `e585a62717fdf2370b8c3515d2e004afd8c49b35`（含两轨合并及跨轨测试）。
+- **Integration Tests**（JDK 21、Testcontainers MySQL 8.4.13、Asia/Shanghai）
+  - `delivery/` 执行 `.\mvnw.cmd -Duser.timezone=Asia/Shanghai -Dspring.test.context.cache.maxSize=2 -Dtest=CourierMigrationTests,RecipientMigrationTests,Wave1CrossTrackIntegrationTests test`，退出码 0，3 项通过，0 跳过，日志 `logs/wave1-targeted.log`。验证 V15 存量数据按顺序升级至 V16、V17、V17_1（Flyway 记作 17.1），通过 `Flyway.validate()`。真实 HTTP 验证签收后查件、投递失败后查件、扫码收回后查件及关趟，核对 `+08:00`、`agreedMethod=HOME` 和越权与不存在运单的相同 404 响应体。
+  - `delivery/` 执行 `.\mvnw.cmd -Duser.timezone=Asia/Shanghai -Dspring.test.context.cache.maxSize=2 verify`，退出码 0，127 项通过，0 失败、0 错误、0 跳过。日志 `logs/backend-verify.log`，产物 `delivery/target/delivery-0.0.1-SNAPSHOT.jar`。
+  - `web/` 执行 `npm ci`、`node --test tests/*.test.*`、`npm run build`，退出码均为 0。前端 22 项通过，0 跳过，Vue 类型检查通过，构建生成 `index.html`、`planning-draft.html` 和 `recipient.html`。日志 `logs/frontend-install.log`、`logs/frontend-tests.log`、`logs/frontend-build.log`。已核对 `App.vue` 保留返站面板及收件人会话和入口。
+- **Unverified Items / Blockers**：浏览器实测沿用票内单轨证据，本批次新增跨轨真实 HTTP 验证。真实扫码枪及用户实测待验收。无批次验证阻塞。
