@@ -1114,24 +1114,130 @@ test('关趟超时提示结果待确认，支持查证 COURIER_TRIP_CLOSURE 回�
   assert.match(panel.closureFeedback.value.message, /已查证生效/)
 })
 
+for (const reason of [null, 'ACCESS_BLOCKED']) {
+  test(reason ? '登记失败后移到待返站分组' : '签收成功后移到已处理分组', async () => {
+    const item = { parcelId: '101', waybillNo: '000726070091', stage: 'OUT_FOR_DELIVERY' }
+    const updated = { ...item, stage: reason ? 'PENDING_STATION_RETURN' : 'DELIVERED_TO_RECIPIENT' }
+    let trip = { tripId: '95', pickedUpCount: 1, items: [item], processedItems: [] }
+    const posts = []
+    const panel = loadPanel({
+      async requestJson(path) {
+        return path.startsWith('/staff/me/pickup-items')
+          ? { items: [], page: 1, total: 0 }
+          : { trip }
+      },
+      async postJson(path, body, options) {
+        posts.push({ path, body, key: options.operationKey })
+        trip = { ...trip, items: reason ? [updated] : [], processedItems: reason ? [] : [updated] }
+        return { waybillNo: item.waybillNo }
+      },
+    })
+
+    await panel.loadAll()
+    if (reason) panel.failureDraft.value = { parcelId: item.parcelId, reason }
+    panel.startDelivery(item, reason)
+    await flushAsync()
+
+    assert.equal(posts.length, 1)
+    assert.equal(posts[0].path, '/staff/parcels/101/' + (reason ? 'delivery-attempts' : 'delivery-results'))
+    assert.deepEqual(posts[0].body, reason ? { reasonCode: reason } : undefined)
+    assert.ok(posts[0].key)
+    assert.equal(panel.failureDraft.value, null)
+    assert.deepEqual(panel.tripGroups.value[0].items, [])
+    assert.deepEqual(panel.tripGroups.value[reason ? 1 : 2].items, [updated])
+    assert.match(panel.deliveryFeedback.value, reason ? /待返站/ : /已交给收件人/)
+  })
+}
+
+test('投递登记冲突后收起表单并在后台刷新当前趟次', async () => {
+  const item = { parcelId: '101', waybillNo: '000726070091', stage: 'OUT_FOR_DELIVERY' }
+  const trip = { tripId: '95', pickedUpCount: 1, items: [item], processedItems: [] }
+  const refresh = Promise.withResolvers()
+  let tripReads = 0
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, total: 0 }
+      return ++tripReads === 1 ? { trip } : refresh.promise
+    },
+    async postJson() {
+      throw new MockApiError('包裹状态已变化。', 409)
+    },
+  })
+
+  await panel.loadAll()
+  panel.failureDraft.value = { parcelId: item.parcelId, reason: 'ACCESS_BLOCKED' }
+  panel.startDelivery(item, 'ACCESS_BLOCKED')
+  await flushAsync()
+  assert.equal(panel.failureDraft.value, null)
+  assert.equal(panel.pendingDelivery.value, null)
+  assert.equal(panel.loading.value, false)
+  assert.equal(tripReads, 2)
+
+  const updated = { ...item, stage: 'PENDING_STATION_RETURN' }
+  refresh.resolve({ trip: { ...trip, items: [updated] } })
+  await flushAsync()
+  assert.deepEqual(panel.tripGroups.value[1].items, [updated])
+  assert.equal(panel.deliveryFeedback.value, '包裹状态已变化。')
+})
+
+test('返站扫码挂载时不抢焦，超时后原键重试并恢复扫码', async () => {
+  const posts = []
+  const mounted = []
+  const panel = loadPanel({
+    async postJson(path, body, options) {
+      posts.push({ path, body, key: options.operationKey })
+      if (posts.length === 1) throw new Error('timeout')
+      return { waybillNo: body.waybillNo }
+    },
+  }, 'StationReturnPanel.vue', callback => mounted.push(callback))
+  let focused = 0
+  let selected = 0
+  panel.input.value = { focus() { focused++ }, select() { selected++ } }
+  for (const callback of mounted) callback()
+  assert.equal(focused, 0)
+
+  panel.waybill.value = '000726070092\r\n'
+  await panel.receive()
+  assert.equal(focused, 1)
+  assert.equal(selected, 0)
+  assert.equal(panel.pending.value.waybill, '000726070092')
+  assert.match(panel.feedback.value, /结果待确认/)
+
+  await panel.receive()
+  assert.equal(posts.length, 2)
+  assert.equal(posts[0].path, '/staff/station-returns')
+  assert.deepEqual(posts[0].body, { waybillNo: '000726070092' })
+  assert.ok(posts[0].key)
+  assert.deepEqual(posts[1], posts[0])
+  assert.equal(panel.pending.value, null)
+  assert.equal(panel.waybill.value, '')
+  assert.equal(focused, 2)
+  assert.equal(selected, 1)
+  assert.match(panel.feedback.value, /已返站收回/)
+})
+
 async function flushAsync() {
   for (let i = 0; i < 12; i++) {
     await new Promise(resolve => setTimeout(resolve, 0))
   }
 }
 
-function loadPanel(api) {
-  const filename = 'CourierWorkbenchPanel.vue'
+function loadPanel(api, filename = 'CourierWorkbenchPanel.vue', onMounted = () => {}) {
   const source = readFileSync(new URL('../src/' + filename, import.meta.url), 'utf8')
   const { descriptor, errors } = parse(source, { filename })
   assert.deepEqual(errors, [])
   const { content } = compileScript(descriptor, { id: 'courier-workbench-panel' })
   const { outputText } = ts.transpileModule(content, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
   const dependencies = {
-    vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
+    vue: { ...vue, onMounted, onUnmounted: () => {} },
     './api': { ApiError: MockApiError, ...api },
     './stationTime': stationTime,
   }
+  const deliverySource = readFileSync(new URL('../src/courierDeliveryApi.ts', import.meta.url), 'utf8')
+  const deliveryModule = ts.transpileModule(deliverySource, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
+  const deliveryApi = {}
+  new Function('require', 'exports', deliveryModule.outputText)(name => dependencies[name], deliveryApi)
+  dependencies['./courierDeliveryApi'] = deliveryApi
   const exports = {}
   new Function('require', 'exports', outputText)((name) => {
     assert.ok(Object.hasOwn(dependencies, name), 'unexpected import: ' + name)

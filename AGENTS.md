@@ -13,6 +13,7 @@
 | --- | --- | --- |
 | `docs/`、`docs/specs/` | 静态真相源（项目规则、架构契约、模块 Spec 与验收标准） | **默认只读**（仅设计/规则变更经协调者更新，禁止追加开发流水） |
 | `tickets/active/`、`tickets/templates/` | 活跃执行态（未完成/进行中切片子票、Review 发现与 UTF-8 交接摘要） | **按职责读写**（协调者建票与汇总，Developer/Reviewer 读写对应切片） |
+| `tickets/backlog/` | 延后需求区（MVP 后二期/非阻塞切片） | **开发 Thread 默认禁读**（仅主协调者排期与拆票时查阅） |
 | `.archive/` | 历史归档区（`.archive/tickets/` 已合入归档、`.archive/experiments/` 实验数据、`.archive/toolchain/` 离线工具链） | **新开发 Thread 默认禁读**（防止旧上下文污染；`toolchain/` 严禁修改） |
 | `.scratch/` | 个人临时草稿区 | **禁止 Agent 存放或写入正式任务状态** |
 

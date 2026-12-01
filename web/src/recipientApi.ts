@@ -1,0 +1,35 @@
+import { requestJson } from './api'
+
+export type TrackingEvent = {
+  eventType: string
+  label: string
+  occurredAt: string
+}
+
+export type RecipientParcel = {
+  parcelId: string
+  waybillNo: string
+  latestEvent: TrackingEvent | null
+}
+
+export type RecipientParcelPage = {
+  items: RecipientParcel[]
+  page: number
+  pageSize: number
+  total: number
+}
+
+export type RecipientParcelDetail = {
+  parcelId: string
+  waybillNo: string
+  agreedMethod: 'HOME' | 'PICKUP' | null
+  timeline: TrackingEvent[]
+}
+
+export function listRecipientParcels(page: number) {
+  return requestJson<RecipientParcelPage>(`/me/parcels?page=${page}`)
+}
+
+export function getRecipientParcel(parcelId: string) {
+  return requestJson<RecipientParcelDetail>(`/me/parcels/${encodeURIComponent(parcelId)}`)
+}

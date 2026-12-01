@@ -135,16 +135,19 @@ public class CourierPickups {
             return new CurrentTripResponse(null);
         }
         var trip = header.get();
-        var items = jdbc.sql("""
+        var tripItems = jdbc.sql("""
                 SELECT tp.id AS trip_parcel_id, p.id AS parcel_id, p.waybill_no,
                        p.address_area_id, p.address_area_name,
                        ag.method AS delivery_method, ag.home_address,
-                       p.stage, e.occurred_at AS picked_up_at, tp.received_event_id
+                       p.stage, e.occurred_at AS picked_up_at, tp.received_event_id, tp.outcome,
+                       (SELECT COUNT(*) FROM delivery_attempt da WHERE da.parcel_id = p.id
+                        AND da.agreement_id = ag.id AND da.counts_as_attempt) AS attempt_count
                 FROM trip_parcel tp
                 JOIN parcel p ON p.id = tp.parcel_id
                 JOIN parcel_event e ON e.id = tp.received_event_id
                 LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id
-                WHERE tp.trip_id = :tripId AND tp.closed_event_id IS NULL
+                WHERE tp.trip_id = :tripId AND (tp.closed_event_id IS NULL
+                    OR tp.outcome IN ('DELIVERED_TO_RECIPIENT', 'STATION_RETURN_RECEIVED'))
                 ORDER BY e.occurred_at, tp.id
                 """).param("tripId", trip.id())
                 .query((row, index) -> {
@@ -159,12 +162,16 @@ public class CourierPickups {
                             row.getString("home_address"),
                             row.getString("stage"),
                             BeijingTime.fromDatabase(row.getObject("picked_up_at", LocalDateTime.class)),
-                            row.getString("received_event_id"));
+                            row.getString("received_event_id"),
+                            row.getInt("attempt_count"),
+                            row.getString("outcome"));
                 }).list();
+        var items = tripItems.stream().filter(item -> item.outcome() == null).toList();
+        var processedItems = tripItems.stream().filter(item -> item.outcome() != null).toList();
         return new CurrentTripResponse(new TripDetail(
                 Long.toString(trip.id()), trip.originUnitId(), trip.workerId(),
                 trip.shiftId(), trip.shiftCode(), trip.status(), trip.openedAt(),
-                trip.version(), items.size(), items));
+                trip.version(), items.size(), items, processedItems));
     }
 
     @Transactional(readOnly = true)
@@ -504,7 +511,7 @@ public class CourierPickups {
                 .query(Boolean.class).single();
     }
 
-    private long requireNetworkCourier(EmployeePrincipal employee) {
+    long requireNetworkCourier(EmployeePrincipal employee) {
         if (employee == null
                 || !"NETWORK_COURIER".equals(employee.role())
                 || employee.unitId() != employee.networkId()
@@ -1161,10 +1168,10 @@ public class CourierPickups {
     public record PickupItemPage(List<PickupItem> items, int page, int pageSize, long total) {}
     public record TripParcelItem(String tripParcelId, String parcelId, String waybillNo, Area area,
                                  String deliveryMethod, String homeAddress, String stage,
-                                 OffsetDateTime pickedUpAt, String receivedEventId) {}
+                                 OffsetDateTime pickedUpAt, String receivedEventId, int attemptCount, String outcome) {}
     public record TripDetail(String tripId, String originUnitId, String workerId, String shiftId,
                              String shiftCode, String status, OffsetDateTime openedAt, String version,
-                             int pickedUpCount, List<TripParcelItem> items) {}
+                             int pickedUpCount, List<TripParcelItem> items, List<TripParcelItem> processedItems) {}
     public record CurrentTripResponse(TripDetail trip) {}
     public record PickupResult(String status, boolean tripCreated, String tripId, String originUnitId,
                                String workerId, String shiftId, String tripParcelId, String parcelId,

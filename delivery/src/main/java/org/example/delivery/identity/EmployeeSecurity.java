@@ -16,6 +16,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -35,6 +36,7 @@ import tools.jackson.databind.ObjectMapper;
 @Configuration(proxyBeanMethods = false)
 class EmployeeSecurity {
     private static final String EMPLOYEE_AUTHORITY = "EMPLOYEE";
+    static final String RECIPIENT_AUTHORITY = "RECIPIENT";
 
     @Bean
     PasswordEncoder passwordEncoder() {
@@ -75,9 +77,18 @@ class EmployeeSecurity {
                 .addFilterBefore(new EmployeeRequestFilter(accounts, json), CsrfFilter.class)
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf", "/api/v1/system/health").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/v1/employee-auth/login").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/auth/session").hasAuthority(EMPLOYEE_AUTHORITY)
-                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/logout", "/api/v1/employee-auth/password-changes")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/employee-auth/login")
+                        .access((authentication, request) -> new AuthorizationDecision(
+                                !(authentication.get().getPrincipal() instanceof RecipientPrincipal)))
+                        .requestMatchers(HttpMethod.POST, "/api/v1/recipient-auth/otp-challenges", "/api/v1/recipient-auth/login")
+                        .anonymous()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/auth/session")
+                        .hasAnyAuthority(EMPLOYEE_AUTHORITY, RECIPIENT_AUTHORITY)
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/logout")
+                        .hasAnyAuthority(EMPLOYEE_AUTHORITY, RECIPIENT_AUTHORITY)
+                        .requestMatchers(HttpMethod.GET, "/api/v1/recipient-auth/session").hasAuthority(RECIPIENT_AUTHORITY)
+                        .requestMatchers(HttpMethod.GET, "/api/v1/me/**").hasAuthority(RECIPIENT_AUTHORITY)
+                        .requestMatchers(HttpMethod.POST, "/api/v1/employee-auth/password-changes")
                         .hasAuthority(EMPLOYEE_AUTHORITY)
                         .requestMatchers("/api/v1/staff/**", "/api/v1/operations/INBOUND_RECEIPT/**",
                                 "/api/v1/operations/COURIER_PICKUP/**", "/api/v1/operations/COURIER_LOAD_RETURN/**",
