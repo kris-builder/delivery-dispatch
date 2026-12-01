@@ -48,3 +48,7 @@ Antigravity Gemini 4 Neon 的只读方案质疑确认了两个容易漏测的场
 - **Integration Commit**　`6efe3ceceaed9f21337f4137039cb2460def0d01`。从主线 `2d1af77` 快进，受测代码与模块验证提交一致。
 - **Integration Tests**　总管核对实际 Diff、90 项通过的 Surefire 报告、前端测试和构建命令输出，以及浏览器响应与 MySQL 落库证据。覆盖选中范围、原授权不转移保管、同键重试、并发竞争和整批回滚。复用同一代码提交的证据。根工作树另一处 `App.vue` 本地改动与配送草案入口修改位于不同代码区域。
 - **流程复盘**　参考 GSD Core 的 Discuss、Plan、Execute、Verify、Ship。新增本票承载决策、计划和证据。Neon 单独质疑跨草案锁顺序、重试校验顺序和约定漂移。Codex 保持单一写入者，用失败用例固定验收，再完成实现和测试。预审与基线核查可并行，接口与事务执行串行。
+
+- **PR**　[#16](https://github.com/kris-builder/delivery-dispatch/pull/16)，头提交 `bc63544`，已推送并创建，尚未合并。
+- **合并门槛**　GitHub 显示可合并，但未返回 CI 运行、提交状态或提交审查记录。正常合并调用被自动审批拒绝，理由是缺少这些远程门槛证据。保留主线和 PR，待补齐可核验的门槛后再处理。
+- **Token 证据**　Planning Codex 的首次请求 26,867 输入 Token，工作轮共 92 次请求，累计输入 11,729,839、缓存输入 11,551,488、输出 37,846，其中推理 7,536。Antigravity 研究的提供方日志无可核验的 Token 数据。
