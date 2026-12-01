@@ -75,7 +75,7 @@ class StationSchedulingTests {
         Instant end = start.plusSeconds(3600);
         assertThrows(SecurityException.class, () -> scheduling.schedule(OPERATOR, ACTOR, CHEN, "WRONG", start, end));
         assertThrows(SecurityException.class, () -> scheduling.schedule(DISPATCHER, ACTOR, 303, "WRONG", start, end));
-        assertThrows(SecurityException.class, () -> scheduling.schedule(DISPATCHER, ACTOR, 304, "WRONG", start, end));
+        assertThrows(SecurityException.class, () -> scheduling.schedule(DISPATCHER, ACTOR, 306, "WRONG", start, end));
         assertThrows(IllegalArgumentException.class, () -> scheduling.schedule(DISPATCHER, ACTOR, CHEN, "WRONG", start, start));
         assertThrows(IllegalArgumentException.class, () -> scheduling.schedule(DISPATCHER, ACTOR, CHEN, "WRONG", end, start));
         assertThrows(SecurityException.class, () -> scheduling.setDutyStatus(OPERATOR, ACTOR, CHEN, 401, ON_LEAVE, 0));

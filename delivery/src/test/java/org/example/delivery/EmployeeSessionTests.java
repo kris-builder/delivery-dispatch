@@ -7,6 +7,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 
 import jakarta.servlet.Filter;
+import org.example.delivery.identity.EmployeePrincipal;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -101,6 +102,49 @@ class EmployeeSessionTests {
             assertNotEquals(staff.path("unitId"), staff.path("networkId"));
             Thread.sleep(Duration.ofMillis(3500));
             expect(401, client.get("/auth/session"));
+        }
+    }
+
+    @Test
+    void retiredStationCourierCannotLogInOrReuseAnExistingSession() throws Exception {
+        int insertedWorkers = jdbc.sql("""
+                INSERT INTO worker_profile (unit_id, worker_no, kind, display_name)
+                SELECT id, 'legacy-station-courier', 'PICKUP_STATION_COURIER', 'Legacy courier'
+                FROM org_unit WHERE code = 'PICKUP-DEMO-A'
+                """).update();
+        assertEquals(1, insertedWorkers);
+        try {
+            jdbc.sql("""
+                    INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code,
+                                                  must_change_password)
+                    SELECT w.unit_id, w.id, w.worker_no, a.password_hash, w.kind, FALSE
+                    FROM worker_profile w JOIN employee_account a ON a.login_name = 'operator-xu'
+                    WHERE w.worker_no = 'legacy-station-courier'
+                    """).update();
+            var legacy = jdbc.sql("""
+                    SELECT a.id, a.role_code, u.id AS unit_id, u.name, u.timezone, u.parent_id, a.worker_id
+                    FROM employee_account a JOIN org_unit u ON a.unit_id = u.id
+                    WHERE a.login_name = 'legacy-station-courier'
+                    """).query((row, index) -> new EmployeePrincipal(row.getLong("id"), row.getString("role_code"),
+                    row.getLong("unit_id"), row.getString("name"), row.getString("timezone"),
+                    row.getLong("parent_id"), row.getLong("worker_id"), false, 0)).single();
+            try (var client = new AuthHttpClient(port)) {
+                assertEquals("INVALID_CREDENTIALS",
+                        expect(401, client.login("legacy-station-courier", TEMP)).path("code").asText());
+            }
+            var mvc = MockMvcBuilders.webAppContextSetup(web).addFilters(security).build();
+            var session = new MockHttpSession();
+            var authentication = UsernamePasswordAuthenticationToken.authenticated(legacy, null,
+                    List.of(new SimpleGrantedAuthority("EMPLOYEE")));
+            session.setAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY,
+                    new SecurityContextImpl(authentication));
+            mvc.perform(get("/api/v1/auth/session").session(session)).andExpect(status().isUnauthorized());
+            assertTrue(session.isInvalid());
+            assertEquals("ACTIVE", jdbc.sql("SELECT status FROM employee_account WHERE id = :id")
+                    .param("id", legacy.accountId()).query(String.class).single());
+        } finally {
+            jdbc.sql("DELETE FROM employee_account WHERE login_name = 'legacy-station-courier'").update();
+            jdbc.sql("DELETE FROM worker_profile WHERE worker_no = 'legacy-station-courier'").update();
         }
     }
 

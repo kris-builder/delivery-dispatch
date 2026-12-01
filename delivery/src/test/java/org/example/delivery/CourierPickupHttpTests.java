@@ -94,8 +94,6 @@ class CourierPickupHttpTests {
         addOperatorAccount("operator-other", "OTHER-DEMO");
         addNonCourierWorkerAccount("driver-jiangan", "JIANGAN-DEMO", "driver-01", "TRANSFER_DRIVER",
                 "NETWORK_TRANSFER_DRIVER", "张司机");
-        addNonCourierWorkerAccount("station-courier-a", "PICKUP-DEMO-A", "st-courier-01", "PICKUP_STATION_COURIER",
-                "PICKUP_STATION_COURIER", "驿站小李");
 
         jianganShiftId = createActiveShift("JIANGAN-DEMO", "COURIER-NOW", List.of("courier-chen", "courier-liu"));
         otherShiftId = createActiveShift("OTHER-DEMO", "COURIER-OTHER-NOW", List.of("courier-wang"));
@@ -295,10 +293,10 @@ class CourierPickupHttpTests {
         try (var chen = login(port, "courier-chen-acc"); var liu = login(port, "courier-liu-acc");
              var wang = login(port, "courier-wang-acc"); var dispatcher = login(port, "dispatcher-zhou");
              var operator = login(port, "operator-xu"); var leader = login(port, "station-leader-a");
-             var driver = login(port, "driver-jiangan"); var stationCourier = login(port, "station-courier-a")) {
+             var driver = login(port, "driver-jiangan")) {
 
             // Non-courier roles rejected with 403 on all endpoints.
-            for (var nonCourier : List.of(dispatcher, operator, leader, driver, stationCourier)) {
+            for (var nonCourier : List.of(dispatcher, operator, leader, driver)) {
                 expect(403, nonCourier.get(PICKUP_ITEMS));
                 expect(403, nonCourier.get(CURRENT_TRIP));
                 expect(403, nonCourier.post(PICKUPS, Map.of("waybillNo", "000726050021"), nonCourier.csrf(), "non-courier"));
