@@ -986,14 +986,21 @@ public class CourierPickups {
             throw new SecurityException("Active network courier profile is required");
         }
 
-        // Check trip ownership BEFORE status/version so non-existent, foreign-unit, and other-worker trips
-        // uniformly return 404 RESOURCE_NOT_FOUND without leaking existence.
+        // Reject out-of-scope trips without waiting on their row locks.
+        jdbc.sql("""
+                SELECT id FROM delivery_trip
+                WHERE id = :tripId AND origin_unit_id = :unit AND worker_id = :worker
+                """).param("tripId", tripId).param("unit", unitId).param("worker", workerId)
+                .query(Long.class).optional()
+                .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND",
+                        "未查到本人的目标趟次。"));
+
         var trip = jdbc.sql("""
                 SELECT id, origin_unit_id, worker_id, shift_id, status, opened_at, version
                 FROM delivery_trip
-                WHERE id = :tripId
+                WHERE id = :tripId AND origin_unit_id = :unit AND worker_id = :worker
                 FOR UPDATE
-                """).param("tripId", tripId)
+                """).param("tripId", tripId).param("unit", unitId).param("worker", workerId)
                 .query((row, index) -> new LockedTripForClosure(
                         row.getLong("id"),
                         row.getLong("origin_unit_id"),

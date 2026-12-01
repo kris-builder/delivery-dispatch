@@ -146,7 +146,6 @@ interface ClosureFeedback {
   closedAt?: string | null
   settledParcelCount?: number
   loadReturnedCount?: number
-  restoredWaybills?: string[]
   blockingConflicts?: ApiConflict[]
 }
 
@@ -264,6 +263,15 @@ async function runRefresh(targetPage: number, options: { manual: boolean; fallba
     pickupPage.value = items
     page.value = items.page
     trip.value = current.trip
+    const feedback = closureFeedback.value
+    if (feedback?.kind === 'blocked') {
+      const activeTrip = current.trip
+      const blockingConflicts = activeTrip?.tripId === feedback.tripId && activeTrip.pickedUpCount > 0
+        ? feedback.blockingConflicts?.filter(conflict =>
+          activeTrip.items.some(item => item.parcelId === conflict.parcelId))
+        : []
+      closureFeedback.value = blockingConflicts?.length ? { ...feedback, blockingConflicts } : null
+    }
     if (!current.trip && scanMode.value === 'load_return') {
       scanMode.value = 'idle'
     }
@@ -366,10 +374,12 @@ function refreshQuietly(mode: 'pickup' | 'load_return' | 'closure' = 'pickup') {
 }
 
 async function completeTripClosure(result: TripClosureResult, verified: boolean) {
-  const beforePendingIds = new Set(pickupPage.value.items.map(item => item.parcelId))
   pendingClosure.value = null
-  if (scanMode.value === 'load_return') {
-    scanMode.value = 'idle'
+  if (trip.value?.tripId === result.tripId) {
+    trip.value = null
+    if (scanMode.value === 'load_return') {
+      scanMode.value = 'idle'
+    }
   }
   const prefix = verified ? '已查证生效 · ' : ''
   closureFeedback.value = {
@@ -379,21 +389,11 @@ async function completeTripClosure(result: TripClosureResult, verified: boolean)
     closedAt: result.closedAt,
     settledParcelCount: result.settledParcelCount,
     loadReturnedCount: result.loadReturnedCount,
-    restoredWaybills: [],
   }
   await runRefresh(1, {
     manual: false,
     fallbackError: '关趟已提交，但刷新当前趟次与候领清单失败，请手动刷新。',
   })
-  if (!error.value && closureFeedback.value?.kind === 'closed' && closureFeedback.value.tripId === result.tripId) {
-    const restoredWaybills = pickupPage.value.items
-      .filter(item => !beforePendingIds.has(item.parcelId))
-      .map(item => item.waybillNo)
-    closureFeedback.value = {
-      ...closureFeedback.value,
-      restoredWaybills,
-    }
-  }
 }
 
 async function submitTripClosure(tripId: string, expectedVersion: string, key: string) {
@@ -783,16 +783,8 @@ function goToPage(nextPage: number) {
             · 关趟时间 <time :datetime="closureFeedback.closedAt">{{ stationTime.format(closureFeedback.closedAt) }}</time>
           </template>
         </p>
-        <p
-          v-if="closureFeedback.restoredWaybills && closureFeedback.restoredWaybills.length"
-          class="meta"
-          data-testid="closure-restored-waybills"
-        >
-          已恢复可领运单：
-          <code v-for="wb in closureFeedback.restoredWaybills" :key="wb" class="restored-waybill">{{ wb }}</code>
-        </p>
-        <p v-else class="meta">
-          本趟已结清 {{ closureFeedback.settledParcelCount ?? 0 }} 件，当前候领 {{ pickupPage.total }} 件。
+        <p class="meta">
+          本趟已结清 {{ closureFeedback.settledParcelCount }} 件，其中装车回库 {{ closureFeedback.loadReturnedCount }} 件。
         </p>
       </div>
 
@@ -1133,10 +1125,6 @@ function goToPage(nextPage: number) {
   border-radius: 4px;
   background: #fff;
   border: 1px solid #f0d0d0;
-}
-.restored-waybill {
-  margin-right: 6px;
-  font-weight: 600;
 }
 .pending-actions {
   justify-content: flex-start;
