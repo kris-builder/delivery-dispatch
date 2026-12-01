@@ -109,7 +109,7 @@ class CourierTripClosureHttpTests {
                 Map.of("waybillNo", failedWaybill, "street", "江岸关趟街", "community", "关趟东区小区")));
         try (var chen = login(port, "tc-chen-acc"); var liu = login(port, "tc-liu-acc");
              var foreign = login(port, "tc-wang-acc"); var operator = login(port, "operator-xu");
-             var foreignOperator = login(port, "tc-operator-other")) {
+             var foreignOperator = login(port, "tc-operator-other"); var dispatcher = login(port, "dispatcher-zhou")) {
             var successPickup = expect(201, chen.post(PICKUPS, Map.of("waybillNo", deliveredWaybill),
                     chen.csrf(), "result-pick-success"));
             var failedPickup = expect(201, chen.post(PICKUPS, Map.of("waybillNo", failedWaybill),
@@ -117,9 +117,29 @@ class CourierTripClosureHttpTests {
             String tripId = successPickup.path("tripId").asText();
             String success = "/staff/parcels/" + successPickup.path("parcelId").asText();
             String failed = "/staff/parcels/" + failedPickup.path("parcelId").asText();
+            var reason = Map.of("reasonCode", "ACCESS_BLOCKED");
+            for (var unauthorized : List.of(operator, dispatcher)) {
+                var csrf = unauthorized.csrf();
+                expect(403, unauthorized.post(success + "/delivery-results", Map.of(), csrf, "role-delivery"));
+                expect(403, unauthorized.post(failed + "/delivery-attempts", reason, csrf, "role-attempt"));
+            }
+            for (var unauthorized : List.of(chen, dispatcher)) {
+                var csrf = unauthorized.csrf();
+                expect(403, unauthorized.post(failed + "/station-returns", Map.of(), csrf, "role-return"));
+                expect(403, unauthorized.post("/staff/station-returns", Map.of("waybillNo", failedWaybill),
+                        csrf, "role-scan-return"));
+            }
+            expect(400, chen.post(failed + "/delivery-attempts", Map.of("reasonCode", "INVALID_REASON"),
+                    chen.csrf(), "invalid-reason"));
+            expect(400, chen.post(failed + "/delivery-attempts", reason, chen.csrf()));
+            expect(400, chen.post(success + "/delivery-results", Map.of(), chen.csrf()));
             expect(404, liu.post(success + "/delivery-results", Map.of(), liu.csrf(), "other-worker"));
             expect(404, foreign.post(success + "/delivery-results", Map.of(), foreign.csrf(), "other-network"));
             expect(409, operator.post(failed + "/station-returns", Map.of(), operator.csrf(), "too-early"));
+            String expectedAddress = expect(200, chen.get(CURRENT_TRIP)).path("trip").path("items").valueStream()
+                    .filter(item -> deliveredWaybill.equals(item.path("waybillNo").asText()))
+                    .findFirst().orElseThrow().path("homeAddress").asText();
+            assertFalse(expectedAddress.isBlank());
             var delivered = expect(200, chen.post(success + "/delivery-results", Map.of(),
                     chen.csrf(), "result-success"));
             assertEquals("RECIPIENT", delivered.path("holderKind").asText());
@@ -127,7 +147,15 @@ class CourierTripClosureHttpTests {
             assertEquals(delivered, expect(200, chen.post(success + "/delivery-results", Map.of(),
                     chen.csrf(), "result-success")));
 
-            var reason = Map.of("reasonCode", "RECIPIENT_UNREACHABLE");
+            jdbc.sql("""
+                    SELECT kind, destination_snapshot, completed_at FROM delivery_result WHERE parcel_id = :parcel
+                    """).param("parcel", successPickup.path("parcelId").asLong()).query((row, index) -> {
+                assertEquals("DELIVERED_TO_RECIPIENT", row.getString("kind"));
+                assertEquals(expectedAddress, row.getString("destination_snapshot"));
+                assertEquals(OffsetDateTime.parse(delivered.path("occurredAt").asText()).toLocalDateTime(),
+                        row.getObject("completed_at", LocalDateTime.class));
+                return true;
+            }).single();
             jdbc.sql("""
                     ALTER TABLE operation_receipt ADD CONSTRAINT test_fail_delivery_receipt
                     CHECK (operation_key <> 'result-failure' OR result IS NULL)
@@ -153,7 +181,7 @@ class CourierTripClosureHttpTests {
             assertEquals(1, current.path("items").get(0).path("attemptCount").asInt());
             assertEquals("DELIVERED_TO_RECIPIENT", current.path("processedItems").get(0).path("outcome").asText());
             var mismatch = expect(409, chen.post(failed + "/delivery-attempts",
-                    Map.of("reasonCode", "ACCESS_BLOCKED"), chen.csrf(), "result-failure"));
+                    Map.of("reasonCode", "RECIPIENT_UNREACHABLE"), chen.csrf(), "result-failure"));
             assertEquals("IDEMPOTENCY_KEY_REUSED", mismatch.path("code").asText());
             var blocked = expect(409, chen.post(closurePath(tripId), Map.of("expectedVersion", "0"),
                     chen.csrf(), "result-blocked"));
@@ -162,6 +190,8 @@ class CourierTripClosureHttpTests {
                     chen.csrf(), "result-load-return"));
             expect(404, foreignOperator.post(failed + "/station-returns", Map.of(),
                     foreignOperator.csrf(), "other-station-return"));
+            expect(400, operator.post(failed + "/station-returns", Map.of(), operator.csrf()));
+            expect(400, operator.post("/staff/station-returns", Map.of("waybillNo", failedWaybill), operator.csrf()));
 
             var returned = expect(200, operator.post("/staff/station-returns", Map.of("waybillNo", failedWaybill),
                     operator.csrf(), "result-return"));
@@ -184,8 +214,8 @@ class CourierTripClosureHttpTests {
                         .param("event", entry.getKey().path("eventType").asText()).param("holder", entry.getValue())
                         .query(Integer.class).single());
             }
-            assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM delivery_attempt WHERE parcel_id = :parcel")
-                    .param("parcel", failedPickup.path("parcelId").asLong()).query(Integer.class).single());
+            assertEquals("ACCESS_BLOCKED", jdbc.sql("SELECT reason_code FROM delivery_attempt WHERE parcel_id = :parcel")
+                    .param("parcel", failedPickup.path("parcelId").asLong()).query(String.class).single());
         } finally {
             closeOpenTrips();
         }
@@ -260,6 +290,86 @@ class CourierTripClosureHttpTests {
                         """).param("parcel", parcel).query(Integer.class).single());
                 expect(200, chen.post(closurePath(pickup.path("tripId").asText()), Map.of("expectedVersion", "0"),
                         courierCsrf, "close-" + suffix));
+            }
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    @Test
+    void competingNewDeliveryKeysSerializeOnTheParcelRow() throws Exception {
+        var waybills = List.of("000726070096", "000726070097", "000726070098");
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, waybills.stream()
+                .map(waybill -> Map.of("waybillNo", waybill, "street", "江岸关趟街", "community", "关趟东区小区"))
+                .toList());
+        try (var chen = login(port, "tc-chen-acc"); var operator = login(port, "operator-xu");
+             var pool = Executors.newFixedThreadPool(2)) {
+            var courierCsrf = chen.csrf();
+            var operatorCsrf = operator.csrf();
+            var reason = Map.of("reasonCode", "RECIPIENT_UNREACHABLE");
+            record Race(String winnerAction, String loserAction, String event, int loserStatus,
+                        int attempts, int results, int handovers) {}
+            var races = List.of(
+                    new Race("station-returns", "delivery-results", "STATION_RETURN_RECEIVED", 404, 1, 0, 1),
+                    new Race("delivery-results", "delivery-attempts", "DELIVERED_TO_RECIPIENT", 404, 0, 1, 1),
+                    new Race("delivery-attempts", "delivery-results", "DELIVERY_FAILED", 409, 1, 0, 0));
+            for (int i = 0; i < races.size(); i++) {
+                var race = races.get(i);
+                String suffix = "-" + i;
+                var pickup = expect(201, chen.post(PICKUPS, Map.of("waybillNo", waybills.get(i)),
+                        courierCsrf, "race-pick" + suffix));
+                long parcel = pickup.path("parcelId").asLong();
+                String path = "/staff/parcels/" + parcel + "/";
+                boolean stationWins = race.winnerAction().equals("station-returns");
+                if (stationWins) {
+                    expect(200, chen.post(path + "delivery-attempts", reason, courierCsrf, "race-setup" + suffix));
+                }
+
+                var winnerClient = stationWins ? operator : chen;
+                var winnerCsrf = stationWins ? operatorCsrf : courierCsrf;
+                Map<String, String> winnerBody = race.winnerAction().equals("delivery-attempts") ? reason : Map.of();
+                Map<String, String> loserBody = race.loserAction().equals("delivery-attempts") ? reason : Map.of();
+                try (Connection gate = dataSource.getConnection()) {
+                    gate.setAutoCommit(false);
+                    try (var lock = gate.prepareStatement("SELECT id FROM worker_profile WHERE id = ? FOR UPDATE")) {
+                        lock.setLong(1, pickup.path("workerId").asLong());
+                        try (var rows = lock.executeQuery()) {
+                            assertTrue(rows.next());
+                        }
+                    }
+                    var winner = pool.submit(() -> winnerClient.post(path + race.winnerAction(), winnerBody,
+                            winnerCsrf, "race-winner" + suffix));
+                    try {
+                        // The first request has locked the parcel when it reaches the worker lock.
+                        awaitRunningSql("SELECT id FROM worker_profile WHERE id = ", "FOR UPDATE");
+                        var loser = pool.submit(() -> chen.post(path + race.loserAction(), loserBody,
+                                courierCsrf, "race-loser" + suffix));
+                        awaitRunningSql("FROM parcel WHERE id = " + parcel + " AND network_id = ", "FOR UPDATE");
+                        assertFalse(winner.isDone());
+                        assertFalse(loser.isDone());
+                        gate.rollback();
+
+                        var committed = expect(200, winner.get(10, TimeUnit.SECONDS));
+                        assertEquals(race.event(), committed.path("eventType").asText());
+                        expect(race.loserStatus(), loser.get(10, TimeUnit.SECONDS));
+                    } finally {
+                        gate.rollback();
+                    }
+                }
+
+                assertEquals(race.attempts(), jdbc.sql("SELECT COUNT(*) FROM delivery_attempt WHERE parcel_id = :parcel")
+                        .param("parcel", parcel).query(Integer.class).single());
+                assertEquals(race.results(), jdbc.sql("SELECT COUNT(*) FROM delivery_result WHERE parcel_id = :parcel")
+                        .param("parcel", parcel).query(Integer.class).single());
+                assertEquals(race.handovers(), jdbc.sql("""
+                        SELECT COUNT(*) FROM custody_handover c JOIN parcel_event e ON e.id = c.event_id
+                        WHERE e.parcel_id = :parcel AND e.event_type IN ('STATION_RETURN_RECEIVED', 'DELIVERED_TO_RECIPIENT')
+                        """).param("parcel", parcel).query(Integer.class).single());
+                if (race.event().equals("DELIVERY_FAILED")) {
+                    expect(200, operator.post(path + "station-returns", Map.of(), operatorCsrf, "race-receive" + suffix));
+                }
+                expect(200, chen.post(closurePath(pickup.path("tripId").asText()), Map.of("expectedVersion", "0"),
+                        courierCsrf, "race-close" + suffix));
             }
         } finally {
             closeOpenTrips();
@@ -805,13 +915,17 @@ class CourierTripClosureHttpTests {
     }
 
     private void awaitReceiptInsert(String key) throws Exception {
+        awaitRunningSql("INSERT INTO operation_receipt", key);
+    }
+
+    private void awaitRunningSql(String fragment, String detail) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
         try (Connection observer = dataSource.getConnection(); var statement = observer.createStatement()) {
             do {
                 try (var processes = statement.executeQuery("SHOW FULL PROCESSLIST")) {
                     while (processes.next()) {
                         String sql = processes.getString("Info");
-                        if (sql != null && sql.contains("INSERT INTO operation_receipt") && sql.contains(key)) {
+                        if (sql != null && sql.contains(fragment) && sql.contains(detail)) {
                             return;
                         }
                     }
@@ -819,7 +933,7 @@ class CourierTripClosureHttpTests {
                 Thread.sleep(20);
             } while (System.nanoTime() < deadline);
         }
-        throw new AssertionError("未观察到等待回执键锁的请求：" + key);
+        throw new AssertionError("未观察到等待行锁的 SQL：" + fragment + " / " + detail);
     }
 
     @Test

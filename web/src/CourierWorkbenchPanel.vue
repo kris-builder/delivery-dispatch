@@ -231,7 +231,16 @@ async function submitDelivery(submission: DeliverySubmission) {
       deliveryFeedback.value = `${submission.waybillNo} 结果待确认，请重试本次登记。`
     } else {
       pendingDelivery.value = null
-      handleApiError(reason, '投递登记失败。')
+      if (reason instanceof ApiError && reason.status === 409) {
+        failureDraft.value = null
+        deliveryFeedback.value = reason.message
+        await runRefresh(page.value, {
+          manual: false,
+          fallbackError: '刷新当前趟次失败，请手动刷新。',
+        })
+      } else {
+        handleApiError(reason, '投递登记失败。')
+      }
     }
   } finally {
     sendingDelivery.value = false

@@ -69,3 +69,16 @@
 - **目标与基线**：以票头基线 `a16e147` 开发，工作树起点 `67bacde` 包含波次派发记录。网点实际收回前保管人为配送员，返站转交后原趟次明细结清。提供 Track B 所需的 `DELIVERED_TO_RECIPIENT`、`DELIVERY_FAILED`、`STATION_RETURN_RECEIVED` 三种已提交事件。
 - **入口与契约**：投递成功走无请求体的 `POST /staff/parcels/{parcelId}/delivery-results`。失败走 `delivery-attempts`，请求为 `{reasonCode}`，支持 `RECIPIENT_UNREACHABLE` 与 `ACCESS_BLOCKED` 两种实际到场失败原因。网点可按包裹 ID 调 `station-returns`，或从工作台以 `{waybillNo}` 调 `POST /staff/station-returns`，两个入口使用相同的返站回执。三项操作成功均返回 HTTP 200，业务时间取服务器记录操作时的北京时间，响应以 `+08:00` 回显。
 - **交付状态**：源码提交仅在本地。请主协调者安排独立审查并与 Track B 集成验收。
+
+## 集中返修验证
+
+- **Source Branch / 返修基线**：`codex/courier-04-delivery-results-fix` / `dc33dbe3136d0b4090ec6f55078fe5c0cd8437d2`。返修与本记录同提交。
+- **F-1**：保留原键并发重放回归，另用不同新键发起真实 HTTP 写入。MySQL 测试事务暂持配送员行锁，确认首请求已锁住包裹并等待配送员行、次请求正等待同一包裹行后释放。覆盖待返站件「返站先提交」以及在途件「签收先提交」「失败登记先提交」。每组断言一笔 `200`、另一笔 `404` 或 `409`，并核对交接、失败尝试和投递结果的准确笔数。
+- **F-2**：补齐跨岗位 `403`、非法原因和无幂等键 `400`，校验 `ACCESS_BLOCKED` 及投递结果类型、地址快照、北京时间完成时间落库。
+- **F-3**：返站面板仅在提交扫码后恢复焦点。投递登记遇 `409` 时收起失败表单，刷新当前趟次并保留冲突提示。组件单测覆盖签收、失败待返站、冲突刷新、返站超时原键重试及焦点恢复。
+- **Tests / Test Results**：
+  - 在 `delivery/` 执行 `.\mvnw.cmd -o -Duser.timezone=Asia/Shanghai -Dtest=CourierTripClosureHttpTests test`，退出码 0，10 项通过。使用 JDK 25.0.3 和 Testcontainers 真实 MySQL 8.4.13，复用关闭原生 AIO 的本地镜像。完整日志 `logs/fix-courier-http-mysql.log`。保留原重放回归后，首次同类验证发现两组夹具运单号重叠，已改为独立运单号并复跑通过。
+  - 在 `web/` 执行 `node --test 'tests/*.test.*'`，退出码 0，22 项通过。完整日志 `logs/fix-web-tests.log`。
+  - 在 `web/` 执行 `npm run build`，退出码 0，Vue 类型检查与两个 Vite 入口构建通过。完整日志 `logs/fix-web-build.log`。
+- **开发自检**：核对差异仅涉及原票指定的两个组件、两处回归测试和原票，`git diff --cached --check` 通过。
+- **Unverified Items / Blockers**：本轮按分层要求沿用原票浏览器验收证据，独立复审和批次验收待协调者。返修验证无阻塞。

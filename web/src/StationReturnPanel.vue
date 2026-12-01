@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { ApiError } from './api'
 import { needsDeliveryRetry, scanStationReturn } from './courierDeliveryApi'
 
@@ -9,8 +9,6 @@ const waybill = ref('')
 const pending = ref<{ waybill: string; key: string } | null>(null)
 const busy = ref(false)
 const feedback = ref('')
-
-onMounted(() => input.value?.focus())
 
 async function receive() {
   if (busy.value || !waybill.value.trim()) return
