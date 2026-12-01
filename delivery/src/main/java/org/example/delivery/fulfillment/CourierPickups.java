@@ -274,7 +274,6 @@ public class CourierPickups {
                 .optional().orElseThrow(CourierPickups::stateConflict);
 
         // Lock worker, shift, and shift_member in the exact same order as StationQueries.lockPickupShift.
-        LocalDateTime now = BeijingTime.now();
         boolean activeWorker = jdbc.sql("""
                 SELECT id FROM worker_profile
                 WHERE id = :worker AND unit_id = :unit AND kind = 'NETWORK_COURIER' AND active = TRUE
@@ -297,15 +296,24 @@ public class CourierPickups {
                 WHERE shift_id = :shift AND worker_id = :worker AND duty_status = 'ON_DUTY'
                 FOR SHARE
                 """).param("shift", auth.shiftId()).param("worker", workerId).query(Long.class).optional().isPresent();
-        if (!onDuty
-                || now.isBefore(shift.startsAt())
-                || !now.isBefore(shift.endsAt())
-                || !now.isBefore(auth.validUntil())) {
+        if (!onDuty) {
             throw expiredAuthorization();
         }
+        LocalDateTime preTripNow = BeijingTime.now();
+        requireWithinWindow(preTripNow, shift, auth.validUntil());
 
-        // Open or reuse the single OPEN trip for this courier.
-        TripAssignment trip = openOrLockTrip(unitId, workerId, auth.shiftId(), now);
+        // Open or lock the single OPEN trip for this courier (last potentially blocking lock).
+        TripAssignment trip = openOrLockTrip(unitId, workerId, auth.shiftId(), preTripNow);
+
+        // Re-read actual Beijing time after acquiring all blocking eligibility/trip locks and before
+        // writing any handover facts. If expired while waiting for a lock, throwing rolls back the
+        // entire transaction including any newly inserted delivery_trip (leaving zero empty trips).
+        LocalDateTime now = BeijingTime.now();
+        requireWithinWindow(now, shift, auth.validUntil());
+        if (trip.created()) {
+            jdbc.sql("UPDATE delivery_trip SET opened_at = :now WHERE id = :id")
+                    .param("now", now).param("id", trip.tripId()).update();
+        }
 
         // Update parcel custody, consume authorization, write event, handover, and trip_parcel atomically.
         jdbc.sql("""
@@ -513,6 +521,12 @@ public class CourierPickups {
     private static ApiProblems.Failure notAuthorized() {
         return new ApiProblems.Failure(HttpStatus.FORBIDDEN, "PICKUP_NOT_AUTHORIZED",
                 "当前无该运单的有效直派领件授权。");
+    }
+
+    private static void requireWithinWindow(LocalDateTime now, ShiftWindow shift, LocalDateTime validUntil) {
+        if (now.isBefore(shift.startsAt()) || !now.isBefore(shift.endsAt()) || !now.isBefore(validUntil)) {
+            throw expiredAuthorization();
+        }
     }
 
     private static ApiProblems.Failure expiredAuthorization() {

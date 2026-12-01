@@ -299,6 +299,217 @@ test('领件超时但服务端已提交时，查证回执直接确认并继续�
   assert.match(panel.scanHistory.value[1].message, /已查证生效/)
 })
 
+test('第 2 页扫掉最后 1 条后自动修正到第 1 页并加载有效候领', async () => {
+  const allItems = Array.from({ length: 101 }, (_, idx) => ({
+    parcelId: String(idx + 1),
+    waybillNo: String(idx + 1).padStart(12, '0'),
+    authorizationVersion: '0',
+    releaseId: '5',
+    shiftId: '9',
+    shiftCode: 'MORNING',
+    area: { id: '2', name: '东片区' },
+    deliveryMethod: 'HOME',
+    homeAddress: `江岸东路 ${idx + 1} 号`,
+    validUntil: '2026-11-25T12:00:00+08:00',
+  }))
+  let remaining = [...allItems]
+  const requestedPages = []
+
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) {
+        const match = path.match(/page=(\d+)/)
+        const requested = Number(match[1])
+        requestedPages.push(requested)
+        const start = (requested - 1) * 100
+        return {
+          items: remaining.slice(start, start + 100),
+          page: requested,
+          pageSize: 100,
+          total: remaining.length,
+        }
+      }
+      return { trip: null }
+    },
+    async postJson(path, body) {
+      assert.equal(path, '/staff/me/pickups')
+      remaining = remaining.filter(item => item.waybillNo !== body.waybillNo)
+      return {
+        status: 'PICKED_UP',
+        tripCreated: true,
+        tripId: '95',
+        originUnitId: '1',
+        workerId: '3',
+        shiftId: '9',
+        tripParcelId: '295',
+        parcelId: '101',
+        waybillNo: body.waybillNo,
+        area: { id: '2', name: '东片区' },
+        deliveryMethod: 'HOME',
+        homeAddress: '江岸东路 101 号',
+        pickedUpAt: '2026-11-25T08:30:00+08:00',
+        pickedUpBy: '7',
+        receivedEventId: '395',
+        authorizationVersion: '1',
+        pickedUpCount: 1,
+      }
+    },
+  })
+
+  await panel.loadAll(2)
+  assert.equal(panel.page.value, 2)
+  assert.equal(panel.pickupPage.value.items.length, 1)
+  assert.equal(panel.pickupPage.value.items[0].waybillNo, '000000000101')
+
+  panel.startScanning()
+  panel.waybillInput.value = '000000000101'
+  panel.queueScan()
+  await flushAsync()
+
+  assert.equal(panel.pickupPage.value.total, 100)
+  assert.equal(panel.page.value, 1)
+  assert.equal(panel.pickupPage.value.items.length, 100)
+  assert.equal(panel.pickupPage.value.items[0].waybillNo, '000000000001')
+  assert.deepEqual(requestedPages, [2, 2, 1])
+})
+
+test('首件成功后刷新挂起不阻塞后续扫码，且过时刷新响应不覆盖最新状态', async () => {
+  const posts = []
+  let firstRefreshResolveItems
+  let firstRefreshResolveTrip
+  let firstRefreshSignal
+  let refreshCall = 0
+
+  const makeItem = (id, waybillNo) => ({
+    parcelId: id,
+    waybillNo,
+    authorizationVersion: '0',
+    releaseId: '5',
+    shiftId: '9',
+    shiftCode: 'MORNING',
+    area: { id: '2', name: '东片区' },
+    deliveryMethod: 'HOME',
+    homeAddress: '江岸东路',
+    validUntil: '2026-11-25T12:00:00+08:00',
+  })
+
+  const panel = loadPanel({
+    async requestJson(path, options) {
+      if (path.startsWith('/staff/me/pickup-items')) {
+        refreshCall++
+        if (refreshCall === 1) {
+          return {
+            items: [makeItem('1', '000726050081'), makeItem('2', '000726050082')],
+            page: 1,
+            pageSize: 100,
+            total: 2,
+          }
+        }
+        if (refreshCall === 2) {
+          // Hang first post-scan refresh without settling!
+          firstRefreshSignal = options?.signal
+          return new Promise(resolve => { firstRefreshResolveItems = resolve })
+        }
+        return { items: [], page: 1, pageSize: 100, total: 0 }
+      }
+      if (path === '/staff/me/delivery-trips/current') {
+        if (refreshCall === 1) return { trip: null }
+        if (refreshCall === 2) {
+          return new Promise(resolve => { firstRefreshResolveTrip = resolve })
+        }
+        return {
+          trip: {
+            tripId: '99',
+            originUnitId: '1',
+            workerId: '3',
+            shiftId: '9',
+            shiftCode: 'MORNING',
+            status: 'OPEN',
+            openedAt: '2026-11-25T08:30:00+08:00',
+            version: '0',
+            pickedUpCount: 2,
+            items: [
+              {
+                tripParcelId: '1', parcelId: '1', waybillNo: '000726050081',
+                area: { id: '2', name: '东片区' }, deliveryMethod: 'HOME', homeAddress: '江岸东路',
+                stage: 'OUT_FOR_DELIVERY', pickedUpAt: '2026-11-25T08:30:00+08:00', receivedEventId: '1',
+              },
+              {
+                tripParcelId: '2', parcelId: '2', waybillNo: '000726050082',
+                area: { id: '2', name: '东片区' }, deliveryMethod: 'HOME', homeAddress: '江岸东路',
+                stage: 'OUT_FOR_DELIVERY', pickedUpAt: '2026-11-25T08:30:01+08:00', receivedEventId: '2',
+              },
+            ],
+          },
+        }
+      }
+      throw new Error('unexpected GET ' + path)
+    },
+    async postJson(path, body, options) {
+      assert.equal(path, '/staff/me/pickups')
+      posts.push({ body, key: options.operationKey })
+      const count = posts.length
+      return {
+        status: 'PICKED_UP',
+        tripCreated: count === 1,
+        tripId: '99',
+        originUnitId: '1',
+        workerId: '3',
+        shiftId: '9',
+        tripParcelId: String(count),
+        parcelId: String(count),
+        waybillNo: body.waybillNo,
+        area: { id: '2', name: '东片区' },
+        deliveryMethod: 'HOME',
+        homeAddress: '江岸东路',
+        pickedUpAt: '2026-11-25T08:30:00+08:00',
+        pickedUpBy: '7',
+        receivedEventId: String(count),
+        authorizationVersion: '1',
+        pickedUpCount: count,
+      }
+    },
+  })
+
+  await panel.loadAll(1)
+  panel.startScanning()
+
+  // Scan 1 succeeds, triggers refresh #2 which hangs indefinitely.
+  panel.waybillInput.value = '000726050081'
+  panel.queueScan()
+  await flushAsync()
+
+  assert.equal(posts.length, 1)
+  assert.equal(panel.sending.value, false)
+  assert.ok(firstRefreshSignal instanceof AbortSignal)
+  assert.equal(firstRefreshSignal.aborted, false)
+
+  // While refresh #2 is still hung, Scan 2 proceeds immediately without blocking!
+  panel.waybillInput.value = '000726050082'
+  panel.queueScan()
+  await flushAsync()
+
+  assert.equal(posts.length, 2)
+  assert.equal(posts[1].body.waybillNo, '000726050082')
+  // Newer refresh aborted the hung one and applied latest state (total=0, pickedUpCount=2).
+  assert.equal(firstRefreshSignal.aborted, true)
+  assert.equal(panel.pickupPage.value.total, 0)
+  assert.equal(panel.trip.value.pickedUpCount, 2)
+
+  // Even if the stale hung refresh resolves late with old data, it is ignored!
+  firstRefreshResolveItems({ items: [makeItem('2', '000726050082')], page: 1, pageSize: 100, total: 1 })
+  firstRefreshResolveTrip({
+    trip: {
+      tripId: '99', originUnitId: '1', workerId: '3', shiftId: '9', shiftCode: 'MORNING',
+      status: 'OPEN', openedAt: '2026-11-25T08:30:00+08:00', version: '0', pickedUpCount: 1, items: [],
+    },
+  })
+  await flushAsync()
+
+  assert.equal(panel.pickupPage.value.total, 0)
+  assert.equal(panel.trip.value.pickedUpCount, 2)
+})
+
 async function flushAsync() {
   for (let i = 0; i < 12; i++) {
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -313,7 +524,7 @@ function loadPanel(api) {
   const { content } = compileScript(descriptor, { id: 'courier-workbench-panel' })
   const { outputText } = ts.transpileModule(content, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
   const dependencies = {
-    vue: { ...vue, onMounted: () => {} },
+    vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
     './api': { ApiError: MockApiError, ...api },
     './stationTime': stationTime,
   }

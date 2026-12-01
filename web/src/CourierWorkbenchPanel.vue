@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError, postJson, requestJson } from './api'
 import { createStationTime } from './stationTime'
 
@@ -106,12 +106,16 @@ interface ScanHistoryEntry {
 const emit = defineEmits<{ sessionExpired: [] }>()
 
 const stationTime = createStationTime()
+const REFRESH_TIMEOUT_MS = 5000
 const page = ref(1)
 const pageSize = 100
 const pickupPage = ref<PickupItemPage>({ items: [], page: 1, pageSize, total: 0 })
 const trip = ref<TripDetail | null>(null)
 const loading = ref(false)
 const error = ref('')
+let refreshGeneration = 0
+let manualRefreshGeneration = 0
+let activeRefreshController: AbortController | null = null
 
 const scanning = ref(false)
 const scanInput = ref<HTMLInputElement | null>(null)
@@ -142,29 +146,71 @@ function handleApiError(reason: unknown, fallback: string) {
   error.value = reason instanceof ApiError && reason.requestId ? `${message}（请求号 ${reason.requestId}）` : message
 }
 
-async function fetchWorkbenchState(targetPage = page.value) {
-  const [items, current] = await Promise.all([
-    requestJson<PickupItemPage>(`/staff/me/pickup-items?page=${targetPage}&pageSize=${pageSize}`),
-    requestJson<CurrentTripResponse>('/staff/me/delivery-trips/current'),
+async function fetchWorkbenchState(targetPage: number, signal: AbortSignal) {
+  const requestedPage = Math.max(1, targetPage)
+  let [items, current] = await Promise.all([
+    requestJson<PickupItemPage>(`/staff/me/pickup-items?page=${requestedPage}&pageSize=${pageSize}`, { signal }),
+    requestJson<CurrentTripResponse>('/staff/me/delivery-trips/current', { signal }),
   ])
-  pickupPage.value = items
-  page.value = items.page
-  trip.value = current.trip
+  for (let clampAttempt = 0; clampAttempt < 2; clampAttempt++) {
+    const effectivePageSize = Math.max(1, items.pageSize || pageSize)
+    const lastValidPage = Math.max(1, Math.ceil(items.total / effectivePageSize))
+    if (items.page <= lastValidPage) break
+    if (items.total === 0) {
+      items = { ...items, items: [], page: 1 }
+      break
+    }
+    items = await requestJson<PickupItemPage>(
+      `/staff/me/pickup-items?page=${lastValidPage}&pageSize=${pageSize}`,
+      { signal },
+    )
+  }
+  return { items, current }
 }
 
-async function loadAll(targetPage = page.value) {
-  loading.value = true
-  error.value = ''
+async function runRefresh(targetPage: number, options: { manual: boolean; fallbackError: string }) {
+  const generation = ++refreshGeneration
+  const manualGen = options.manual ? ++manualRefreshGeneration : 0
+  activeRefreshController?.abort()
+  const controller = new AbortController()
+  activeRefreshController = controller
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('Refresh timeout', 'TimeoutError'))
+  }, REFRESH_TIMEOUT_MS)
+  if (options.manual) {
+    loading.value = true
+    error.value = ''
+  }
   try {
-    await fetchWorkbenchState(targetPage)
+    const { items, current } = await fetchWorkbenchState(targetPage, controller.signal)
+    if (generation !== refreshGeneration) return
+    pickupPage.value = items
+    page.value = items.page
+    trip.value = current.trip
+    error.value = ''
   } catch (reason) {
-    handleApiError(reason, '读取候领清单与当前趟次失败，请重试。')
+    if (generation !== refreshGeneration) return
+    handleApiError(reason, options.fallbackError)
   } finally {
-    loading.value = false
+    clearTimeout(timer)
+    if (activeRefreshController === controller) {
+      activeRefreshController = null
+    }
+    if (options.manual && manualGen === manualRefreshGeneration) {
+      loading.value = false
+    }
   }
 }
 
+async function loadAll(targetPage = page.value) {
+  await runRefresh(targetPage, {
+    manual: true,
+    fallbackError: '读取候领清单与当前趟次失败，请重试。',
+  })
+}
+
 onMounted(() => void loadAll(1))
+onUnmounted(() => activeRefreshController?.abort())
 
 function startScanning() {
   scanning.value = true
@@ -201,13 +247,11 @@ function pushHistory(entry: ScanHistoryEntry) {
   scanHistory.value = [entry, ...scanHistory.value].slice(0, 12)
 }
 
-async function refreshQuietly() {
-  try {
-    await fetchWorkbenchState(page.value)
-    error.value = ''
-  } catch (reason) {
-    handleApiError(reason, '领件已提交，但刷新清单失败，请手动刷新。')
-  }
+function refreshQuietly() {
+  return runRefresh(page.value, {
+    manual: false,
+    fallbackError: '领件已提交，但刷新清单失败，请手动刷新。',
+  })
 }
 
 async function processQueue() {
@@ -248,7 +292,7 @@ async function processQueue() {
         })
         scanQueue.value.shift()
         if (reason.status === 409) {
-          await refreshQuietly()
+          void refreshQuietly()
         }
         continue
       }
@@ -261,7 +305,7 @@ async function processQueue() {
         pickedUpAt: result.pickedUpAt,
       })
       scanQueue.value.shift()
-      await refreshQuietly()
+      void refreshQuietly()
     }
   } finally {
     sending.value = false
@@ -286,7 +330,7 @@ async function verifyPendingScan() {
     })
     scanQueue.value.shift()
     pendingConfirmation.value = null
-    await refreshQuietly()
+    void refreshQuietly()
     if (scanning.value) scanInput.value?.focus()
     void processQueue()
   } catch (reason) {
@@ -335,7 +379,7 @@ function goToPage(nextPage: number) {
           </template>
         </p>
       </div>
-      <button type="button" :disabled="loading || sending" @click="loadAll(page)">刷新</button>
+      <button type="button" data-testid="refresh-btn" :disabled="loading" @click="loadAll(page)">刷新</button>
     </div>
 
     <div class="kpi-grid">

@@ -543,6 +543,110 @@ class CourierPickupHttpTests {
     }
 
     @Test
+    void rejectsWhenAuthorizationExpiresWhileWaitingForShiftOrTripLockWithoutWritingFacts() throws Exception {
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
+                Map.of("waybillNo", "000726050061", "street", "江岸配送街", "community", "东区直派小区"),
+                Map.of("waybillNo", "000726050062", "street", "江岸配送街", "community", "东区直派小区"),
+                Map.of("waybillNo", "000726050063", "street", "江岸配送街", "community", "东区直派小区")
+        ));
+        long parcel1 = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050061'").query(Long.class).single();
+        long parcel3 = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050063'").query(Long.class).single();
+
+        try (var chen = login(port, "courier-chen-acc");
+             var pool = Executors.newVirtualThreadPerTaskExecutor();
+             Connection lockConn = dataSource.getConnection()) {
+            lockConn.setAutoCommit(false);
+
+            // Case 1: No open trip yet; authorization expires while waiting on duty_shift FOR SHARE lock.
+            var beforeShiftWait = pickupCounts();
+            var parcel1Before = parcelCustodySnapshot("000726050061");
+            LocalDateTime expiry1 = BeijingTime.now().plus(Duration.ofMillis(900));
+            jdbc.sql("UPDATE parcel_authorization SET valid_until = :until WHERE parcel_id = :id")
+                    .param("until", expiry1).param("id", parcel1).update();
+            try (var lockShift = lockConn.prepareStatement("SELECT id FROM duty_shift WHERE id = ? FOR UPDATE")) {
+                lockShift.setLong(1, Long.parseLong(jianganShiftId));
+                try (var rs = lockShift.executeQuery()) {
+                    assertTrue(rs.next());
+                }
+            }
+            var csrf1 = chen.csrf();
+            var scan1 = pool.submit(() -> chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050061", "expectedAuthorizationVersion", "0"),
+                    csrf1, "expire-wait-shift-lock"));
+            waitForParcelLockedBefore(parcel1, expiry1);
+            assertTrue(BeijingTime.now().isBefore(expiry1), "Scan should have entered lock wait before expiry");
+            sleepUntilPast(expiry1);
+            lockConn.commit();
+
+            assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, scan1.get(15, TimeUnit.SECONDS)).path("code").asText());
+            assertPickupDelta(beforeShiftWait, 0, 0, 0, 0);
+            assertEquals(parcel1Before, parcelCustodySnapshot("000726050061"));
+            expect(404, chen.get(RECEIPT_OP + "expire-wait-shift-lock"));
+
+            // Case 2: Open trip exists; authorization expires while waiting on delivery_trip FOR UPDATE lock.
+            var opened = expect(201, chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050062", "expectedAuthorizationVersion", "0"),
+                    chen.csrf(), "open-trip-for-wait"));
+            long tripId = Long.parseLong(opened.path("tripId").asText());
+            var beforeTripWait = pickupCounts();
+            var parcel3Before = parcelCustodySnapshot("000726050063");
+            LocalDateTime expiry3 = BeijingTime.now().plus(Duration.ofMillis(900));
+            jdbc.sql("UPDATE parcel_authorization SET valid_until = :until WHERE parcel_id = :id")
+                    .param("until", expiry3).param("id", parcel3).update();
+            try (var lockTrip = lockConn.prepareStatement("SELECT id FROM delivery_trip WHERE id = ? FOR UPDATE")) {
+                lockTrip.setLong(1, tripId);
+                try (var rs = lockTrip.executeQuery()) {
+                    assertTrue(rs.next());
+                }
+            }
+            var csrf3 = chen.csrf();
+            var scan3 = pool.submit(() -> chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050063", "expectedAuthorizationVersion", "0"),
+                    csrf3, "expire-wait-trip-lock"));
+            waitForParcelLockedBefore(parcel3, expiry3);
+            assertTrue(BeijingTime.now().isBefore(expiry3), "Scan should have entered trip lock wait before expiry");
+            sleepUntilPast(expiry3);
+            lockConn.commit();
+
+            assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, scan3.get(15, TimeUnit.SECONDS)).path("code").asText());
+            assertPickupDelta(beforeTripWait, 0, 0, 0, 0);
+            assertEquals(parcel3Before, parcelCustodySnapshot("000726050063"));
+            expect(404, chen.get(RECEIPT_OP + "expire-wait-trip-lock"));
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    private void waitForParcelLockedBefore(long parcelId, LocalDateTime deadline) throws Exception {
+        while (BeijingTime.now().isBefore(deadline.minus(Duration.ofMillis(100)))) {
+            try (Connection probe = dataSource.getConnection()) {
+                probe.setAutoCommit(false);
+                try (var ps = probe.prepareStatement("SELECT id FROM parcel WHERE id = ? FOR UPDATE NOWAIT")) {
+                    ps.setLong(1, parcelId);
+                    try (var rs = ps.executeQuery()) {
+                        rs.next();
+                    }
+                } finally {
+                    probe.rollback();
+                }
+            } catch (java.sql.SQLException locked) {
+                if (locked.getErrorCode() == 3572) {
+                    return;
+                }
+                throw locked;
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Pickup transaction did not acquire parcel lock before expiry window");
+    }
+
+    private static void sleepUntilPast(LocalDateTime target) throws InterruptedException {
+        while (!BeijingTime.now().isAfter(target.plus(Duration.ofMillis(100)))) {
+            Thread.sleep(30);
+        }
+    }
+
+    @Test
     void rollsBackEntirePickupTransactionWhenAnyWriteFails() throws Exception {
         releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
                 Map.of("waybillNo", "000726050051", "street", "江岸配送街", "community", "东区直派小区")
