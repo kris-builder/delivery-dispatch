@@ -13,7 +13,7 @@ class TestcontainersConfiguration {
     @ServiceConnection
     MySQLContainer mysqlContainer() {
         return new MySQLContainer(DockerImageName.parse("mysql:8.4.13"))
-                .withCommand("--default-time-zone=+08:00");
+                .withCommand("--default-time-zone=+08:00", "--innodb-use-native-aio=OFF");
     }
 
 }

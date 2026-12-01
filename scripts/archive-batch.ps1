@@ -1,0 +1,59 @@
+﻿<#
+.SYNOPSIS
+Deterministic post-merge cleanup for a merged Batch PR:
+syncs main, archives merged tickets, removes retired worktrees/branches, and commits cleanup.
+#>
+param(
+    [Parameter(Mandatory = $true)]
+    [int]$PrNumber,
+    [Parameter(Mandatory = $true)]
+    [string]$MergeCommit,
+    [string[]]$TicketMoves = @(),   # Format: "tickets/active/...=>.archive/tickets/..."
+    [string[]]$Worktrees = @(),
+    [string[]]$Branches = @(),
+    [switch]$PushMain
+)
+
+$ErrorActionPreference = 'Stop'
+
+git checkout main | Out-Null
+git pull --ff-only origin main
+
+foreach ($pair in $TicketMoves) {
+    $parts = $pair -split '=>'
+    if ($parts.Count -ne 2) { throw "Invalid TicketMoves entry: $pair" }
+    $src = $parts[0].Trim()
+    $dst = $parts[1].Trim()
+    if (Test-Path $src) {
+        $dstDir = Split-Path -Parent $dst
+        if ($dstDir) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
+        git mv $src $dst
+        $content = Get-Content -Raw -Encoding UTF8 $dst
+        $updated = $content -replace '\*\*状态\*\*\s+`[^`]+`.*', "**状态** ``merged``（PR #$PrNumber · Merge Commit ``$MergeCommit``）"
+        Set-Content -Path $dst -Value $updated -Encoding UTF8 -NoNewline
+        git add $dst
+    }
+}
+
+foreach ($wt in $Worktrees) {
+    if ($wt -and (Test-Path $wt)) {
+        git worktree remove --force $wt
+    }
+}
+git worktree prune
+
+foreach ($br in $Branches) {
+    if ($br) {
+        git branch -D $br 2>$null | Out-Null
+    }
+}
+
+$staged = git diff --cached --name-only
+if ($staged) {
+    git commit -m "chore(batch): archive merged tickets for PR #$PrNumber"
+    if ($PushMain) {
+        git push origin main
+    }
+}
+
+git status --short
