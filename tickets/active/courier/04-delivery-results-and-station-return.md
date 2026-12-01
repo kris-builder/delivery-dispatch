@@ -56,9 +56,13 @@
 
 ## Review 发现
 
-- **审查者与基线**：
+- **审查者与基线**：`antigravity` / `gemini-4-neon`（Thread `mcp:ea0e823c-366e-4363-8d8c-205c0ba544ac`），审查范围 `67bacde..71aad9e`（实现 `49438c4`）。
 - **有效发现**（严重度 | `file:line` | 依据与修复要求）：
-- **复审结论**：
+  - `F-1` | **Medium（必修）** | `delivery/src/test/java/org/example/delivery/CourierTripClosureHttpTests.java:195-267` | 当前 `stationReturnAndResultReplayCommitInBothOrders` 并发重放已提交的 `failureKey`，命中 `operation_receipt` 缓存后未触碰 `parcel FOR UPDATE` 行锁，未真实验证 AC-7 并发竞争写入。要求：补充真实 MySQL Testcontainers 新 `Idempotency-Key` 并发用例，覆盖两种先提交顺序：① `PENDING_STATION_RETURN` 包裹上并发操作员 `station-returns` 与配送员新键 `delivery-results`（或新键 `delivery-attempts`）；② `OUT_FOR_DELIVERY` 包裹上并发新键 `delivery-results` 与 `delivery-attempts`（或双新键 `station-returns`），断言恰好 1 笔 `200`、另 1 笔 `409`/`404`，且 `custody_handover` / `delivery_attempt` / `delivery_result` 记录无重复。
+  - `F-2` | **Low（顺带收敛）** | `delivery/src/test/java/org/example/delivery/CourierTripClosureHttpTests.java:104-192` | 补齐跨角色 `403`（操作员/调度调投递接口、配送员/调度调返站接口）、`delivery_result` 表字段落库断言（`kind`、`destination_snapshot`、`completed_at`）、非法 `reasonCode` / 缺失 `Idempotency-Key` 返回 `400` 及 `ACCESS_BLOCKED` 原因码覆盖。
+  - `F-3` | **Low（顺带收敛）** | `web/src/StationReturnPanel.vue:13`、`web/src/CourierWorkbenchPanel.vue:232-235`、`web/tests/courierWorkbench.test.mjs` | `StationReturnPanel` 去掉 `onMounted` 初始抢焦（仅在提交扫码后保持焦点）；`CourierWorkbenchPanel` 遇 `409` 时静默刷新当前趟次并收起 `failureDraft`；在 `web/tests/courierWorkbench.test.mjs` 补充新增投递结果/失败待返站/返站收回组件的单测用例。
+- **本轮返修测试范围（分层纪律）**：仅运行受影响的定向后端测试（`CourierTripClosureHttpTests`，真 MySQL 8.4.13）、`node --test tests/*.test.*` 与 `npm run build`，所有日志重定向至 `logs/`，**不重跑全链路浏览器 E2E**。严禁触碰禁改文件（`EmployeeSecurity.java`、`vite.config.ts`、`api.ts`、`identity/`）且 `App.vue` 保持现有 3 行不变。
+- **复审结论**：待集中返修后由独立 Reviewer 定向复核。
 
 ## 交接摘要 (UTF-8)
 
