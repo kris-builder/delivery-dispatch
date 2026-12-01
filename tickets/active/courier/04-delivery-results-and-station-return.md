@@ -4,7 +4,7 @@
 
 **状态** `ready-for-agent`
 
-**前置依赖 / Worktree** 前置已合入 PR #18（Courier 0001 候领、领件、装车回库、关趟）；基线 = `<待第3步回填 main SHA>`；计划分支 `codex/courier-04-delivery-results`；计划工作树 `E:/delivery-dispatch-worktrees/courier-04-delivery-results`（暂未创建）；独占 Flyway `V16`（如需第二个迁移文件用 `V16_1`）；独立端口与库：`DELIVERY_API_PORT=8081`、Vite `npm run dev -- --port 5174`、`MYSQL_HOST_PORT=3309`、`MYSQL_DATABASE=delivery_courier04`、`docker compose -p dd-courier04`（`.env` 仅本地保留，不提交）。
+**前置依赖 / Worktree** 前置已合入 PR #18（Courier 0001 候领、领件、装车回库、关趟）；基线 = `65183e8`；计划分支 `codex/courier-04-delivery-results`；计划工作树 `E:/delivery-dispatch-worktrees/courier-04-delivery-results`（暂未创建）；独占 Flyway `V16`（如需第二个迁移文件用 `V16_1`）；独立端口与库：`DELIVERY_API_PORT=8081`、Vite `npm run dev -- --port 5174`、`MYSQL_HOST_PORT=3309`、`MYSQL_DATABASE=delivery_courier04`、`docker compose -p dd-courier04`（`.env` 仅本地保留，不提交）。
 
 ## 必读范围（精准指针）
 
@@ -57,6 +57,6 @@
 
 ## 交接摘要 (UTF-8)
 
-- **目标与基线**：完成配送员投递成功/失败待返站登记与网点扫码实际收回闭环，并按固定事件码与 Track B 对接；基线待第 3 步提交后回填。
+- **目标与基线**：完成配送员投递成功/失败待返站登记与网点扫码实际收回闭环，并按固定事件码与 Track B 对接；基线为 `65183e8`。
 - **本轮约束**：严禁改动 `EmployeeSecurity.java`、`vite.config.ts`、`api.ts`、`identity/`；所有 Maven/前端/E2E 命令输出重定向至当前 Worktree 的 `logs/`；禁止读取 `.archive/` 与 `tickets/backlog/`。
 - **下一步**：等主协调者完成 Worktree 准备并派发 Fresh Developer。

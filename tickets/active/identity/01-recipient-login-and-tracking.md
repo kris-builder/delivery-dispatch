@@ -4,7 +4,7 @@
 
 **状态** `ready-for-agent`
 
-**前置依赖 / Worktree** 基线 = `<待第3步回填 main SHA>`，且必须合并 `codex/identity-0001`（`f7fcf3a`）；计划分支 `codex/identity-01-recipient-tracking`；计划工作树 `E:/delivery-dispatch-worktrees/identity-01-recipient-tracking`（暂未创建）；**开发第一步**先在新建分支执行 `git merge --no-ff codex/identity-0001`，并用 `git mv` 将 `V14__create_recipient_login.sql` 重命名为 `V17__create_recipient_login.sql`，运行 `RecipientAuthTests` 及既有员工权限测试确认 `EmployeeSecurity` 合并后语义正确；独占 Flyway `V17`（如需第二个迁移文件用 `V17_1`）；独立端口与库：`DELIVERY_API_PORT=8082`、Vite `npm run dev -- --port 5175`、`MYSQL_HOST_PORT=3310`、`MYSQL_DATABASE=delivery_identity01`、`docker compose -p dd-identity01`（`.env` 仅本地保留，不提交）。
+**前置依赖 / Worktree** 基线 = `65183e8`，且必须合并 `codex/identity-0001`（`f7fcf3a`）；计划分支 `codex/identity-01-recipient-tracking`；计划工作树 `E:/delivery-dispatch-worktrees/identity-01-recipient-tracking`（暂未创建）；**开发第一步**先在新建分支执行 `git merge --no-ff codex/identity-0001`，并用 `git mv` 将 `V14__create_recipient_login.sql` 重命名为 `V17__create_recipient_login.sql`，运行 `RecipientAuthTests` 及既有员工权限测试确认 `EmployeeSecurity` 合并后语义正确；独占 Flyway `V17`（如需第二个迁移文件用 `V17_1`）；独立端口与库：`DELIVERY_API_PORT=8082`、Vite `npm run dev -- --port 5175`、`MYSQL_HOST_PORT=3310`、`MYSQL_DATABASE=delivery_identity01`、`docker compose -p dd-identity01`（`.env` 仅本地保留，不提交）。
 
 ## 必读范围（精准指针）
 
@@ -58,6 +58,6 @@
 
 ## 交接摘要 (UTF-8)
 
-- **目标与基线**：完成收件人模拟验证码登录集成、本人运单列表、严格防泄露详情及白名单履约时间线；基线待第 3 步提交后回填。
+- **目标与基线**：完成收件人模拟验证码登录集成、本人运单列表、严格防泄露详情及白名单履约时间线；基线为 `65183e8`。
 - **本轮约束**：合并 `codex/identity-0001` 后第一时间将 `V14` `git mv` 为 `V17` 并验证 `EmployeeSecurity`；严禁修改 `courier/`、`fulfillment/` 写路径与 `web/src/api.ts`；所有高输出日志重定向至 `logs/`；禁止读取 `.archive/` 与 `tickets/backlog/`。
 - **下一步**：等主协调者完成 Worktree 准备并派发 Fresh Developer。
