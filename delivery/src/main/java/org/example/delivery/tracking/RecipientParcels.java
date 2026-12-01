@@ -1,0 +1,120 @@
+package org.example.delivery.tracking;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import org.example.delivery.time.BeijingTime;
+import org.example.delivery.web.ApiProblems;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+class RecipientParcels {
+    private static final Map<String, String> PUBLIC_LABELS = Map.of(
+            "INBOUND_RECEIVED", "网点已入站",
+            "COURIER_PICKED_UP", "配送员已领件",
+            "DELIVERED_TO_RECIPIENT", "已送达",
+            "DELIVERY_FAILED", "未妥投/返站中",
+            "STATION_RETURN_RECEIVED", "网点已收回");
+
+    private static final String OWN_PHONE = """
+            p.recipient_phone IN (:phone, :localPhone)
+            AND CAST(p.recipient_phone AS BINARY) IN (:phone, :localPhone)
+            """;
+    private static final String HAS_FULFILLMENT = """
+            EXISTS (SELECT 1 FROM parcel_event recorded WHERE recorded.parcel_id = p.id)
+            """;
+    private static final String OWN_WITH_FULFILLMENT = OWN_PHONE + " AND " + HAS_FULFILLMENT;
+
+    private final JdbcClient jdbc;
+
+    RecipientParcels(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page list(String phone, int page, int pageSize) {
+        if (page < 1 || pageSize < 1 || pageSize > 100) {
+            throw new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请检查分页参数。");
+        }
+        long total = ownedQuery("SELECT COUNT(*) FROM parcel p WHERE " + OWN_WITH_FULFILLMENT, phone)
+                .query(Long.class).single();
+        var items = ownedQuery("""
+                SELECT p.id, p.waybill_no, latest.event_type, latest.occurred_at
+                FROM parcel p
+                LEFT JOIN parcel_event latest ON latest.id = (
+                    SELECT e.id FROM parcel_event e
+                    WHERE e.parcel_id = p.id AND CAST(e.event_type AS BINARY) IN (:publicTypes)
+                    ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1
+                )
+                WHERE
+                """ + OWN_WITH_FULFILLMENT + """
+                ORDER BY latest.occurred_at DESC, p.id DESC
+                LIMIT :limit OFFSET :offset
+                """, phone).param("publicTypes", PUBLIC_LABELS.keySet())
+                .param("limit", pageSize).param("offset", (long) (page - 1) * pageSize)
+                .query((row, index) -> new Summary(row.getString("id"), row.getString("waybill_no"), publicEvent(row)))
+                .list();
+        return new Page(items, page, pageSize, total);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Optional<Detail> detail(String phone, long parcelId) {
+        // Probe the recipient's phone/id index for both misses, before reading any event or agreement.
+        var parcel = ownedQuery("""
+                SELECT p.id, p.waybill_no
+                FROM parcel p FORCE INDEX (ix_parcel_recipient_phone)
+                WHERE p.id = :id AND
+                """ + OWN_PHONE, phone).param("id", parcelId)
+                .query((row, index) -> new Parcel(row.getString("id"), row.getString("waybill_no"))).optional();
+        if (parcel.isEmpty()) {
+            return Optional.empty();
+        }
+        var agreement = jdbc.sql("""
+                SELECT a.method
+                FROM parcel p
+                LEFT JOIN delivery_agreement a ON a.active_parcel_id = p.id
+                WHERE p.id = :id AND
+                """ + HAS_FULFILLMENT).param("id", parcelId)
+                .query((row, index) -> new Agreement(row.getString("method"))).optional();
+        if (agreement.isEmpty()) {
+            return Optional.empty();
+        }
+        var timeline = jdbc.sql("""
+                SELECT event_type, occurred_at FROM parcel_event
+                WHERE parcel_id = :id AND CAST(event_type AS BINARY) IN (:publicTypes)
+                ORDER BY occurred_at, id
+                """).param("id", parcelId).param("publicTypes", PUBLIC_LABELS.keySet())
+                .query((row, index) -> publicEvent(row)).list();
+        return Optional.of(new Detail(parcel.get().id(), parcel.get().waybillNo(), agreement.get().method(), timeline));
+    }
+
+    private JdbcClient.StatementSpec ownedQuery(String sql, String phone) {
+        // Older manifests may store the same verified mainland number without the +86 prefix.
+        return jdbc.sql(sql).param("phone", phone).param("localPhone", phone.substring(3));
+    }
+
+    private static Event publicEvent(ResultSet row) throws SQLException {
+        String type = row.getString("event_type");
+        if (type == null) {
+            return null;
+        }
+        return new Event(type, PUBLIC_LABELS.get(type),
+                BeijingTime.fromDatabase(row.getObject("occurred_at", LocalDateTime.class)));
+    }
+
+    private record Parcel(String id, String waybillNo) {}
+    private record Agreement(String method) {}
+    record Summary(String parcelId, String waybillNo, Event latestEvent) {}
+    record Event(String eventType, String label, OffsetDateTime occurredAt) {}
+    record Page(List<Summary> items, int page, int pageSize, long total) {}
+    record Detail(String parcelId, String waybillNo, String agreedMethod, List<Event> timeline) {}
+}

@@ -21,6 +21,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.jdbc.Sql;
 
 import static org.example.delivery.AuthHttpClient.expect;
 import static org.junit.jupiter.api.Assertions.*;
@@ -35,6 +36,7 @@ class RecipientAuthTests {
     private static final String CHALLENGE = "/recipient-auth/otp-challenges";
     private static final String LOGIN = "/recipient-auth/login";
     private static final String SESSION = "/recipient-auth/session";
+    private static final String PARCELS = "/me/parcels";
 
     @TempDir static Path inbox;
     @LocalServerPort int port;
@@ -49,6 +51,65 @@ class RecipientAuthTests {
     void clearChallenges() {
         jdbc.sql("DELETE FROM recipient_login_challenge").update();
         jdbc.sql("UPDATE recipient_account SET verified_at = NULL").update();
+    }
+
+    @Test
+    @Sql("/recipient-tracking-fixtures.sql")
+    void trackingScopesEveryReadToTheVerifiedPhoneAndShowsOnlyPublicFacts() throws Exception {
+        long mine = parcelId("IDENTITY01-A");
+        long other = parcelId("IDENTITY01-B");
+        long expected = parcelId("IDENTITY01-EXPECTED");
+        try (var browser = new AuthHttpClient(port); var employee = new AuthHttpClient(port)) {
+            expect(200, employee.login("operator-xu", EmployeeSessionTests.TEMP));
+            expect(200, employee.post("/employee-auth/password-changes",
+                    Map.of("temporaryPassword", EmployeeSessionTests.TEMP, "newPassword", EmployeeSessionTests.UPDATED),
+                    employee.csrf()));
+            expect(200, employee.get("/staff/areas"));
+            expect(401, browser.get(PARCELS));
+            expect(200, login(browser, PHONE, issue(browser, PHONE), readOtp(PHONE)));
+            var firstPage = expect(200, browser.get(PARCELS + "?pageSize=1&phone=10000000102&recipientId=2"));
+            assertEquals(2, firstPage.path("total").asInt());
+            assertEquals(1, firstPage.path("items").size());
+            assertEquals("IDENTITY01-A", firstPage.at("/items/0/waybillNo").asText());
+            var secondPage = expect(200, browser.get(PARCELS + "?page=2&pageSize=1"));
+            assertEquals("IDENTITY01-LOCAL", secondPage.at("/items/0/waybillNo").asText());
+            assertEquals("DELIVERED_TO_RECIPIENT", secondPage.at("/items/0/latestEvent/eventType").asText());
+
+            var detail = expect(200, browser.get(PARCELS + "/" + mine));
+            var timeline = detail.path("timeline");
+            assertEquals(List.of("INBOUND_RECEIVED", "COURIER_PICKED_UP", "DELIVERY_FAILED", "STATION_RETURN_RECEIVED"),
+                    java.util.stream.StreamSupport.stream(timeline.spliterator(), false)
+                            .map(event -> event.path("eventType").asText()).toList());
+            assertEquals("未妥投/返站中", timeline.get(2).path("label").asText());
+            assertEquals("2026-11-30T23:59:59+08:00", timeline.get(0).path("occurredAt").asText());
+            assertEquals("2026-12-01T00:00:00+08:00", timeline.get(1).path("occurredAt").asText());
+            assertFalse(detail.toString().contains("fixture internal name"));
+            assertFalse(detail.toString().contains("合成敏感地址"));
+            assertFalse(detail.toString().contains("actorEmployeeId"));
+            assertFalse(detail.toString().contains(PHONE));
+
+            var inaccessible = browser.get(PARCELS + "/" + other);
+            var missing = browser.get(PARCELS + "/" + Long.MAX_VALUE);
+            assertEquals("RESOURCE_NOT_FOUND", expect(404, inaccessible).path("code").asText());
+            expect(404, missing);
+            assertEquals("application/problem+json", inaccessible.headers().firstValue("Content-Type").orElseThrow());
+            assertNotEquals(inaccessible.headers().firstValue("X-Request-Id").orElseThrow(),
+                    missing.headers().firstValue("X-Request-Id").orElseThrow());
+            assertEquals(missing.body(), inaccessible.body());
+            assertEquals(missing.body(), browser.get(PARCELS + "/" + expected).body());
+
+            assertEquals("FORBIDDEN", expect(403, employee.get(PARCELS)).path("code").asText());
+            assertEquals("FORBIDDEN", expect(403, employee.get(PARCELS + "/" + mine)).path("code").asText());
+            assertEquals("FORBIDDEN", expect(403, browser.get("/staff/areas")).path("code").asText());
+            assertEquals(204, browser.post("/auth/logout", Map.of(), browser.csrf()).statusCode());
+            expect(401, browser.get(PARCELS));
+            expect(401, browser.get(PARCELS + "/" + mine));
+        }
+    }
+
+    private long parcelId(String waybill) {
+        return jdbc.sql("SELECT id FROM parcel WHERE waybill_no = :waybill")
+                .param("waybill", waybill).query(Long.class).single();
     }
 
     @Test
