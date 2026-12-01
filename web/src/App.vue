@@ -5,6 +5,7 @@ import StationQueryPanel from './StationQueryPanel.vue'
 import InboundBatchPanel from './InboundBatchPanel.vue'
 import WaybillLookupPanel from './WaybillLookupPanel.vue'
 import AreaRulePanel from './AreaRulePanel.vue'
+import CourierWorkbenchPanel from './CourierWorkbenchPanel.vue'
 
 interface EmployeeSession {
   type: 'EMPLOYEE'
@@ -152,6 +153,11 @@ async function logout() {
     />
     <WaybillLookupPanel
       v-if="employee && !employee.mustChangePassword && ['NETWORK_DISPATCHER', 'NETWORK_OPERATOR'].includes(employee.role)"
+      :key="employee.employeeId"
+      @session-expired="sessionExpired"
+    />
+    <CourierWorkbenchPanel
+      v-if="employee?.role === 'NETWORK_COURIER' && !employee.mustChangePassword"
       :key="employee.employeeId"
       @session-expired="sessionExpired"
     />

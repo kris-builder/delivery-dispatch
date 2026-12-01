@@ -1,0 +1,647 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { ApiError, postJson, requestJson } from './api'
+import { createStationTime } from './stationTime'
+
+interface Area {
+  id: string
+  name: string
+}
+
+interface PickupItem {
+  parcelId: string
+  waybillNo: string
+  authorizationVersion: string
+  releaseId: string
+  shiftId: string
+  shiftCode: string
+  area: Area
+  deliveryMethod: string
+  homeAddress: string | null
+  validUntil: string
+}
+
+interface PickupItemPage {
+  items: PickupItem[]
+  page: number
+  pageSize: number
+  total: number
+}
+
+interface TripParcelItem {
+  tripParcelId: string
+  parcelId: string
+  waybillNo: string
+  area: Area | null
+  deliveryMethod: string | null
+  homeAddress: string | null
+  stage: string
+  pickedUpAt: string
+  receivedEventId: string
+}
+
+interface TripDetail {
+  tripId: string
+  originUnitId: string
+  workerId: string
+  shiftId: string
+  shiftCode: string
+  status: string
+  openedAt: string
+  version: string
+  pickedUpCount: number
+  items: TripParcelItem[]
+}
+
+interface CurrentTripResponse {
+  trip: TripDetail | null
+}
+
+interface PickupResult {
+  status: 'PICKED_UP' | 'ALREADY_PICKED_UP'
+  tripCreated: boolean
+  tripId: string
+  originUnitId: string
+  workerId: string
+  shiftId: string
+  tripParcelId: string
+  parcelId: string
+  waybillNo: string
+  area: Area | null
+  deliveryMethod: string | null
+  homeAddress: string | null
+  pickedUpAt: string
+  pickedUpBy: string
+  receivedEventId: string
+  authorizationVersion: string
+  pickedUpCount: number
+}
+
+interface PickupOperation {
+  status: number
+  result: PickupResult
+}
+
+interface QueuedScan {
+  waybillNo: string
+  expectedAuthorizationVersion: string | null
+  key: string
+}
+
+interface PendingConfirmation {
+  scan: QueuedScan
+  note: string
+  verifying: boolean
+}
+
+interface ScanHistoryEntry {
+  key: string
+  waybillNo: string
+  message: string
+  areaName: string | null
+  pickedUpAt: string | null
+  errorCode?: string | null
+}
+
+const emit = defineEmits<{ sessionExpired: [] }>()
+
+const stationTime = createStationTime()
+const page = ref(1)
+const pageSize = 100
+const pickupPage = ref<PickupItemPage>({ items: [], page: 1, pageSize, total: 0 })
+const trip = ref<TripDetail | null>(null)
+const loading = ref(false)
+const error = ref('')
+
+const scanning = ref(false)
+const scanInput = ref<HTMLInputElement | null>(null)
+const waybillInput = ref('')
+const scanQueue = ref<QueuedScan[]>([])
+const sending = ref(false)
+const pendingConfirmation = ref<PendingConfirmation | null>(null)
+const scanHistory = ref<ScanHistoryEntry[]>([])
+
+const groupedPending = computed(() => {
+  const groups = new Map<string, { area: Area; items: PickupItem[] }>()
+  for (const item of pickupPage.value.items) {
+    const existing = groups.get(item.area.id)
+    if (existing) existing.items.push(item)
+    else groups.set(item.area.id, { area: item.area, items: [item] })
+  }
+  return Array.from(groups.values())
+})
+
+const totalPages = computed(() => Math.max(1, Math.ceil(pickupPage.value.total / pageSize)))
+
+function handleApiError(reason: unknown, fallback: string) {
+  if (reason instanceof ApiError && reason.status === 401) {
+    emit('sessionExpired')
+    return
+  }
+  const message = reason instanceof ApiError ? reason.message : fallback
+  error.value = reason instanceof ApiError && reason.requestId ? `${message}（请求号 ${reason.requestId}）` : message
+}
+
+async function fetchWorkbenchState(targetPage = page.value) {
+  const [items, current] = await Promise.all([
+    requestJson<PickupItemPage>(`/staff/me/pickup-items?page=${targetPage}&pageSize=${pageSize}`),
+    requestJson<CurrentTripResponse>('/staff/me/delivery-trips/current'),
+  ])
+  pickupPage.value = items
+  page.value = items.page
+  trip.value = current.trip
+}
+
+async function loadAll(targetPage = page.value) {
+  loading.value = true
+  error.value = ''
+  try {
+    await fetchWorkbenchState(targetPage)
+  } catch (reason) {
+    handleApiError(reason, '读取候领清单与当前趟次失败，请重试。')
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(() => void loadAll(1))
+
+function startScanning() {
+  scanning.value = true
+  void nextTick(() => scanInput.value?.focus())
+}
+
+function stopScanning() {
+  scanning.value = false
+}
+
+function queueScan() {
+  const value = waybillInput.value.trim()
+  if (!value || !scanning.value) return
+  const matched = pickupPage.value.items.find(item => item.waybillNo === value)
+  scanQueue.value.push({
+    waybillNo: value,
+    expectedAuthorizationVersion: matched ? matched.authorizationVersion : null,
+    key: crypto.randomUUID(),
+  })
+  waybillInput.value = ''
+  scanInput.value?.focus()
+  void processQueue()
+}
+
+function formatOutcome(result: PickupResult, verified = false) {
+  const prefix = verified ? '已查证生效 · ' : ''
+  if (result.status === 'ALREADY_PICKED_UP') {
+    return `${prefix}已在本趟（重复扫码未重复计件）`
+  }
+  return result.tripCreated ? `${prefix}领件成功 · 已建立本趟` : `${prefix}领件成功`
+}
+
+function pushHistory(entry: ScanHistoryEntry) {
+  scanHistory.value = [entry, ...scanHistory.value].slice(0, 12)
+}
+
+async function refreshQuietly() {
+  try {
+    await fetchWorkbenchState(page.value)
+    error.value = ''
+  } catch (reason) {
+    handleApiError(reason, '领件已提交，但刷新清单失败，请手动刷新。')
+  }
+}
+
+async function processQueue() {
+  if (sending.value || pendingConfirmation.value || !scanQueue.value.length) return
+  sending.value = true
+  try {
+    while (scanQueue.value.length && !pendingConfirmation.value) {
+      const scan = scanQueue.value[0]
+      const payload: { waybillNo: string; expectedAuthorizationVersion?: string } = {
+        waybillNo: scan.waybillNo,
+      }
+      if (scan.expectedAuthorizationVersion !== null) {
+        payload.expectedAuthorizationVersion = scan.expectedAuthorizationVersion
+      }
+      let result: PickupResult
+      try {
+        result = await postJson<PickupResult>('/staff/me/pickups', payload, {
+          operationKey: scan.key,
+          signal: AbortSignal.timeout(8000),
+        })
+      } catch (reason) {
+        if (reason instanceof ApiError && reason.status === 401) {
+          emit('sessionExpired')
+          return
+        }
+        if (!(reason instanceof ApiError) || reason.status >= 500 || reason.code === 'CSRF_INVALID') {
+          const note = reason instanceof ApiError ? reason.message : '请求超时或网络中断，结果待确认。'
+          pendingConfirmation.value = { scan, note, verifying: false }
+          return
+        }
+        pushHistory({
+          key: scan.key,
+          waybillNo: scan.waybillNo,
+          message: reason.message,
+          areaName: null,
+          pickedUpAt: null,
+          errorCode: reason.code ?? 'REQUEST_FAILED',
+        })
+        scanQueue.value.shift()
+        if (reason.status === 409) {
+          await refreshQuietly()
+        }
+        continue
+      }
+
+      pushHistory({
+        key: scan.key,
+        waybillNo: result.waybillNo,
+        message: formatOutcome(result),
+        areaName: result.area?.name ?? null,
+        pickedUpAt: result.pickedUpAt,
+      })
+      scanQueue.value.shift()
+      await refreshQuietly()
+    }
+  } finally {
+    sending.value = false
+  }
+}
+
+async function verifyPendingScan() {
+  const pending = pendingConfirmation.value
+  if (!pending || pending.verifying || sending.value) return
+  pending.verifying = true
+  try {
+    const operation = await requestJson<PickupOperation>(
+      `/operations/COURIER_PICKUP/${encodeURIComponent(pending.scan.key)}`,
+      { signal: AbortSignal.timeout(8000) },
+    )
+    pushHistory({
+      key: pending.scan.key,
+      waybillNo: operation.result.waybillNo,
+      message: formatOutcome(operation.result, true),
+      areaName: operation.result.area?.name ?? null,
+      pickedUpAt: operation.result.pickedUpAt,
+    })
+    scanQueue.value.shift()
+    pendingConfirmation.value = null
+    await refreshQuietly()
+    if (scanning.value) scanInput.value?.focus()
+    void processQueue()
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 401) {
+      emit('sessionExpired')
+      return
+    }
+    if (reason instanceof ApiError && reason.status === 404) {
+      pending.note = '未查到已提交回执，结果待确认，请使用原操作标识重试。'
+    } else if (reason instanceof ApiError) {
+      pending.note = reason.message
+    } else {
+      pending.note = '查证回执时网络异常，可再次查证或使用原操作标识重试。'
+    }
+  } finally {
+    if (pendingConfirmation.value) pendingConfirmation.value.verifying = false
+  }
+}
+
+function retryPendingScan() {
+  const pending = pendingConfirmation.value
+  if (!pending || pending.verifying || sending.value) return
+  pendingConfirmation.value = null
+  if (scanning.value) scanInput.value?.focus()
+  void processQueue()
+}
+
+function goToPage(nextPage: number) {
+  if (nextPage < 1 || nextPage > totalPages.value || loading.value) return
+  void loadAll(nextPage)
+}
+</script>
+
+<template>
+  <section class="panel courier-workbench" aria-label="配送员领件工作台">
+    <div class="workbench-header">
+      <div>
+        <h2>本人领件工作台</h2>
+        <p class="subtitle">
+          <template v-if="trip">
+            当前趟次 #{{ trip.tripId }} · 班次 {{ trip.shiftCode }} · 开趟
+            <time :datetime="trip.openedAt">{{ stationTime.format(trip.openedAt) }}</time>
+          </template>
+          <template v-else>
+            尚未建立本趟，首笔领件扫码成功后自动建趟
+          </template>
+        </p>
+      </div>
+      <button type="button" :disabled="loading || sending" @click="loadAll(page)">刷新</button>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">本人当班候领</span>
+        <strong class="kpi-value" data-testid="pending-count">{{ pickupPage.total }}</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">本趟实领件数</span>
+        <strong class="kpi-value" data-testid="picked-up-count">{{ trip ? trip.pickedUpCount : 0 }}</strong>
+      </div>
+    </div>
+
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+
+    <div class="scan-section">
+      <div class="scan-mode-bar">
+        <span class="mode-badge" :class="{ active: scanning }">
+          {{ scanning ? '领件扫码模式 · 就绪' : '未开启扫码模式' }}
+        </span>
+        <button v-if="!scanning" type="button" data-testid="start-scan-btn" :disabled="loading" @click="startScanning">
+          开始领件扫码
+        </button>
+        <button v-else type="button" data-testid="stop-scan-btn" @click="stopScanning">退出扫码</button>
+      </div>
+
+      <form v-if="scanning" class="scan-form" @submit.prevent="queueScan">
+        <label>
+          扫码或手输运单号（保留前导零，回车提交）
+          <input
+            ref="scanInput"
+            v-model="waybillInput"
+            data-testid="pickup-scan-input"
+            type="text"
+            inputmode="text"
+            maxlength="64"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="请扫描或输入运单号"
+          >
+        </label>
+        <button type="submit" data-testid="pickup-scan-submit">确认领件</button>
+      </form>
+
+      <div v-if="pendingConfirmation" class="pending-banner" role="alert" data-testid="pending-confirmation">
+        <p class="error">
+          运单 <code>{{ pendingConfirmation.scan.waybillNo }}</code> 结果待确认：{{ pendingConfirmation.note }}
+        </p>
+        <p class="op-key">原操作标识：<code>{{ pendingConfirmation.scan.key }}</code></p>
+        <div class="pending-actions">
+          <button
+            type="button"
+            data-testid="verify-receipt-btn"
+            :disabled="pendingConfirmation.verifying || sending"
+            @click="verifyPendingScan"
+          >
+            {{ pendingConfirmation.verifying ? '正在查证…' : '查证回执' }}
+          </button>
+          <button
+            type="button"
+            data-testid="retry-pickup-btn"
+            :disabled="pendingConfirmation.verifying || sending"
+            @click="retryPendingScan"
+          >
+            原键重试
+          </button>
+        </div>
+      </div>
+
+      <p v-if="scanQueue.length" class="queue-status" role="status">
+        待确认队列 {{ scanQueue.length }} 件
+      </p>
+
+      <div v-if="scanHistory.length" class="history-block">
+        <h3>最近扫码结果</h3>
+        <ul class="result-list" aria-live="polite" aria-label="最近扫码结果" data-testid="scan-history">
+          <li v-for="entry in scanHistory" :key="entry.key" :class="{ rejected: !!entry.errorCode }">
+            <div class="row-top">
+              <code class="waybill">{{ entry.waybillNo }}</code>
+              <strong :class="entry.errorCode ? 'error' : 'ok'">{{ entry.message }}</strong>
+            </div>
+            <p v-if="entry.areaName || entry.pickedUpAt" class="meta">
+              <span v-if="entry.areaName">{{ entry.areaName }}</span>
+              <time v-if="entry.pickedUpAt" :datetime="entry.pickedUpAt">
+                {{ stationTime.format(entry.pickedUpAt) }}
+              </time>
+            </p>
+          </li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="list-section">
+      <div class="section-head">
+        <h3>本人当班候领清单</h3>
+        <div v-if="totalPages > 1" class="pager">
+          <button type="button" :disabled="page <= 1 || loading" @click="goToPage(page - 1)">上一页</button>
+          <span>{{ page }} / {{ totalPages }}</span>
+          <button type="button" :disabled="page >= totalPages || loading" @click="goToPage(page + 1)">下一页</button>
+        </div>
+      </div>
+      <p v-if="loading && !pickupPage.items.length" role="status">正在加载候领清单…</p>
+      <p v-else-if="!groupedPending.length" class="empty-note" data-testid="pending-empty">
+        当前无本人当班可领直派件。
+      </p>
+      <div v-else class="area-groups" data-testid="pending-groups">
+        <div v-for="group in groupedPending" :key="group.area.id" class="area-group">
+          <div class="area-title">
+            <strong>交接区：{{ group.area.name }}</strong>
+            <span>{{ group.items.length }} 件</span>
+          </div>
+          <ul class="parcel-list">
+            <li v-for="item in group.items" :key="item.parcelId">
+              <div class="row-top">
+                <code class="waybill">{{ item.waybillNo }}</code>
+                <span class="tag">班次 {{ item.shiftCode }}</span>
+              </div>
+              <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
+              <p class="meta">
+                有效期至 <time :datetime="item.validUntil">{{ stationTime.format(item.validUntil) }}</time>
+                · 授权版本 {{ item.authorizationVersion }}
+              </p>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="list-section">
+      <h3>本趟已领包裹</h3>
+      <p v-if="!trip || !trip.items.length" class="empty-note" data-testid="trip-empty">
+        本趟暂无已领包裹。
+      </p>
+      <ul v-else class="parcel-list" data-testid="trip-items">
+        <li v-for="item in trip.items" :key="item.tripParcelId">
+          <div class="row-top">
+            <code class="waybill">{{ item.waybillNo }}</code>
+            <span v-if="item.area" class="tag">{{ item.area.name }}</span>
+          </div>
+          <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
+          <p class="meta">
+            接手时间 <time :datetime="item.pickedUpAt">{{ stationTime.format(item.pickedUpAt) }}</time>
+          </p>
+        </li>
+      </ul>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.courier-workbench {
+  display: grid;
+  gap: 16px;
+}
+.workbench-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.subtitle {
+  margin-top: 4px;
+  font-size: 13px;
+  color: #4a635b;
+}
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.kpi-card {
+  padding: 12px;
+  border: 1px solid #d7e3dd;
+  border-radius: 6px;
+  background: #f7fbf8;
+  display: grid;
+  gap: 4px;
+}
+.kpi-label {
+  font-size: 13px;
+  color: #4a635b;
+}
+.kpi-value {
+  font-size: 26px;
+  line-height: 1.2;
+  color: #0c5946;
+}
+.scan-section,
+.list-section,
+.area-groups,
+.history-block {
+  display: grid;
+  gap: 10px;
+}
+.scan-mode-bar,
+.section-head,
+.area-title,
+.row-top,
+.pending-actions,
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mode-badge {
+  font-size: 13px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #e9efec;
+  color: #475d56;
+}
+.mode-badge.active {
+  background: #d8f3e6;
+  color: #0b5a45;
+  font-weight: 600;
+}
+.scan-form {
+  display: grid;
+  gap: 10px;
+}
+.scan-form label {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+}
+.scan-form input {
+  min-height: 44px;
+  font-size: 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.scan-form button,
+.pending-actions button,
+.scan-mode-bar button {
+  min-height: 44px;
+}
+.pending-banner {
+  padding: 12px;
+  border: 1px solid #e4b4b4;
+  border-radius: 6px;
+  background: #fdf3f3;
+  display: grid;
+  gap: 8px;
+}
+.pending-actions {
+  justify-content: flex-start;
+}
+.op-key,
+.meta,
+.queue-status,
+.empty-note {
+  font-size: 13px;
+  color: #4a635b;
+  overflow-wrap: anywhere;
+}
+.result-list,
+.parcel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.result-list li,
+.parcel-list li {
+  padding: 10px 12px;
+  border: 1px solid #e2ebe6;
+  border-radius: 6px;
+  background: #fbfdfb;
+  display: grid;
+  gap: 4px;
+}
+.result-list li.rejected {
+  border-color: #ecc6c6;
+  background: #fff8f8;
+}
+.area-group {
+  border: 1px solid #d7e3dd;
+  border-radius: 6px;
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+.waybill {
+  font-size: 15px;
+  font-weight: 600;
+  word-break: break-all;
+}
+.tag {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #edf7f1;
+  color: #0c5946;
+}
+.address {
+  font-size: 14px;
+  color: #192c26;
+  overflow-wrap: anywhere;
+}
+.ok {
+  color: #0c5946;
+}
+h3 {
+  margin: 0;
+  font-size: 16px;
+}
+</style>

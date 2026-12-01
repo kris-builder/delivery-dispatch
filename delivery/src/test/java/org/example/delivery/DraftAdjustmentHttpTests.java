@@ -94,8 +94,10 @@ class DraftAdjustmentHttpTests {
         Flyway.configure().dataSource(dataSource).target("13").load().migrate();
         confirmHome(jdbc, "000726030001");
         assertEquals("13", flyway.info().current().getVersion().getVersion());
-        flyway.migrate();
+        Flyway.configure().dataSource(dataSource).target("13.1").load().migrate();
         assertEquals("13.1", flyway.info().current().getVersion().getVersion());
+        flyway.migrate();
+        assertTrue(flyway.info().current().getVersion().isAtLeast("13.1"));
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
             var waybills = List.of("000007004001", "000007004002", "000007004003");
             var currentManifest = manifest("PLANNING-ADJUSTMENT", waybills.stream()
