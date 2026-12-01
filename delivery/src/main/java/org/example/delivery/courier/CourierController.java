@@ -48,10 +48,26 @@ class CourierController {
                 : ResponseEntity.ok(operation.result());
     }
 
+    @PostMapping("/staff/delivery-trips/{tripId}/load-returns")
+    ResponseEntity<CourierPickups.LoadReturnResult> loadReturn(@AuthenticationPrincipal EmployeePrincipal employee,
+                                                               @PathVariable long tripId,
+                                                               @RequestBody LoadReturnInput input,
+                                                               @RequestHeader("Idempotency-Key") String key) {
+        var operation = pickups.loadReturn(employee, tripId, input.waybillNo(), key);
+        return ResponseEntity.status(operation.status()).body(operation.result());
+    }
+
     @GetMapping("/operations/COURIER_PICKUP/{key}")
     CourierPickups.Operation operation(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable String key) {
         return pickups.operation(employee, key);
     }
 
+    @GetMapping("/operations/COURIER_LOAD_RETURN/{key}")
+    CourierPickups.LoadReturnOperation loadReturnOperation(@AuthenticationPrincipal EmployeePrincipal employee,
+                                                           @PathVariable String key) {
+        return pickups.loadReturnOperation(employee, key);
+    }
+
     record PickupInput(JsonNode waybillNo, JsonNode expectedAuthorizationVersion) {}
+    record LoadReturnInput(JsonNode waybillNo) {}
 }

@@ -82,7 +82,40 @@ interface PickupOperation {
   result: PickupResult
 }
 
+interface LoadReturnResult {
+  status: 'LOAD_RETURNED' | 'ALREADY_LOAD_RETURNED'
+  tripId: string
+  originUnitId: string
+  workerId: string
+  shiftId: string
+  tripParcelId: string
+  parcelId: string
+  waybillNo: string
+  area: Area | null
+  parcelStage: string
+  holderKind: string
+  holderUnitId: string | null
+  parcelVersion: string
+  authorizationStatus: string | null
+  authorizationVersion: string | null
+  authorizationRestored: boolean
+  returnedAt: string
+  returnedBy: string
+  receivedEventId: string
+  closedEventId: string
+  pickedUpCount: number
+}
+
+interface LoadReturnOperation {
+  status: number
+  result: LoadReturnResult
+}
+
+type ScanMode = 'idle' | 'pickup' | 'load_return'
+
 interface QueuedScan {
+  mode: 'pickup' | 'load_return'
+  tripId: string | null
   waybillNo: string
   expectedAuthorizationVersion: string | null
   key: string
@@ -96,6 +129,7 @@ interface PendingConfirmation {
 
 interface ScanHistoryEntry {
   key: string
+  mode: 'pickup' | 'load_return'
   waybillNo: string
   message: string
   areaName: string | null
@@ -117,7 +151,8 @@ let refreshGeneration = 0
 let manualRefreshGeneration = 0
 let activeRefreshController: AbortController | null = null
 
-const scanning = ref(false)
+const scanMode = ref<ScanMode>('idle')
+const scanning = computed(() => scanMode.value !== 'idle')
 const scanInput = ref<HTMLInputElement | null>(null)
 const waybillInput = ref('')
 const scanQueue = ref<QueuedScan[]>([])
@@ -187,6 +222,9 @@ async function runRefresh(targetPage: number, options: { manual: boolean; fallba
     pickupPage.value = items
     page.value = items.page
     trip.value = current.trip
+    if (!current.trip && scanMode.value === 'load_return') {
+      scanMode.value = 'idle'
+    }
     error.value = ''
   } catch (reason) {
     if (generation !== refreshGeneration) return
@@ -213,23 +251,42 @@ onMounted(() => void loadAll(1))
 onUnmounted(() => activeRefreshController?.abort())
 
 function startScanning() {
-  scanning.value = true
+  scanMode.value = 'pickup'
+  void nextTick(() => scanInput.value?.focus())
+}
+
+function startLoadReturnScanning() {
+  if (!trip.value) return
+  scanMode.value = 'load_return'
   void nextTick(() => scanInput.value?.focus())
 }
 
 function stopScanning() {
-  scanning.value = false
+  scanMode.value = 'idle'
 }
 
 function queueScan() {
   const value = waybillInput.value.trim()
-  if (!value || !scanning.value) return
-  const matched = pickupPage.value.items.find(item => item.waybillNo === value)
-  scanQueue.value.push({
-    waybillNo: value,
-    expectedAuthorizationVersion: matched ? matched.authorizationVersion : null,
-    key: crypto.randomUUID(),
-  })
+  if (!value || scanMode.value === 'idle') return
+  if (scanMode.value === 'load_return') {
+    if (!trip.value) return
+    scanQueue.value.push({
+      mode: 'load_return',
+      tripId: trip.value.tripId,
+      waybillNo: value,
+      expectedAuthorizationVersion: null,
+      key: crypto.randomUUID(),
+    })
+  } else {
+    const matched = pickupPage.value.items.find(item => item.waybillNo === value)
+    scanQueue.value.push({
+      mode: 'pickup',
+      tripId: null,
+      waybillNo: value,
+      expectedAuthorizationVersion: matched ? matched.authorizationVersion : null,
+      key: crypto.randomUUID(),
+    })
+  }
   waybillInput.value = ''
   scanInput.value?.focus()
   void processQueue()
@@ -243,14 +300,24 @@ function formatOutcome(result: PickupResult, verified = false) {
   return result.tripCreated ? `${prefix}领件成功 · 已建立本趟` : `${prefix}领件成功`
 }
 
+function formatLoadReturnOutcome(result: LoadReturnResult, verified = false) {
+  const prefix = verified ? '已查证生效 · ' : ''
+  if (result.status === 'ALREADY_LOAD_RETURNED') {
+    return `${prefix}已回库（未出库 · 重复复扫未重复扣减）`
+  }
+  return `${prefix}装车回库成功 · 已恢复未出库`
+}
+
 function pushHistory(entry: ScanHistoryEntry) {
   scanHistory.value = [entry, ...scanHistory.value].slice(0, 12)
 }
 
-function refreshQuietly() {
+function refreshQuietly(mode: 'pickup' | 'load_return' = 'pickup') {
   return runRefresh(page.value, {
     manual: false,
-    fallbackError: '领件已提交，但刷新清单失败，请手动刷新。',
+    fallbackError: mode === 'load_return'
+      ? '装车回库已提交，但刷新清单失败，请手动刷新。'
+      : '领件已提交，但刷新清单失败，请手动刷新。',
   })
 }
 
@@ -260,6 +327,70 @@ async function processQueue() {
   try {
     while (scanQueue.value.length && !pendingConfirmation.value) {
       const scan = scanQueue.value[0]
+      if (scan.mode === 'load_return') {
+        const targetTripId = scan.tripId ?? trip.value?.tripId ?? null
+        if (!targetTripId) {
+          pushHistory({
+            key: scan.key,
+            mode: 'load_return',
+            waybillNo: scan.waybillNo,
+            message: '当前无开放趟次，无法办理装车回库。',
+            areaName: null,
+            pickedUpAt: null,
+            errorCode: 'NO_ACTIVE_TRIP',
+          })
+          scanQueue.value.shift()
+          continue
+        }
+        let result: LoadReturnResult
+        try {
+          result = await postJson<LoadReturnResult>(
+            `/staff/delivery-trips/${encodeURIComponent(targetTripId)}/load-returns`,
+            { waybillNo: scan.waybillNo },
+            {
+              operationKey: scan.key,
+              signal: AbortSignal.timeout(8000),
+            },
+          )
+        } catch (reason) {
+          if (reason instanceof ApiError && reason.status === 401) {
+            emit('sessionExpired')
+            return
+          }
+          if (!(reason instanceof ApiError) || reason.status >= 500 || reason.code === 'CSRF_INVALID') {
+            const note = reason instanceof ApiError ? reason.message : '请求超时或网络中断，结果待确认。'
+            pendingConfirmation.value = { scan, note, verifying: false }
+            return
+          }
+          pushHistory({
+            key: scan.key,
+            mode: 'load_return',
+            waybillNo: scan.waybillNo,
+            message: reason.message,
+            areaName: null,
+            pickedUpAt: null,
+            errorCode: reason.code ?? 'REQUEST_FAILED',
+          })
+          scanQueue.value.shift()
+          if (reason.status === 409) {
+            void refreshQuietly('load_return')
+          }
+          continue
+        }
+
+        pushHistory({
+          key: scan.key,
+          mode: 'load_return',
+          waybillNo: result.waybillNo,
+          message: formatLoadReturnOutcome(result),
+          areaName: result.area?.name ?? null,
+          pickedUpAt: result.returnedAt,
+        })
+        scanQueue.value.shift()
+        void refreshQuietly('load_return')
+        continue
+      }
+
       const payload: { waybillNo: string; expectedAuthorizationVersion?: string } = {
         waybillNo: scan.waybillNo,
       }
@@ -284,6 +415,7 @@ async function processQueue() {
         }
         pushHistory({
           key: scan.key,
+          mode: 'pickup',
           waybillNo: scan.waybillNo,
           message: reason.message,
           areaName: null,
@@ -292,20 +424,21 @@ async function processQueue() {
         })
         scanQueue.value.shift()
         if (reason.status === 409) {
-          void refreshQuietly()
+          void refreshQuietly('pickup')
         }
         continue
       }
 
       pushHistory({
         key: scan.key,
+        mode: 'pickup',
         waybillNo: result.waybillNo,
         message: formatOutcome(result),
         areaName: result.area?.name ?? null,
         pickedUpAt: result.pickedUpAt,
       })
       scanQueue.value.shift()
-      void refreshQuietly()
+      void refreshQuietly('pickup')
     }
   } finally {
     sending.value = false
@@ -317,20 +450,39 @@ async function verifyPendingScan() {
   if (!pending || pending.verifying || sending.value) return
   pending.verifying = true
   try {
-    const operation = await requestJson<PickupOperation>(
-      `/operations/COURIER_PICKUP/${encodeURIComponent(pending.scan.key)}`,
-      { signal: AbortSignal.timeout(8000) },
-    )
-    pushHistory({
-      key: pending.scan.key,
-      waybillNo: operation.result.waybillNo,
-      message: formatOutcome(operation.result, true),
-      areaName: operation.result.area?.name ?? null,
-      pickedUpAt: operation.result.pickedUpAt,
-    })
-    scanQueue.value.shift()
-    pendingConfirmation.value = null
-    void refreshQuietly()
+    if (pending.scan.mode === 'load_return') {
+      const operation = await requestJson<LoadReturnOperation>(
+        `/operations/COURIER_LOAD_RETURN/${encodeURIComponent(pending.scan.key)}`,
+        { signal: AbortSignal.timeout(8000) },
+      )
+      pushHistory({
+        key: pending.scan.key,
+        mode: 'load_return',
+        waybillNo: operation.result.waybillNo,
+        message: formatLoadReturnOutcome(operation.result, true),
+        areaName: operation.result.area?.name ?? null,
+        pickedUpAt: operation.result.returnedAt,
+      })
+      scanQueue.value.shift()
+      pendingConfirmation.value = null
+      void refreshQuietly('load_return')
+    } else {
+      const operation = await requestJson<PickupOperation>(
+        `/operations/COURIER_PICKUP/${encodeURIComponent(pending.scan.key)}`,
+        { signal: AbortSignal.timeout(8000) },
+      )
+      pushHistory({
+        key: pending.scan.key,
+        mode: 'pickup',
+        waybillNo: operation.result.waybillNo,
+        message: formatOutcome(operation.result, true),
+        areaName: operation.result.area?.name ?? null,
+        pickedUpAt: operation.result.pickedUpAt,
+      })
+      scanQueue.value.shift()
+      pendingConfirmation.value = null
+      void refreshQuietly('pickup')
+    }
     if (scanning.value) scanInput.value?.focus()
     void processQueue()
   } catch (reason) {
@@ -397,18 +549,51 @@ function goToPage(nextPage: number) {
 
     <div class="scan-section">
       <div class="scan-mode-bar">
-        <span class="mode-badge" :class="{ active: scanning }">
-          {{ scanning ? '领件扫码模式 · 就绪' : '未开启扫码模式' }}
+        <span
+          class="mode-badge"
+          :class="{ active: scanMode === 'pickup', returning: scanMode === 'load_return' }"
+          data-testid="scan-mode-badge"
+        >
+          <template v-if="scanMode === 'pickup'">领件扫码模式 · 就绪</template>
+          <template v-else-if="scanMode === 'load_return'">装车回库模式 · 复扫恢复未出库</template>
+          <template v-else>未开启扫码模式</template>
         </span>
-        <button v-if="!scanning" type="button" data-testid="start-scan-btn" :disabled="loading" @click="startScanning">
-          开始领件扫码
-        </button>
-        <button v-else type="button" data-testid="stop-scan-btn" @click="stopScanning">退出扫码</button>
+        <div class="mode-actions">
+          <button
+            v-if="scanMode !== 'pickup'"
+            type="button"
+            data-testid="start-scan-btn"
+            :disabled="loading"
+            @click="startScanning"
+          >
+            {{ scanMode === 'load_return' ? '切回领件扫码' : '开始领件扫码' }}
+          </button>
+          <button
+            v-if="scanMode !== 'load_return'"
+            type="button"
+            data-testid="start-load-return-btn"
+            :disabled="loading || !trip"
+            @click="startLoadReturnScanning"
+          >
+            进入回库模式
+          </button>
+          <button v-if="scanning" type="button" data-testid="stop-scan-btn" @click="stopScanning">退出扫码</button>
+        </div>
       </div>
 
-      <form v-if="scanning" class="scan-form" @submit.prevent="queueScan">
+      <form
+        v-if="scanning"
+        class="scan-form"
+        :class="{ 'load-return-form': scanMode === 'load_return' }"
+        :data-scan-mode="scanMode"
+        @submit.prevent="queueScan"
+      >
         <label>
-          扫码或手输运单号（保留前导零，回车提交）
+          {{
+            scanMode === 'load_return'
+              ? '放回交接区后复扫运单号（保留前导零，回车提交回库）'
+              : '扫码或手输运单号（保留前导零，回车提交）'
+          }}
           <input
             ref="scanInput"
             v-model="waybillInput"
@@ -418,15 +603,18 @@ function goToPage(nextPage: number) {
             maxlength="64"
             autocomplete="off"
             spellcheck="false"
-            placeholder="请扫描或输入运单号"
+            :placeholder="scanMode === 'load_return' ? '请复扫需装车回库的运单号' : '请扫描或输入运单号'"
           >
         </label>
-        <button type="submit" data-testid="pickup-scan-submit">确认领件</button>
+        <button type="submit" data-testid="pickup-scan-submit">
+          {{ scanMode === 'load_return' ? '确认回库' : '确认领件' }}
+        </button>
       </form>
 
       <div v-if="pendingConfirmation" class="pending-banner" role="alert" data-testid="pending-confirmation">
         <p class="error">
-          运单 <code>{{ pendingConfirmation.scan.waybillNo }}</code> 结果待确认：{{ pendingConfirmation.note }}
+          {{ pendingConfirmation.scan.mode === 'load_return' ? '回库' : '领件' }}运单
+          <code>{{ pendingConfirmation.scan.waybillNo }}</code> 结果待确认：{{ pendingConfirmation.note }}
         </p>
         <p class="op-key">原操作标识：<code>{{ pendingConfirmation.scan.key }}</code></p>
         <div class="pending-actions">
@@ -586,6 +774,12 @@ function goToPage(nextPage: number) {
   gap: 8px;
   flex-wrap: wrap;
 }
+.mode-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .mode-badge {
   font-size: 13px;
   padding: 4px 10px;
@@ -598,9 +792,20 @@ function goToPage(nextPage: number) {
   color: #0b5a45;
   font-weight: 600;
 }
+.mode-badge.returning {
+  background: #fdecc8;
+  color: #8a4b08;
+  font-weight: 600;
+}
 .scan-form {
   display: grid;
   gap: 10px;
+}
+.scan-form.load-return-form {
+  padding: 10px;
+  border: 1px solid #ecc68c;
+  border-radius: 6px;
+  background: #fffaf0;
 }
 .scan-form label {
   display: grid;

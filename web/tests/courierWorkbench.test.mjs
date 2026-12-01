@@ -510,6 +510,294 @@ test('首件成功后刷新挂起不阻塞后续扫码，且过时刷新响应�
   assert.equal(panel.trip.value.pickedUpCount, 2)
 })
 
+test('进入装车回库模式复扫保留前导零并保持焦点，回库与重复复扫更新实领与候领件数', async () => {
+  let pendingItems = [
+    {
+      parcelId: '103',
+      waybillNo: '000726050003',
+      authorizationVersion: '0',
+      releaseId: '5',
+      shiftId: '9',
+      shiftCode: 'MORNING',
+      area: { id: '2', name: '东片区' },
+      deliveryMethod: 'HOME',
+      homeAddress: '江岸东路 3 号',
+      validUntil: '2026-11-25T12:00:00+08:00',
+    },
+  ]
+  let tripState = {
+    tripId: '88',
+    originUnitId: '1',
+    workerId: '3',
+    shiftId: '9',
+    shiftCode: 'MORNING',
+    status: 'OPEN',
+    openedAt: '2026-11-25T08:15:00+08:00',
+    version: '0',
+    pickedUpCount: 2,
+    items: [
+      {
+        tripParcelId: '201', parcelId: '101', waybillNo: '000726050001',
+        area: { id: '2', name: '东片区' }, deliveryMethod: 'HOME', homeAddress: '江岸东路 1 号',
+        stage: 'OUT_FOR_DELIVERY', pickedUpAt: '2026-11-25T08:15:00+08:00', receivedEventId: '301',
+      },
+      {
+        tripParcelId: '202', parcelId: '102', waybillNo: '000726050002',
+        area: { id: '2', name: '东片区' }, deliveryMethod: 'HOME', homeAddress: '江岸东路 2 号',
+        stage: 'OUT_FOR_DELIVERY', pickedUpAt: '2026-11-25T08:15:05+08:00', receivedEventId: '302',
+      },
+    ],
+  }
+  const posts = []
+  let returnedOnce = false
+
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) {
+        return { items: pendingItems, page: 1, pageSize: 100, total: pendingItems.length }
+      }
+      if (path === '/staff/me/delivery-trips/current') {
+        return { trip: tripState }
+      }
+      throw new Error('unexpected GET ' + path)
+    },
+    async postJson(path, body, options) {
+      assert.equal(path, '/staff/delivery-trips/88/load-returns')
+      posts.push({ path, body, key: options.operationKey })
+      if (!returnedOnce) {
+        returnedOnce = true
+        tripState = {
+          ...tripState,
+          pickedUpCount: 1,
+          items: tripState.items.filter(item => item.waybillNo !== body.waybillNo),
+        }
+        pendingItems = [
+          {
+            parcelId: '102',
+            waybillNo: '000726050002',
+            authorizationVersion: '2',
+            releaseId: '5',
+            shiftId: '9',
+            shiftCode: 'MORNING',
+            area: { id: '2', name: '东片区' },
+            deliveryMethod: 'HOME',
+            homeAddress: '江岸东路 2 号',
+            validUntil: '2026-11-25T12:00:00+08:00',
+          },
+          ...pendingItems,
+        ]
+        return {
+          status: 'LOAD_RETURNED',
+          tripId: '88',
+          originUnitId: '1',
+          workerId: '3',
+          shiftId: '9',
+          tripParcelId: '202',
+          parcelId: '102',
+          waybillNo: '000726050002',
+          area: { id: '2', name: '东片区' },
+          parcelStage: 'IN_STATION',
+          holderKind: 'NETWORK',
+          holderUnitId: '1',
+          parcelVersion: '3',
+          authorizationStatus: 'ACTIVE',
+          authorizationVersion: '2',
+          authorizationRestored: true,
+          returnedAt: '2026-11-25T08:18:00+08:00',
+          returnedBy: '7',
+          receivedEventId: '302',
+          closedEventId: '402',
+          pickedUpCount: 1,
+        }
+      }
+      return {
+        status: 'ALREADY_LOAD_RETURNED',
+        tripId: '88',
+        originUnitId: '1',
+        workerId: '3',
+        shiftId: '9',
+        tripParcelId: '202',
+        parcelId: '102',
+        waybillNo: '000726050002',
+        area: { id: '2', name: '东片区' },
+        parcelStage: 'IN_STATION',
+        holderKind: 'NETWORK',
+        holderUnitId: '1',
+        parcelVersion: '3',
+        authorizationStatus: 'ACTIVE',
+        authorizationVersion: '2',
+        authorizationRestored: false,
+        returnedAt: '2026-11-25T08:18:00+08:00',
+        returnedBy: '7',
+        receivedEventId: '302',
+        closedEventId: '402',
+        pickedUpCount: 1,
+      }
+    },
+  })
+
+  await panel.loadAll(1)
+  let focusCount = 0
+  panel.scanInput.value = { focus() { focusCount++ } }
+  panel.startLoadReturnScanning()
+  await vue.nextTick()
+  assert.equal(panel.scanMode.value, 'load_return')
+  assert.equal(focusCount, 1)
+
+  panel.waybillInput.value = '000726050002\r\n'
+  panel.queueScan()
+  assert.equal(panel.waybillInput.value, '')
+  assert.equal(focusCount, 2)
+  await flushAsync()
+
+  assert.equal(posts.length, 1)
+  assert.deepEqual(posts[0].body, { waybillNo: '000726050002' })
+  assert.equal(panel.trip.value.pickedUpCount, 1)
+  assert.equal(panel.pickupPage.value.total, 2)
+  assert.match(panel.scanHistory.value[0].message, /未出库/)
+
+  // Duplicate load-return scan with a new key does not change counts.
+  panel.waybillInput.value = '000726050002'
+  panel.queueScan()
+  await flushAsync()
+  assert.equal(posts.length, 2)
+  assert.notEqual(posts[0].key, posts[1].key)
+  assert.equal(panel.trip.value.pickedUpCount, 1)
+  assert.equal(panel.pickupPage.value.total, 2)
+  assert.match(panel.scanHistory.value[0].message, /重复/)
+})
+
+test('回库超时后查证回执 COURIER_LOAD_RETURN 未命中再用原操作标识重试，查证命中则继续队列', async () => {
+  const posts = []
+  const verifiedPaths = []
+  let failOnce = true
+  let verifiedHit = false
+
+  const tripState = {
+    tripId: '89',
+    originUnitId: '1',
+    workerId: '3',
+    shiftId: '9',
+    shiftCode: 'MORNING',
+    status: 'OPEN',
+    openedAt: '2026-11-25T08:15:00+08:00',
+    version: '0',
+    pickedUpCount: 2,
+    items: [],
+  }
+
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/operations/COURIER_LOAD_RETURN/')) {
+        verifiedPaths.push(path)
+        if (!verifiedHit) {
+          throw new MockApiError('未查到这次操作的已提交结果。', 404, 'req-404', 'OPERATION_NOT_FOUND')
+        }
+        return {
+          status: 200,
+          result: {
+            status: 'LOAD_RETURNED',
+            tripId: '89',
+            originUnitId: '1',
+            workerId: '3',
+            shiftId: '9',
+            tripParcelId: '205',
+            parcelId: '105',
+            waybillNo: '000726050005',
+            area: { id: '2', name: '东片区' },
+            parcelStage: 'IN_STATION',
+            holderKind: 'NETWORK',
+            holderUnitId: '1',
+            parcelVersion: '3',
+            authorizationStatus: 'ACTIVE',
+            authorizationVersion: '2',
+            authorizationRestored: true,
+            returnedAt: '2026-11-25T08:22:00+08:00',
+            returnedBy: '7',
+            receivedEventId: '305',
+            closedEventId: '405',
+            pickedUpCount: 0,
+          },
+        }
+      }
+      if (path.startsWith('/staff/me/pickup-items')) {
+        return { items: [], page: 1, pageSize: 100, total: 0 }
+      }
+      return { trip: tripState }
+    },
+    async postJson(path, body, options) {
+      posts.push({ path, body, key: options.operationKey })
+      if (body.waybillNo === '000726050004' && failOnce) {
+        failOnce = false
+        throw new Error('timeout')
+      }
+      if (body.waybillNo === '000726050005') {
+        throw new Error('timeout after commit')
+      }
+      return {
+        status: 'LOAD_RETURNED',
+        tripId: '89',
+        originUnitId: '1',
+        workerId: '3',
+        shiftId: '9',
+        tripParcelId: '204',
+        parcelId: '104',
+        waybillNo: '000726050004',
+        area: { id: '2', name: '东片区' },
+        parcelStage: 'IN_STATION',
+        holderKind: 'NETWORK',
+        holderUnitId: '1',
+        parcelVersion: '3',
+        authorizationStatus: 'ACTIVE',
+        authorizationVersion: '2',
+        authorizationRestored: true,
+        returnedAt: '2026-11-25T08:21:00+08:00',
+        returnedBy: '7',
+        receivedEventId: '304',
+        closedEventId: '404',
+        pickedUpCount: 1,
+      }
+    },
+  })
+
+  // Before trip loads, load-return mode cannot be entered.
+  panel.startLoadReturnScanning()
+  assert.equal(panel.scanMode.value, 'idle')
+
+  await panel.loadAll(1)
+  panel.startLoadReturnScanning()
+  assert.equal(panel.scanMode.value, 'load_return')
+
+  panel.waybillInput.value = '000726050004'
+  panel.queueScan()
+  await flushAsync()
+
+  assert.ok(panel.pendingConfirmation.value)
+  const key1 = panel.pendingConfirmation.value.scan.key
+  await panel.verifyPendingScan()
+  assert.equal(verifiedPaths[0], '/operations/COURIER_LOAD_RETURN/' + encodeURIComponent(key1))
+  assert.ok(panel.pendingConfirmation.value)
+
+  panel.retryPendingScan()
+  await flushAsync()
+  assert.equal(panel.pendingConfirmation.value, null)
+  assert.equal(posts.length, 2)
+  assert.equal(posts[0].key, key1)
+  assert.equal(posts[1].key, key1)
+  assert.equal(posts[1].path, '/staff/delivery-trips/89/load-returns')
+
+  // Second timeout where receipt IS committed: verifyPendingScan resolves it directly.
+  verifiedHit = true
+  panel.waybillInput.value = '000726050005'
+  panel.queueScan()
+  await flushAsync()
+  assert.ok(panel.pendingConfirmation.value)
+  await panel.verifyPendingScan()
+  await flushAsync()
+  assert.equal(panel.pendingConfirmation.value, null)
+  assert.match(panel.scanHistory.value[0].message, /已查证生效/)
+})
+
 async function flushAsync() {
   for (let i = 0; i < 12; i++) {
     await new Promise(resolve => setTimeout(resolve, 0))

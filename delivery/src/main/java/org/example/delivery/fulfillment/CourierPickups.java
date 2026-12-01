@@ -21,6 +21,9 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class CourierPickups {
     public static final String COMMAND = "COURIER_PICKUP";
+    public static final String LOAD_RETURN_COMMAND = "COURIER_LOAD_RETURN";
+    private static final String OUTCOME_LOAD_RETURNED = "LOAD_RETURNED";
+    private static final String EVENT_LOAD_RETURNED = "COURIER_LOAD_RETURNED";
 
     private static final String PENDING_FILTER = """
             FROM parcel_authorization a
@@ -540,7 +543,371 @@ public class CourierPickups {
                 "该运单当前状态不满足领件条件，请核对网点台账。");
     }
 
+    @Transactional(readOnly = true)
+    public LoadReturnOperation loadReturnOperation(EmployeePrincipal employee, String key) {
+        long workerId = requireNetworkCourier(employee);
+        OperationReceipts.requireOperationKey(key);
+        var stored = jdbc.sql("""
+                SELECT result FROM operation_receipt
+                WHERE actor_type = 'EMPLOYEE' AND actor_id = :actor AND command = :command
+                  AND operation_key = :key AND result IS NOT NULL
+                """).param("actor", employee.accountId()).param("command", LOAD_RETURN_COMMAND).param("key", key)
+                .query(String.class).optional()
+                .map(raw -> json.readValue(raw, LoadReturnOperation.class))
+                .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND, "OPERATION_NOT_FOUND",
+                        "未查到这次操作的已提交结果。"));
+        verifyLoadReturnOwnership(employee, workerId, stored.result());
+        return stored;
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public LoadReturnOperation loadReturn(EmployeePrincipal employee, long tripId, JsonNode waybillNode, String key) {
+        long workerId = requireNetworkCourier(employee);
+        if (tripId <= 0) {
+            throw InboundBatches.invalid("趟次标识无效。");
+        }
+        OperationReceipts.requireOperationKey(key);
+        String waybillNo = InboundBatches.requiredText(waybillNode, 64, "运单号");
+
+        byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new LoadReturnFingerprint(tripId, waybillNo)));
+        var operation = operations.reserveOperation(employee.accountId(), LOAD_RETURN_COMMAND, key, hash);
+        if (operation.result() != null) {
+            LoadReturnOperation replayed = json.readValue(operation.result(), LoadReturnOperation.class);
+            verifyLoadReturnOwnership(employee, workerId, replayed.result());
+            return replayed;
+        }
+
+        long unitId = employee.unitId();
+        // Keep the exact same lock order as pickup(): parcel -> parcel_authorization -> worker_profile
+        // -> duty_shift -> shift_member -> delivery_trip -> trip_parcel.
+        var parcel = jdbc.sql("""
+                SELECT id, waybill_no, stage, holder_kind, holder_unit_id, holder_worker_id,
+                       address_area_id, address_area_name, pending_area_reason, version
+                FROM parcel
+                WHERE network_id = :unit AND waybill_no = :waybill
+                FOR UPDATE
+                """).param("unit", unitId).param("waybill", waybillNo)
+                .query((row, index) -> new LockedParcel(
+                        row.getLong("id"),
+                        row.getString("waybill_no"),
+                        row.getString("stage"),
+                        row.getString("holder_kind"),
+                        row.getObject("holder_unit_id", Long.class),
+                        row.getObject("holder_worker_id", Long.class),
+                        row.getObject("address_area_id", Long.class),
+                        row.getString("address_area_name"),
+                        row.getString("pending_area_reason"),
+                        row.getLong("version")))
+                .optional().orElseThrow(CourierPickups::loadReturnNotAuthorized);
+
+        var authOpt = jdbc.sql("""
+                SELECT kind, status, unit_id, authorized_worker_id, shift_id, release_id, valid_until, version
+                FROM parcel_authorization
+                WHERE parcel_id = :parcel
+                FOR UPDATE
+                """).param("parcel", parcel.id())
+                .query((row, index) -> new LockedAuthorization(
+                        row.getString("kind"),
+                        row.getString("status"),
+                        row.getLong("unit_id"),
+                        row.getLong("authorized_worker_id"),
+                        row.getLong("shift_id"),
+                        row.getLong("release_id"),
+                        row.getObject("valid_until", LocalDateTime.class),
+                        row.getLong("version")))
+                .optional();
+
+        boolean activeWorker = jdbc.sql("""
+                SELECT id FROM worker_profile
+                WHERE id = :worker AND unit_id = :unit AND kind = 'NETWORK_COURIER' AND active = TRUE
+                FOR UPDATE
+                """).param("worker", workerId).param("unit", unitId).query(Long.class).optional().isPresent();
+        if (!activeWorker) {
+            throw new SecurityException("Active network courier profile is required");
+        }
+
+        java.util.Optional<ShiftWindow> shiftOpt = java.util.Optional.empty();
+        boolean onDuty = false;
+        if (authOpt.isPresent() && authOpt.get().unitId() == unitId) {
+            long authShiftId = authOpt.get().shiftId();
+            shiftOpt = jdbc.sql("""
+                    SELECT starts_at, ends_at FROM duty_shift
+                    WHERE id = :shift AND unit_id = :unit
+                    FOR SHARE
+                    """).param("shift", authShiftId).param("unit", unitId)
+                    .query((row, index) -> new ShiftWindow(
+                            row.getObject("starts_at", LocalDateTime.class),
+                            row.getObject("ends_at", LocalDateTime.class)))
+                    .optional();
+            onDuty = jdbc.sql("""
+                    SELECT worker_id FROM shift_member
+                    WHERE shift_id = :shift AND worker_id = :worker AND duty_status = 'ON_DUTY'
+                    FOR SHARE
+                    """).param("shift", authShiftId).param("worker", workerId).query(Long.class).optional().isPresent();
+        }
+
+        var trip = jdbc.sql("""
+                SELECT id, origin_unit_id, worker_id, shift_id, status
+                FROM delivery_trip
+                WHERE id = :tripId
+                FOR UPDATE
+                """).param("tripId", tripId)
+                .query((row, index) -> new LockedTripStatus(
+                        row.getLong("id"),
+                        row.getLong("origin_unit_id"),
+                        row.getLong("worker_id"),
+                        row.getLong("shift_id"),
+                        row.getString("status")))
+                .optional()
+                .filter(t -> t.originUnitId() == unitId && t.workerId() == workerId)
+                .orElseThrow(CourierPickups::loadReturnNotAuthorized);
+
+        if (!"OPEN".equals(trip.status())) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "TRIP_NOT_OPEN",
+                    "该趟次已关闭，无法办理装车回库。");
+        }
+
+        var tripParcels = jdbc.sql("""
+                SELECT id, received_event_id, closed_event_id, outcome
+                FROM trip_parcel
+                WHERE trip_id = :tripId AND parcel_id = :parcel
+                ORDER BY id DESC
+                FOR UPDATE
+                """).param("tripId", trip.id()).param("parcel", parcel.id())
+                .query((row, index) -> new LockedTripParcel(
+                        row.getLong("id"),
+                        row.getLong("received_event_id"),
+                        row.getObject("closed_event_id", Long.class),
+                        row.getString("outcome")))
+                .list();
+
+        if (tripParcels.isEmpty()) {
+            throw loadReturnNotAuthorized();
+        }
+
+        var latest = tripParcels.getFirst();
+        if (latest.closedEventId() != null) {
+            boolean hasActiveTripParcel = jdbc.sql("""
+                    SELECT EXISTS (SELECT 1 FROM trip_parcel WHERE active_parcel_id = :parcel)
+                    """).param("parcel", parcel.id()).query(Boolean.class).single();
+            if (OUTCOME_LOAD_RETURNED.equals(latest.outcome())
+                    && !hasActiveTripParcel
+                    && "IN_STATION".equals(parcel.stage())
+                    && "NETWORK".equals(parcel.holderKind())
+                    && Objects.equals(parcel.holderUnitId(), unitId)
+                    && parcel.holderWorkerId() == null) {
+                return recordDuplicateLoadReturn(unitId, workerId, trip, parcel, authOpt.orElse(null),
+                        latest, operation.id());
+            }
+            throw loadReturnStateConflict();
+        }
+
+        if (latest.outcome() != null
+                || !"OUT_FOR_DELIVERY".equals(parcel.stage())
+                || !"WORKER".equals(parcel.holderKind())
+                || parcel.holderUnitId() != null
+                || !Objects.equals(parcel.holderWorkerId(), workerId)) {
+            throw loadReturnStateConflict();
+        }
+
+        boolean quarantined = jdbc.sql("SELECT EXISTS (SELECT 1 FROM inbound_quarantine WHERE active_parcel_id = :parcel)")
+                .param("parcel", parcel.id()).query(Boolean.class).single();
+        if (quarantined) {
+            throw loadReturnStateConflict();
+        }
+
+        boolean hasDeliveryOrReturnEvent = jdbc.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM parcel_event
+                    WHERE parcel_id = :parcel AND id > :receivedEventId
+                      AND (event_type LIKE 'DELIVERY_%'
+                           OR event_type LIKE 'DELIVERED%'
+                           OR event_type LIKE '%RETURN%'
+                           OR event_type LIKE '%EXCEPTION%')
+                )
+                """).param("parcel", parcel.id()).param("receivedEventId", latest.receivedEventId())
+                .query(Boolean.class).single();
+        if (hasDeliveryOrReturnEvent) {
+            throw loadReturnStateConflict();
+        }
+
+        Long receivedReleaseId = readReleaseIdFromEvent(latest.receivedEventId());
+        // Re-read Beijing time after all locks so expiry occurring during lock waits cannot resurrect authorization.
+        LocalDateTime now = BeijingTime.now();
+        boolean restoreAuth = authOpt.isPresent()
+                && canRestoreAuthorization(authOpt.get(), unitId, workerId, trip.shiftId(),
+                        receivedReleaseId, shiftOpt.orElse(null), onDuty, now);
+
+        long nextParcelVersion = parcel.version() + 1;
+        jdbc.sql("""
+                UPDATE parcel
+                SET stage = 'IN_STATION', holder_kind = 'NETWORK', holder_unit_id = :unit,
+                    holder_worker_id = NULL, version = :nextVersion, updated_at = :now
+                WHERE id = :parcel
+                """).param("unit", unitId).param("nextVersion", nextParcelVersion)
+                .param("now", now).param("parcel", parcel.id()).update();
+
+        String finalAuthStatus = authOpt.map(LockedAuthorization::status).orElse(null);
+        String finalAuthVersion = authOpt.map(a -> Long.toString(a.version())).orElse(null);
+        if (restoreAuth) {
+            long nextAuthVersion = authOpt.get().version() + 1;
+            jdbc.sql("""
+                    UPDATE parcel_authorization
+                    SET status = 'ACTIVE', version = :nextVersion
+                    WHERE parcel_id = :parcel
+                    """).param("nextVersion", nextAuthVersion).param("parcel", parcel.id()).update();
+            finalAuthStatus = "ACTIVE";
+            finalAuthVersion = Long.toString(nextAuthVersion);
+        }
+
+        var details = json.createObjectNode()
+                .put("tripId", Long.toString(trip.id()))
+                .put("tripParcelId", Long.toString(latest.id()))
+                .put("receivedEventId", Long.toString(latest.receivedEventId()))
+                .put("shiftId", Long.toString(trip.shiftId()))
+                .put("workerId", Long.toString(workerId))
+                .put("authorizationRestored", restoreAuth);
+        if (finalAuthStatus != null) {
+            details.put("authorizationStatus", finalAuthStatus);
+            details.put("authorizationVersion", finalAuthVersion);
+        }
+        long closedEventId = events.writeEvent(employee, parcel.id(), operation.id(), now,
+                EVENT_LOAD_RETURNED, details);
+
+        jdbc.sql("""
+                INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind, to_unit_id)
+                VALUES (:event, 'WORKER', :worker, 'NETWORK', :unit)
+                """).param("event", closedEventId).param("worker", workerId).param("unit", unitId).update();
+
+        int updated = jdbc.sql("""
+                UPDATE trip_parcel
+                SET closed_event_id = :closedEvent, outcome = :outcome
+                WHERE id = :tripParcelId AND closed_event_id IS NULL
+                """).param("closedEvent", closedEventId).param("outcome", OUTCOME_LOAD_RETURNED)
+                .param("tripParcelId", latest.id()).update();
+        if (updated != 1) {
+            throw loadReturnStateConflict();
+        }
+
+        int pickedUpCount = countActiveTripParcels(trip.id());
+        Area area = parcel.addressAreaId() == null ? null
+                : new Area(parcel.addressAreaId().toString(), parcel.addressAreaName());
+        var result = new LoadReturnResult(
+                OUTCOME_LOAD_RETURNED,
+                Long.toString(trip.id()),
+                Long.toString(unitId),
+                Long.toString(workerId),
+                Long.toString(trip.shiftId()),
+                Long.toString(latest.id()),
+                Long.toString(parcel.id()),
+                parcel.waybillNo(),
+                area,
+                "IN_STATION",
+                "NETWORK",
+                Long.toString(unitId),
+                Long.toString(nextParcelVersion),
+                finalAuthStatus,
+                finalAuthVersion,
+                restoreAuth,
+                BeijingTime.fromDatabase(now),
+                Long.toString(employee.accountId()),
+                Long.toString(latest.receivedEventId()),
+                Long.toString(closedEventId),
+                pickedUpCount);
+        LoadReturnOperation response = new LoadReturnOperation(200, result);
+        operations.completeOperation(operation.id(), response, now);
+        return response;
+    }
+
+    private LoadReturnOperation recordDuplicateLoadReturn(long unitId, long workerId, LockedTripStatus trip,
+                                                          LockedParcel parcel, LockedAuthorization auth,
+                                                          LockedTripParcel latest, long operationId) {
+        var closedEvent = jdbc.sql("""
+                SELECT occurred_at, actor_employee_id
+                FROM parcel_event
+                WHERE id = :eventId
+                """).param("eventId", latest.closedEventId())
+                .query((row, index) -> new EventStamp(
+                        BeijingTime.fromDatabase(row.getObject("occurred_at", LocalDateTime.class)),
+                        row.getString("actor_employee_id")))
+                .single();
+        int pickedUpCount = countActiveTripParcels(trip.id());
+        Area area = parcel.addressAreaId() == null ? null
+                : new Area(parcel.addressAreaId().toString(), parcel.addressAreaName());
+        var result = new LoadReturnResult(
+                "ALREADY_LOAD_RETURNED",
+                Long.toString(trip.id()),
+                Long.toString(unitId),
+                Long.toString(workerId),
+                Long.toString(trip.shiftId()),
+                Long.toString(latest.id()),
+                Long.toString(parcel.id()),
+                parcel.waybillNo(),
+                area,
+                parcel.stage(),
+                parcel.holderKind(),
+                parcel.holderUnitId() == null ? null : parcel.holderUnitId().toString(),
+                Long.toString(parcel.version()),
+                auth == null ? null : auth.status(),
+                auth == null ? null : Long.toString(auth.version()),
+                false,
+                closedEvent.occurredAt(),
+                closedEvent.actorEmployeeId(),
+                Long.toString(latest.receivedEventId()),
+                Long.toString(latest.closedEventId()),
+                pickedUpCount);
+        LoadReturnOperation response = new LoadReturnOperation(200, result);
+        operations.completeOperation(operationId, response, BeijingTime.now());
+        return response;
+    }
+
+    private Long readReleaseIdFromEvent(long eventId) {
+        return jdbc.sql("SELECT JSON_UNQUOTE(JSON_EXTRACT(details, '$.releaseId')) FROM parcel_event WHERE id = :id")
+                .param("id", eventId).query(String.class).optional()
+                .filter(raw -> raw != null && raw.matches("\\d{1,19}"))
+                .map(Long::parseLong)
+                .orElse(null);
+    }
+
+    private static boolean canRestoreAuthorization(LockedAuthorization auth, long unitId, long workerId,
+                                                   long tripShiftId, Long receivedReleaseId,
+                                                   ShiftWindow shift, boolean onDuty, LocalDateTime now) {
+        return "HOME_PICKUP".equals(auth.kind())
+                && "USED".equals(auth.status())
+                && auth.unitId() == unitId
+                && auth.authorizedWorkerId() == workerId
+                && auth.shiftId() == tripShiftId
+                && receivedReleaseId != null
+                && auth.releaseId() == receivedReleaseId
+                && now.isBefore(auth.validUntil())
+                && shift != null
+                && !now.isBefore(shift.startsAt())
+                && now.isBefore(shift.endsAt())
+                && onDuty;
+    }
+
+    private static void verifyLoadReturnOwnership(EmployeePrincipal employee, long workerId, LoadReturnResult result) {
+        if (!Long.toString(employee.unitId()).equals(result.originUnitId())
+                || !Long.toString(workerId).equals(result.workerId())) {
+            throw new SecurityException("Operation receipt does not belong to the current unit or worker");
+        }
+    }
+
+    private static ApiProblems.Failure loadReturnNotAuthorized() {
+        return new ApiProblems.Failure(HttpStatus.FORBIDDEN, "LOAD_RETURN_NOT_AUTHORIZED",
+                "当前无权对该趟次运单办理装车回库。");
+    }
+
+    private static ApiProblems.Failure loadReturnStateConflict() {
+        return new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT",
+                "该运单当前状态不满足装车回库条件，请核对本趟与网点台账。");
+    }
+
     private record PickupFingerprint(String waybillNo, Long expectedAuthorizationVersion) {}
+    private record LoadReturnFingerprint(long tripId, String waybillNo) {}
+    private record LockedTripStatus(long id, long originUnitId, long workerId, long shiftId, String status) {}
+    private record LockedTripParcel(long id, long receivedEventId, Long closedEventId, String outcome) {}
+    private record EventStamp(OffsetDateTime occurredAt, String actorEmployeeId) {}
     private record LockedParcel(long id, String waybillNo, String stage, String holderKind,
                                 Long holderUnitId, Long holderWorkerId, Long addressAreaId,
                                 String addressAreaName, String pendingAreaReason, long version) {}
@@ -574,4 +941,11 @@ public class CourierPickups {
                                OffsetDateTime pickedUpAt, String pickedUpBy, String receivedEventId,
                                String authorizationVersion, int pickedUpCount) {}
     public record Operation(int status, PickupResult result) {}
+    public record LoadReturnResult(String status, String tripId, String originUnitId, String workerId,
+                                   String shiftId, String tripParcelId, String parcelId, String waybillNo,
+                                   Area area, String parcelStage, String holderKind, String holderUnitId,
+                                   String parcelVersion, String authorizationStatus, String authorizationVersion,
+                                   boolean authorizationRestored, OffsetDateTime returnedAt, String returnedBy,
+                                   String receivedEventId, String closedEventId, int pickedUpCount) {}
+    public record LoadReturnOperation(int status, LoadReturnResult result) {}
 }
