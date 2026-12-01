@@ -4,8 +4,17 @@
 
 - `E:/delivery-dispatch/AGENTS.md` 是公共协作规则的唯一入口。各工作树的 `AGENTS.md` 指向这里。开工核对仓库、分支、工作树、基线和文件访问权限，保护已有改动。路径或权限成为阻塞时报告具体位置。
 - 从 [README](README.md) 找任务入口。[PROJECT](docs/PROJECT.md) 定范围，[ROADMAP](docs/ROADMAP.md) 定阶段，[MODULES](docs/MODULES.md) 定模块职责和业务流，[ARCHITECTURE](docs/ARCHITECTURE.md) 定技术与事务，[DATABASE](docs/DATABASE.md) 定数据模型，[ENGINEERING](docs/ENGINEERING.md) 定接口、权限、时间和验证。
-- 项目级 Spec 在 `docs/`，模块 Ticket 在 `docs/specs/<模块>/`，已有执行子票在根目录 `.scratch/`。[命名及引用](docs/specs/README.md#spec-和-ticket-命名)。业务规则查当前 Spec，状态查原 Ticket，代码及提交查 Git，PR 与 CI 查 GitHub。旧工作树的 Spec、历史 ADR 和旧验收按需查证。
-- 只更新受影响的权威文档。设计变更更新相关 Spec，跨模块契约、数据归属或架构变更追加决策记录。批次目标、依赖及验收写入相关原票，其他票引用。禁止另建项目、模块或批次状态文档及重复进度记录。
+- 项目级 Spec 在 `docs/`，模块 Spec 在 `docs/specs/<模块>/`，活跃执行子票在 `tickets/active/<模块>/`，子票模板在 `tickets/templates/slice-ticket.md`，已合入票与实验归档在 `.archive/`。[命名及引用](docs/specs/README.md#spec-和-ticket-命名)。业务规则查当前 Spec，活跃状态查对应子票，代码及提交查 Git，PR 与 CI 查 GitHub。
+- 只更新受影响的权威文档。设计变更更新相关 Spec，跨模块契约、数据归属或架构变更追加决策记录。活跃切片进度、Review 发现与返修交接写入 `tickets/active/<模块>/`，禁止往 `docs/specs/` 末尾追加交接或实验日志，禁止另建重复进度文档。
+
+## 仓库目录职责与 Agent 读写权限
+
+| 目录 | 定位与内容 | Agent 默认读写权限 |
+| --- | --- | --- |
+| `docs/`、`docs/specs/` | 静态真相源（项目规则、架构契约、模块 Spec 与验收标准） | **默认只读**（仅设计/规则变更经协调者更新，禁止追加开发流水） |
+| `tickets/active/`、`tickets/templates/` | 活跃执行态（未完成/进行中切片子票、Review 发现与 UTF-8 交接摘要） | **按职责读写**（协调者建票与汇总，Developer/Reviewer 读写对应切片） |
+| `.archive/` | 历史归档区（`.archive/tickets/` 已合入归档、`.archive/experiments/` 实验数据、`.archive/toolchain/` 离线工具链） | **新开发 Thread 默认禁读**（防止旧上下文污染；`toolchain/` 严禁修改） |
+| `.scratch/` | 个人临时草稿区 | **禁止 Agent 存放或写入正式任务状态** |
 
 ## 角色与上下文加载
 

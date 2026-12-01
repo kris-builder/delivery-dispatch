@@ -1,6 +1,6 @@
 # 0002 发布网点直派清单与逐票领件授权
 
-Status: batch-verified
+Status: merged（PR #16 / c63544 已合入 main）
 
 ## 业务结果与依赖
 
@@ -26,29 +26,3 @@ Antigravity Gemini 4 Neon 的只读方案质疑确认了两个容易漏测的场
 - 过期基线、留站、未安排、约定变化、已不在站或已有授权，拒绝并核对整批零新增。其他网点调度、操作员和配送员不能发布。
 - 精确重试仍只产生一次发布和授权。并发同版本发布最多一个成功，第二笔获冲突或同键重放。检查数据库中的发布、授权、事件和回执一致。
 - 跑受影响的 Planning 与履约回归、真实 MySQL 迁移、Vue 类型检查和构建，及现有草案页发布的核心浏览器路径。记录实际命令、结果、未验证事项和提交。
-
-## 交接证据
-
-- **Source Branch**　`codex/planning-0001`，工作树 `C:/Users/L/.codex/worktrees/4614/delivery-dispatch`，基线 `2d1af7773bbae030b9ea4ed88d5ca4a4d556ba2e`。
-- **Source Commit**　`6efe3ceceaed9f21337f4137039cb2460def0d01`。
-- **Changed Files**　Planning 的 `DraftPlanController`、`DraftReleases`、`DraftPlanStore` 和 `DraftPlans`，履约的 `HomeStagingCandidates` 和 `HomePickupAuthorizations`，共用的 `OperationReceipts` 和调用它的入站写入口，Station 的 `StationQueries`，Flyway `V13_1`，员工入口与配送草案页，以及对应 Java 和 Vue 回归测试。
-- **发布契约**　成功和精确重放均返回 HTTP `200`，响应含 `releaseId`、`planId`、`planVersion`、`publishedAt`、`validUntil` 和逐票 `items`。每票含 `parcelId`、`waybillNo`、`authorizedWorkerId` 和 `authorizedWorkerName`。ID 和版本使用十进制字符串，时间带 `+08:00`。批量输入顺序不影响请求同义判断。当前会话及本站草案访问通过后才读取原回执。草案版本冲突、逐票冲突和同键变更均返回 `409`，逐票冲突包含对应运单号。
-- **11A 复核**　发布沿用候选读取的同批有效实收、本站包裹与在站保管、无有效隔离、有效本站片区且已分区、当前确认 `HOME` 约定条件。在包裹主键锁后再次校验包裹及约定快照和现行授权槽位。Station 在写事务内核对当前班次时间和在岗资格，授权截止于班次结束。
-- **Tests**　在 `delivery/` 使用 JDK 21 和 Testcontainers MySQL 8.4.13。Maven 公共参数为 `./mvnw.cmd -o '-Daether.syncContext.named.factory=rwlock-local' '-Dmaven.repo.local=E:/delivery-dispatch/.archive/toolchain/maven-repository' -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1'`。
-- **Test Results**　附加 `'-Dtest=DraftPlanHttpTests#releasesOnlyTheSelectedAssignedParcelWithoutChangingCustody' test`，基线发布请求实测 `403`，加入发布入口后同一场景 1 项通过。附加 `'-Dtest=DraftPlanHttpTests,DraftAdjustmentHttpTests,InboundReceiptTests,InboundMigrationTests' verify`，52 项通过。覆盖显式选票、保管不变、留站及未安排、约定或包裹版本变化、实收失效、片区和在岗资格、班次过期、当前会话及岗位访问、三类并发和第二票事件写入失败的整批回滚。空库迁移到 `13.1`，带已确认约定和旧草案的 V13 库单步升级到 `13.1` 后可以打开和调整旧草案，发布被缺快照规则拒绝。
-- **全量验证**　使用相同 Maven 公共参数执行 `verify`，90 项通过，失败、错误、跳过均为 0。后端打包成功。以原票和暂存变更对照审查权限、锁顺序、回滚、迁移及页面入口，暂存检查通过。
-- **前端**　在 `web/` 使用 Node 24 执行 `node --test tests/*.test.*` 和 `npm.cmd run build`，5 项测试及 Vue 类型检查、Vite 构建通过。发布重试测试在实现前因发布入口缺失失败，实现在同一键与同一选票内容上通过。
-- **浏览器实测**　以独立 MySQL 8.4.13 和构建产物运行。调度从员工首页进入草案页，生成两份双票草案。在草案 2 仅选 `000000902101`，模拟 HTTP 成功提交后浏览器丢失响应，页面提示待确认。重试请求的键和内容一致，服务端两次均返回同一发布单，页面显示陈立和草案版本 1。草案 1 再选该运单收到 `409`，页面显示对应运单及已有授权，版本仍为 0。MySQL 的发布单、明细、授权、发布事件、回执各一条，两票发布前后的 `IN_STATION / NETWORK` 保管事实及包裹版本一致。接口发布时间 `2026-11-30T20:53:53.009954+08:00`，页面显示北京时间 `20:53`，MySQL `DATETIME(6)` 为 `2026-11-30 20:53:53.009954`。授权截止为同一班次的北京时间 `22:51:45`。
-- **Unverified Items**　用户本人验收待进行，实际扫码领件与撤销和重新发布另行交付。
-- **Blockers**　无。
-
-### 批次验收与复盘
-
-- **Integration Branch**　`codex/batch-02-home-release`。
-- **Integration Commit**　`6efe3ceceaed9f21337f4137039cb2460def0d01`。从主线 `2d1af77` 快进，受测代码与模块验证提交一致。
-- **Integration Tests**　总管核对实际 Diff、90 项通过的 Surefire 报告、前端测试和构建命令输出，以及浏览器响应与 MySQL 落库证据。覆盖选中范围、原授权不转移保管、同键重试、并发竞争和整批回滚。复用同一代码提交的证据。根工作树另一处 `App.vue` 本地改动与配送草案入口修改位于不同代码区域。
-- **流程复盘**　参考 GSD Core 的 Discuss、Plan、Execute、Verify、Ship。新增本票承载决策、计划和证据。Neon 单独质疑跨草案锁顺序、重试校验顺序和约定漂移。Codex 保持单一写入者，用失败用例固定验收，再完成实现和测试。预审与基线核查可并行，接口与事务执行串行。
-
-- **PR**　[#16](https://github.com/kris-builder/delivery-dispatch/pull/16)，头提交 `bc63544`，已推送并创建，尚未合并。
-- **合并门槛**　GitHub 显示可合并，但未返回 CI 运行、提交状态或提交审查记录。正常合并调用被自动审批拒绝，理由是缺少这些远程门槛证据。保留主线和 PR，待补齐可核验的门槛后再处理。
-- **Token 证据**　Planning Codex 的首次请求 26,867 输入 Token，工作轮共 92 次请求，累计输入 11,729,839、缓存输入 11,551,488、输出 37,846，其中推理 7,536。Antigravity 研究的提供方日志无可核验的 Token 数据。
