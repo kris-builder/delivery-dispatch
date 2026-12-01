@@ -2,9 +2,9 @@
 
 **所属 Spec** `identity/0002` + `tracking/0001`（链接：`../../../docs/specs/identity/0002-recipient-accounts-and-access.md`、`../../../docs/specs/tracking/0001-recipient-parcel-tracking.md`）
 
-**状态** `ready-for-agent`
+**状态** `in-progress`
 
-**前置依赖 / Worktree** 基线 = `65183e8`，且必须合并 `codex/identity-0001`（`f7fcf3a`）；计划分支 `codex/identity-01-recipient-tracking`；计划工作树 `E:/delivery-dispatch-worktrees/identity-01-recipient-tracking`（暂未创建）；**开发第一步**先在新建分支执行 `git merge --no-ff codex/identity-0001`，并用 `git mv` 将 `V14__create_recipient_login.sql` 重命名为 `V17__create_recipient_login.sql`，运行 `RecipientAuthTests` 及既有员工权限测试确认 `EmployeeSecurity` 合并后语义正确；独占 Flyway `V17`（如需第二个迁移文件用 `V17_1`）；独立端口与库：`DELIVERY_API_PORT=8082`、Vite `npm run dev -- --port 5175`、`MYSQL_HOST_PORT=3310`、`MYSQL_DATABASE=delivery_identity01`、`docker compose -p dd-identity01`（`.env` 仅本地保留，不提交）。
+**前置依赖 / Worktree** 基线 `a16e147`，且必须合并 `codex/identity-0001`（`f7fcf3a`）；分支 `codex/identity-01-recipient-tracking`；工作树由 T3 `--worktree` 自动创建（`C:/Users/L/.t3/worktrees/delivery-dispatch/...`），以 `git rev-parse --show-toplevel` 实际输出为准；**开发第一步**先在新建分支执行 `git merge --no-ff codex/identity-0001`，并用 `git mv` 将 `V14__create_recipient_login.sql` 重命名为 `V17__create_recipient_login.sql`，运行 `RecipientAuthTests` 及既有员工权限测试确认 `EmployeeSecurity` 合并后语义正确；独占 Flyway `V17`（如需第二个迁移文件用 `V17_1`）；独立端口与库：`DELIVERY_API_PORT=8082`、Vite `npm run dev -- --port 5175`、`MYSQL_HOST_PORT=3310`、`MYSQL_DATABASE=delivery_identity01`、`docker compose -p dd-identity01`（`.env` 仅本地保留，不提交）。
 
 ## 必读范围（精准指针）
 
