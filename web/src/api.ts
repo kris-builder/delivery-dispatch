@@ -1,9 +1,16 @@
+export interface ApiConflict {
+  parcelId: string
+  waybillNo?: string
+  reason: string
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
     readonly requestId: string | null,
     readonly code: string | null = null,
+    readonly conflicts: ApiConflict[] = [],
   ) {
     super(message)
     this.name = 'ApiError'
@@ -27,7 +34,16 @@ export async function requestJson<T>(path: string, options: RequestInit = {}): P
   if (!response.ok || !isJson) {
     const detail = typeof body?.detail === 'string' ? body.detail : `接口返回 HTTP ${response.status}`
     const requestId = response.headers.get('X-Request-Id')
-    throw new ApiError(detail, response.status, requestId, typeof body?.code === 'string' ? body.code : null)
+    const conflicts: ApiConflict[] = Array.isArray(body?.conflicts)
+      ? body.conflicts.filter(
+          (item: unknown): item is ApiConflict =>
+            !!item
+            && typeof item === 'object'
+            && typeof (item as Record<string, unknown>).parcelId === 'string'
+            && typeof (item as Record<string, unknown>).reason === 'string',
+        )
+      : []
+    throw new ApiError(detail, response.status, requestId, typeof body?.code === 'string' ? body.code : null, conflicts)
   }
 
   return body as T

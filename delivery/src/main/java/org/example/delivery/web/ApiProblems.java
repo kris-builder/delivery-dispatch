@@ -1,7 +1,9 @@
 package org.example.delivery.web;
 
 import java.io.IOException;
+import java.util.List;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,7 +32,7 @@ public class ApiProblems {
 
     @ExceptionHandler(Failure.class)
     ResponseEntity<Problem> failure(Failure failure, HttpServletResponse response) {
-        return response(response, failure.status, failure.code, failure.getMessage());
+        return response(response, failure.status, failure.code, failure.getMessage(), failure.conflicts);
     }
 
     @ExceptionHandler({HttpMessageNotReadableException.class, ServletRequestBindingException.class,
@@ -54,25 +56,44 @@ public class ApiProblems {
 
     private static ResponseEntity<Problem> response(HttpServletResponse response, HttpStatus status,
                                                      String code, String detail) {
+        return response(response, status, code, detail, List.of());
+    }
+
+    private static ResponseEntity<Problem> response(HttpServletResponse response, HttpStatus status,
+                                                     String code, String detail, List<Conflict> conflicts) {
         return ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON)
-                .body(body(response, status, code, detail));
+                .body(body(response, status, code, detail, conflicts));
     }
 
     private static Problem body(HttpServletResponse response, HttpStatus status, String code, String detail) {
-        return new Problem("about:blank", status.getReasonPhrase(), status.value(), detail, code,
-                response.getHeader(REQUEST_ID));
+        return body(response, status, code, detail, List.of());
     }
 
-    record Problem(String type, String title, int status, String detail, String code, String requestId) {}
+    private static Problem body(HttpServletResponse response, HttpStatus status, String code, String detail,
+                                List<Conflict> conflicts) {
+        return new Problem("about:blank", status.getReasonPhrase(), status.value(), detail, code,
+                response.getHeader(REQUEST_ID), conflicts == null || conflicts.isEmpty() ? null : conflicts);
+    }
+
+    public record Conflict(String parcelId, String waybillNo, String reason) {}
+
+    record Problem(String type, String title, int status, String detail, String code, String requestId,
+                   @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Conflict> conflicts) {}
 
     public static final class Failure extends RuntimeException {
         private final HttpStatus status;
         private final String code;
+        private final List<Conflict> conflicts;
 
         public Failure(HttpStatus status, String code, String detail) {
+            this(status, code, detail, List.of());
+        }
+
+        public Failure(HttpStatus status, String code, String detail, List<Conflict> conflicts) {
             super(detail);
             this.status = status;
             this.code = code;
+            this.conflicts = conflicts == null ? List.of() : List.copyOf(conflicts);
         }
     }
 }

@@ -1,0 +1,871 @@
+package org.example.delivery;
+
+import java.io.IOException;
+import java.net.http.HttpTimeoutException;
+import java.sql.Connection;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
+
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.example.delivery.time.BeijingTime;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.util.ContentCachingResponseWrapper;
+import tools.jackson.databind.JsonNode;
+
+import static org.example.delivery.AuthHttpClient.expect;
+import static org.example.delivery.InboundBatchTests.BATCHES;
+import static org.example.delivery.InboundBatchTests.activate;
+import static org.example.delivery.InboundBatchTests.login;
+import static org.example.delivery.InboundBatchTests.manifest;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@Import({TestcontainersConfiguration.class, CourierPickupHttpTests.TimeoutConfiguration.class})
+@ActiveProfiles("identity-demo")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {"delivery.demo.temporary-password=Demo-Temporary-001"})
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class CourierPickupHttpTests {
+    private static final String PICKUP_ITEMS = "/staff/me/pickup-items";
+    private static final String CURRENT_TRIP = "/staff/me/delivery-trips/current";
+    private static final String PICKUPS = "/staff/me/pickups";
+    private static final String RECEIPT_OP = "/operations/COURIER_PICKUP/";
+    private static final String PLANS = "/staff/delivery-plans";
+
+    @LocalServerPort int port;
+    @Autowired JdbcClient jdbc;
+    @Autowired DataSource dataSource;
+    @Autowired HoldPickupResponse timeout;
+
+    private final AtomicInteger seq = new AtomicInteger(1);
+    private String jianganShiftId;
+    private String otherShiftId;
+
+    @BeforeAll
+    void setupAccountsAndRules() throws Exception {
+        for (String name : List.of("dispatcher-zhou", "dispatcher-other", "operator-xu", "station-leader-a")) {
+            activate(port, name);
+        }
+        try (var dispatcher = login(port, "dispatcher-zhou"); var foreign = login(port, "dispatcher-other")) {
+            var areas = expect(200, dispatcher.get("/staff/areas")).path("items");
+            for (var area : areas) {
+                String community = "EAST".equals(area.path("code").asText()) ? "东区直派小区" : "西区直派小区";
+                expect(201, dispatcher.post("/staff/area-rules",
+                        Map.of("street", "江岸配送街", "community", community, "areaId", area.path("id").asText()),
+                        dispatcher.csrf()));
+            }
+            var otherArea = expect(200, foreign.get("/staff/areas")).path("items").get(0).path("id").asText();
+            expect(201, foreign.post("/staff/area-rules",
+                    Map.of("street", "对照配送街", "community", "外站直派小区", "areaId", otherArea),
+                    foreign.csrf()));
+        }
+
+        addCourierAccount("courier-chen-acc", "JIANGAN-DEMO", "courier-chen");
+        addCourierAccount("courier-liu-acc", "JIANGAN-DEMO", "courier-liu");
+        addCourierAccount("courier-wang-acc", "OTHER-DEMO", "courier-wang");
+        addOperatorAccount("operator-other", "OTHER-DEMO");
+        addNonCourierWorkerAccount("driver-jiangan", "JIANGAN-DEMO", "driver-01", "TRANSFER_DRIVER",
+                "NETWORK_TRANSFER_DRIVER", "张司机");
+        addNonCourierWorkerAccount("station-courier-a", "PICKUP-DEMO-A", "st-courier-01", "PICKUP_STATION_COURIER",
+                "PICKUP_STATION_COURIER", "驿站小李");
+
+        jianganShiftId = createActiveShift("JIANGAN-DEMO", "COURIER-NOW", List.of("courier-chen", "courier-liu"));
+        otherShiftId = createActiveShift("OTHER-DEMO", "COURIER-OTHER-NOW", List.of("courier-wang"));
+    }
+
+    @Test
+    void listsPendingAuthorizationsWithoutCreatingTripAndOpensTripOnFirstScan() throws Exception {
+        var released = releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId,
+                List.of(
+                        Map.of("waybillNo", "000726050001", "street", "江岸配送街", "community", "东区直派小区"),
+                        Map.of("waybillNo", "000726050002", "street", "江岸配送街", "community", "东区直派小区"),
+                        Map.of("waybillNo", "000726050003", "street", "江岸配送街", "community", "东区直派小区"),
+                        Map.of("waybillNo", "000726050004", "street", "江岸配送街", "community", "西区直派小区")
+                ));
+        assertEquals(4, released.path("items").size());
+
+        try (var chen = login(port, "courier-chen-acc"); var liu = login(port, "courier-liu-acc")) {
+            long tripsBefore = count("delivery_trip");
+            var chenList = expect(200, chen.get(PICKUP_ITEMS));
+            var liuList = expect(200, liu.get(PICKUP_ITEMS));
+            var chenTripBefore = expect(200, chen.get(CURRENT_TRIP));
+
+            assertEquals(tripsBefore, count("delivery_trip"));
+            assertTrue(chenTripBefore.path("trip").isNull());
+            assertEquals(List.of("000726050001", "000726050002", "000726050003"),
+                    chenList.path("items").findValues("waybillNo").stream().map(JsonNode::asText).toList());
+            assertEquals(3, chenList.path("total").asInt());
+            var firstItem = chenList.path("items").get(0);
+            assertEquals("东片区", firstItem.path("area").path("name").asText());
+            assertEquals("0", firstItem.path("authorizationVersion").asText());
+            assertEquals("HOME", firstItem.path("deliveryMethod").asText());
+            assertTrue(firstItem.path("validUntil").asText().endsWith("+08:00"));
+            assertEquals(List.of("000726050004"),
+                    liuList.path("items").findValues("waybillNo").stream().map(JsonNode::asText).toList());
+
+            // Parcel custody has not changed before actual scan.
+            assertEquals("NETWORK", jdbc.sql("SELECT holder_kind FROM parcel WHERE waybill_no = '000726050001'")
+                    .query(String.class).single());
+            assertEquals("IN_STATION", jdbc.sql("SELECT stage FROM parcel WHERE waybill_no = '000726050001'")
+                    .query(String.class).single());
+
+            // First successful scan opens the trip and transfers custody in one transaction.
+            var firstResponse = chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050001", "expectedAuthorizationVersion", "0"),
+                    chen.csrf(), "pickup-first-0001");
+            var firstPickup = expect(201, firstResponse);
+            assertEquals("/api/v1" + CURRENT_TRIP, firstResponse.headers().firstValue("Location").orElseThrow());
+            assertEquals("PICKED_UP", firstPickup.path("status").asText());
+            assertTrue(firstPickup.path("tripCreated").asBoolean());
+            assertEquals("000726050001", firstPickup.path("waybillNo").asText());
+            assertEquals(1, firstPickup.path("pickedUpCount").asInt());
+            assertTrue(firstPickup.path("pickedUpAt").asText().endsWith("+08:00"));
+            String tripId = firstPickup.path("tripId").asText();
+            String eventId = firstPickup.path("receivedEventId").asText();
+
+            // Verify persisted MySQL facts in Beijing time.
+            var pickedAt = OffsetDateTime.parse(firstPickup.path("pickedUpAt").asText());
+            assertEquals(ZoneOffset.ofHours(8), pickedAt.getOffset());
+            var persisted = jdbc.sql("""
+                    SELECT p.stage, p.holder_kind, p.holder_unit_id, p.holder_worker_id,
+                           a.status AS auth_status, a.version AS auth_version,
+                           t.status AS trip_status, t.opened_at,
+                           e.event_type, e.occurred_at, e.actor_employee_id,
+                           h.from_kind, h.from_unit_id, h.to_kind, h.to_worker_id
+                    FROM parcel p
+                    JOIN parcel_authorization a ON a.parcel_id = p.id
+                    JOIN trip_parcel tp ON tp.active_parcel_id = p.id
+                    JOIN delivery_trip t ON t.id = tp.trip_id
+                    JOIN parcel_event e ON e.id = tp.received_event_id
+                    JOIN custody_handover h ON h.event_id = e.id
+                    WHERE p.waybill_no = '000726050001'
+                    """).query().singleRow();
+            assertEquals("OUT_FOR_DELIVERY", persisted.get("stage"));
+            assertEquals("WORKER", persisted.get("holder_kind"));
+            assertNull(persisted.get("holder_unit_id"));
+            assertEquals(Long.valueOf(firstPickup.path("workerId").asText()), persisted.get("holder_worker_id"));
+            assertEquals("USED", persisted.get("auth_status"));
+            assertEquals(1L, persisted.get("auth_version"));
+            assertEquals("OPEN", persisted.get("trip_status"));
+            assertEquals(pickedAt.toLocalDateTime(), persisted.get("opened_at"));
+            assertEquals("COURIER_PICKED_UP", persisted.get("event_type"));
+            assertEquals(pickedAt.toLocalDateTime(), persisted.get("occurred_at"));
+            assertEquals(Long.valueOf(firstPickup.path("pickedUpBy").asText()), persisted.get("actor_employee_id"));
+            assertEquals("NETWORK", persisted.get("from_kind"));
+            assertEquals(Long.valueOf(firstPickup.path("originUnitId").asText()), persisted.get("from_unit_id"));
+            assertEquals("WORKER", persisted.get("to_kind"));
+            assertEquals(Long.valueOf(firstPickup.path("workerId").asText()), persisted.get("to_worker_id"));
+
+            // Second scan joins the same trip.
+            var secondPickup = expect(201, chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050002", "expectedAuthorizationVersion", "0"),
+                    chen.csrf(), "pickup-second-0002"));
+            assertEquals("PICKED_UP", secondPickup.path("status").asText());
+            assertFalse(secondPickup.path("tripCreated").asBoolean());
+            assertEquals(tripId, secondPickup.path("tripId").asText());
+            assertEquals(2, secondPickup.path("pickedUpCount").asInt());
+
+            // Pending list shrinks; current trip reflects both parcels.
+            var remaining = expect(200, chen.get(PICKUP_ITEMS));
+            assertEquals(List.of("000726050003"),
+                    remaining.path("items").findValues("waybillNo").stream().map(JsonNode::asText).toList());
+            var trip = expect(200, chen.get(CURRENT_TRIP)).path("trip");
+            assertEquals(tripId, trip.path("tripId").asText());
+            assertEquals("OPEN", trip.path("status").asText());
+            assertEquals(2, trip.path("pickedUpCount").asInt());
+            assertEquals(List.of("000726050001", "000726050002"),
+                    trip.path("items").findValues("waybillNo").stream().map(JsonNode::asText).toList());
+            assertEquals(eventId, trip.path("items").get(0).path("receivedEventId").asText());
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    @Test
+    void replaysSameKeyHandlesTimeoutReceiptLookupAndDeduplicatesDifferentKeyRescan() throws Exception {
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
+                Map.of("waybillNo", "000726050011", "street", "江岸配送街", "community", "东区直派小区"),
+                Map.of("waybillNo", "000726050012", "street", "江岸配送街", "community", "东区直派小区")
+        ));
+
+        try (var chen = login(port, "courier-chen-acc"); var liu = login(port, "courier-liu-acc")) {
+            var csrf = chen.csrf();
+            var before = pickupCounts();
+            timeout.reset();
+            assertThrows(HttpTimeoutException.class, () -> chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050011", "expectedAuthorizationVersion", "0"),
+                    csrf, HoldPickupResponse.KEY, Duration.ofMillis(300)));
+            assertTrue(timeout.committed.await(5, TimeUnit.SECONDS));
+            timeout.release.countDown();
+
+            // Operation receipt lookup returns committed result for the actor only.
+            var op = expect(200, chen.get(RECEIPT_OP + HoldPickupResponse.KEY));
+            assertEquals(201, op.path("status").asInt());
+            assertEquals("PICKED_UP", op.path("result").path("status").asText());
+            assertEquals("000726050011", op.path("result").path("waybillNo").asText());
+            assertEquals("OPERATION_NOT_FOUND",
+                    expect(404, liu.get(RECEIPT_OP + HoldPickupResponse.KEY)).path("code").asText());
+
+            // Exact replay with same key & same payload returns original 201 result without extra writes.
+            var replay = expect(201, chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050011", "expectedAuthorizationVersion", "0"),
+                    csrf, HoldPickupResponse.KEY));
+            assertEquals(op.path("result"), replay);
+
+            // Reusing the same key with different payload is rejected with 409 IDEMPOTENCY_KEY_REUSED.
+            assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050012", "expectedAuthorizationVersion", "0"),
+                    csrf, HoldPickupResponse.KEY)).path("code").asText());
+            assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050011", "expectedAuthorizationVersion", "1"),
+                    csrf, HoldPickupResponse.KEY)).path("code").asText());
+
+            // Different-key re-scan of already picked-up parcel returns 200 ALREADY_PICKED_UP without recounting.
+            var rescan1 = expect(200, chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050011", "expectedAuthorizationVersion", "0"),
+                    csrf, "rescan-diff-key-1"));
+            assertEquals("ALREADY_PICKED_UP", rescan1.path("status").asText());
+            assertFalse(rescan1.path("tripCreated").asBoolean());
+            assertEquals(replay.path("tripId"), rescan1.path("tripId"));
+            assertEquals(replay.path("receivedEventId"), rescan1.path("receivedEventId"));
+            assertEquals(1, rescan1.path("pickedUpCount").asInt());
+
+            var rescan2 = expect(200, chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050011"),
+                    csrf, "rescan-diff-key-2"));
+            assertEquals("ALREADY_PICKED_UP", rescan2.path("status").asText());
+            assertEquals(1, rescan2.path("pickedUpCount").asInt());
+            assertEquals(rescan2, expect(200, chen.get(RECEIPT_OP + "rescan-diff-key-2")).path("result"));
+
+            // Verify exactly 1 trip, 1 trip_parcel, 1 COURIER_PICKED_UP event, 1 custody_handover.
+            assertPickupDelta(before, 1, 1, 1, 1);
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    @Test
+    void rejectsUnauthorizedForeignTransferExpiredStaleAndNonCourierWithoutWritingBusinessFacts() throws Exception {
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
+                Map.of("waybillNo", "000726050021", "street", "江岸配送街", "community", "东区直派小区"), // stale version
+                Map.of("waybillNo", "000726050022", "street", "江岸配送街", "community", "东区直派小区"), // revoked
+                Map.of("waybillNo", "000726050023", "street", "江岸配送街", "community", "东区直派小区"), // expired
+                Map.of("waybillNo", "000726050024", "street", "江岸配送街", "community", "东区直派小区"), // transfer kind
+                Map.of("waybillNo", "000726050025", "street", "江岸配送街", "community", "西区直派小区")  // colleague Liu
+        ));
+        releaseParcels("OTHER-DEMO", "dispatcher-other", "operator-other", otherShiftId, List.of(
+                Map.of("waybillNo", "000726050026", "street", "对照配送街", "community", "外站直派小区")  // foreign station
+        ));
+
+        // Mutate isolated test fixtures for stale version, revoked, expired, transfer kind.
+        jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id SET a.version = 2 WHERE p.waybill_no = '000726050021'").update();
+        jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id SET a.status = 'REVOKED' WHERE p.waybill_no = '000726050022'").update();
+        jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id SET a.valid_until = :past WHERE p.waybill_no = '000726050023'")
+                .param("past", BeijingTime.now().minusMinutes(5)).update();
+        jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id SET a.kind = 'STATION_TRANSFER' WHERE p.waybill_no = '000726050024'").update();
+
+        try (var chen = login(port, "courier-chen-acc"); var liu = login(port, "courier-liu-acc");
+             var wang = login(port, "courier-wang-acc"); var dispatcher = login(port, "dispatcher-zhou");
+             var operator = login(port, "operator-xu"); var leader = login(port, "station-leader-a");
+             var driver = login(port, "driver-jiangan"); var stationCourier = login(port, "station-courier-a")) {
+
+            // Non-courier roles rejected with 403 on all endpoints.
+            for (var nonCourier : List.of(dispatcher, operator, leader, driver, stationCourier)) {
+                expect(403, nonCourier.get(PICKUP_ITEMS));
+                expect(403, nonCourier.get(CURRENT_TRIP));
+                expect(403, nonCourier.post(PICKUPS, Map.of("waybillNo", "000726050021"), nonCourier.csrf(), "non-courier"));
+                expect(403, nonCourier.get(RECEIPT_OP + "non-courier"));
+            }
+
+            // Missing CSRF rejected with 403 CSRF_INVALID.
+            assertEquals("CSRF_INVALID",
+                    expect(403, chen.post(PICKUPS, Map.of("waybillNo", "000726050021"), null, "no-csrf")).path("code").asText());
+
+            // Malformed inputs rejected with 400 INVALID_REQUEST.
+            expect(400, chen.post(PICKUPS, Map.of("waybillNo", "000726050021"), chen.csrf())); // missing key
+            expect(400, chen.post(PICKUPS, Map.of("waybillNo", 726050021), chen.csrf(), "num-waybill"));
+            expect(400, chen.post(PICKUPS, Map.of("waybillNo", "   "), chen.csrf(), "blank-waybill"));
+            expect(400, chen.post(PICKUPS, Map.of("waybillNo", "000726050021", "expectedAuthorizationVersion", 0),
+                    chen.csrf(), "num-version"));
+            expect(400, chen.get(PICKUP_ITEMS + "?page=0"));
+            expect(400, chen.get(PICKUP_ITEMS + "?pageSize=101"));
+
+            // Pending list only includes valid active direct-delivery authorization for self (000726050021 with version 2).
+            var chenPending = expect(200, chen.get(PICKUP_ITEMS)).path("items");
+            assertEquals(List.of("000726050021"),
+                    chenPending.findValues("waybillNo").stream().map(JsonNode::asText).toList());
+            assertEquals("2", chenPending.get(0).path("authorizationVersion").asText());
+
+            var before = pickupCounts();
+            var parcelsBefore = parcelCustodySnapshot("00072605002%");
+
+            // Non-leaking unified 403 PICKUP_NOT_AUTHORIZED for unknown, colleague, foreign, transfer, revoked.
+            var unknownErr = expect(403, chen.post(PICKUPS, Map.of("waybillNo", "000999999999"), chen.csrf(), "rej-unknown"));
+            var colleagueErr = expect(403, chen.post(PICKUPS, Map.of("waybillNo", "000726050025"), chen.csrf(), "rej-colleague"));
+            var foreignErr = expect(403, chen.post(PICKUPS, Map.of("waybillNo", "000726050026"), chen.csrf(), "rej-foreign"));
+            var foreignToLocalErr = expect(403, wang.post(PICKUPS, Map.of("waybillNo", "000726050021"), wang.csrf(), "rej-foreign-local"));
+            var transferErr = expect(403, chen.post(PICKUPS, Map.of("waybillNo", "000726050024"), chen.csrf(), "rej-transfer"));
+            var revokedErr = expect(403, chen.post(PICKUPS, Map.of("waybillNo", "000726050022"), chen.csrf(), "rej-revoked"));
+            for (var err : List.of(unknownErr, colleagueErr, foreignErr, foreignToLocalErr, transferErr, revokedErr)) {
+                assertEquals("PICKUP_NOT_AUTHORIZED", err.path("code").asText());
+                assertEquals(unknownErr.path("detail").asText(), err.path("detail").asText());
+            }
+
+            // Stale version rejected with 409 AUTHORIZATION_VERSION_CONFLICT.
+            assertEquals("AUTHORIZATION_VERSION_CONFLICT", expect(409, chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050021", "expectedAuthorizationVersion", "0"),
+                    chen.csrf(), "rej-stale")).path("code").asText());
+
+            // Expired authorization rejected with 409 PICKUP_AUTHORIZATION_EXPIRED.
+            assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050023", "expectedAuthorizationVersion", "0"),
+                    chen.csrf(), "rej-expired")).path("code").asText());
+
+            // Courier on leave rejected with 409 PICKUP_AUTHORIZATION_EXPIRED and sees empty pending list.
+            jdbc.sql("""
+                    UPDATE shift_member m JOIN worker_profile w ON w.id = m.worker_id
+                    SET m.duty_status = 'ON_LEAVE'
+                    WHERE m.shift_id = :shift AND w.worker_no = 'courier-chen'
+                    """).param("shift", jianganShiftId).update();
+            try {
+                assertEquals(0, expect(200, chen.get(PICKUP_ITEMS)).path("total").asInt());
+                assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, chen.post(PICKUPS,
+                        Map.of("waybillNo", "000726050021", "expectedAuthorizationVersion", "2"),
+                        chen.csrf(), "rej-on-leave")).path("code").asText());
+            } finally {
+                jdbc.sql("""
+                        UPDATE shift_member m JOIN worker_profile w ON w.id = m.worker_id
+                        SET m.duty_status = 'ON_DUTY'
+                        WHERE m.shift_id = :shift AND w.worker_no = 'courier-chen'
+                        """).param("shift", jianganShiftId).update();
+            }
+
+            // Zero business facts written on any rejection.
+            assertPickupDelta(before, 0, 0, 0, 0);
+            assertEquals(parcelsBefore, parcelCustodySnapshot("00072605002%"));
+            expect(404, chen.get(RECEIPT_OP + "rej-stale"));
+            expect(404, chen.get(RECEIPT_OP + "rej-colleague"));
+
+            // Inactive worker profile is rejected with 403 FORBIDDEN without DB writes.
+            jdbc.sql("UPDATE worker_profile SET active = FALSE WHERE worker_no = 'courier-chen'").update();
+            try {
+                expect(403, chen.get(PICKUP_ITEMS));
+                expect(403, chen.get(CURRENT_TRIP));
+                expect(403, chen.post(PICKUPS, Map.of("waybillNo", "000726050021", "expectedAuthorizationVersion", "2"),
+                        chen.csrf(), "rej-inactive-worker"));
+            } finally {
+                jdbc.sql("UPDATE worker_profile SET active = TRUE WHERE worker_no = 'courier-chen'").update();
+            }
+
+            // Once Liu picks up 000726050025, Chen scanning it still gets the identical non-leaking 403.
+            expect(201, liu.post(PICKUPS, Map.of("waybillNo", "000726050025", "expectedAuthorizationVersion", "0"),
+                    liu.csrf(), "liu-picks-0025"));
+            var heldByOtherErr = expect(403, chen.post(PICKUPS, Map.of("waybillNo", "000726050025"),
+                    chen.csrf(), "rej-held-by-colleague"));
+            assertEquals(unknownErr.path("code").asText(), heldByOtherErr.path("code").asText());
+            assertEquals(unknownErr.path("detail").asText(), heldByOtherErr.path("detail").asText());
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    @Test
+    void handlesConcurrentSameParcelAndFirstTripCreationWithoutDuplicateCounts() throws Exception {
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
+                Map.of("waybillNo", "000726050031", "street", "江岸配送街", "community", "东区直派小区"),
+                Map.of("waybillNo", "000726050032", "street", "江岸配送街", "community", "东区直派小区")
+        ));
+
+        long parcel1 = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050031'").query(Long.class).single();
+        long parcel2 = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050032'").query(Long.class).single();
+        long chenWorkerId = jdbc.sql("""
+                SELECT w.id FROM worker_profile w JOIN org_unit u ON u.id = w.unit_id
+                WHERE u.code = 'JIANGAN-DEMO' AND w.worker_no = 'courier-chen'
+                """).query(Long.class).single();
+
+        try (var sessionA = login(port, "courier-chen-acc"); var sessionB = login(port, "courier-chen-acc");
+             var pool = Executors.newVirtualThreadPerTaskExecutor();
+             Connection gateConn = dataSource.getConnection()) {
+            var before = pickupCounts();
+            var csrfA = sessionA.csrf();
+            var csrfB = sessionB.csrf();
+
+            // Hold worker_profile FOR UPDATE so BOTH requests pass parcel lock with zero open trips
+            // and simultaneously race into the first-trip opening path when released.
+            gateConn.setAutoCommit(false);
+            try (var lockWorker = gateConn.prepareStatement("SELECT id FROM worker_profile WHERE id = ? FOR UPDATE")) {
+                lockWorker.setLong(1, chenWorkerId);
+                try (var rs = lockWorker.executeQuery()) {
+                    assertTrue(rs.next());
+                }
+            }
+            var f1 = pool.submit(() -> sessionA.post(PICKUPS,
+                    Map.of("waybillNo", "000726050031", "expectedAuthorizationVersion", "0"),
+                    csrfA, "conc-first-a"));
+            var f2 = pool.submit(() -> sessionB.post(PICKUPS,
+                    Map.of("waybillNo", "000726050032", "expectedAuthorizationVersion", "0"),
+                    csrfB, "conc-first-b"));
+            LocalDateTime gateDeadline = BeijingTime.now().plusSeconds(5);
+            waitForParcelLockedBefore(parcel1, gateDeadline);
+            waitForParcelLockedBefore(parcel2, gateDeadline);
+            assertEquals(before.get(0), count("delivery_trip"));
+            gateConn.commit();
+
+            var r1 = expect(201, f1.get(20, TimeUnit.SECONDS));
+            var r2 = expect(201, f2.get(20, TimeUnit.SECONDS));
+            assertEquals(r1.path("tripId").asText(), r2.path("tripId").asText());
+            assertEquals(List.of(false, true),
+                    List.of(r1.path("tripCreated").asBoolean(), r2.path("tripCreated").asBoolean()).stream().sorted().toList());
+            assertEquals(List.of(1, 2),
+                    List.of(r1.path("pickedUpCount").asInt(), r2.path("pickedUpCount").asInt()).stream().sorted().toList());
+            assertPickupDelta(before, 1, 2, 2, 2);
+
+            // Concurrent different-key scans of the SAME parcel (000726050031 already picked up, or fresh 000726050033).
+            releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
+                    Map.of("waybillNo", "000726050033", "street", "江岸配送街", "community", "东区直派小区")
+            ));
+            var startSame = new CountDownLatch(1);
+            var s1 = pool.submit(() -> {
+                startSame.await();
+                return sessionA.post(PICKUPS, Map.of("waybillNo", "000726050033", "expectedAuthorizationVersion", "0"),
+                        csrfA, "conc-same-a");
+            });
+            var s2 = pool.submit(() -> {
+                startSame.await();
+                return sessionB.post(PICKUPS, Map.of("waybillNo", "000726050033", "expectedAuthorizationVersion", "0"),
+                        csrfB, "conc-same-b");
+            });
+            startSame.countDown();
+            var resA = s1.get(20, TimeUnit.SECONDS);
+            var resB = s2.get(20, TimeUnit.SECONDS);
+            var statuses = List.of(resA.statusCode(), resB.statusCode()).stream().sorted().toList();
+            assertEquals(List.of(200, 201), statuses);
+            var winner = resA.statusCode() == 201 ? expect(201, resA) : expect(201, resB);
+            var dup = resA.statusCode() == 200 ? expect(200, resA) : expect(200, resB);
+            assertEquals("PICKED_UP", winner.path("status").asText());
+            assertEquals("ALREADY_PICKED_UP", dup.path("status").asText());
+            assertEquals(winner.path("receivedEventId"), dup.path("receivedEventId"));
+            assertPickupDelta(before, 1, 3, 3, 3);
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    @Test
+    void respectsPostLockAuthorizationReplacementInIsolatedMySqlLockFixture() throws Exception {
+        // Isolated MySQL locking fixture simulating the not-yet-delivered revoke/re-release endpoint:
+        // holds parcel PK FOR UPDATE -> reassigns authorization to Liu & bumps version -> commits while Chen's scan waits.
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
+                Map.of("waybillNo", "000726050041", "street", "江岸配送街", "community", "东区直派小区")
+        ));
+        long parcelId = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050041'").query(Long.class).single();
+        long liuWorkerId = jdbc.sql("""
+                SELECT w.id FROM worker_profile w JOIN org_unit u ON u.id = w.unit_id
+                WHERE u.code = 'JIANGAN-DEMO' AND w.worker_no = 'courier-liu'
+                """).query(Long.class).single();
+
+        try (var chen = login(port, "courier-chen-acc"); var liu = login(port, "courier-liu-acc");
+             var pool = Executors.newVirtualThreadPerTaskExecutor();
+             Connection lockConn = dataSource.getConnection()) {
+            var before = pickupCounts();
+            lockConn.setAutoCommit(false);
+            try (var lockParcel = lockConn.prepareStatement("SELECT version FROM parcel WHERE id = ? FOR UPDATE")) {
+                lockParcel.setLong(1, parcelId);
+                try (var rs = lockParcel.executeQuery()) {
+                    assertTrue(rs.next());
+                }
+            }
+            var csrf = chen.csrf();
+            var chenScan = pool.submit(() -> chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050041", "expectedAuthorizationVersion", "0"),
+                    csrf, "race-stale-chen"));
+
+            // Give Chen's request time to reach the parcel row lock before committing reassignment to Liu.
+            Thread.sleep(300);
+            try (var updateAuth = lockConn.prepareStatement(
+                    "UPDATE parcel_authorization SET authorized_worker_id = ?, version = version + 1 WHERE parcel_id = ?")) {
+                updateAuth.setLong(1, liuWorkerId);
+                updateAuth.setLong(2, parcelId);
+                assertEquals(1, updateAuth.executeUpdate());
+            }
+            lockConn.commit();
+
+            // Chen wakes up after lock release, sees Liu now owns authorization, and is rejected without side effects.
+            var rejected = expect(403, chenScan.get(15, TimeUnit.SECONDS));
+            assertEquals("PICKUP_NOT_AUTHORIZED", rejected.path("code").asText());
+            assertPickupDelta(before, 0, 0, 0, 0);
+            assertEquals("IN_STATION", jdbc.sql("SELECT stage FROM parcel WHERE id = :id").param("id", parcelId).query(String.class).single());
+
+            // Liu can now pick up with the updated authorization version "1".
+            var liuPickup = expect(201, liu.post(PICKUPS,
+                    Map.of("waybillNo", "000726050041", "expectedAuthorizationVersion", "1"),
+                    liu.csrf(), "race-winner-liu"));
+            assertEquals("PICKED_UP", liuPickup.path("status").asText());
+            assertPickupDelta(before, 1, 1, 1, 1);
+
+            // Reverse order: Chen's pickup commits first, then competing re-release checks post-lock state and sees OUT_FOR_DELIVERY / USED.
+            releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
+                    Map.of("waybillNo", "000726050042", "street", "江岸配送街", "community", "东区直派小区")
+            ));
+            long parcel2 = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050042'").query(Long.class).single();
+            long versionBefore = jdbc.sql("SELECT version FROM parcel WHERE id = :id").param("id", parcel2).query(Long.class).single();
+            var chenWins = expect(201, chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050042", "expectedAuthorizationVersion", "0"),
+                    chen.csrf(), "race-chen-first"));
+            assertEquals("PICKED_UP", chenWins.path("status").asText());
+            try (var checkLock = lockConn.prepareStatement("""
+                    SELECT p.version, p.stage, p.holder_kind, a.status
+                    FROM parcel p JOIN parcel_authorization a ON a.parcel_id = p.id
+                    WHERE p.id = ? FOR UPDATE
+                    """)) {
+                checkLock.setLong(1, parcel2);
+                try (var rs = checkLock.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals(versionBefore + 1, rs.getLong("version"));
+                    assertEquals("OUT_FOR_DELIVERY", rs.getString("stage"));
+                    assertEquals("WORKER", rs.getString("holder_kind"));
+                    assertEquals("USED", rs.getString("status"));
+                }
+            }
+            lockConn.commit();
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    @Test
+    void rejectsWhenAuthorizationExpiresWhileWaitingForShiftOrTripLockWithoutWritingFacts() throws Exception {
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
+                Map.of("waybillNo", "000726050061", "street", "江岸配送街", "community", "东区直派小区"),
+                Map.of("waybillNo", "000726050062", "street", "江岸配送街", "community", "东区直派小区"),
+                Map.of("waybillNo", "000726050063", "street", "江岸配送街", "community", "东区直派小区")
+        ));
+        long parcel1 = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050061'").query(Long.class).single();
+        long parcel3 = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050063'").query(Long.class).single();
+
+        try (var chen = login(port, "courier-chen-acc");
+             var pool = Executors.newVirtualThreadPerTaskExecutor();
+             Connection lockConn = dataSource.getConnection()) {
+            lockConn.setAutoCommit(false);
+
+            // Case 1: No open trip yet; authorization expires while waiting on duty_shift FOR SHARE lock.
+            var beforeShiftWait = pickupCounts();
+            var parcel1Before = parcelCustodySnapshot("000726050061");
+            LocalDateTime expiry1 = BeijingTime.now().plus(Duration.ofMillis(900));
+            jdbc.sql("UPDATE parcel_authorization SET valid_until = :until WHERE parcel_id = :id")
+                    .param("until", expiry1).param("id", parcel1).update();
+            try (var lockShift = lockConn.prepareStatement("SELECT id FROM duty_shift WHERE id = ? FOR UPDATE")) {
+                lockShift.setLong(1, Long.parseLong(jianganShiftId));
+                try (var rs = lockShift.executeQuery()) {
+                    assertTrue(rs.next());
+                }
+            }
+            var csrf1 = chen.csrf();
+            var scan1 = pool.submit(() -> chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050061", "expectedAuthorizationVersion", "0"),
+                    csrf1, "expire-wait-shift-lock"));
+            waitForParcelLockedBefore(parcel1, expiry1);
+            assertTrue(BeijingTime.now().isBefore(expiry1), "Scan should have entered lock wait before expiry");
+            sleepUntilPast(expiry1);
+            lockConn.commit();
+
+            assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, scan1.get(15, TimeUnit.SECONDS)).path("code").asText());
+            assertPickupDelta(beforeShiftWait, 0, 0, 0, 0);
+            assertEquals(parcel1Before, parcelCustodySnapshot("000726050061"));
+            expect(404, chen.get(RECEIPT_OP + "expire-wait-shift-lock"));
+
+            // Case 2: Open trip exists; authorization expires while waiting on delivery_trip FOR UPDATE lock.
+            var opened = expect(201, chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050062", "expectedAuthorizationVersion", "0"),
+                    chen.csrf(), "open-trip-for-wait"));
+            long tripId = Long.parseLong(opened.path("tripId").asText());
+            var beforeTripWait = pickupCounts();
+            var parcel3Before = parcelCustodySnapshot("000726050063");
+            LocalDateTime expiry3 = BeijingTime.now().plus(Duration.ofMillis(900));
+            jdbc.sql("UPDATE parcel_authorization SET valid_until = :until WHERE parcel_id = :id")
+                    .param("until", expiry3).param("id", parcel3).update();
+            try (var lockTrip = lockConn.prepareStatement("SELECT id FROM delivery_trip WHERE id = ? FOR UPDATE")) {
+                lockTrip.setLong(1, tripId);
+                try (var rs = lockTrip.executeQuery()) {
+                    assertTrue(rs.next());
+                }
+            }
+            var csrf3 = chen.csrf();
+            var scan3 = pool.submit(() -> chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050063", "expectedAuthorizationVersion", "0"),
+                    csrf3, "expire-wait-trip-lock"));
+            waitForParcelLockedBefore(parcel3, expiry3);
+            assertTrue(BeijingTime.now().isBefore(expiry3), "Scan should have entered trip lock wait before expiry");
+            sleepUntilPast(expiry3);
+            lockConn.commit();
+
+            assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, scan3.get(15, TimeUnit.SECONDS)).path("code").asText());
+            assertPickupDelta(beforeTripWait, 0, 0, 0, 0);
+            assertEquals(parcel3Before, parcelCustodySnapshot("000726050063"));
+            expect(404, chen.get(RECEIPT_OP + "expire-wait-trip-lock"));
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    private void waitForParcelLockedBefore(long parcelId, LocalDateTime deadline) throws Exception {
+        while (BeijingTime.now().isBefore(deadline.minus(Duration.ofMillis(100)))) {
+            try (Connection probe = dataSource.getConnection()) {
+                probe.setAutoCommit(false);
+                try (var ps = probe.prepareStatement("SELECT id FROM parcel WHERE id = ? FOR UPDATE NOWAIT")) {
+                    ps.setLong(1, parcelId);
+                    try (var rs = ps.executeQuery()) {
+                        rs.next();
+                    }
+                } finally {
+                    probe.rollback();
+                }
+            } catch (java.sql.SQLException locked) {
+                if (locked.getErrorCode() == 3572) {
+                    return;
+                }
+                throw locked;
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Pickup transaction did not acquire parcel lock before expiry window");
+    }
+
+    private static void sleepUntilPast(LocalDateTime target) throws InterruptedException {
+        while (!BeijingTime.now().isAfter(target.plus(Duration.ofMillis(100)))) {
+            Thread.sleep(30);
+        }
+    }
+
+    @Test
+    void rollsBackEntirePickupTransactionWhenAnyWriteFails() throws Exception {
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
+                Map.of("waybillNo", "000726050051", "street", "江岸配送街", "community", "东区直派小区")
+        ));
+        long parcelId = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050051'").query(Long.class).single();
+
+        try (var chen = login(port, "courier-chen-acc")) {
+            var csrf = chen.csrf();
+            var before = pickupCounts();
+            var constraints = List.of(
+                    new String[]{"parcel_event", "event_type <> 'COURIER_PICKED_UP' OR parcel_id <> " + parcelId},
+                    new String[]{"custody_handover", "to_kind <> 'WORKER'"},
+                    new String[]{"trip_parcel", "parcel_id <> " + parcelId}
+            );
+            for (var spec : constraints) {
+                jdbc.sql("ALTER TABLE " + spec[0] + " ADD CONSTRAINT test_fail_pickup CHECK (" + spec[1] + ")").update();
+                try {
+                    expect(500, chen.post(PICKUPS,
+                            Map.of("waybillNo", "000726050051", "expectedAuthorizationVersion", "0"),
+                            csrf, "rollback-pickup-0051"));
+                    expect(404, chen.get(RECEIPT_OP + "rollback-pickup-0051"));
+                    assertPickupDelta(before, 0, 0, 0, 0);
+                    assertEquals("IN_STATION", jdbc.sql("SELECT stage FROM parcel WHERE id = :id").param("id", parcelId).query(String.class).single());
+                    assertEquals("ACTIVE", jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :id").param("id", parcelId).query(String.class).single());
+                } finally {
+                    jdbc.sql("ALTER TABLE " + spec[0] + " DROP CHECK test_fail_pickup").update();
+                }
+            }
+            // Retry with the same key succeeds after failure is cleared.
+            expect(201, chen.post(PICKUPS,
+                    Map.of("waybillNo", "000726050051", "expectedAuthorizationVersion", "0"),
+                    csrf, "rollback-pickup-0051"));
+            assertPickupDelta(before, 1, 1, 1, 1);
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    private JsonNode releaseParcels(String networkCode, String dispatcherName, String operatorName,
+                                    String shiftId, List<Map<String, String>> parcels) throws Exception {
+        int id = seq.getAndIncrement();
+        try (var dispatcher = login(port, dispatcherName); var operator = login(port, operatorName)) {
+            String batchId = expect(201, dispatcher.post(BATCHES, Map.of(
+                    "targetNetworkCode", networkCode,
+                    "sourceBatchNo", "COURIER-TEST-" + id,
+                    "parcels", parcels), dispatcher.csrf())).path("id").asText();
+            for (var parcel : parcels) {
+                String waybill = parcel.get("waybillNo");
+                expect(201, operator.post(BATCHES + "/" + batchId + "/receipts",
+                        Map.of("waybillNo", waybill), operator.csrf(), "courier-in-" + id + "-" + waybill));
+                DraftPlanHttpTests.confirmHome(jdbc, waybill);
+            }
+            var now = BeijingTime.fromDatabase(BeijingTime.now()).toString();
+            var plan = expect(201, dispatcher.post(PLANS,
+                    Map.of("batchId", batchId, "shiftId", shiftId, "at", now), dispatcher.csrf()));
+            var selections = new java.util.ArrayList<Map<String, String>>();
+            for (var group : plan.path("groups")) {
+                for (var item : group.path("items")) {
+                    if (!item.path("proposedWorkerId").isNull()) {
+                        selections.add(Map.of(
+                                "parcelId", item.path("parcelId").asText(),
+                                "expectedParcelVersion", item.path("parcelVersion").asText()));
+                    }
+                }
+            }
+            return expect(200, dispatcher.post(PLANS + "/" + plan.path("id").asText() + "/releases",
+                    Map.of("expectedVersion", "0", "items", selections), dispatcher.csrf(), "courier-rel-" + id));
+        }
+    }
+
+    private void closeOpenTrips() {
+        jdbc.sql("UPDATE delivery_trip SET status = 'CLOSED', closed_at = :now WHERE status = 'OPEN'")
+                .param("now", BeijingTime.now()).update();
+        jdbc.sql("UPDATE parcel_authorization SET status = 'REVOKED' WHERE status = 'ACTIVE'").update();
+    }
+
+    private List<Long> pickupCounts() {
+        return List.of(
+                count("delivery_trip"),
+                count("trip_parcel"),
+                jdbc.sql("SELECT COUNT(*) FROM parcel_event WHERE event_type = 'COURIER_PICKED_UP'").query(Long.class).single(),
+                count("custody_handover")
+        );
+    }
+
+    private void assertPickupDelta(List<Long> before, long trips, long tripParcels, long events, long handovers) {
+        assertEquals(List.of(before.get(0) + trips, before.get(1) + tripParcels,
+                before.get(2) + events, before.get(3) + handovers), pickupCounts());
+    }
+
+    private long count(String table) {
+        return jdbc.sql("SELECT COUNT(*) FROM " + table).query(Long.class).single();
+    }
+
+    private List<Map<String, Object>> parcelCustodySnapshot(String likePattern) {
+        return jdbc.sql("""
+                SELECT p.waybill_no, p.stage, p.holder_kind, p.holder_unit_id, p.holder_worker_id, p.version,
+                       a.status, a.version AS auth_version
+                FROM parcel p LEFT JOIN parcel_authorization a ON a.parcel_id = p.id
+                WHERE p.waybill_no LIKE :pattern ORDER BY p.waybill_no
+                """).param("pattern", likePattern).query().listOfRows();
+    }
+
+    private String createActiveShift(String unitCode, String shiftCode, List<String> workerNos) {
+        var now = BeijingTime.now();
+        jdbc.sql("""
+                INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
+                SELECT id, :day, :code, :start, :end FROM org_unit WHERE code = :unit
+                """).param("day", now.toLocalDate()).param("code", shiftCode)
+                .param("start", now.minusHours(1)).param("end", now.plusHours(4)).param("unit", unitCode).update();
+        String shiftId = jdbc.sql("""
+                SELECT CAST(s.id AS CHAR) FROM duty_shift s JOIN org_unit u ON u.id = s.unit_id
+                WHERE u.code = :unit AND s.code = :code
+                """).param("unit", unitCode).param("code", shiftCode).query(String.class).single();
+        for (String workerNo : workerNos) {
+            jdbc.sql("""
+                    INSERT INTO shift_member (shift_id, worker_id, duty_status)
+                    SELECT :shift, w.id, 'ON_DUTY'
+                    FROM worker_profile w JOIN org_unit u ON u.id = w.unit_id
+                    WHERE u.code = :unit AND w.worker_no = :worker
+                    """).param("shift", shiftId).param("unit", unitCode).param("worker", workerNo).update();
+        }
+        return shiftId;
+    }
+
+    private void addCourierAccount(String loginName, String unitCode, String workerNo) {
+        jdbc.sql("""
+                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, must_change_password)
+                SELECT u.id, w.id, :login, a.password_hash, 'NETWORK_COURIER', FALSE
+                FROM org_unit u
+                JOIN worker_profile w ON w.unit_id = u.id AND w.worker_no = :worker
+                CROSS JOIN employee_account a
+                WHERE u.code = :unit AND a.login_name = 'operator-xu'
+                """).param("login", loginName).param("worker", workerNo).param("unit", unitCode).update();
+    }
+
+    private void addOperatorAccount(String loginName, String unitCode) {
+        jdbc.sql("""
+                INSERT INTO employee_account (unit_id, login_name, password_hash, role_code, must_change_password)
+                SELECT u.id, :login, a.password_hash, 'NETWORK_OPERATOR', FALSE
+                FROM org_unit u CROSS JOIN employee_account a
+                WHERE u.code = :unit AND a.login_name = 'operator-xu'
+                """).param("login", loginName).param("unit", unitCode).update();
+    }
+
+    private void addNonCourierWorkerAccount(String loginName, String unitCode, String workerNo,
+                                            String workerKind, String roleCode, String displayName) {
+        jdbc.sql("""
+                INSERT INTO worker_profile (unit_id, worker_no, kind, display_name)
+                SELECT id, :worker, :kind, :name FROM org_unit WHERE code = :unit
+                """).param("worker", workerNo).param("kind", workerKind).param("name", displayName)
+                .param("unit", unitCode).update();
+        jdbc.sql("""
+                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, must_change_password)
+                SELECT u.id, w.id, :login, a.password_hash, :role, FALSE
+                FROM org_unit u
+                JOIN worker_profile w ON w.unit_id = u.id AND w.worker_no = :worker
+                CROSS JOIN employee_account a
+                WHERE u.code = :unit AND a.login_name = 'operator-xu'
+                """).param("login", loginName).param("worker", workerNo).param("role", roleCode)
+                .param("unit", unitCode).update();
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class TimeoutConfiguration {
+        @Bean
+        HoldPickupResponse holdPickupResponse() {
+            return new HoldPickupResponse();
+        }
+    }
+
+    static class HoldPickupResponse extends OncePerRequestFilter {
+        static final String KEY = "courier-timeout-original";
+        volatile CountDownLatch committed = new CountDownLatch(1);
+        volatile CountDownLatch release = new CountDownLatch(1);
+        private final AtomicBoolean held = new AtomicBoolean();
+
+        void reset() {
+            committed = new CountDownLatch(1);
+            release = new CountDownLatch(1);
+            held.set(false);
+        }
+
+        @Override
+        protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
+                throws ServletException, IOException {
+            if (!KEY.equals(request.getHeader("Idempotency-Key")) || !held.compareAndSet(false, true)) {
+                chain.doFilter(request, response);
+                return;
+            }
+            var buffered = new ContentCachingResponseWrapper(response);
+            chain.doFilter(request, buffered);
+            committed.countDown();
+            try {
+                release.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException failure) {
+                Thread.currentThread().interrupt();
+                throw new ServletException(failure);
+            }
+            buffered.copyBodyToResponse();
+        }
+    }
+}
