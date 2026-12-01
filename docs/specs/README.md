@@ -1,20 +1,34 @@
-# 模块规格
+# 模块 Ticket 索引
 
-Spec 定义一个可验收的业务结果。编号在模块内递增，引用时带模块名，例如 `station/0001`。
+项目级 Spec 在上一级 `docs/`，包括[项目手册](../PROJECT.md)、[模块设计](../MODULES.md)、[架构设计](../ARCHITECTURE.md)、[数据模型](../DATABASE.md)和[工程规范](../ENGINEERING.md)。本目录按模块存放 Ticket，每个编号文件描述一项业务交付。
+
+## Spec 和 Ticket 命名
+
+| 对象 | 文件与标题 | 引用方式 |
+| --- | --- | --- |
+| 项目级 Spec | `docs/` 下现有的项目设计文档，按主题维护。 | 用文档名和章节链接。 |
+| 模块 Ticket | `docs/specs/<模块>/<四位编号>-<英文短名>.md`。一级标题用「四位编号 中文业务结果」。编号在模块内递增。 | 用 `模块/编号` 加中文标题，链接到 Ticket 文件。 |
+| 本地执行子票 | `.scratch/<模块>-<模块票编号>/issues/<两位票号>-<英文短名>.md`。已有 `11A` 等子票编号沿用。 | 用 `模块/编号#子票号` 加中文标题，并给出实际文件路径。 |
+
+文件名的英文短名用小写单词，以连字符分隔。标题和索引使用一致的业务术语，例如「生成领件草案」「发布直派清单」「扫码领件」。模块 Ticket 链接适用的项目级 Spec 章节。已有执行子票继续用原文件记录状态和验收证据。
+
+例如，[planning/0001 按片区生成和调整领件草案](planning/0001-area-pickup-plan.md) 是模块 Ticket。`planning/0001#07` 是已有执行子票「配送草案接入真实上门候选」，位于本地 `.scratch/planning-0001/issues/07-use-real-home-candidates.md`。已有编号和文件路径继续使用。
+
+## 模块索引
 
 | 模块或操作入口 | 当前入口 | 接续条件 |
 | --- | --- | --- |
 | 网点与运力 `station` | [0001 片区责任与当班人员](station/0001-station-areas-and-capacity.md) | 可独立验收片区、班次和当前在岗人员。 |
 | 包裹履约 `fulfillment` | [0001 扫码入站、自动分区与查件](fulfillment/0001-inbound-scan-and-area-matching.md) · [0002 异常跟进、遗失与找回](fulfillment/0002-exception-ownership-and-recovery.md) | 验实收与分区，再验异常归属、按期限处理、赔付申请与扫码找回。 |
-| 配送计划 `planning` | [0001 按片区生成和调整领件草案](planning/0001-area-pickup-plan.md) | 使用当班人员和已到站待安排件，可先用固定样例验草案。 |
-| 账号与身份 `identity` | [0001 网点与驿站员工权限](identity/0001-station-accounts-and-access.md) · [0002 收件人账号与登录](identity/0002-recipient-accounts-and-access.md) | 验网点调度、驿站站长与两类配送员的所属单位和权限隔离。 |
-| 下属驿站 `pickup-station` | [0001 分拨交接与收货对账](pickup-station/0001-transfer-and-receiving.md) · [0002 上门、失败续派与计件](pickup-station/0002-home-delivery-service.md) | 先验司机现场交接、驿站批签和未签收差异，再验本站上门、失败处理和计件。 |
+| 配送计划 `planning` | [0001 按片区生成和调整领件草案](planning/0001-area-pickup-plan.md) · [0002 发布网点直派清单与逐票领件授权](planning/0002-release-home-pickup-authorizations.md) | 草案已交付，发布沿用真实 HOME 候选与站内保管规则。草案的执行子票见本地 `.scratch/planning-0001/issues/`。 |
+| 账号与身份 `identity` | [0001 网点与驿站员工权限](identity/0001-station-accounts-and-access.md) · [0002 收件人账号与登录](identity/0002-recipient-accounts-and-access.md) | 验网点岗位、站长与收件人各自的单位或运单权限。 |
+| 下属驿站 `pickup-station` | [0001 分拨交接、对账与自取](pickup-station/0001-transfer-and-receiving.md) | 第 2 阶段验实际发出、驿站批签、拒收回交、备货与核销。 |
 | 转运司机工作台 `transfer-driver` | [0001 网点转运司机工作台](transfer-driver/0001-station-transfer-workbench.md) | 使用驿站分拨批次和履约交接，验司机接手、现场核对和异常回交。 |
 | 配送员工作台 `courier` | [0001 按趟领件与配送工作台](courier/0001-trip-delivery-workbench.md) | 先用固定数据验页面，联调依赖配送员登录、已发布清单和履约交接操作。 |
-| 收件人服务 `tracking` | [0001 收件人查件与通知演示](tracking/0001-recipient-parcel-tracking.md) · [0002 收件人 AI 智能客服](tracking/0002-recipient-ai-support.md) | 查件依赖收件人登录与履约记录。客服复用逐票授权与可见详情，用模拟模型和合成联系方式验收。 |
-| 在途查件 `presence` | [0001 在途位置与剩余路程](presence/0001-trip-location-and-remaining-route.md) | 依赖实际趟次与配送员确认的停靠顺序。用真实 Redis 和高德模拟接口核对位置、剩余站数与道路耗时。 |
-| 预计送达 `eta` | [0001 在途预计送达时段](eta/0001-in-transit-delivery-estimate.md) | 依赖在途路线和实际履约结果，先用固定数据验 FastAPI 计算，再验证网点与收件人的展示。 |
+| 收件人服务 `tracking` | [0001 收件人查件与通知演示](tracking/0001-recipient-parcel-tracking.md) · [0002 收件人 AI 智能客服](tracking/0002-recipient-ai-support.md) | MVP 查件依赖收件人会话和履约记录。第 4 阶段客服用基础 ETA 与其他逐票授权只读工具。 |
+| 在途查件 `presence` | [0001 在途位置与剩余路程](presence/0001-trip-location-and-remaining-route.md) | 第 5 阶段使用实际网点趟次，在真实 Redis 上验点位时效，用模拟高德联调路线。 |
+| 预计送达 `eta` | [0001 动态预计送达](eta/0001-in-transit-delivery-estimate.md) | 第 3 阶段基础 ETA 使用网点计划、实际进度和历史耗时；第 5 阶段评估位置与路线特征。 |
 
-业务主线先核对[网点直派与分拨](../MODULES.md#上门派送与到点自取)，再跑通下属驿站收货、上门和异常处理。[履约状态与计划发布](../MODULES.md#履约状态与计划发布)提供两类配送共用的领件、退回与异常规则。 [实施依赖](../MODULES.md#拆-spec-和-ticket-的顺序)
+按[路线图](../ROADMAP.md#当前阶段与开工入口)先完成网点直派，再进入驿站分拨验收、自取、基础 ETA、AI 客服和增强阶段。共用履约契约见[履约状态与计划发布](../MODULES.md#履约状态与计划发布)。
 
 并行工作时，先对齐共享输入和输出。独立模块可用固定数据过自己的业务测试，联调再换成实际模块接口。有基线提交后，各任务按协作规则使用独立 worktree、端口和测试库。
