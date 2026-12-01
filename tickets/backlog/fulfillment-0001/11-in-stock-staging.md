@@ -4,7 +4,7 @@
 
 **前置依赖**　05、07
 
-**状态**　ready-for-agent
+**状态**　backlog（11a 上门候选已随 PR #15 合入，剩余非上门汇总视图延后至 MVP 后）
 
 **批次拆分**　Batch 01 先交付 [11A 上门件在站备货候选](../../../.archive/tickets/fulfillment-0001/11a-home-staging-candidates.md)。本票保留投柜、商铺和驿站分拨候选的后续验收。
 
