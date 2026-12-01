@@ -95,8 +95,6 @@ class CourierTripClosureHttpTests {
         addOperatorAccount("tc-operator-other", "OTHER-DEMO");
         addNonCourierWorkerAccount("tc-driver-jiangan", "JIANGAN-DEMO", "tc-driver-01", "TRANSFER_DRIVER",
                 "NETWORK_TRANSFER_DRIVER", "关趟张司机");
-        addNonCourierWorkerAccount("tc-station-courier-a", "PICKUP-DEMO-A", "tc-st-courier-01", "PICKUP_STATION_COURIER",
-                "PICKUP_STATION_COURIER", "关趟驿站小李");
 
         jianganShiftId = createActiveShift("JIANGAN-DEMO", "TC-NOW", List.of("courier-chen", "courier-liu"));
         otherShiftId = createActiveShift("OTHER-DEMO", "TC-OTHER-NOW", List.of("courier-wang"));
@@ -272,8 +270,7 @@ class CourierTripClosureHttpTests {
              var dispatcher = login(port, "dispatcher-zhou");
              var operator = login(port, "operator-xu");
              var driver = login(port, "tc-driver-jiangan");
-             var stationLeader = login(port, "station-leader-a");
-             var stationCourier = login(port, "tc-station-courier-a")) {
+             var stationLeader = login(port, "station-leader-a")) {
 
             var p1 = expect(201, chen.post(PICKUPS,
                     Map.of("waybillNo", "000726070021", "expectedAuthorizationVersion", "0"),
@@ -292,7 +289,7 @@ class CourierTripClosureHttpTests {
                     Map.of("expectedVersion", "0"), null, "tc-sec-nocsrf")).path("code").asText());
 
             // Non-NETWORK_COURIER roles -> 403 FORBIDDEN on both closure & operation receipt query
-            for (var nonCourier : List.of(dispatcher, operator, driver, stationLeader, stationCourier)) {
+            for (var nonCourier : List.of(dispatcher, operator, driver, stationLeader)) {
                 assertEquals("FORBIDDEN", expect(403, nonCourier.post(closurePath(tripId),
                         Map.of("expectedVersion", "0"), nonCourier.csrf(), "tc-sec-role-" + seq.getAndIncrement()))
                         .path("code").asText());

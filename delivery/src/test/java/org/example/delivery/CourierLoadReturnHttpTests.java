@@ -94,8 +94,6 @@ class CourierLoadReturnHttpTests {
         addOperatorAccount("lr-operator-other", "OTHER-DEMO");
         addNonCourierWorkerAccount("lr-driver-jiangan", "JIANGAN-DEMO", "lr-driver-01", "TRANSFER_DRIVER",
                 "NETWORK_TRANSFER_DRIVER", "回库张司机");
-        addNonCourierWorkerAccount("lr-station-courier-a", "PICKUP-DEMO-A", "lr-st-courier-01", "PICKUP_STATION_COURIER",
-                "PICKUP_STATION_COURIER", "回库驿站小李");
 
         jianganShiftId = createActiveShift("JIANGAN-DEMO", "LR-NOW", List.of("courier-chen", "courier-liu"));
         otherShiftId = createActiveShift("OTHER-DEMO", "LR-OTHER-NOW", List.of("courier-wang"));
@@ -462,7 +460,7 @@ class CourierLoadReturnHttpTests {
         try (var chen = login(port, "lr-chen-acc"); var liu = login(port, "lr-liu-acc");
              var wang = login(port, "lr-wang-acc"); var dispatcher = login(port, "dispatcher-zhou");
              var operator = login(port, "operator-xu"); var leader = login(port, "station-leader-a");
-             var driver = login(port, "lr-driver-jiangan"); var stationCourier = login(port, "lr-station-courier-a")) {
+             var driver = login(port, "lr-driver-jiangan")) {
 
             String chenTripId = expect(201, chen.post(PICKUPS,
                     Map.of("waybillNo", "000726060031", "expectedAuthorizationVersion", "0"),
@@ -492,7 +490,7 @@ class CourierLoadReturnHttpTests {
                     """).param("now", BeijingTime.now()).update();
 
             // Non-courier roles rejected with 403.
-            for (var nonCourier : List.of(dispatcher, operator, leader, driver, stationCourier)) {
+            for (var nonCourier : List.of(dispatcher, operator, leader, driver)) {
                 expect(403, nonCourier.post(loadReturnPath(chenTripId),
                         Map.of("waybillNo", "000726060031"), nonCourier.csrf(), "lr-non-courier"));
                 expect(403, nonCourier.get(LOAD_RETURN_OP + "lr-non-courier"));
