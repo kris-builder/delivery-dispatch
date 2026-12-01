@@ -1,5 +1,6 @@
 package org.example.delivery;
 
+import java.util.List;
 import javax.sql.DataSource;
 
 import org.flywaydb.core.Flyway;
@@ -29,9 +30,10 @@ class RecipientMigrationTests {
         flyway.migrate();
         flyway.validate();
 
-        assertEquals(2, jdbc.sql("""
-                SELECT COUNT(*) FROM flyway_schema_history WHERE version IN ('17', '17.1') AND success = 1
-                """).query(Integer.class).single());
+        assertEquals(List.of("15", "16", "17", "17.1"), jdbc.sql("""
+                SELECT version FROM flyway_schema_history
+                WHERE version IN ('15', '16', '17', '17.1') AND success = 1 ORDER BY installed_rank
+                """).query(String.class).list());
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM recipient_account").query(Integer.class).single());
         assertEquals(4, jdbc.sql("SELECT COUNT(*) FROM parcel WHERE waybill_no LIKE 'IDENTITY01-%'")
                 .query(Integer.class).single());
