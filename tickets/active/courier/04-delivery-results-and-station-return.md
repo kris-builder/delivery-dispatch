@@ -2,7 +2,7 @@
 
 **所属 Spec** `courier/0001`（链接：`../../../docs/specs/courier/0001-trip-delivery-workbench.md`）
 
-**状态** `in-progress`
+**状态** `dev-complete`
 
 **前置依赖 / Worktree** 前置已合入 PR #18（Courier 0001 候领、领件、装车回库、关趟）；基线 `a16e147`；分支 `codex/courier-04-delivery-results`；工作树由 T3 `--worktree` 自动创建（`C:/Users/L/.t3/worktrees/delivery-dispatch/...`），以 `git rev-parse --show-toplevel` 实际输出为准；独占 Flyway `V16`（如需第二个迁移文件用 `V16_1`）；独立端口与库：`DELIVERY_API_PORT=8081`、Vite `npm run dev -- --port 5174`、`MYSQL_HOST_PORT=3309`、`MYSQL_DATABASE=delivery_courier04`、`docker compose -p dd-courier04`（`.env` 仅本地保留，不提交）。
 
@@ -32,22 +32,27 @@
 
 ## 验收场景
 
-- [ ] 本人持有件登记投递成功：配送员提交成功结果，返回 HTTP `200`，`trip_parcel` 结清，`parcel_event`（`DELIVERED_TO_RECIPIENT`）与 `custody_handover`（转收件人）各落库 1 笔。
-- [ ] 登记失败待返站并阻止关趟：配送员登记投递失败后包裹处于待返站且保管人仍为配送员；此时尝试关趟返回拒绝并列出该未结清运单。
-- [ ] 同键幂等重试：同一 `Idempotency-Key` 重试失败/成功登记只记录一次，尝试次数与交接记录不重复增加。
-- [ ] 越权隔离：同网点同事或外网点账号尝试为他人持有件登记结果，返回权限/归属拒绝，原有保管、趟次与尝试状态保持不变。
-- [ ] 路径隔离：对已登记失败待返站的包裹执行装车回库被拒绝；对普通在途件执行网点返站收回被拒绝。
-- [ ] 网点扫码收回与关趟：网点操作员扫码收回待返站包裹后，保管人转为网点，`parcel_event`（`STATION_RETURN_RECEIVED`）与 `custody_handover` 落库，原趟可成功关趟；重复收回只产生 1 笔交接。
-- [ ] 并发写入安全：网点返站收回与配送员重复登记结果并发执行（真实 MySQL Testcontainers 分别验证两种先提交顺序），仅符合当前状态的结果提交成功。
-- [ ] 迁移兼容：Flyway `V16` 在空库及已有 `V15` 数据的库上均可正常执行并通过校验。
-- [ ] 工作台前端验证：失败待返站件在工作台「待返站」分组可见，且扫码输入框在操作后保持就绪。
+- [x] 本人持有件登记投递成功：配送员提交成功结果，返回 HTTP `200`，`trip_parcel` 结清，`parcel_event`（`DELIVERED_TO_RECIPIENT`）与 `custody_handover`（转收件人）各落库 1 笔。
+- [x] 登记失败待返站并阻止关趟：配送员登记投递失败后包裹处于待返站且保管人仍为配送员；此时尝试关趟返回拒绝并列出该未结清运单。
+- [x] 同键幂等重试：同一 `Idempotency-Key` 重试失败/成功登记只记录一次，尝试次数与交接记录不重复增加。
+- [x] 越权隔离：同网点同事或外网点账号尝试为他人持有件登记结果，返回权限/归属拒绝，原有保管、趟次与尝试状态保持不变。
+- [x] 路径隔离：对已登记失败待返站的包裹执行装车回库被拒绝；对普通在途件执行网点返站收回被拒绝。
+- [x] 网点扫码收回与关趟：网点操作员扫码收回待返站包裹后，保管人转为网点，`parcel_event`（`STATION_RETURN_RECEIVED`）与 `custody_handover` 落库，原趟可成功关趟；重复收回只产生 1 笔交接。
+- [x] 并发写入安全：网点返站收回与配送员重复登记结果并发执行（真实 MySQL Testcontainers 分别验证两种先提交顺序），仅符合当前状态的结果提交成功。
+- [x] 迁移兼容：Flyway `V16` 在空库及已有 `V15` 数据的库上均可正常执行并通过校验。
+- [x] 工作台前端验证：失败待返站件在工作台「待返站」分组可见，且扫码输入框在操作后保持就绪。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
-- **Changed Files**：
+- **Source Branch / Source Commit**：`codex/courier-04-delivery-results` / `49438c4412c92ec54ea95d60bf80e1c0271d868a`。
+- **Changed Files**：配送入口 `CourierController.java`、履约 `CourierDelivery.java` 和 `CourierPickups.java`、迁移 `V16__record_delivery_attempts_and_results.sql`、前端 `CourierWorkbenchPanel.vue`、`StationReturnPanel.vue`、`courierDeliveryApi.ts`、`App.vue`，以及既有 HTTP、迁移和前端测试各一处。
 - **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+  - Maven 定向红绿验证均用真实 MySQL 8.4.13。基线 HTTP 用例退出码 1，投递入口尚未接通并返回 403。实现后同一用例退出码 0，1 项通过。日志 `logs/courier04-red.log`、`logs/courier04-green.log`。
+  - `.\mvnw.cmd -Duser.timezone=Asia/Shanghai -Dspring.test.context.cache.maxSize=1 verify` 退出码 0，114 项通过并完成后端打包。覆盖空库和 V15 有数据升级至 V16、两种并发提交顺序及回执写入故障回滚。共享 Docker 环境第一次验证出现 InnoDB 原生 AIO 资源不足，停止后用基于 MySQL 8.4.13、设置 `innodb_use_native_aio=OFF` 的本地测试镜像复跑。测试使用 JDK 25.0.3，编译目标为 Java 21。日志 `logs/courier04-maven-verify.log`、`logs/courier04-maven-verify-aio-off.log`。
+  - `node --test tests/*.test.*` 退出码 0，18 项通过。`npm run build` 退出码 0，Vue 类型检查及两个 Vite 入口构建通过。日志 `logs/courier04-web-tests.log`、`logs/courier04-web-build.log`。
+  - Edge 浏览器经 Vite 5174、Java 8081 和独立 MySQL 实例 `dd-courier04` 联调，退出码 0。用合成在途件 `00041601`、`00041602` 验证签收、失败响应丢失后原键重试、待返站分组、阻止关趟、网点扫码输入清空并恢复焦点、刷新显示已收回后关趟。落库复核成功件保管人为收件人、失败件为网点，后者只有 1 次失败尝试和 1 笔返站交接。日志 `logs/courier04-browser.log`、`logs/courier04-browser-db.log`。
+  - **开发自检**：核对 HTTP 权限入口、包裹 → 配送员 → 趟次 → 趟内明细的加锁顺序、重放前的网点/配送员归属及三条状态路径。确认 `App.vue` 共增加 3 行，暂存范围符合原票且 `git diff --cached --check` 通过。
+- **Unverified Items / Blockers**：独立审查、批次集成、真实扫码枪及用户验收待协调者；浏览器用键盘回车模拟扫码枪输入。
 
 ## Review 发现
 
@@ -57,6 +62,6 @@
 
 ## 交接摘要 (UTF-8)
 
-- **目标与基线**：完成配送员投递成功/失败待返站登记与网点扫码实际收回闭环，并按固定事件码与 Track B 对接；基线为 `65183e8`。
-- **本轮约束**：严禁改动 `EmployeeSecurity.java`、`vite.config.ts`、`api.ts`、`identity/`；所有 Maven/前端/E2E 命令输出重定向至当前 Worktree 的 `logs/`；禁止读取 `.archive/` 与 `tickets/backlog/`。
-- **下一步**：等主协调者完成 Worktree 准备并派发 Fresh Developer。
+- **目标与基线**：以票头基线 `a16e147` 开发，工作树起点 `67bacde` 包含波次派发记录。网点实际收回前保管人为配送员，返站转交后原趟次明细结清。提供 Track B 所需的 `DELIVERED_TO_RECIPIENT`、`DELIVERY_FAILED`、`STATION_RETURN_RECEIVED` 三种已提交事件。
+- **入口与契约**：投递成功走无请求体的 `POST /staff/parcels/{parcelId}/delivery-results`。失败走 `delivery-attempts`，请求为 `{reasonCode}`，支持 `RECIPIENT_UNREACHABLE` 与 `ACCESS_BLOCKED` 两种实际到场失败原因。网点可按包裹 ID 调 `station-returns`，或从工作台以 `{waybillNo}` 调 `POST /staff/station-returns`，两个入口使用相同的返站回执。三项操作成功均返回 HTTP 200，业务时间取服务器记录操作时的北京时间，响应以 `+08:00` 回显。
+- **交付状态**：源码提交仅在本地。请主协调者安排独立审查并与 Track B 集成验收。
