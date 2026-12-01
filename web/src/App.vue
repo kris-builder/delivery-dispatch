@@ -29,6 +29,7 @@ const roleNames = {
 }
 
 const employee = ref<EmployeeSession | null>(null)
+const recipientConnected = ref(false)
 const loading = ref(true)
 const working = ref(false)
 const error = ref('')
@@ -39,13 +40,19 @@ const newPassword = ref('')
 
 onMounted(async () => {
   try {
-    employee.value = await requestJson<EmployeeSession>('/auth/session')
+    await loadSession()
   } catch (reason) {
     if (!(reason instanceof ApiError && reason.status === 401)) displayError(reason)
   } finally {
     loading.value = false
   }
 })
+
+async function loadSession() {
+  const session = await requestJson<EmployeeSession | { type: 'RECIPIENT' }>('/auth/session')
+  recipientConnected.value = session.type === 'RECIPIENT'
+  employee.value = session.type === 'EMPLOYEE' ? session : null
+}
 
 function displayError(reason: unknown) {
   error.value = reason instanceof ApiError ? reason.message : '服务连接失败，请重试。'
@@ -80,7 +87,7 @@ async function changePassword() {
   } catch (reason) {
     if (reason instanceof ApiError && reason.status === 401) {
       try {
-        employee.value = await requestJson<EmployeeSession>('/auth/session')
+        await loadSession()
         displayError(reason)
       } catch {
         sessionExpired()
@@ -116,11 +123,17 @@ async function logout() {
   </header>
   <main>
     <p v-if="loading" role="status">正在读取会话</p>
+    <section v-else-if="recipientConnected" class="panel auth">
+      <h1>当前使用收件人会话</h1>
+      <p>请在收件人入口退出后，再登录员工账号。</p>
+      <a href="/recipient.html">前往收件人入口</a>
+    </section>
     <form v-else-if="!employee" class="panel auth" @submit.prevent="login">
       <h1>员工登录</h1>
       <label>登录名 <input v-model="loginName" required maxlength="64" autocomplete="username"></label>
       <label>密码 <input v-model="password" required type="password" autocomplete="current-password"></label>
       <button :disabled="working">登录</button>
+      <a href="/recipient.html">收件人登录</a>
     </form>
     <form v-else-if="employee.mustChangePassword" class="panel auth" @submit.prevent="changePassword">
       <h1>修改临时密码</h1>

@@ -13,11 +13,8 @@ import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.logout.SecurityContextLogoutHandler;
-import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.security.web.csrf.CsrfToken;
-import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -32,21 +29,16 @@ class EmployeeAuthController {
 
     private final EmployeeAccounts accounts;
     private final AuthenticationManager authentication;
-    private final HttpSessionSecurityContextRepository contexts;
-    private final HttpSessionCsrfTokenRepository csrfTokens;
+    private final AuthSessions sessions;
     private final int timeoutSeconds;
 
     EmployeeAuthController(EmployeeAccounts accounts, AuthenticationManager authentication,
-                           HttpSessionSecurityContextRepository contexts, HttpSessionCsrfTokenRepository csrfTokens,
+                           AuthSessions sessions,
                            @Value("${delivery.employee.session-timeout:30m}") Duration timeout) {
         this.accounts = accounts;
         this.authentication = authentication;
-        this.contexts = contexts;
-        this.csrfTokens = csrfTokens;
-        this.timeoutSeconds = Math.toIntExact(timeout.toSeconds());
-        if (timeoutSeconds < 1) {
-            throw new IllegalArgumentException("Employee session timeout must be at least one second");
-        }
+        this.sessions = sessions;
+        this.timeoutSeconds = AuthSessions.timeoutSeconds(timeout);
     }
 
     @GetMapping("/auth/csrf")
@@ -55,8 +47,12 @@ class EmployeeAuthController {
     }
 
     @GetMapping("/auth/session")
-    EmployeeSession current(@AuthenticationPrincipal EmployeePrincipal employee) {
-        return EmployeeSession.from(employee);
+    Object current(Authentication authentication) {
+        return switch (authentication.getPrincipal()) {
+            case EmployeePrincipal employee -> EmployeeSession.from(employee);
+            case RecipientPrincipal recipient -> RecipientAuthController.RecipientSession.from(recipient);
+            default -> throw new ApiProblems.Failure(HttpStatus.UNAUTHORIZED, "SESSION_REQUIRED", "请登录后继续。");
+        };
     }
 
     @PostMapping("/employee-auth/login")
@@ -82,14 +78,7 @@ class EmployeeAuthController {
     }
 
     private EmployeeSession establish(Authentication employee, HttpServletRequest request, HttpServletResponse response) {
-        var session = request.getSession();
-        request.changeSessionId();
-        session.setMaxInactiveInterval(timeoutSeconds);
-        csrfTokens.saveToken(null, request, response);
-        var context = SecurityContextHolder.createEmptyContext();
-        context.setAuthentication(employee);
-        SecurityContextHolder.setContext(context);
-        contexts.saveContext(context, request, response);
+        sessions.establish(employee, timeoutSeconds, request, response);
         return EmployeeSession.from((EmployeePrincipal) employee.getPrincipal());
     }
 
