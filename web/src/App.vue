@@ -25,7 +25,6 @@ const roleNames = {
   NETWORK_TRANSFER_DRIVER: '网点转运司机',
   PICKUP_STATION_SORTER: '驿站分拣员',
   PICKUP_STATION_LEADER: '驿站站长',
-  PICKUP_STATION_COURIER: '驿站配送员',
 }
 
 const employee = ref<EmployeeSession | null>(null)

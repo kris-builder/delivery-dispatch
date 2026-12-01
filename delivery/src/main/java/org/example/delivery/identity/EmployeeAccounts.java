@@ -18,7 +18,11 @@ class EmployeeAccounts {
                    u.id AS unit_id, u.name AS unit_name, u.timezone, n.id AS network_id
             FROM employee_account a
             JOIN org_unit u ON u.id = a.unit_id AND u.active = TRUE
-                AND u.kind = CASE WHEN a.role_code LIKE 'NETWORK%' THEN 'NETWORK' ELSE 'PICKUP_STATION' END
+                AND u.kind = CASE
+                    WHEN a.role_code IN ('NETWORK_DISPATCHER', 'NETWORK_OPERATOR', 'NETWORK_COURIER',
+                                         'NETWORK_TRANSFER_DRIVER') THEN 'NETWORK'
+                    WHEN a.role_code IN ('PICKUP_STATION_LEADER', 'PICKUP_STATION_SORTER') THEN 'PICKUP_STATION'
+                END
             JOIN org_unit n ON n.id = COALESCE(u.parent_id, u.id) AND n.kind = 'NETWORK' AND n.active = TRUE
                 AND (u.kind <> 'NETWORK' OR u.parent_id IS NULL)
             LEFT JOIN worker_profile w ON w.id = a.worker_id AND w.unit_id = u.id

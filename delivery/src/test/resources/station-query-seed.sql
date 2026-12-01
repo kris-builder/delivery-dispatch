@@ -14,7 +14,6 @@ INSERT INTO worker_profile (id, unit_id, worker_no, kind, display_name, active) 
     (301, 101, 'courier-chen', 'NETWORK_COURIER', '陈立', TRUE),
     (302, 101, 'courier-liu', 'NETWORK_COURIER', '刘洋', TRUE),
     (303, 102, 'courier-wang', 'NETWORK_COURIER', '王平', TRUE),
-    (304, 103, 'courier-lin', 'PICKUP_STATION_COURIER', '林清', TRUE),
     (305, 101, 'courier-zheng', 'NETWORK_COURIER', '郑宁', FALSE),
     (306, 101, 'driver-qian', 'TRANSFER_DRIVER', '钱明', TRUE),
     (307, 101, 'courier-sun', 'NETWORK_COURIER', '孙兰', TRUE);
@@ -27,11 +26,10 @@ INSERT INTO area_duty (area_id, worker_id, updated_at) VALUES
 INSERT INTO duty_shift (id, unit_id, service_date, code, starts_at, ends_at) VALUES
     (401, 101, '2026-11-25', 'MORNING', '2026-11-25 00:00:00', '2026-11-25 04:00:00'),
     (402, 102, '2026-11-25', 'MORNING', '2026-11-25 00:00:00', '2026-11-25 04:00:00'),
-    (403, 103, '2026-11-25', 'MORNING', '2026-11-25 00:00:00', '2026-11-25 04:00:00'),
     (404, 101, '2026-11-25', 'OVERLAP', '2026-11-25 00:00:00', '2026-11-25 02:00:00');
 
 INSERT INTO shift_member (shift_id, worker_id, duty_status) VALUES
     (401, 301, 'ON_DUTY'), (401, 302, 'ON_DUTY'),
     (401, 305, 'ON_DUTY'), (401, 306, 'ON_DUTY'),
-    (402, 303, 'ON_DUTY'), (402, 307, 'ON_DUTY'), (403, 304, 'ON_DUTY'),
+    (402, 303, 'ON_DUTY'), (402, 307, 'ON_DUTY'),
     (404, 302, 'ON_DUTY');
