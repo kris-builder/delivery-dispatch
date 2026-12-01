@@ -24,7 +24,7 @@ class CourierMigrationTests {
     @Autowired JdbcClient jdbc;
 
     @Test
-    void upgradesFromV13_1WithExistingParcelsAndAuthorizationsWithoutUsingV14() {
+    void upgradesThroughV15AndV16WithExistingParcelsAndAuthorizationsWithoutUsingV14() {
         long unitId = jdbc.sql("SELECT id FROM org_unit WHERE code = 'JIANGAN-DEMO'").query(Long.class).single();
         long dispatcherId = jdbc.sql("SELECT id FROM employee_account WHERE login_name = 'dispatcher-zhou'")
                 .query(Long.class).single();
@@ -128,11 +128,20 @@ class CourierMigrationTests {
                 """).param("parcel", parcelId).param("unit", unitId).param("worker", workerId)
                 .param("shift", shiftId).param("release", releaseId).param("until", validUntil).update();
 
-        Flyway.configure().dataSource(dataSource).load().migrate();
+        Flyway.configure().dataSource(dataSource).target("15").load().migrate();
+        jdbc.sql("""
+                INSERT INTO delivery_trip (origin_unit_id, worker_id, shift_id, opened_at)
+                VALUES (:unit, :worker, :shift, :at)
+                """).param("unit", unitId).param("worker", workerId).param("shift", shiftId).param("at", at).update();
+        var flyway = Flyway.configure().dataSource(dataSource).load();
+        flyway.migrate();
+        flyway.validate();
 
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '14'")
                 .query(Integer.class).single());
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '15' AND success = 1")
+                .query(Integer.class).single());
+        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '16' AND success = 1")
                 .query(Integer.class).single());
         assertNull(jdbc.sql("SELECT holder_worker_id FROM parcel WHERE waybill_no = '0000150001'")
                 .query().singleRow().get("holder_worker_id"));
@@ -160,8 +169,11 @@ class CourierMigrationTests {
         assertEquals(unitId, auth.get("holder_unit_id"));
         assertEquals(authEventId, auth.get("authorized_event_id"));
 
-        assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM delivery_trip").query(Integer.class).single());
+        assertEquals(workerId, jdbc.sql("SELECT active_worker_id FROM delivery_trip WHERE status = 'OPEN'")
+                .query(Long.class).single());
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM trip_parcel").query(Integer.class).single());
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM custody_handover").query(Integer.class).single());
+        assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM delivery_attempt").query(Integer.class).single());
+        assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM delivery_result").query(Integer.class).single());
     }
 }

@@ -1,0 +1,212 @@
+package org.example.delivery.fulfillment;
+
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.util.Objects;
+import java.util.Set;
+
+import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.operation.OperationReceipts;
+import org.example.delivery.time.BeijingTime;
+import org.example.delivery.web.ApiProblems;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+@Service
+public class CourierDelivery {
+    private static final Set<String> FAILURE_REASONS = Set.of("RECIPIENT_UNREACHABLE", "ACCESS_BLOCKED");
+
+    private final JdbcClient jdbc;
+    private final OperationReceipts operations;
+    private final InboundReceipts events;
+    private final CourierPickups pickups;
+    private final ObjectMapper json;
+
+    CourierDelivery(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events,
+                    CourierPickups pickups, ObjectMapper json) {
+        this.jdbc = jdbc;
+        this.operations = operations;
+        this.events = events;
+        this.pickups = pickups;
+        this.json = json;
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Result deliver(EmployeePrincipal employee, long parcelId, String key) {
+        long worker = pickups.requireNetworkCourier(employee);
+        return record(employee, worker, parcelId, key, Action.DELIVERED, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Result fail(EmployeePrincipal employee, long parcelId, JsonNode reasonNode, String key) {
+        long worker = pickups.requireNetworkCourier(employee);
+        String reason = InboundBatches.requiredText(reasonNode, 32, "失败原因");
+        if (!FAILURE_REASONS.contains(reason)) {
+            throw InboundBatches.invalid("请选择有效的到场投递失败原因。");
+        }
+        return record(employee, worker, parcelId, key, Action.FAILED, reason);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Result receive(EmployeePrincipal employee, long parcelId, String key) {
+        InboundReceipts.requireOperator(employee);
+        return record(employee, null, parcelId, key, Action.RETURNED, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Result scanReturn(EmployeePrincipal employee, JsonNode waybillNode, String key) {
+        InboundReceipts.requireOperator(employee);
+        String waybill = InboundBatches.requiredText(waybillNode, 64, "运单号");
+        long parcelId = jdbc.sql("SELECT id FROM parcel WHERE network_id = :unit AND waybill_no = :waybill")
+                .param("unit", employee.unitId()).param("waybill", waybill)
+                .query(Long.class).optional().orElseThrow(CourierDelivery::notFound);
+        return record(employee, null, parcelId, key, Action.RETURNED, null);
+    }
+
+    private Result record(EmployeePrincipal employee, Long courier, long parcelId, String key,
+                          Action action, String reason) {
+        if (parcelId <= 0) {
+            throw InboundBatches.invalid("包裹标识无效。");
+        }
+        OperationReceipts.requireOperationKey(key);
+        long unit = employee.unitId();
+        byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new Fingerprint(parcelId, reason)));
+        var operation = operations.reserveOperation(employee.accountId(), action.eventType, key, hash);
+        if (operation.result() != null) {
+            Result replay = json.readValue(operation.result(), Result.class);
+            if (!replay.originUnitId().equals(Long.toString(unit))
+                    || (courier != null && !replay.workerId().equals(courier.toString()))) {
+                throw notFound();
+            }
+            return replay;
+        }
+
+        var parcel = jdbc.sql("""
+                SELECT waybill_no, stage, holder_kind, holder_worker_id
+                FROM parcel WHERE id = :parcel AND network_id = :unit FOR UPDATE
+                """).param("parcel", parcelId).param("unit", unit)
+                .query((row, index) -> new LockedParcel(row.getString("waybill_no"), row.getString("stage"),
+                        row.getString("holder_kind"), row.getObject("holder_worker_id", Long.class)))
+                .optional().orElseThrow(CourierDelivery::notFound);
+        if (courier != null && !Objects.equals(courier, parcel.workerId())) {
+            throw notFound();
+        }
+        String requiredStage = action == Action.RETURNED ? Action.FAILED.stage : "OUT_FOR_DELIVERY";
+        if (!requiredStage.equals(parcel.stage()) || !"WORKER".equals(parcel.holderKind())
+                || parcel.workerId() == null) {
+            throw stateConflict();
+        }
+        long worker = parcel.workerId();
+
+        // Same relative lock order as pickup, load return and trip closure.
+        jdbc.sql("SELECT id FROM worker_profile WHERE id = :worker FOR UPDATE")
+                .param("worker", worker).query(Long.class).single();
+        if (courier != null) {
+            pickups.requireNetworkCourier(employee);
+        }
+        long tripId = jdbc.sql("""
+                SELECT id FROM delivery_trip WHERE active_worker_id = :worker AND origin_unit_id = :unit FOR UPDATE
+                """).param("worker", worker).param("unit", unit)
+                .query(Long.class).optional().orElseThrow(CourierDelivery::stateConflict);
+        long tripParcelId = jdbc.sql("""
+                SELECT id FROM trip_parcel WHERE trip_id = :trip AND active_parcel_id = :parcel FOR UPDATE
+                """).param("trip", tripId).param("parcel", parcelId)
+                .query(Long.class).optional().orElseThrow(CourierDelivery::stateConflict);
+        var agreement = jdbc.sql("""
+                SELECT id, home_address FROM delivery_agreement WHERE active_parcel_id = :parcel AND method = 'HOME'
+                """).param("parcel", parcelId)
+                .query((row, index) -> new Agreement(row.getLong("id"), row.getString("home_address"))).optional();
+        if (action != Action.RETURNED && agreement.isEmpty()) {
+            throw stateConflict();
+        }
+
+        LocalDateTime now = BeijingTime.now();
+        var details = json.createObjectNode().put("tripId", Long.toString(tripId))
+                .put("tripParcelId", Long.toString(tripParcelId));
+        if (reason != null) {
+            details.put("reasonCode", reason);
+        }
+        long eventId = events.writeEvent(employee, parcelId, operation.id(), now, action.eventType, details);
+        Long holderUnit = action == Action.RETURNED ? unit : null;
+        jdbc.sql("""
+                UPDATE parcel SET stage = :stage, holder_kind = :holder, holder_unit_id = :holderUnit,
+                    holder_worker_id = :holderWorker, version = version + 1, updated_at = :now
+                WHERE id = :parcel
+                """).param("stage", action.stage).param("holder", action.holder)
+                .param("holderUnit", holderUnit).param("holderWorker", action == Action.FAILED ? worker : null)
+                .param("now", now).param("parcel", parcelId).update();
+
+        if (action == Action.FAILED) {
+            long agreementId = agreement.orElseThrow().id();
+            int attempts = jdbc.sql("""
+                    SELECT COUNT(*) FROM delivery_attempt
+                    WHERE parcel_id = :parcel AND agreement_id = :agreement AND counts_as_attempt
+                    """).param("parcel", parcelId).param("agreement", agreementId).query(Integer.class).single();
+            jdbc.sql("""
+                    INSERT INTO delivery_attempt (parcel_id, agreement_id, trip_parcel_id, attempt_key, attempt_no,
+                                                  attempted_at, result_code, reason_code, counts_as_attempt, event_id)
+                    VALUES (:parcel, :agreement, :tripParcel, :key, :number, :now, 'FAILED', :reason, TRUE, :event)
+                    """).param("parcel", parcelId).param("agreement", agreementId).param("tripParcel", tripParcelId)
+                    .param("key", Long.toString(operation.id())).param("number", attempts + 1).param("now", now)
+                    .param("reason", reason).param("event", eventId).update();
+        } else {
+            if (action == Action.DELIVERED) {
+                jdbc.sql("""
+                        INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, completed_at)
+                        VALUES (:parcel, :event, :kind, :address, :now)
+                        """).param("parcel", parcelId).param("event", eventId).param("kind", action.eventType)
+                        .param("address", agreement.orElseThrow().homeAddress()).param("now", now).update();
+            }
+            jdbc.sql("""
+                    INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind, to_unit_id)
+                    VALUES (:event, 'WORKER', :worker, :holder, :unit)
+                    """).param("event", eventId).param("worker", worker)
+                    .param("holder", action.holder).param("unit", holderUnit).update();
+            jdbc.sql("UPDATE trip_parcel SET closed_event_id = :event, outcome = :outcome WHERE id = :tripParcel")
+                    .param("event", eventId).param("outcome", action.eventType).param("tripParcel", tripParcelId).update();
+        }
+
+        var result = new Result(Long.toString(parcelId), parcel.waybillNo(), Long.toString(tripId),
+                Long.toString(unit), Long.toString(worker), action.eventType, action.stage, action.holder,
+                BeijingTime.fromDatabase(now), reason);
+        operations.completeOperation(operation.id(), result, now);
+        return result;
+    }
+
+    private static ApiProblems.Failure notFound() {
+        return new ApiProblems.Failure(HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "未查到可操作的包裹。");
+    }
+
+    private static ApiProblems.Failure stateConflict() {
+        return new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT", "包裹当前状态不允许此操作。");
+    }
+
+    private enum Action {
+        DELIVERED("DELIVERED_TO_RECIPIENT", "DELIVERED", "RECIPIENT"),
+        FAILED("DELIVERY_FAILED", "PENDING_STATION_RETURN", "WORKER"),
+        RETURNED("STATION_RETURN_RECEIVED", "STATION_RETURNED", "NETWORK");
+
+        final String eventType;
+        final String stage;
+        final String holder;
+
+        Action(String eventType, String stage, String holder) {
+            this.eventType = eventType;
+            this.stage = stage;
+            this.holder = holder;
+        }
+    }
+
+    private record Fingerprint(long parcelId, String reasonCode) {}
+    private record LockedParcel(String waybillNo, String stage, String holderKind, Long workerId) {}
+    private record Agreement(long id, String homeAddress) {}
+
+    public record Result(String parcelId, String waybillNo, String tripId, String originUnitId, String workerId,
+                         String eventType, String parcelStage, String holderKind, OffsetDateTime occurredAt,
+                         String reasonCode) {}
+}
