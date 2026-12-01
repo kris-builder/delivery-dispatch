@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { ApiError, postJson, requestJson } from './api'
+import { type ApiConflict, ApiError, postJson, requestJson } from './api'
 import { createStationTime } from './stationTime'
 
 interface Area {
@@ -111,6 +111,45 @@ interface LoadReturnOperation {
   result: LoadReturnResult
 }
 
+interface TripClosureResult {
+  status: 'CLOSED'
+  tripId: string
+  originUnitId: string
+  workerId: string
+  shiftId: string
+  shiftCode: string
+  openedAt: string
+  closedAt: string
+  closedBy: string
+  version: string
+  settledParcelCount: number
+  loadReturnedCount: number
+}
+
+interface TripClosureOperation {
+  status: number
+  result: TripClosureResult
+}
+
+interface PendingClosureConfirmation {
+  tripId: string
+  expectedVersion: string
+  key: string
+  note: string
+  verifying: boolean
+}
+
+interface ClosureFeedback {
+  kind: 'closed' | 'blocked' | 'error'
+  tripId: string
+  message: string
+  closedAt?: string | null
+  settledParcelCount?: number
+  loadReturnedCount?: number
+  restoredWaybills?: string[]
+  blockingConflicts?: ApiConflict[]
+}
+
 type ScanMode = 'idle' | 'pickup' | 'load_return'
 
 interface QueuedScan {
@@ -159,6 +198,9 @@ const scanQueue = ref<QueuedScan[]>([])
 const sending = ref(false)
 const pendingConfirmation = ref<PendingConfirmation | null>(null)
 const scanHistory = ref<ScanHistoryEntry[]>([])
+const closingTrip = ref(false)
+const pendingClosure = ref<PendingClosureConfirmation | null>(null)
+const closureFeedback = ref<ClosureFeedback | null>(null)
 
 const groupedPending = computed(() => {
   const groups = new Map<string, { area: Area; items: PickupItem[] }>()
@@ -312,13 +354,134 @@ function pushHistory(entry: ScanHistoryEntry) {
   scanHistory.value = [entry, ...scanHistory.value].slice(0, 12)
 }
 
-function refreshQuietly(mode: 'pickup' | 'load_return' = 'pickup') {
+function refreshQuietly(mode: 'pickup' | 'load_return' | 'closure' = 'pickup') {
   return runRefresh(page.value, {
     manual: false,
-    fallbackError: mode === 'load_return'
-      ? '装车回库已提交，但刷新清单失败，请手动刷新。'
-      : '领件已提交，但刷新清单失败，请手动刷新。',
+    fallbackError: mode === 'closure'
+      ? '关趟状态已更新，但刷新清单失败，请手动刷新。'
+      : mode === 'load_return'
+        ? '装车回库已提交，但刷新清单失败，请手动刷新。'
+        : '领件已提交，但刷新清单失败，请手动刷新。',
   })
+}
+
+async function completeTripClosure(result: TripClosureResult, verified: boolean) {
+  const beforePendingIds = new Set(pickupPage.value.items.map(item => item.parcelId))
+  pendingClosure.value = null
+  if (scanMode.value === 'load_return') {
+    scanMode.value = 'idle'
+  }
+  const prefix = verified ? '已查证生效 · ' : ''
+  closureFeedback.value = {
+    kind: 'closed',
+    tripId: result.tripId,
+    message: `${prefix}趟次 #${result.tripId} 已关闭`,
+    closedAt: result.closedAt,
+    settledParcelCount: result.settledParcelCount,
+    loadReturnedCount: result.loadReturnedCount,
+    restoredWaybills: [],
+  }
+  await runRefresh(1, {
+    manual: false,
+    fallbackError: '关趟已提交，但刷新当前趟次与候领清单失败，请手动刷新。',
+  })
+  if (!error.value && closureFeedback.value?.kind === 'closed' && closureFeedback.value.tripId === result.tripId) {
+    const restoredWaybills = pickupPage.value.items
+      .filter(item => !beforePendingIds.has(item.parcelId))
+      .map(item => item.waybillNo)
+    closureFeedback.value = {
+      ...closureFeedback.value,
+      restoredWaybills,
+    }
+  }
+}
+
+async function submitTripClosure(tripId: string, expectedVersion: string, key: string) {
+  if (closingTrip.value) return
+  closingTrip.value = true
+  closureFeedback.value = null
+  try {
+    const result = await postJson<TripClosureResult>(
+      `/staff/delivery-trips/${encodeURIComponent(tripId)}/closures`,
+      { expectedVersion },
+      {
+        operationKey: key,
+        signal: AbortSignal.timeout(8000),
+      },
+    )
+    await completeTripClosure(result, false)
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 401) {
+      emit('sessionExpired')
+      return
+    }
+    if (!(reason instanceof ApiError) || reason.status >= 500 || reason.code === 'CSRF_INVALID') {
+      const note = reason instanceof ApiError ? reason.message : '请求超时或网络中断，结果待确认。'
+      pendingClosure.value = { tripId, expectedVersion, key, note, verifying: false }
+      return
+    }
+    if (reason.status === 409 && reason.code === 'TRIP_UNSETTLED_PARCELS') {
+      closureFeedback.value = {
+        kind: 'blocked',
+        tripId,
+        message: reason.message,
+        blockingConflicts: reason.conflicts,
+      }
+      void refreshQuietly('closure')
+      return
+    }
+    const message = reason.requestId ? `${reason.message}（请求号 ${reason.requestId}）` : reason.message
+    closureFeedback.value = {
+      kind: 'error',
+      tripId,
+      message,
+    }
+    if (reason.status === 409) {
+      void refreshQuietly('closure')
+    }
+  } finally {
+    closingTrip.value = false
+  }
+}
+
+async function closeCurrentTrip() {
+  if (!trip.value || closingTrip.value || pendingClosure.value) return
+  await submitTripClosure(trip.value.tripId, trip.value.version, crypto.randomUUID())
+}
+
+async function verifyPendingClosure() {
+  const pending = pendingClosure.value
+  if (!pending || pending.verifying || closingTrip.value) return
+  pending.verifying = true
+  try {
+    const operation = await requestJson<TripClosureOperation>(
+      `/operations/COURIER_TRIP_CLOSURE/${encodeURIComponent(pending.key)}`,
+      { signal: AbortSignal.timeout(8000) },
+    )
+    await completeTripClosure(operation.result, true)
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 401) {
+      emit('sessionExpired')
+      return
+    }
+    if (reason instanceof ApiError && reason.status === 404) {
+      pending.note = '未查到已提交关趟回执，结果待确认，请使用原操作标识重试。'
+    } else if (reason instanceof ApiError) {
+      pending.note = reason.message
+    } else {
+      pending.note = '查证关趟回执时网络异常，可再次查证或使用原操作标识重试。'
+    }
+  } finally {
+    if (pendingClosure.value) pendingClosure.value.verifying = false
+  }
+}
+
+async function retryPendingClosure() {
+  const pending = pendingClosure.value
+  if (!pending || pending.verifying || closingTrip.value) return
+  const { tripId, expectedVersion, key } = pending
+  pendingClosure.value = null
+  await submitTripClosure(tripId, expectedVersion, key)
 }
 
 async function processQueue() {
@@ -543,6 +706,104 @@ function goToPage(nextPage: number) {
         <span class="kpi-label">本趟实领件数</span>
         <strong class="kpi-value" data-testid="picked-up-count">{{ trip ? trip.pickedUpCount : 0 }}</strong>
       </div>
+    </div>
+
+    <div v-if="trip || pendingClosure || closureFeedback" class="trip-closure-section">
+      <div v-if="trip" class="trip-action-bar" data-testid="trip-closure-bar">
+        <span class="meta">当前趟次 #{{ trip.tripId }} · 版本 {{ trip.version }}</span>
+        <button
+          type="button"
+          class="close-trip-btn"
+          data-testid="close-trip-btn"
+          :disabled="loading || closingTrip || !!pendingClosure"
+          @click="closeCurrentTrip"
+        >
+          {{ closingTrip ? '正在关趟…' : '结束本趟 / 关趟' }}
+        </button>
+      </div>
+
+      <div
+        v-if="pendingClosure"
+        class="pending-banner"
+        role="alert"
+        data-testid="pending-closure-confirmation"
+      >
+        <p class="error">
+          趟次 #{{ pendingClosure.tripId }} 关趟结果待确认：{{ pendingClosure.note }}
+        </p>
+        <p class="op-key">原操作标识：<code>{{ pendingClosure.key }}</code></p>
+        <div class="pending-actions">
+          <button
+            type="button"
+            data-testid="verify-closure-receipt-btn"
+            :disabled="pendingClosure.verifying || closingTrip"
+            @click="verifyPendingClosure"
+          >
+            {{ pendingClosure.verifying ? '正在查证…' : '查证回执' }}
+          </button>
+          <button
+            type="button"
+            data-testid="retry-closure-btn"
+            :disabled="pendingClosure.verifying || closingTrip"
+            @click="retryPendingClosure"
+          >
+            原键重试
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="closureFeedback && closureFeedback.kind === 'blocked'"
+        class="pending-banner"
+        role="alert"
+        data-testid="closure-blocked-banner"
+      >
+        <p class="error">{{ closureFeedback.message }}</p>
+        <ul
+          v-if="closureFeedback.blockingConflicts && closureFeedback.blockingConflicts.length"
+          class="blocking-list"
+          data-testid="closure-blocking-waybills"
+        >
+          <li v-for="conflict in closureFeedback.blockingConflicts" :key="conflict.parcelId">
+            <code class="waybill">{{ conflict.waybillNo ?? conflict.parcelId }}</code>
+            <span class="meta">本趟未结清</span>
+          </li>
+        </ul>
+      </div>
+
+      <div
+        v-else-if="closureFeedback && closureFeedback.kind === 'closed'"
+        class="closure-success-banner"
+        role="status"
+        data-testid="closure-success-banner"
+      >
+        <p class="ok">
+          <strong>{{ closureFeedback.message }}</strong>
+          <template v-if="closureFeedback.closedAt">
+            · 关趟时间 <time :datetime="closureFeedback.closedAt">{{ stationTime.format(closureFeedback.closedAt) }}</time>
+          </template>
+        </p>
+        <p
+          v-if="closureFeedback.restoredWaybills && closureFeedback.restoredWaybills.length"
+          class="meta"
+          data-testid="closure-restored-waybills"
+        >
+          已恢复可领运单：
+          <code v-for="wb in closureFeedback.restoredWaybills" :key="wb" class="restored-waybill">{{ wb }}</code>
+        </p>
+        <p v-else class="meta">
+          本趟已结清 {{ closureFeedback.settledParcelCount ?? 0 }} 件，当前候领 {{ pickupPage.total }} 件。
+        </p>
+      </div>
+
+      <p
+        v-else-if="closureFeedback && closureFeedback.kind === 'error'"
+        class="error"
+        role="alert"
+        data-testid="closure-error-banner"
+      >
+        {{ closureFeedback.message }}
+      </p>
     </div>
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -829,6 +1090,53 @@ function goToPage(nextPage: number) {
   background: #fdf3f3;
   display: grid;
   gap: 8px;
+}
+.trip-closure-section {
+  display: grid;
+  gap: 10px;
+}
+.trip-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid #d7e3dd;
+  border-radius: 6px;
+  background: #f7fbf8;
+}
+.close-trip-btn {
+  min-height: 44px;
+}
+.closure-success-banner {
+  padding: 12px;
+  border: 1px solid #b7dfc9;
+  border-radius: 6px;
+  background: #effaf3;
+  display: grid;
+  gap: 6px;
+}
+.blocking-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.blocking-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #fff;
+  border: 1px solid #f0d0d0;
+}
+.restored-waybill {
+  margin-right: 6px;
+  font-weight: 600;
 }
 .pending-actions {
   justify-content: flex-start;

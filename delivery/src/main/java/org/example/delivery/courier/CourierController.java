@@ -57,6 +57,15 @@ class CourierController {
         return ResponseEntity.status(operation.status()).body(operation.result());
     }
 
+    @PostMapping("/staff/delivery-trips/{tripId}/closures")
+    ResponseEntity<CourierPickups.TripClosureResult> closeTrip(@AuthenticationPrincipal EmployeePrincipal employee,
+                                                               @PathVariable long tripId,
+                                                               @RequestBody TripClosureInput input,
+                                                               @RequestHeader("Idempotency-Key") String key) {
+        var operation = pickups.closeTrip(employee, tripId, input.expectedVersion(), key);
+        return ResponseEntity.status(operation.status()).body(operation.result());
+    }
+
     @GetMapping("/operations/COURIER_PICKUP/{key}")
     CourierPickups.Operation operation(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable String key) {
         return pickups.operation(employee, key);
@@ -68,6 +77,13 @@ class CourierController {
         return pickups.loadReturnOperation(employee, key);
     }
 
+    @GetMapping("/operations/COURIER_TRIP_CLOSURE/{key}")
+    CourierPickups.TripClosureOperation tripClosureOperation(@AuthenticationPrincipal EmployeePrincipal employee,
+                                                             @PathVariable String key) {
+        return pickups.tripClosureOperation(employee, key);
+    }
+
     record PickupInput(JsonNode waybillNo, JsonNode expectedAuthorizationVersion) {}
     record LoadReturnInput(JsonNode waybillNo) {}
+    record TripClosureInput(JsonNode expectedVersion) {}
 }

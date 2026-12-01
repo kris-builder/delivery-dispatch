@@ -2,6 +2,7 @@ package org.example.delivery.fulfillment;
 
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 
@@ -22,8 +23,10 @@ import tools.jackson.databind.ObjectMapper;
 public class CourierPickups {
     public static final String COMMAND = "COURIER_PICKUP";
     public static final String LOAD_RETURN_COMMAND = "COURIER_LOAD_RETURN";
+    public static final String TRIP_CLOSURE_COMMAND = "COURIER_TRIP_CLOSURE";
     private static final String OUTCOME_LOAD_RETURNED = "LOAD_RETURNED";
     private static final String EVENT_LOAD_RETURNED = "COURIER_LOAD_RETURNED";
+    private static final String CONFLICT_UNSETTLED_IN_TRIP = "UNSETTLED_IN_TRIP";
 
     private static final String PENDING_FILTER = """
             FROM parcel_authorization a
@@ -936,10 +939,198 @@ public class CourierPickups {
                 "该运单当前状态不满足装车回库条件，请核对本趟与网点台账。");
     }
 
+    @Transactional(readOnly = true)
+    public TripClosureOperation tripClosureOperation(EmployeePrincipal employee, String key) {
+        long workerId = requireNetworkCourier(employee);
+        OperationReceipts.requireOperationKey(key);
+        var stored = jdbc.sql("""
+                SELECT result FROM operation_receipt
+                WHERE actor_type = 'EMPLOYEE' AND actor_id = :actor AND command = :command
+                  AND operation_key = :key AND result IS NOT NULL
+                """).param("actor", employee.accountId()).param("command", TRIP_CLOSURE_COMMAND).param("key", key)
+                .query(String.class).optional()
+                .map(raw -> json.readValue(raw, TripClosureOperation.class))
+                .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND, "OPERATION_NOT_FOUND",
+                        "未查到这次操作的已提交结果。"));
+        verifyTripClosureOwnership(employee, workerId, stored.result());
+        return stored;
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public TripClosureOperation closeTrip(EmployeePrincipal employee, long tripId,
+                                          JsonNode expectedVersionNode, String key) {
+        long workerId = requireNetworkCourier(employee);
+        if (tripId <= 0) {
+            throw InboundBatches.invalid("趟次标识无效。");
+        }
+        OperationReceipts.requireOperationKey(key);
+        long expectedVersion = requiredVersion(expectedVersionNode, "趟次版本");
+
+        byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new TripClosureFingerprint(tripId, expectedVersion)));
+        var operation = operations.reserveOperation(employee.accountId(), TRIP_CLOSURE_COMMAND, key, hash);
+        if (operation.result() != null) {
+            TripClosureOperation replayed = json.readValue(operation.result(), TripClosureOperation.class);
+            verifyTripClosureOwnership(employee, workerId, replayed.result());
+            return replayed;
+        }
+
+        long unitId = employee.unitId();
+        // Follow the strict lock subsequence of pickup() and loadReturn():
+        // operation_receipt -> worker_profile -> delivery_trip -> trip_parcel (never locking parcel after worker_profile).
+        boolean activeWorker = jdbc.sql("""
+                SELECT id FROM worker_profile
+                WHERE id = :worker AND unit_id = :unit AND kind = 'NETWORK_COURIER' AND active = TRUE
+                FOR UPDATE
+                """).param("worker", workerId).param("unit", unitId).query(Long.class).optional().isPresent();
+        if (!activeWorker) {
+            throw new SecurityException("Active network courier profile is required");
+        }
+
+        // Check trip ownership BEFORE status/version so non-existent, foreign-unit, and other-worker trips
+        // uniformly return 404 RESOURCE_NOT_FOUND without leaking existence.
+        var trip = jdbc.sql("""
+                SELECT id, origin_unit_id, worker_id, shift_id, status, opened_at, version
+                FROM delivery_trip
+                WHERE id = :tripId
+                FOR UPDATE
+                """).param("tripId", tripId)
+                .query((row, index) -> new LockedTripForClosure(
+                        row.getLong("id"),
+                        row.getLong("origin_unit_id"),
+                        row.getLong("worker_id"),
+                        row.getLong("shift_id"),
+                        row.getString("status"),
+                        row.getObject("opened_at", LocalDateTime.class),
+                        row.getLong("version")))
+                .optional()
+                .filter(t -> t.originUnitId() == unitId && t.workerId() == workerId)
+                .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND",
+                        "未查到本人的目标趟次。"));
+
+        if (!"OPEN".equals(trip.status())) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "TRIP_ALREADY_CLOSED",
+                    "该趟次已关闭，无需重复关趟。");
+        }
+
+        if (trip.version() != expectedVersion) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "VERSION_CONFLICT",
+                    "趟次版本已变化，请刷新当前趟次后再试。");
+        }
+
+        // Lock trip_parcel rows for this trip only (without locking parcel) in deterministic id order.
+        var tripParcels = jdbc.sql("""
+                SELECT id, parcel_id, closed_event_id, outcome
+                FROM trip_parcel
+                WHERE trip_id = :tripId
+                ORDER BY id
+                FOR UPDATE
+                """).param("tripId", trip.id())
+                .query((row, index) -> new LockedTripParcelSummary(
+                        row.getLong("id"),
+                        row.getLong("parcel_id"),
+                        row.getObject("closed_event_id", Long.class),
+                        row.getString("outcome")))
+                .list();
+
+        var unsettled = tripParcels.stream()
+                .filter(item -> item.closedEventId() == null)
+                .toList();
+        if (!unsettled.isEmpty()) {
+            var unsettledParcelIds = unsettled.stream().map(LockedTripParcelSummary::parcelId).distinct().toList();
+            var waybillsByParcelId = new HashMap<Long, String>();
+            jdbc.sql("SELECT id, waybill_no FROM parcel WHERE id IN (:ids)")
+                    .param("ids", unsettledParcelIds)
+                    .query((row, index) -> waybillsByParcelId.put(row.getLong("id"), row.getString("waybill_no")))
+                    .list();
+            var conflicts = unsettled.stream()
+                    .map(item -> new ApiProblems.Conflict(
+                            Long.toString(item.parcelId()),
+                            waybillsByParcelId.get(item.parcelId()),
+                            CONFLICT_UNSETTLED_IN_TRIP))
+                    .toList();
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "TRIP_UNSETTLED_PARCELS",
+                    "本趟仍有未结清包裹，请先完成投递、转交、返站或装车回库后再关趟。", conflicts);
+        }
+
+        LocalDateTime now = BeijingTime.now();
+        long nextVersion = trip.version() + 1;
+        int updated = jdbc.sql("""
+                UPDATE delivery_trip
+                SET status = 'CLOSED', closed_at = :now, version = :nextVersion
+                WHERE id = :tripId AND status = 'OPEN' AND version = :expectedVersion
+                """).param("now", now).param("nextVersion", nextVersion)
+                .param("tripId", trip.id()).param("expectedVersion", expectedVersion)
+                .update();
+        if (updated != 1) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "VERSION_CONFLICT",
+                    "趟次状态已变化，请刷新当前趟次后再试。");
+        }
+
+        String shiftCode = jdbc.sql("SELECT code FROM duty_shift WHERE id = :shiftId")
+                .param("shiftId", trip.shiftId()).query(String.class).single();
+        int settledCount = tripParcels.size();
+        int loadReturnedCount = (int) tripParcels.stream()
+                .filter(item -> OUTCOME_LOAD_RETURNED.equals(item.outcome()))
+                .count();
+
+        var result = new TripClosureResult(
+                "CLOSED",
+                Long.toString(trip.id()),
+                Long.toString(unitId),
+                Long.toString(workerId),
+                Long.toString(trip.shiftId()),
+                shiftCode,
+                BeijingTime.fromDatabase(trip.openedAt()),
+                BeijingTime.fromDatabase(now),
+                Long.toString(employee.accountId()),
+                Long.toString(nextVersion),
+                settledCount,
+                loadReturnedCount);
+        TripClosureOperation response = new TripClosureOperation(200, result);
+        operations.completeOperation(operation.id(), response, now);
+        return response;
+    }
+
+    private static long requiredVersion(JsonNode node, String label) {
+        if (node == null || node.isNull()) {
+            throw InboundBatches.invalid("请提供" + label + "。");
+        }
+        if (node.isTextual()) {
+            String text = node.asText();
+            try {
+                long value = Long.parseLong(text);
+                if (value >= 0 && Long.toString(value).equals(text)) {
+                    return value;
+                }
+            } catch (NumberFormatException ignored) {
+                // Fall through to invalid error.
+            }
+            throw InboundBatches.invalid(label + "格式无效。");
+        }
+        if (node.isIntegralNumber() && node.canConvertToLong()) {
+            long value = node.asLong();
+            if (value >= 0) {
+                return value;
+            }
+        }
+        throw InboundBatches.invalid(label + "须为非负整数或十进制字符串。");
+    }
+
+    private static void verifyTripClosureOwnership(EmployeePrincipal employee, long workerId, TripClosureResult result) {
+        if (!Long.toString(employee.unitId()).equals(result.originUnitId())
+                || !Long.toString(workerId).equals(result.workerId())) {
+            throw new SecurityException("Operation receipt does not belong to the current unit or worker");
+        }
+    }
+
     private record PickupFingerprint(String waybillNo, Long expectedAuthorizationVersion) {}
     private record LoadReturnFingerprint(long tripId, String waybillNo) {}
+    private record TripClosureFingerprint(long tripId, long expectedVersion) {}
     private record LockedTripStatus(long id, long originUnitId, long workerId, long shiftId, String status) {}
+    private record LockedTripForClosure(long id, long originUnitId, long workerId, long shiftId, String status,
+                                        LocalDateTime openedAt, long version) {}
     private record LockedTripParcel(long id, long receivedEventId, Long closedEventId, String outcome) {}
+    private record LockedTripParcelSummary(long id, long parcelId, Long closedEventId, String outcome) {}
     private record EventStamp(OffsetDateTime occurredAt, String actorEmployeeId) {}
     private record LockedParcel(long id, String waybillNo, String stage, String holderKind,
                                 Long holderUnitId, Long holderWorkerId, Long addressAreaId,
@@ -981,4 +1172,9 @@ public class CourierPickups {
                                    boolean authorizationRestored, OffsetDateTime returnedAt, String returnedBy,
                                    String receivedEventId, String closedEventId, int pickedUpCount) {}
     public record LoadReturnOperation(int status, LoadReturnResult result) {}
+    public record TripClosureResult(String status, String tripId, String originUnitId, String workerId,
+                                    String shiftId, String shiftCode, OffsetDateTime openedAt,
+                                    OffsetDateTime closedAt, String closedBy, String version,
+                                    int settledParcelCount, int loadReturnedCount) {}
+    public record TripClosureOperation(int status, TripClosureResult result) {}
 }

@@ -7,12 +7,13 @@ import * as vue from 'vue'
 import * as stationTime from '../src/stationTime.ts'
 
 class MockApiError extends Error {
-  constructor(message, status, requestId = null, code = null) {
+  constructor(message, status, requestId = null, code = null, conflicts = []) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.requestId = requestId
     this.code = code
+    this.conflicts = conflicts
   }
 }
 
@@ -796,6 +797,235 @@ test('回库超时后查证回执 COURIER_LOAD_RETURN 未命中再用原操作�
   await flushAsync()
   assert.equal(panel.pendingConfirmation.value, null)
   assert.match(panel.scanHistory.value[0].message, /已查证生效/)
+})
+
+test('关趟遇未结清阻断展示阻断运单号，结清后关趟刷新当前趟次与恢复候领清单', async () => {
+  let closed = false
+  const posts = []
+  const restoredItem = {
+    parcelId: '101',
+    waybillNo: '000726070001',
+    authorizationVersion: '2',
+    releaseId: '5',
+    shiftId: '9',
+    shiftCode: 'MORNING',
+    area: { id: '2', name: '东片区' },
+    deliveryMethod: 'HOME',
+    homeAddress: '江岸关趟路 1 号',
+    validUntil: '2026-12-01T18:00:00+08:00',
+  }
+  const existingCandidate = {
+    parcelId: '102',
+    waybillNo: '000726070002',
+    authorizationVersion: '0',
+    releaseId: '5',
+    shiftId: '9',
+    shiftCode: 'MORNING',
+    area: { id: '2', name: '东片区' },
+    deliveryMethod: 'HOME',
+    homeAddress: '江岸关趟路 2 号',
+    validUntil: '2026-12-01T18:00:00+08:00',
+  }
+  let tripState = {
+    tripId: '95',
+    originUnitId: '1',
+    workerId: '3',
+    shiftId: '9',
+    shiftCode: 'MORNING',
+    status: 'OPEN',
+    openedAt: '2026-12-01T08:15:00+08:00',
+    version: '0',
+    pickedUpCount: 1,
+    items: [
+      {
+        tripParcelId: '201',
+        parcelId: '101',
+        waybillNo: '000726070001',
+        area: { id: '2', name: '东片区' },
+        deliveryMethod: 'HOME',
+        homeAddress: '江岸关趟路 1 号',
+        stage: 'OUT_FOR_DELIVERY',
+        pickedUpAt: '2026-12-01T08:15:00+08:00',
+        receivedEventId: '301',
+      },
+    ],
+  }
+
+  let settled = false
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) {
+        const items = closed ? [restoredItem, existingCandidate] : [existingCandidate]
+        return { items, page: 1, pageSize: 100, total: items.length }
+      }
+      if (path === '/staff/me/delivery-trips/current') {
+        return { trip: closed ? null : tripState }
+      }
+      throw new Error('unexpected GET ' + path)
+    },
+    async postJson(path, body, options) {
+      assert.equal(path, '/staff/delivery-trips/95/closures')
+      posts.push({ path, body, key: options.operationKey })
+      if (!settled) {
+        throw new MockApiError(
+          '本趟仍有未结清包裹，请先结清后再关趟。',
+          409,
+          'req-unsettled',
+          'TRIP_UNSETTLED_PARCELS',
+          [{ parcelId: '101', waybillNo: '000726070001', reason: 'UNSETTLED_IN_TRIP' }],
+        )
+      }
+      closed = true
+      return {
+        status: 'CLOSED',
+        tripId: '95',
+        originUnitId: '1',
+        workerId: '3',
+        shiftId: '9',
+        shiftCode: 'MORNING',
+        openedAt: '2026-12-01T08:15:00+08:00',
+        closedAt: '2026-12-01T09:30:00+08:00',
+        closedBy: '7',
+        version: '1',
+        settledParcelCount: 1,
+        loadReturnedCount: 1,
+      }
+    },
+  })
+
+  await panel.loadAll(1)
+  await panel.closeCurrentTrip()
+  await flushAsync()
+
+  assert.equal(posts.length, 1)
+  assert.deepEqual(posts[0].body, { expectedVersion: '0' })
+  assert.equal(panel.closureFeedback.value.kind, 'blocked')
+  assert.deepEqual(panel.closureFeedback.value.blockingConflicts, [
+    { parcelId: '101', waybillNo: '000726070001', reason: 'UNSETTLED_IN_TRIP' },
+  ])
+  assert.ok(panel.trip.value)
+
+  settled = true
+  tripState = { ...tripState, pickedUpCount: 0, items: [] }
+  await panel.closeCurrentTrip()
+  await flushAsync()
+
+  assert.equal(posts.length, 2)
+  assert.notEqual(posts[0].key, posts[1].key)
+  assert.equal(panel.trip.value, null)
+  assert.equal(panel.pickupPage.value.total, 2)
+  assert.equal(panel.closureFeedback.value.kind, 'closed')
+  assert.equal(panel.closureFeedback.value.closedAt, '2026-12-01T09:30:00+08:00')
+  assert.deepEqual(panel.closureFeedback.value.restoredWaybills, ['000726070001'])
+})
+
+test('关趟超时提示结果待确认，支持查证 COURIER_TRIP_CLOSURE 回执未命中后原键重试与命中直接完成', async () => {
+  const posts = []
+  const verifiedPaths = []
+  let attempt = 0
+  let closed = false
+  let verifyHit = false
+
+  const tripState = {
+    tripId: '96',
+    originUnitId: '1',
+    workerId: '3',
+    shiftId: '9',
+    shiftCode: 'MORNING',
+    status: 'OPEN',
+    openedAt: '2026-12-01T08:15:00+08:00',
+    version: '0',
+    pickedUpCount: 0,
+    items: [],
+  }
+
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/operations/COURIER_TRIP_CLOSURE/')) {
+        verifiedPaths.push(path)
+        if (!verifyHit) {
+          throw new MockApiError('未查到这次操作的已提交结果。', 404, 'req-404', 'OPERATION_NOT_FOUND')
+        }
+        closed = true
+        return {
+          status: 200,
+          result: {
+            status: 'CLOSED',
+            tripId: '96',
+            originUnitId: '1',
+            workerId: '3',
+            shiftId: '9',
+            shiftCode: 'MORNING',
+            openedAt: '2026-12-01T08:15:00+08:00',
+            closedAt: '2026-12-01T10:00:00+08:00',
+            closedBy: '7',
+            version: '1',
+            settledParcelCount: 1,
+            loadReturnedCount: 1,
+          },
+        }
+      }
+      if (path.startsWith('/staff/me/pickup-items')) {
+        return { items: [], page: 1, pageSize: 100, total: 0 }
+      }
+      return { trip: closed ? null : tripState }
+    },
+    async postJson(path, body, options) {
+      assert.equal(path, '/staff/delivery-trips/96/closures')
+      posts.push({ body, key: options.operationKey })
+      attempt++
+      if (attempt <= 2) {
+        throw new Error('The operation was aborted due to timeout')
+      }
+      closed = true
+      return {
+        status: 'CLOSED',
+        tripId: '96',
+        originUnitId: '1',
+        workerId: '3',
+        shiftId: '9',
+        shiftCode: 'MORNING',
+        openedAt: '2026-12-01T08:15:00+08:00',
+        closedAt: '2026-12-01T10:00:00+08:00',
+        closedBy: '7',
+        version: '1',
+        settledParcelCount: 1,
+        loadReturnedCount: 1,
+      }
+    },
+  })
+
+  await panel.loadAll(1)
+  await panel.closeCurrentTrip()
+  await flushAsync()
+
+  assert.ok(panel.pendingClosure.value)
+  assert.match(panel.pendingClosure.value.note, /结果待确认/)
+  const originalKey = panel.pendingClosure.value.key
+
+  // Receipt query misses -> stays pending with guidance.
+  await panel.verifyPendingClosure()
+  assert.equal(verifiedPaths.length, 1)
+  assert.equal(verifiedPaths[0], '/operations/COURIER_TRIP_CLOSURE/' + encodeURIComponent(originalKey))
+  assert.ok(panel.pendingClosure.value)
+  assert.match(panel.pendingClosure.value.note, /未查到已提交关趟回执/)
+
+  // Retry reuses exact original Idempotency-Key (attempt 2 also times out).
+  await panel.retryPendingClosure()
+  await flushAsync()
+  assert.equal(posts.length, 2)
+  assert.equal(posts[1].key, originalKey)
+  assert.ok(panel.pendingClosure.value)
+
+  // Now server committed; verifyPendingClosure resolves directly without another POST.
+  verifyHit = true
+  await panel.verifyPendingClosure()
+  await flushAsync()
+  assert.equal(panel.pendingClosure.value, null)
+  assert.equal(posts.length, 2)
+  assert.equal(panel.trip.value, null)
+  assert.equal(panel.closureFeedback.value.kind, 'closed')
+  assert.match(panel.closureFeedback.value.message, /已查证生效/)
 })
 
 async function flushAsync() {
