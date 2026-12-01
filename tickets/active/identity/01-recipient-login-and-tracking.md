@@ -58,9 +58,9 @@
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**（严重度 | `file:line` | 依据与修复要求）：
-- **复审结论**：
+- **审查者与基线**：`antigravity` / `gemini-4-neon`（Thread `mcp:8f63a2ec-e48c-4715-94e9-6c4438a40f08`），审查范围 `67bacde..4a52b96`（实现 `ae5141b`，合并 `212841d`）。
+- **有效发现**（严重度 | `file:line` | 依据与修复要求）：无 Critical / High / Medium 阻塞问题；2 项 Low 非阻塞记录（`RecipientTrackingController.java:37-41` 404 JSON 体省略 `requestId` 维持现状以保逐字节一致；`RecipientAuthTests.java:58-108` / `recipient-tracking-fixtures.sql:1-33` 中 `agreedMethod` 非空夹具、非法分页 `400` 及日志脱敏单测留待批次集成/后续切片）。
+- **复审结论**：**PASS**，免返修，直接进入批次集成验收。
 
 ## 交接摘要 (UTF-8)
 
