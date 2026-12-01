@@ -1132,6 +1132,11 @@ function loadPanel(api) {
     './api': { ApiError: MockApiError, ...api },
     './stationTime': stationTime,
   }
+  const deliverySource = readFileSync(new URL('../src/courierDeliveryApi.ts', import.meta.url), 'utf8')
+  const deliveryModule = ts.transpileModule(deliverySource, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
+  const deliveryApi = {}
+  new Function('require', 'exports', deliveryModule.outputText)(name => dependencies[name], deliveryApi)
+  dependencies['./courierDeliveryApi'] = deliveryApi
   const exports = {}
   new Function('require', 'exports', outputText)((name) => {
     assert.ok(Object.hasOwn(dependencies, name), 'unexpected import: ' + name)

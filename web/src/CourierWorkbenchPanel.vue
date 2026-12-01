@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { type ApiConflict, ApiError, postJson, requestJson } from './api'
+import { failureReasons, type FailureReason, needsDeliveryRetry, recordDelivery } from './courierDeliveryApi'
 import { createStationTime } from './stationTime'
 
 interface Area {
@@ -38,6 +39,8 @@ interface TripParcelItem {
   stage: string
   pickedUpAt: string
   receivedEventId: string
+  attemptCount: number
+  outcome: string | null
 }
 
 interface TripDetail {
@@ -51,6 +54,7 @@ interface TripDetail {
   version: string
   pickedUpCount: number
   items: TripParcelItem[]
+  processedItems: TripParcelItem[]
 }
 
 interface CurrentTripResponse {
@@ -200,6 +204,46 @@ const scanHistory = ref<ScanHistoryEntry[]>([])
 const closingTrip = ref(false)
 const pendingClosure = ref<PendingClosureConfirmation | null>(null)
 const closureFeedback = ref<ClosureFeedback | null>(null)
+const failureDraft = ref<{ parcelId: string; reason: FailureReason | '' } | null>(null)
+const sendingDelivery = ref(false)
+const deliveryFeedback = ref('')
+type DeliverySubmission = { parcelId: string; waybillNo: string; reason: FailureReason | null; key: string }
+const pendingDelivery = ref<DeliverySubmission | null>(null)
+const tripGroups = computed(() => [
+  { label: '待送', items: (trip.value?.items ?? []).filter(item => item.stage === 'OUT_FOR_DELIVERY') },
+  { label: '待返站', items: (trip.value?.items ?? []).filter(item => item.stage === 'PENDING_STATION_RETURN') },
+  { label: '已处理', items: trip.value?.processedItems ?? [] },
+])
+
+async function submitDelivery(submission: DeliverySubmission) {
+  if (sendingDelivery.value) return
+  sendingDelivery.value = true
+  deliveryFeedback.value = ''
+  try {
+    const result = await recordDelivery(submission.parcelId, submission.reason, submission.key)
+    pendingDelivery.value = null
+    failureDraft.value = null
+    deliveryFeedback.value = `${result.waybillNo} ${submission.reason ? '已登记失败，待返站。' : '已交给收件人。'}`
+    await loadAll()
+  } catch (reason) {
+    if (needsDeliveryRetry(reason)) {
+      pendingDelivery.value = submission
+      deliveryFeedback.value = `${submission.waybillNo} 结果待确认，请重试本次登记。`
+    } else {
+      pendingDelivery.value = null
+      handleApiError(reason, '投递登记失败。')
+    }
+  } finally {
+    sendingDelivery.value = false
+    await nextTick()
+    if (scanning.value) scanInput.value?.focus()
+  }
+}
+
+function startDelivery(item: TripParcelItem, reason: FailureReason | null) {
+  if (pendingDelivery.value) return
+  void submitDelivery({ parcelId: item.parcelId, waybillNo: item.waybillNo, reason, key: crypto.randomUUID() })
+}
 
 const groupedPending = computed(() => {
   const groups = new Map<string, { area: Area; items: PickupItem[] }>()
@@ -933,39 +977,65 @@ function goToPage(nextPage: number) {
             <span>{{ group.items.length }} 件</span>
           </div>
           <ul class="parcel-list">
-            <li v-for="item in group.items" :key="item.parcelId">
-              <div class="row-top">
-                <code class="waybill">{{ item.waybillNo }}</code>
-                <span class="tag">班次 {{ item.shiftCode }}</span>
-              </div>
-              <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
-              <p class="meta">
-                有效期至 <time :datetime="item.validUntil">{{ stationTime.format(item.validUntil) }}</time>
-                · 授权版本 {{ item.authorizationVersion }}
-              </p>
-            </li>
+              <li v-for="item in group.items" :key="item.parcelId">
+                <div class="row-top">
+                  <code class="waybill">{{ item.waybillNo }}</code>
+                  <span class="tag">班次 {{ item.shiftCode }}</span>
+                </div>
+                <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
+                <p class="meta">
+                  有效期至 <time :datetime="item.validUntil">{{ stationTime.format(item.validUntil) }}</time>
+                  · 授权版本 {{ item.authorizationVersion }}
+                </p>
+              </li>
           </ul>
         </div>
       </div>
     </div>
 
     <div class="list-section">
-      <h3>本趟已领包裹</h3>
-      <p v-if="!trip || !trip.items.length" class="empty-note" data-testid="trip-empty">
+      <h3>本趟投递</h3>
+      <p v-if="deliveryFeedback" role="status">{{ deliveryFeedback }}</p>
+      <button v-if="pendingDelivery" :disabled="sendingDelivery" @click="submitDelivery(pendingDelivery)">
+        重试本次登记
+      </button>
+      <p v-if="tripGroups.every(group => !group.items.length)" class="empty-note" data-testid="trip-empty">
         本趟暂无已领包裹。
       </p>
-      <ul v-else class="parcel-list" data-testid="trip-items">
-        <li v-for="item in trip.items" :key="item.tripParcelId">
+      <section v-for="group in tripGroups.filter(group => group.items.length)" :key="group.label">
+        <h4>{{ group.label }}</h4>
+        <ul class="parcel-list" :data-testid="group.label === '待送' ? 'trip-items' : undefined">
+        <li v-for="item in group.items" :key="item.tripParcelId">
           <div class="row-top">
             <code class="waybill">{{ item.waybillNo }}</code>
             <span v-if="item.area" class="tag">{{ item.area.name }}</span>
+            <span v-if="item.outcome">{{ item.outcome === 'DELIVERED_TO_RECIPIENT' ? '已交给收件人' : '网点已收回' }}</span>
           </div>
           <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
           <p class="meta">
             接手时间 <time :datetime="item.pickedUpAt">{{ stationTime.format(item.pickedUpAt) }}</time>
+            · 有效投递尝试 {{ item.attemptCount }} 次
           </p>
+          <div v-if="group.label === '待送' && item.deliveryMethod === 'HOME'" class="mode-actions">
+            <button :disabled="sendingDelivery || !!pendingDelivery" @click="startDelivery(item, null)">确认交给收件人</button>
+            <button :disabled="sendingDelivery || !!pendingDelivery"
+              @click="failureDraft = { parcelId: item.parcelId, reason: '' }">登记投递失败</button>
+          </div>
+          <form v-if="failureDraft?.parcelId === item.parcelId && group.label === '待送'" class="mode-actions"
+            @submit.prevent="failureDraft.reason && startDelivery(item, failureDraft.reason)">
+            <label>
+              失败原因
+              <select v-model="failureDraft.reason" :disabled="sendingDelivery || !!pendingDelivery" required>
+                <option value="">请选择</option>
+                <option v-for="reason in failureReasons" :key="reason.code" :value="reason.code">{{ reason.label }}</option>
+              </select>
+            </label>
+            <button type="submit" :disabled="!failureDraft.reason || sendingDelivery || !!pendingDelivery">确认待返站</button>
+            <button type="button" :disabled="sendingDelivery || !!pendingDelivery" @click="failureDraft = null">取消</button>
+          </form>
         </li>
-      </ul>
+        </ul>
+      </section>
     </div>
   </section>
 </template>
