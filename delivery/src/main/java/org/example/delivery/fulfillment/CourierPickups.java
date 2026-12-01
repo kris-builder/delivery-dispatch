@@ -48,6 +48,16 @@ public class CourierPickups {
               AND p.pending_area_reason IS NULL
               AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = p.id)
               AND NOT EXISTS (SELECT 1 FROM trip_parcel tp WHERE tp.active_parcel_id = p.id)
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM delivery_trip t
+                  JOIN trip_parcel tp ON tp.trip_id = t.id
+                  WHERE t.active_worker_id = :worker
+                    AND t.origin_unit_id = :unit
+                    AND t.status = 'OPEN'
+                    AND tp.parcel_id = p.id
+                    AND tp.outcome = 'LOAD_RETURNED'
+              )
             """;
 
     private final JdbcClient jdbc;
@@ -314,6 +324,10 @@ public class CourierPickups {
         // entire transaction including any newly inserted delivery_trip (leaving zero empty trips).
         LocalDateTime now = BeijingTime.now();
         requireWithinWindow(now, shift, auth.validUntil());
+        if (!trip.created() && wasLoadReturnedInTrip(trip.tripId(), parcel.id())) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "TRIP_LOAD_RETURNED_PARCEL_CONFLICT",
+                    "该运单已在本趟装车回库，请留给后续趟次再领件。");
+        }
         if (trip.created()) {
             jdbc.sql("UPDATE delivery_trip SET opened_at = :now WHERE id = :id")
                     .param("now", now).param("id", trip.tripId()).update();
@@ -472,6 +486,19 @@ public class CourierPickups {
     private int countActiveTripParcels(long tripId) {
         return jdbc.sql("SELECT COUNT(*) FROM trip_parcel WHERE trip_id = :trip AND closed_event_id IS NULL")
                 .param("trip", tripId).query(Integer.class).single();
+    }
+
+    private boolean wasLoadReturnedInTrip(long tripId, long parcelId) {
+        return jdbc.sql("""
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM trip_parcel
+                    WHERE trip_id = :tripId
+                      AND parcel_id = :parcel
+                      AND outcome = :outcome
+                )
+                """).param("tripId", tripId).param("parcel", parcelId).param("outcome", OUTCOME_LOAD_RETURNED)
+                .query(Boolean.class).single();
     }
 
     private long requireNetworkCourier(EmployeePrincipal employee) {
@@ -662,11 +689,8 @@ public class CourierPickups {
                 .filter(t -> t.originUnitId() == unitId && t.workerId() == workerId)
                 .orElseThrow(CourierPickups::loadReturnNotAuthorized);
 
-        if (!"OPEN".equals(trip.status())) {
-            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "TRIP_NOT_OPEN",
-                    "该趟次已关闭，无法办理装车回库。");
-        }
-
+        // Verify parcel handover ownership in this trip BEFORE reporting trip status so unrelated
+        // in-station waybills and unknown waybills fail with the same 403 LOAD_RETURN_NOT_AUTHORIZED.
         var tripParcels = jdbc.sql("""
                 SELECT id, received_event_id, closed_event_id, outcome
                 FROM trip_parcel
@@ -685,13 +709,22 @@ public class CourierPickups {
             throw loadReturnNotAuthorized();
         }
 
+        if (!"OPEN".equals(trip.status())) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "TRIP_NOT_OPEN",
+                    "该趟次已关闭，无法办理装车回库。");
+        }
+
         var latest = tripParcels.getFirst();
         if (latest.closedEventId() != null) {
             boolean hasActiveTripParcel = jdbc.sql("""
                     SELECT EXISTS (SELECT 1 FROM trip_parcel WHERE active_parcel_id = :parcel)
                     """).param("parcel", parcel.id()).query(Boolean.class).single();
+            boolean hasNewerTripParcel = jdbc.sql("""
+                    SELECT EXISTS (SELECT 1 FROM trip_parcel WHERE parcel_id = :parcel AND id > :latestId)
+                    """).param("parcel", parcel.id()).param("latestId", latest.id()).query(Boolean.class).single();
             if (OUTCOME_LOAD_RETURNED.equals(latest.outcome())
                     && !hasActiveTripParcel
+                    && !hasNewerTripParcel
                     && "IN_STATION".equals(parcel.stage())
                     && "NETWORK".equals(parcel.holderKind())
                     && Objects.equals(parcel.holderUnitId(), unitId)
