@@ -404,29 +404,48 @@ class CourierPickupHttpTests {
                 Map.of("waybillNo", "000726050032", "street", "江岸配送街", "community", "东区直派小区")
         ));
 
+        long parcel1 = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050031'").query(Long.class).single();
+        long parcel2 = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050032'").query(Long.class).single();
+        long chenWorkerId = jdbc.sql("""
+                SELECT w.id FROM worker_profile w JOIN org_unit u ON u.id = w.unit_id
+                WHERE u.code = 'JIANGAN-DEMO' AND w.worker_no = 'courier-chen'
+                """).query(Long.class).single();
+
         try (var sessionA = login(port, "courier-chen-acc"); var sessionB = login(port, "courier-chen-acc");
-             var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+             var pool = Executors.newVirtualThreadPerTaskExecutor();
+             Connection gateConn = dataSource.getConnection()) {
             var before = pickupCounts();
             var csrfA = sessionA.csrf();
             var csrfB = sessionB.csrf();
 
-            // Concurrent first-trip scans of TWO different parcels: both succeed on ONE shared trip!
-            var start = new CountDownLatch(1);
-            var f1 = pool.submit(() -> {
-                start.await();
-                return sessionA.post(PICKUPS, Map.of("waybillNo", "000726050031", "expectedAuthorizationVersion", "0"),
-                        csrfA, "conc-first-a");
-            });
-            var f2 = pool.submit(() -> {
-                start.await();
-                return sessionB.post(PICKUPS, Map.of("waybillNo", "000726050032", "expectedAuthorizationVersion", "0"),
-                        csrfB, "conc-first-b");
-            });
-            start.countDown();
+            // Hold worker_profile FOR UPDATE so BOTH requests pass parcel lock with zero open trips
+            // and simultaneously race into the first-trip opening path when released.
+            gateConn.setAutoCommit(false);
+            try (var lockWorker = gateConn.prepareStatement("SELECT id FROM worker_profile WHERE id = ? FOR UPDATE")) {
+                lockWorker.setLong(1, chenWorkerId);
+                try (var rs = lockWorker.executeQuery()) {
+                    assertTrue(rs.next());
+                }
+            }
+            var f1 = pool.submit(() -> sessionA.post(PICKUPS,
+                    Map.of("waybillNo", "000726050031", "expectedAuthorizationVersion", "0"),
+                    csrfA, "conc-first-a"));
+            var f2 = pool.submit(() -> sessionB.post(PICKUPS,
+                    Map.of("waybillNo", "000726050032", "expectedAuthorizationVersion", "0"),
+                    csrfB, "conc-first-b"));
+            LocalDateTime gateDeadline = BeijingTime.now().plusSeconds(5);
+            waitForParcelLockedBefore(parcel1, gateDeadline);
+            waitForParcelLockedBefore(parcel2, gateDeadline);
+            assertEquals(before.get(0), count("delivery_trip"));
+            gateConn.commit();
+
             var r1 = expect(201, f1.get(20, TimeUnit.SECONDS));
             var r2 = expect(201, f2.get(20, TimeUnit.SECONDS));
             assertEquals(r1.path("tripId").asText(), r2.path("tripId").asText());
-            assertNotEquals(r1.path("tripCreated").asBoolean(), r2.path("tripCreated").asBoolean());
+            assertEquals(List.of(false, true),
+                    List.of(r1.path("tripCreated").asBoolean(), r2.path("tripCreated").asBoolean()).stream().sorted().toList());
+            assertEquals(List.of(1, 2),
+                    List.of(r1.path("pickedUpCount").asInt(), r2.path("pickedUpCount").asInt()).stream().sorted().toList());
             assertPickupDelta(before, 1, 2, 2, 2);
 
             // Concurrent different-key scans of the SAME parcel (000726050031 already picked up, or fresh 000726050033).

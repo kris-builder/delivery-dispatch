@@ -273,11 +273,12 @@ public class CourierPickups {
                         row.getString("home_address")))
                 .optional().orElseThrow(CourierPickups::stateConflict);
 
-        // Lock worker, shift, and shift_member in the exact same order as StationQueries.lockPickupShift.
+        // Lock worker (FOR UPDATE to serialize first-trip opening for this courier, matching StationScheduling),
+        // then duty_shift and shift_member (FOR SHARE, matching StationQueries.lockPickupShift).
         boolean activeWorker = jdbc.sql("""
                 SELECT id FROM worker_profile
                 WHERE id = :worker AND unit_id = :unit AND kind = 'NETWORK_COURIER' AND active = TRUE
-                FOR SHARE
+                FOR UPDATE
                 """).param("worker", workerId).param("unit", unitId).query(Long.class).optional().isPresent();
         if (!activeWorker) {
             throw new SecurityException("Active network courier profile is required");
@@ -430,21 +431,21 @@ public class CourierPickups {
     }
 
     private TripAssignment openOrLockTrip(long unitId, long workerId, long shiftId, LocalDateTime now) {
+        // Caller holds worker_profile FOR UPDATE, serializing open-trip lookup and first-trip creation per worker.
         var existing = lockActiveTrip(workerId);
         if (existing.isPresent()) {
             var trip = existing.get();
             requireTripMatches(trip, unitId, shiftId);
             return new TripAssignment(trip.id(), false);
         }
-        int affected = jdbc.sql("""
+        var tripKey = new GeneratedKeyHolder();
+        jdbc.sql("""
                 INSERT INTO delivery_trip (origin_unit_id, worker_id, shift_id, status, opened_at)
                 VALUES (:unit, :worker, :shift, 'OPEN', :now)
-                ON DUPLICATE KEY UPDATE id = delivery_trip.id
                 """).param("unit", unitId).param("worker", workerId).param("shift", shiftId).param("now", now)
-                .update();
-        var trip = lockActiveTrip(workerId).orElseThrow(() -> new IllegalStateException("Open trip missing after upsert"));
-        requireTripMatches(trip, unitId, shiftId);
-        return new TripAssignment(trip.id(), affected == 1);
+                .update(tripKey, "id");
+        long tripId = Objects.requireNonNull(tripKey.getKey()).longValue();
+        return new TripAssignment(tripId, true);
     }
 
     private java.util.Optional<LockedTrip> lockActiveTrip(long workerId) {
