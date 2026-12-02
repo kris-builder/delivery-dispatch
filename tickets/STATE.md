@@ -4,9 +4,11 @@
 
 ## 当前进度
 
-- **里程碑**：网点直派 MVP（Wave 1 与 Wave 2 双链路端到端验收）已全部合入 `main`（PR #22 已归档），准备进入 **阶段 2 · 驿站轻量协作**。
-- **活跃子票**：无（`tickets/active/` 仅余 `.gitkeep`）。
-- **基线迁移版本**：Flyway 已落地至 `V17_1__index_recipient_parcels.sql`（含 `V13_1`、`V17_1` 等小数版本）。
+- **里程碑**：网点直派 MVP（Wave 1/2 验收 + 演示优化 PR #23）已合入 `main`，当前以双线并行推进 **阶段 3 · 基础动态 ETA（`eta-0001`，预占 `V18` 先合）** 与 **阶段 2 · 驿站轻量协作（`pickup-station-0001`，预占 `V19+` 后合）**。
+- **活跃子票**：
+  - `eta-0001`：`01-trip-stops-and-eta-engine.md`（`in-progress`，分支 `codex/eta-01-engine`）、`02-eta-api-tracking-and-ui.md`（`ready-for-agent`）、`03-eta-replay-and-metrics.md`（`ready-for-agent`）
+  - `pickup-station-0001`：`01-station-transfer-schema-and-dispatch.md`（`in-progress`，分支 `codex/pickup-station-01-dispatch`）、`02-driver-pickup-and-station-receiving.md`（`ready-for-agent`）、`03-return-reconciliation-and-pickup.md`（`ready-for-agent`）、`04-transfer-and-station-ui-e2e.md`（`ready-for-agent`）
+- **基线迁移版本**：`main` 已落地至 `V17_1__index_recipient_parcels.sql`；并行预分配 `V18` 给 `eta-0001/01`，`V19+` 给 `pickup-station-0001/*`，严禁跨线抢占。
 
 ## 已生效的长期决策与隐性约束
 
