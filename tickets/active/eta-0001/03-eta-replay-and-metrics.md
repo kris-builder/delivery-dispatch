@@ -2,9 +2,9 @@
 
 **所属 Spec** `eta/0001`（链接：`../../docs/specs/eta/0001-in-transit-delivery-estimate.md`）
 
-**状态** `ready-for-agent`（可选：`ready-for-agent` | `in-progress` | `dev-complete` | `batch-verified` | `merged` | `blocked`）
+**状态** `dev-complete`
 
-**前置依赖 / Worktree** 依赖 `eta-0001/01`；待 `01` 完成后与 `02` 并行或顺序接续。
+**前置依赖 / Worktree** 从已合入 ETA-02 的 `f1009e4` 切出 `codex/eta-03-replay`。
 
 ## 必读范围（精准指针）
 
@@ -19,15 +19,28 @@
 
 ## 验收场景
 
-- [ ] 使用留出合成历史趟次回放，校准集与评估集按趟次/日期无重叠，且同一组测试输入可重复复算完全一致的 MAE、覆盖率与宽度。
-- [ ] 未交付、返站及缺样本记录被单列统计，不污染有效交付 MAE 与覆盖率指标。
+- [x] 使用留出合成历史趟次回放，校准集与评估集按趟次/日期无重叠，且同一组测试输入可重复复算完全一致的 MAE、覆盖率与宽度。
+- [x] 未交付、返站及缺样本记录被单列统计，不污染有效交付 MAE 与覆盖率指标。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
-- **Changed Files**：
+- **Source Branch / Source Commit**：`codex/eta-03-replay` / `9252eef`。
+- **Changed Files**：`EtaReplay.java` 增加内部只读报告；`TripEta.java` 封存当时可见的校准样本及提交后的回放时点；`TripEtaMySqlTests.java` 增加合成历史和数值断言；本票回填验证记录。
 - **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+  - Windows PowerShell、Corretto 21、Testcontainers MySQL 8.4.13，容器参数 `--default-time-zone=+08:00 --innodb-use-native-aio=OFF`。从 `delivery/` 点载 `. ..\scripts\use-local-tools.ps1`；此工作树未自带便携工具，点载 `. E:/delivery-dispatch/scripts/use-local-tools.ps1` 取得 Java 21。
+  - 定向执行 `.\mvnw.cmd '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' '-Dtest=*Eta*Tests' test`，退出码 0，9 项通过，见 `logs/eta-targeted-final.log`。先行验收测试的编译阶段按预期报缺少 `EtaReplay`，见 `logs/eta-replay-red.log`。
+  - 全量执行 `.\mvnw.cmd '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' verify`，退出码 0，138 项通过，0 失败、0 跳过，并完成后端打包，见 `logs/eta-replay-verify-final.log`。其中 `ETA_REPLAY` 报告的指标与定向日志一致。
+  - `git diff --check f1009e4` 退出码 0。
+  - 演示只跑合成回放可将测试选择改为 `'-Dtest=TripEtaMySqlTests#replaysCommittedHistoryAcrossDisjointBeijingTripDates'`。定向日志中的 `ETA_REPLAY` 行记录实际数据库查询结果。
+  - 开发者自检核对同日不同趟的排除、跨午夜开趟日归组、追加未来及回填旧历史后旧时点预测保持、同一数据库状态重复回放、无校准样本动态不可用以及旧记录缺少快照；核对变更仅涉及 ETA 模块与本票。Flyway V18/V19 内容保持基线版本。
+
+  | 方案 | MAE | 区间覆盖率 | 平均宽度 | 可出预测比例 |
+  | --- | ---: | ---: | ---: | ---: |
+  | 固定单站 | 60 秒 | 100% | 120 秒 | 100%（5/5） |
+  | 基础动态 ETA | 30 秒 | 100% | 180 秒 | 100%（5/5） |
+
+  留出趟次共 5 个预测点，有效交付 1、未交付 2、返站 1、缺失 1。两个方案均在同一有效交付点评分。无校准样本用例的动态可用率为 0%，有效交付评分数为 0。
+- **Unverified Items / Blockers**：尚无生产历史精度、样本量分布或快照开销测量。合成样本验证流程及数值可复算。独立审查由协调者接续。
 
 ## Review 发现
 
@@ -37,11 +50,14 @@
 
 ## 交接摘要 (UTF-8)
 
-- **目标与基线**：待 `eta-0001/01` 合入后接续，与 `eta-0001/02` 无文件写冲突（可并排推进）。
-- **本轮约束**：禁止使用预测时刻之后的未来事件特征。
-- **下一步**：`01` 完成后派发开发并产出阶段 3 量化对比报告。
+- **目标与基线**：在 ETA-02 合入后的 `f1009e4` 上，用按北京时间开趟日期划分的一日留出组对比固定基线和基础 ETA。跨午夜预测仍归原趟日期。
+- **只读入口**：`EtaReplay.evaluate(networkId, holdoutDate)` 读取 MySQL 已提交记录，输出按预测时点排序的明细、校准趟次及日期、站序版本、两种预测、标签、异常桶和指标。示例 Maven 命令见验收记录，日志的 `ETA_REPLAY` 行为 JSON 报告。
+- **校准与预测**：同网点最近 30 天、最多 1,000 个可见停靠片段。片段的开趟和完成时间都须早于留出日零点。每次计算只封存一份样本，同批运单共享。待站序及估时事务提交后确认回放时点，随后回放直接读取封存数据。
+- **指标口径**：固定基线每段中心值 180 秒，区间 120–240 秒，按到目标为止的段数缩放；动态 ETA 使用 `EtaDistribution`。点预测取区间中点。MAE、闭区间覆盖率、平均宽度按各模型在有效交付桶中可出预测的点计算。可出预测比例以所有评估点为分母。报告同时提供每种方案的可预测数与参与评分数。
+- **标签与分桶**：从预测时所属的同趟保管记录关联有效交付事件，取对应交付结果的实际完成时间。最新提交的同趟结果只用于标签和分桶。仍在途、返站和缺少输入或有效交付事实分别计数。
+- **下一步**：独立审查及批次集成可复用本票日志与命令。
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
-- **偏离原 Spec 的改动**（无则显式填“无”；有则写明变更点、原因及对应源码/迁移位置）：
-- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**（无则显式填“无”；常规避坑与约束优先写 `tickets/STATE.md`，仅跨阶段改表/公开接口/架构契约时同步 `docs/`，未同步禁止合入 `main`）：
+- **偏离原 Spec 的改动**：无。既有估时记录没有封存的样本与提交后时点，归数据缺失；若估时在提交后确认回放时点前已失效，同样归数据缺失。
+- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：无。
