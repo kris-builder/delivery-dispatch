@@ -53,7 +53,7 @@
 | 身份 | `POST /employee-auth/login`、`POST /employee-auth/password-changes` | 登录名、密码；首登或重置后提交临时密码和新密码。成功后建立或更新员工会话。 |
 | 身份 | `POST /recipient-auth/otp-challenges`、`POST /recipient-auth/login`、`GET /recipient-auth/session`、`POST /auth/logout` | 挑战、手机号与验证码校验、收件人会话查询、注销。验证码投递结果使用统一提示。 |
 | 身份 | `GET /staff/accounts`、`POST /staff/accounts`、`POST /staff/accounts/{id}/password-resets`、`PATCH /staff/accounts/{id}` | 网点调度按授权岗位查本网点账号、开户、重置、停用。停用或重置使旧会话失效。 |
-| 网点与运力 | `GET /staff/areas`、`GET /staff/workers`、`GET/POST /staff/area-rules`、`GET/PATCH /staff/area-rules/{id}` | 读取片区、在岗配送员及维护本网点街道/小区地址匹配规则。 |
+| 网点与运力 | `GET /staff/areas`、`GET /staff/workers`、`GET/POST /staff/area-rules`、`GET/PATCH /staff/area-rules/{id}`、`GET/POST /staff/pickup-stations`、`GET/POST /staff/transfer-drivers` | 读取片区、在岗配送员，维护本网点街道/小区地址匹配规则，以及本网点下属驿站与转运司机候选名册。 |
 | 网点与运力 | `GET /staff/shifts`、`POST /staff/shifts`、`GET /staff/shift-couriers`、`POST /staff/shifts/{shiftId}/members/{workerId}/duty-status` | 网点排班、可排班配送员查询与在岗/请假状态变更（`worker_profile` 行锁序列化）。 |
 | 入站 | `POST /staff/inbound-batches`、`GET /staff/inbound-batches`、`GET /staff/inbound-batches/{batchId}`、`GET /staff/inbound-batches/{batchId}/home-staging` | 导入及列表查询可信演示清单；详情分列应到、有效实收、异常及核对后未收；`home-staging` 查真实在站上门候选。 |
 | 入站 | `POST /staff/inbound-batches/{batchId}/receipts`、`GET /staff/inbound-receipts/{receiptId}` | 提交 `waybillNo`。返回 `RECEIVED`、`PENDING_AREA` 或 `ALREADY_RECEIVED`、片区与实收时间，能在同一页继续扫码。详情可核对该次实收及作废状态。 |
@@ -68,7 +68,7 @@
 | 配送 | `POST /staff/me/pickups`、`POST /staff/delivery-trips/{tripId}/load-returns` | 连续领件提交运单号与已见授权版本，首件成功时返回新趟次。复扫回库返回实领数和实物状态。 |
 | 配送 | `POST /staff/parcels/{parcelId}/delivery-attempts`、`POST /staff/parcels/{parcelId}/delivery-results`、`POST /staff/parcels/{parcelId}/station-returns`、`POST /staff/station-returns` | 登记实际尝试、交付结果及网点返站收回（支持按 `parcelId` 与按 `waybillNo` 扫码两种入口）。失败待返站保留原持有人。 |
 | 配送 | `POST /staff/courier-transfers`、`POST /staff/courier-transfers/{id}/handoffs`、`POST /staff/courier-transfers/{id}/receipts`、`POST /staff/delivery-trips/{tripId}/closures` | 调度确认转交方案，原配送员确认交出，接手人扫码接收。关趟返回未结清运单或已结清结果。 |
-| 分拨 | `POST /staff/transfer-batches`、`GET /staff/transfer-batches/{batchId}`、`POST /staff/transfer-batches/{batchId}/dispatches` | 目标驿站、逐票清单和司机指派；实际装车提交实发清单及外观记录。详情分别展示应收、实发、实收及差异。 |
+| 分拨 | `POST /staff/transfer-batches`、`GET /staff/transfer-batches/{batchId}`、`POST /staff/transfer-batches/{batchId}/dispatches` | 目标驿站、逐票清单和司机指派（`POST/GET /staff/transfer-batches*` 已随 V19 交付）；实际装车提交实发清单及外观记录。详情分别展示应收、实发、实收及差异。 |
 | 分拨 | `POST /staff/transfer-batches/{batchId}/acceptances`、`POST /staff/transfer-batches/{batchId}/return-receipts` | 站长提交批签和逐票差异，司机确认实际接回。网点扫码确认收回后才转回本网点保管。 |
 | 驿站 | `POST /staff/pickup-stations/{stationId}/shelvings`、`POST /staff/pickup-stations/{stationId}/pickup-confirmations` | 站长和分拣员只为本站实收保管的件上架与备货，实际领取由站长核销。库存读取履约保管；改上门诉求走网点跟进入口。 |
 | 异常 | `GET /staff/parcel-exceptions`、`POST /staff/parcel-exceptions`、`GET /staff/parcel-exceptions/{id}`、`POST /staff/parcel-exceptions/{id}/actions` | 按角色及异常阶段查询。登记时可用临时编号，跟进提交操作类型、当前版本和所需证明。找回和赔付分别按履约权限与异常状态校验。 |
@@ -142,7 +142,7 @@
 | `401` | `SESSION_REQUIRED`、`SESSION_EXPIRED`、`INVALID_CREDENTIALS`、`INVALID_OTP` | 登录入口给统一验证失败提示。已登录页面的会话失效时，重新登录后读取业务数据。 |
 | `403` | `FORBIDDEN`、`CSRF_INVALID`、`PASSWORD_CHANGE_REQUIRED`、`PICKUP_NOT_AUTHORIZED`、`LOAD_RETURN_NOT_AUTHORIZED` | 按类型提示无权执行、会话校验或改密。CSRF 更新后由用户确认原动作，幂等写入沿用原键。 |
 | `404` | `RESOURCE_NOT_FOUND`、`WAYBILL_NOT_FOUND`、`OPERATION_NOT_FOUND`、`INBOUND_BATCH_NOT_FOUND`、`DELIVERY_PLAN_NOT_FOUND`、`AREA_RULE_NOT_FOUND` | 资源不存在和资源超出访问范围使用统一提示；**收件人查件防枚举**：不存在与越权访问返回完全同构的 `404 RESOURCE_NOT_FOUND` 响应体（`requestId` 仅放响应头 `X-Request-Id`）。 |
-| `409` | `VERSION_CONFLICT`、`PARCEL_STATE_CONFLICT`、`IDEMPOTENCY_KEY_REUSED`、`TRIP_UNSETTLED_PARCELS`、`TRIP_ALREADY_CLOSED`、`TRIP_NOT_OPEN`、`AUTHORIZATION_VERSION_CONFLICT`、`PICKUP_AUTHORIZATION_EXPIRED`、`TRIP_LOAD_RETURNED_PARCEL_CONFLICT`、`HOME_PICKUP_UNAVAILABLE`、`DRAFT_VERSION_CONFLICT`、`DRAFT_PARCEL_CONFLICT`、`WAYBILL_QUARANTINED`、`INBOUND_BATCH_MISMATCH`、`PASSWORD_ALREADY_CHANGED` | 显示冲突票件和可重核范围。系统保留输入，等人工重新确认再发起新操作。 |
+| `409` | `VERSION_CONFLICT`、`PARCEL_STATE_CONFLICT`、`IDEMPOTENCY_KEY_REUSED`、`TRIP_UNSETTLED_PARCELS`、`TRIP_ALREADY_CLOSED`、`TRIP_NOT_OPEN`、`AUTHORIZATION_VERSION_CONFLICT`、`PICKUP_AUTHORIZATION_EXPIRED`、`TRIP_LOAD_RETURNED_PARCEL_CONFLICT`、`HOME_PICKUP_UNAVAILABLE`、`DRAFT_VERSION_CONFLICT`、`DRAFT_PARCEL_CONFLICT`、`WAYBILL_QUARANTINED`、`INBOUND_BATCH_MISMATCH`、`TRANSFER_PARCEL_CONFLICT`、`TRANSFER_ROSTER_CONFLICT`、`PASSWORD_ALREADY_CHANGED` | 显示冲突票件和可重核范围。系统保留输入，等人工重新确认再发起新操作。 |
 | `429` | `RATE_LIMITED` | 等待限流窗口，适用时读取 `Retry-After`。 |
 | `500` / `503` | `INTERNAL_ERROR`、`DEPENDENCY_UNAVAILABLE` | 显示可提供给运维的请求号。写结果未知时先查回执，无法确认再用原键重试。 |
 
