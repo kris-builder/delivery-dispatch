@@ -1,6 +1,6 @@
 # 0002 收件人账号与登录
 
-Status: dev-complete
+Status: mvp-verified（已随 Batch 04 PR #21 合入 `main`，并经 Wave 2 真实浏览器 E2E PR #22 验收通过）
 
 ## 问题陈述
 

@@ -1,6 +1,6 @@
 # 0001 配送员按趟领件与配送工作台
 
-Status: in-progress。Planning 0002 与 Batch 03（本人候领与扫码领件、装车回库、趟次关趟，PR #18 / Merge 821b1c2）已合入 main，工作台其余场景待交付。
+Status: mvp-verified。Batch 03（候领、领件、回库、关趟，PR #18）、Batch 04（投递结果、失败待返站、扫码返站收回，PR #21）及 Wave 2 真实浏览器 E2E 验收（PR #22）已合入 `main`；驿站/外部自取点、改投同意与在途转交待后续阶段交付。
 
 ## 问题陈述
 

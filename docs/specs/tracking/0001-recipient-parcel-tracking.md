@@ -1,6 +1,6 @@
 # 0001 收件人查件与通知演示
 
-Status: ready-for-agent
+Status: mvp-verified（MVP 本人列表、详情与防枚举 404 已随 Batch 04 PR #21 合入 `main` 并经 Wave 2 E2E 验收；手动关注、驿站通知与 ETA 随后续阶段交付）
 
 ## 问题陈述
 

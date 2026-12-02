@@ -4,21 +4,21 @@
 
 ## 快速定位目录
 
-- RESTful API 接口规范：L23–L101
+- RESTful API 接口规范：L23–L103
 - 通用契约：L25–L39
 - 时间约定：L40–L45
-- 核心接口目录：L46–L77
-- 用户认证和权限设计：L102–L130
-- 异常处理和日志规范：L131–L169
-- 测试策略：L170–L206
-- 开发验证与自检：L197–L206
-- 主协调者专用：L207–末尾
-- 协调者接任与交接：L222–L226
-- 开发对话接续与集中返修：L227–L233
-- 上下文与交接硬规则：L234–L248
-- 模型分级与思考强度选型标准：L249–L262
-- 汇报分流与人话简报硬规则：L263–L267
-- 成本优化与脚本化收尾硬规则：L268–末尾
+- 核心接口目录：L46–L79
+- 用户认证和权限设计：L104–L132
+- 异常处理和日志规范：L133–L171
+- 测试策略：L172–L208
+- 开发验证与自检：L199–L208
+- 主协调者专用：L209–末尾
+- 协调者接任与交接：L224–L228
+- 开发对话接续与集中返修：L229–L235
+- 上下文与交接硬规则：L236–L250
+- 模型分级与思考强度选型标准：L251–L264
+- 汇报分流与人话简报硬规则：L265–L269
+- 成本优化与脚本化收尾硬规则：L270–末尾
 
 ## RESTful API 接口规范
 
@@ -45,26 +45,28 @@
 
 ### 核心接口目录
 
-操作账号、执行单位和角色由服务端会话解析。表内出现的 `*Id` 用于指定目标资源。以 `GET /operations/{command}/{operationKey}` 查询本人的操作回执，敏感的登录、验证码和客服请求使用各自的校验与重试策略。
+操作账号、执行单位和角色由服务端会话解析。表内出现的 `*Id` 用于指定目标资源。以 `GET /operations/{command}/{operationKey}` 查询本人的操作回执（已落地命令：`INBOUND_RECEIPT`、`COURIER_PICKUP`、`COURIER_LOAD_RETURN`、`COURIER_TRIP_CLOSURE`），敏感的登录、验证码和客服请求使用各自的校验与重试策略。
 
 | 模块 | 方法与路径 | 主要输入与可核对结果 |
 | --- | --- | --- |
 | 身份 | `GET /auth/csrf`、`GET /auth/session` | 前者返回 CSRF 头名与令牌。后者返回当前身份类型、岗位、所属单位及改密状态。 |
 | 身份 | `POST /employee-auth/login`、`POST /employee-auth/password-changes` | 登录名、密码；首登或重置后提交临时密码和新密码。成功后建立或更新员工会话。 |
-| 身份 | `POST /recipient-auth/otp-challenges`、`POST /recipient-auth/login`、`POST /auth/logout` | 挑战、手机号与验证码校验、注销。验证码投递结果使用统一提示。 |
+| 身份 | `POST /recipient-auth/otp-challenges`、`POST /recipient-auth/login`、`GET /recipient-auth/session`、`POST /auth/logout` | 挑战、手机号与验证码校验、收件人会话查询、注销。验证码投递结果使用统一提示。 |
 | 身份 | `GET /staff/accounts`、`POST /staff/accounts`、`POST /staff/accounts/{id}/password-resets`、`PATCH /staff/accounts/{id}` | 网点调度按授权岗位查本网点账号、开户、重置、停用。停用或重置使旧会话失效。 |
-| 网点与运力 | `GET /staff/areas`、`GET /staff/shifts`、`GET /staff/workers` | 读取片区、责任人和指定班次的在岗人员。管理工作台按所属单位新增或更新具体资源。 |
-| 入站 | `POST /staff/inbound-batches`、`GET /staff/inbound-batches/{batchId}` | 导入可信演示清单。详情分列应到、有效实收、异常及核对后未收。 |
+| 网点与运力 | `GET /staff/areas`、`GET /staff/workers`、`GET/POST /staff/area-rules`、`GET/PATCH /staff/area-rules/{id}` | 读取片区、在岗配送员及维护本网点街道/小区地址匹配规则。 |
+| 网点与运力 | `GET /staff/shifts`、`POST /staff/shifts`、`GET /staff/shift-couriers`、`POST /staff/shifts/{shiftId}/members/{workerId}/duty-status` | 网点排班、可排班配送员查询与在岗/请假状态变更（`worker_profile` 行锁序列化）。 |
+| 入站 | `POST /staff/inbound-batches`、`GET /staff/inbound-batches`、`GET /staff/inbound-batches/{batchId}`、`GET /staff/inbound-batches/{batchId}/home-staging` | 导入及列表查询可信演示清单；详情分列应到、有效实收、异常及核对后未收；`home-staging` 查真实在站上门候选。 |
 | 入站 | `POST /staff/inbound-batches/{batchId}/receipts`、`GET /staff/inbound-receipts/{receiptId}` | 提交 `waybillNo`。返回 `RECEIVED`、`PENDING_AREA` 或 `ALREADY_RECEIVED`、片区与实收时间，能在同一页继续扫码。详情可核对该次实收及作废状态。 |
+| 入站 | `POST /staff/inbound-batches/{batchId}/quarantines`、`POST /staff/inbound-batches/{batchId}/quarantines/{quarantineId}/reviews` | 无单号/异常入站隔离登记与上游复核放行。 |
 | 入站 | `GET /staff/parcels/pending-area`、`POST /staff/parcels/{parcelId}/area-assignments` | 操作员读取本站仍在站且待分区的实收件。补分提交 `areaId` 和 `Idempotency-Key`，首次补分同事务记录分区和计件。 |
 | 入站 | `GET /staff/me/sort-credits` | 操作员查询本人有效分拣件数和逐票明细。可选 `date=YYYY-MM-DD`，默认北京时间当天。 |
-| 入站 | `POST /staff/inbound-receipts/{receiptId}/voids` | 作废提交理由和版本。 |
+| 入站 | `POST /staff/inbound-receipts/{receiptId}/voids` | 作废提交理由和版本（规划中，待交付）。 |
 | 内部查件 | `GET /staff/parcels?waybillNo=…`、`GET /staff/parcels/{parcelId}` | 在授权单位内按完整运单号查件。明细展示状态、当前保管和有权看到的履约时间线。 |
-| 计划 | `POST /staff/delivery-plans`、`GET /staff/delivery-plans/{planId}`、`PATCH /staff/delivery-plans/{planId}` | 选批次和班次生成草案，查询分组或显式调整受影响条目。草案保存拟领件人及版本。 |
-| 计划 | `POST /staff/delivery-plans/{planId}/releases`、`POST /staff/delivery-plans/{planId}/revocations` | 提交明确选中的运单、草案和包裹版本。发布或撤销返回当前授权结果，已领件转实际交接流程。 |
+| 计划 | `GET /staff/delivery-plans/eligible-shifts`、`POST /staff/delivery-plans`、`GET /staff/delivery-plans/{planId}`、`PATCH /staff/delivery-plans/{planId}`、`GET /staff/delivery-plans/{id}/support-workers` | 查可用班次、生成草案、查草案分组、显式调整条目及查支援配送员列表。 |
+| 计划 | `POST /staff/delivery-plans/{planId}/releases`、`POST /staff/delivery-plans/{planId}/revocations` | 发布接口已交付（原子建授权并刷新版本）；`revocations` 撤销入口待后续交付。 |
 | 配送 | `GET /staff/me/pickup-items`、`GET /staff/me/delivery-trips/current` | 网点配送员查本人有效候领与当前实际趟次。 |
 | 配送 | `POST /staff/me/pickups`、`POST /staff/delivery-trips/{tripId}/load-returns` | 连续领件提交运单号与已见授权版本，首件成功时返回新趟次。复扫回库返回实领数和实物状态。 |
-| 配送 | `POST /staff/parcels/{parcelId}/delivery-attempts`、`POST /staff/parcels/{parcelId}/delivery-results`、`POST /staff/parcels/{parcelId}/station-returns` | 登记实际尝试、交付结果及网点扫码收回。失败待返站保留原持有人，授权人员按证据追加结果更正。 |
+| 配送 | `POST /staff/parcels/{parcelId}/delivery-attempts`、`POST /staff/parcels/{parcelId}/delivery-results`、`POST /staff/parcels/{parcelId}/station-returns`、`POST /staff/station-returns` | 登记实际尝试、交付结果及网点返站收回（支持按 `parcelId` 与按 `waybillNo` 扫码两种入口）。失败待返站保留原持有人。 |
 | 配送 | `POST /staff/courier-transfers`、`POST /staff/courier-transfers/{id}/handoffs`、`POST /staff/courier-transfers/{id}/receipts`、`POST /staff/delivery-trips/{tripId}/closures` | 调度确认转交方案，原配送员确认交出，接手人扫码接收。关趟返回未结清运单或已结清结果。 |
 | 分拨 | `POST /staff/transfer-batches`、`GET /staff/transfer-batches/{batchId}`、`POST /staff/transfer-batches/{batchId}/dispatches` | 目标驿站、逐票清单和司机指派；实际装车提交实发清单及外观记录。详情分别展示应收、实发、实收及差异。 |
 | 分拨 | `POST /staff/transfer-batches/{batchId}/acceptances`、`POST /staff/transfer-batches/{batchId}/return-receipts` | 站长提交批签和逐票差异，司机确认实际接回。网点扫码确认收回后才转回本网点保管。 |
@@ -136,11 +138,11 @@
 
 | HTTP | 项目错误码示例 | 页面处理 |
 | --- | --- | --- |
-| `400` | `INVALID_REQUEST` | 高亮可修正字段；处理字段格式、缺失及违反请求约束。 |
+| `400` | `INVALID_REQUEST`、`INVALID_AREA` | 高亮可修正字段；处理字段格式、缺失及违反请求约束。 |
 | `401` | `SESSION_REQUIRED`、`SESSION_EXPIRED`、`INVALID_CREDENTIALS`、`INVALID_OTP` | 登录入口给统一验证失败提示。已登录页面的会话失效时，重新登录后读取业务数据。 |
-| `403` | `FORBIDDEN`、`CSRF_INVALID`、`PASSWORD_CHANGE_REQUIRED` | 按类型提示无权执行、会话校验或改密。CSRF 更新后由用户确认原动作，幂等写入沿用原键。 |
-| `404` | `RESOURCE_NOT_FOUND` | 资源不存在和资源超出访问范围使用统一提示。 |
-| `409` | `VERSION_CONFLICT`、`PARCEL_STATE_CONFLICT`、`IDEMPOTENCY_KEY_REUSED` | 显示冲突票件和可重核范围。系统保留输入，等人工重新确认再发起新操作。 |
+| `403` | `FORBIDDEN`、`CSRF_INVALID`、`PASSWORD_CHANGE_REQUIRED`、`PICKUP_NOT_AUTHORIZED`、`LOAD_RETURN_NOT_AUTHORIZED` | 按类型提示无权执行、会话校验或改密。CSRF 更新后由用户确认原动作，幂等写入沿用原键。 |
+| `404` | `RESOURCE_NOT_FOUND`、`WAYBILL_NOT_FOUND`、`OPERATION_NOT_FOUND`、`INBOUND_BATCH_NOT_FOUND`、`DELIVERY_PLAN_NOT_FOUND`、`AREA_RULE_NOT_FOUND` | 资源不存在和资源超出访问范围使用统一提示；**收件人查件防枚举**：不存在与越权访问返回完全同构的 `404 RESOURCE_NOT_FOUND` 响应体（`requestId` 仅放响应头 `X-Request-Id`）。 |
+| `409` | `VERSION_CONFLICT`、`PARCEL_STATE_CONFLICT`、`IDEMPOTENCY_KEY_REUSED`、`TRIP_UNSETTLED_PARCELS`、`TRIP_ALREADY_CLOSED`、`TRIP_NOT_OPEN`、`AUTHORIZATION_VERSION_CONFLICT`、`PICKUP_AUTHORIZATION_EXPIRED`、`TRIP_LOAD_RETURNED_PARCEL_CONFLICT`、`HOME_PICKUP_UNAVAILABLE`、`DRAFT_VERSION_CONFLICT`、`DRAFT_PARCEL_CONFLICT`、`WAYBILL_QUARANTINED`、`INBOUND_BATCH_MISMATCH`、`PASSWORD_ALREADY_CHANGED` | 显示冲突票件和可重核范围。系统保留输入，等人工重新确认再发起新操作。 |
 | `429` | `RATE_LIMITED` | 等待限流窗口，适用时读取 `Retry-After`。 |
 | `500` / `503` | `INTERNAL_ERROR`、`DEPENDENCY_UNAVAILABLE` | 显示可提供给运维的请求号。写结果未知时先查回执，无法确认再用原键重试。 |
 
@@ -148,13 +150,13 @@
 
 ```json
 {
-  "type": "urn:delivery:problem:parcel-state-conflict",
-  "title": "包裹状态已变化",
+  "type": "about:blank",
+  "title": "Conflict",
   "status": 409,
-  "detail": "有运单刚被扫码领走，本次批量改派未提交。请复核剩余可改派运单。",
-  "code": "PARCEL_STATE_CONFLICT",
+  "detail": "本趟仍有未结清包裹，请先完成投递、转交、返站或装车回库后再关趟。",
+  "code": "TRIP_UNSETTLED_PARCELS",
   "requestId": "01JDD09QV8Y9STXG4BP8CG41DZ",
-  "conflicts": [{ "parcelId": "218", "reason": "ALREADY_PICKED_UP" }]
+  "conflicts": [{ "parcelId": "218", "waybillNo": "000726050018", "reason": "UNSETTLED_IN_TRIP" }]
 }
 ```
 
@@ -214,7 +216,7 @@
    - 每个健康检查周期为 45 分钟，任务执行时间无固定上限。任务提前完成、失败或明确阻塞时立即返回。周期到期只读查询原 Run，确认仍在运行才返回 `checkpoint`。主协调者查看实际进展，正常时用 `nextCycle: true` 开启下一周期，长期无进展、持续失败或阻塞时介入诊断。检查点不会取消或终止任务。
    - 派工前在消息首行放唯一标记，新建 Thread 使用唯一标题。以唯一 `checkpointKey` 保存任务状态，并在初始 `checkpoint` 提供 `project`、`marker`、`title` 或 `threadId` 和已知 `runId`。脚本进入等待前及每次读入后保存原 `session_id`、Thread ID、Run ID、最终结果及 `deadlineAt`。外层调用意外中断时，使用同一个键或最近保存的检查点恢复，省略 `terminal` 和 `nextCycle`，继续使用原截止时间。外层能连续等待 45 分钟尚未验证。若提前返回或中断，下一次续等仍使用相同检查周期。
    - 终端丢失、读取异常或工具输出截断时，先核对原 Thread 与 Run 的状态。已完成则从同一 Run 取回结果，向模型返回状态、关键结论和证据位置。查询不能确认时返回 `unknown` 并保留恢复信息。返回状态为 `completed`、`checkpoint`、`blocked`、`error` 或 `unknown`，最终结果单独保存在 `checkpoint.result`。普通日志只保留尾部、最后错误、日志路径或终端输出块 ID（可获得时）及截断信息。恢复只处理原任务，禁止重派。
-4. 审查交接附基线与提交 SHA、实际 Diff、相关 Spec 和验收条件、直接受影响契约、已有测试证据及范围。审查者按[交付审查规则](../.agents/skills/review-delivery/SKILL.md)报告范围、逻辑重复与过度设计、权限、事务、并发、迁移或异常路径的发现、严重度、位置和证据缺口。没有发现可直接记录结论。主协调者汇总并裁决分歧。下次真实任务的成本观测记录独立 Review 次数、可观测的审查请求数、去重后的有效问题数和重复发现率。重复发现率为同根因重复报告数除以已确认问题报告总数，无有效报告时记为不适用。
+4. 审查交接附基线与提交 SHA、实际 Diff、相关 Spec 和验收条件、直接受影响契约、已有测试证据及范围。审查者按[交付审查规则](../.agents/skills/review-delivery/SKILL.md)报告范围、逻辑重复与过度设计、权限、事务、并发、迁移或异常路径的发现、严重度、位置和证据缺口。**文档/活记忆同步硬门禁**：Reviewer 必须对照 `git diff` 核查 `docs/` 与 `tickets/STATE.md`，凡发现代码行为已变更但未同步更新的，直接判为 **Medium 阻塞项** 打回，未补齐禁止合入 `main`；**冷热分流原则**：常规进度、避坑经验与实现约束优先回写轻量的 `tickets/STATE.md`（保持静态大文档稳定以保护缓存命中），仅涉及跨阶段表结构、公开接口或架构契约变更时才同步修改 `docs/`。没有发现可直接记录结论。主协调者汇总并裁决分歧。下次真实任务的成本观测记录独立 Review 次数、可观测的审查请求数、去重后的有效问题数和重复发现率。重复发现率为同根因重复报告数除以已确认问题报告总数，无有效报告时记为不适用。
 5. 从已提交主线准备一个批次集成分支及工作树，核对历史、差异和依赖，按基线与共享契约、数据提供方、调用方的依赖顺序集成明确的来源提交。所有票完成后核对实际验证输出和核心跨模块 E2E，补测集成新增风险、缺失证据及受代码、基线或环境变化影响的验证。空库和已有数据升级按集成变化核验证据，仍适用的结果直接复用。发现问题先修复并定向验证。
 6. 批次通过后核对工作树和分支，在已有授权范围内推送集成分支并创建一个最终 PR，写明批次、Ticket、Spec、主要改动及实测。检查 CI、审查结论和仓库门槛，满足条件且已有合并授权时自动合并。仓库策略阻止合并时报告原因。根 `main` 先检查并保护本地改动，再安全快进并核对远程。只清理已合并、确认退役且干净的工作树和分支。
 7. 批次报告记录目标、完成票、功能、实测命令及结果、审查结论、PR 和合并、主线同步、剩余风险和下一批。附两至三个技术学习点及代码位置，用户亲测按需安排。
@@ -235,8 +237,8 @@
 
 1. **文档分层与单一真相源**：`docs/specs/` 仅存静态需求与验收标准；所有活跃切片、审查清单、返修交接必须写入 `tickets/active/<模块>/`；切片合入 `main` 后立即移入 `.archive/tickets/`。
 2. **按角色的最小上下文投喂协议（传指针、不传正文）**：
-   - **Fresh Developer**：仅注入简短英文指令 + `AGENTS.md` + 对应 1 份 Spec + 当前活跃子票（按子票「必读范围」的精准行号按需切片读取 `ENGINEERING.md` / `DATABASE.md` / `ARCHITECTURE.md`），禁读 `.archive/` 与旧开发历史。
-   - **Fresh Reviewer**：仅注入当前活跃子票 + 对应 Spec 验收标准 + `git diff <base>..<head>`；审查发现按 `file:line` 以 UTF-8 写入子票 `## Review 发现`，仅向总调度返回 3 行以内结论。
+   - **Fresh Developer**：仅注入简短英文指令 + `AGENTS.md` + `tickets/STATE.md` + 对应 1 份 Spec + 当前活跃子票（按子票「必读范围」的精准行号按需切片读取 `ENGINEERING.md` / `DATABASE.md` / `ARCHITECTURE.md`），禁读 `.archive/` 与旧开发历史。
+   - **Fresh Reviewer**：仅注入 `AGENTS.md` + `tickets/STATE.md` + 当前活跃子票 + 对应 Spec 验收标准 + `git diff <base>..<head>`；核查文档/STATE 同步门禁并将审查发现按 `file:line` 以 UTF-8 写入子票 `## Review 发现`，仅向总调度返回 3 行以内结论。
    - **Fix Developer**：仅注入同一份活跃子票（直接读 `## Review 发现`）+ Worktree 路径，按分层测试规则回归并把结果写回子票。
    - **Orchestrator（总调度）**：只维护批次目标、子票状态和分支/Worktree 映射；严禁在主会话直接阅读全量 CI/Maven/E2E 日志，排错一律委派给一次性子 Thread 并只接收 5 行以内根因结论。
 3. **UTF-8 文件化交接（防命令行乱码）**：禁止通过 CLI/PowerShell 管道直接传递大段中文审查或返修指令；统一以 UTF-8 写入对应 Ticket 文件的指定章节，派工指令仅传简短英文动作与文件路径。
