@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
@@ -23,7 +25,9 @@ class RecipientParcels {
             "COURIER_PICKED_UP", "配送员已领件",
             "DELIVERED_TO_RECIPIENT", "已送达",
             "DELIVERY_FAILED", "未妥投/返站中",
-            "STATION_RETURN_RECEIVED", "网点已收回");
+            "STATION_RETURN_RECEIVED", "网点已收回",
+            "STATION_PICKUP_READY", "驿站已备好待取",
+            "STATION_PICKED_UP", "已领取");
 
     private static final String OWN_PHONE = """
             p.recipient_phone IN (:phone, :localPhone)
@@ -48,13 +52,16 @@ class RecipientParcels {
         long total = ownedQuery("SELECT COUNT(*) FROM parcel p WHERE " + OWN_WITH_FULFILLMENT, phone)
                 .query(Long.class).single();
         var items = ownedQuery("""
-                SELECT p.id, p.waybill_no, latest.event_type, latest.occurred_at
+                SELECT p.id, p.waybill_no, latest.event_type, latest.occurred_at,
+                       r.point_name_snapshot, r.destination_snapshot
                 FROM parcel p
                 LEFT JOIN parcel_event latest ON latest.id = (
                     SELECT e.id FROM parcel_event e
                     WHERE e.parcel_id = p.id AND CAST(e.event_type AS BINARY) IN (:publicTypes)
                     ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1
                 )
+                LEFT JOIN delivery_result r ON r.event_id=latest.id
+                    AND r.kind IN ('STATION_PICKUP_READY','STATION_PICKED_UP')
                 WHERE
                 """ + OWN_WITH_FULFILLMENT + """
                 ORDER BY latest.occurred_at DESC, p.id DESC
@@ -89,9 +96,11 @@ class RecipientParcels {
             return Optional.empty();
         }
         var timeline = jdbc.sql("""
-                SELECT event_type, occurred_at FROM parcel_event
-                WHERE parcel_id = :id AND CAST(event_type AS BINARY) IN (:publicTypes)
-                ORDER BY occurred_at, id
+                SELECT e.event_type, e.occurred_at, r.point_name_snapshot, r.destination_snapshot
+                FROM parcel_event e LEFT JOIN delivery_result r ON r.event_id=e.id
+                    AND r.kind IN ('STATION_PICKUP_READY','STATION_PICKED_UP')
+                WHERE e.parcel_id = :id AND CAST(e.event_type AS BINARY) IN (:publicTypes)
+                ORDER BY e.occurred_at, e.id
                 """).param("id", parcelId).param("publicTypes", PUBLIC_LABELS.keySet())
                 .query((row, index) -> publicEvent(row)).list();
         return Optional.of(new Detail(parcel.get().id(), parcel.get().waybillNo(), agreement.get().method(), timeline));
@@ -108,13 +117,15 @@ class RecipientParcels {
             return null;
         }
         return new Event(type, PUBLIC_LABELS.get(type),
-                BeijingTime.fromDatabase(row.getObject("occurred_at", LocalDateTime.class)));
+                BeijingTime.fromDatabase(row.getObject("occurred_at", LocalDateTime.class)),
+                row.getString("point_name_snapshot"), row.getString("destination_snapshot"));
     }
 
     private record Parcel(String id, String waybillNo) {}
     private record Agreement(String method) {}
     record Summary(String parcelId, String waybillNo, Event latestEvent) {}
-    record Event(String eventType, String label, OffsetDateTime occurredAt) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record Event(String eventType, String label, OffsetDateTime occurredAt, String stationName, String stationAddress) {}
     record Page(List<Summary> items, int page, int pageSize, long total) {}
     record Detail(String parcelId, String waybillNo, String agreedMethod, List<Event> timeline) {}
 }

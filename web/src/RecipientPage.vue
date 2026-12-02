@@ -229,7 +229,7 @@ function logout() {
               latest: index === detail.timeline.length - 1,
               done: index < detail.timeline.length - 1,
               toneRed: event.eventType === 'DELIVERY_FAILED',
-              toneGreen: event.eventType === 'DELIVERED_TO_RECIPIENT',
+              toneGreen: classifyFromEventType(event.eventType).tone === 'green',
               toneOrange: event.eventType === 'COURIER_PICKED_UP',
             }"
           >
@@ -240,6 +240,9 @@ function logout() {
                 <span v-if="index === detail.timeline.length - 1" class="badge"
                       :class="`badge--${classifyFromEventType(event.eventType).tone}`">最新</span>
               </div>
+              <p v-if="event.stationName" class="detail-meta">
+                {{ event.stationName }}<template v-if="event.stationAddress"> · {{ event.stationAddress }}</template>
+              </p>
               <time :datetime="event.occurredAt">{{ formatBeijingTime(event.occurredAt) }}</time>
             </div>
           </li>

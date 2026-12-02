@@ -68,7 +68,7 @@ export const DEMO_WAYBILLS: DemoWaybillMeta[] = [
 export const DEMO_WAYBILL_MAP = new Map(DEMO_WAYBILLS.map(item => [item.waybillNo, item]))
 
 export type StatusTone = 'blue' | 'orange' | 'red' | 'green'
-export type FulfillmentStage = 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'PENDING_STATION_RETURN' | 'DELIVERED'
+export type FulfillmentStage = 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'PENDING_STATION_RETURN' | 'AT_PICKUP_STATION' | 'DELIVERED'
 
 export interface StatusBadgeMeta {
   stage: FulfillmentStage
@@ -78,6 +78,10 @@ export interface StatusBadgeMeta {
 
 export function classifyFromEventType(eventType: string | null | undefined): StatusBadgeMeta {
   switch (eventType) {
+    case 'STATION_PICKUP_READY':
+      return { stage: 'AT_PICKUP_STATION', label: '待取件', tone: 'blue' }
+    case 'STATION_PICKED_UP':
+      return { stage: 'DELIVERED', label: '已领取', tone: 'green' }
     case 'DELIVERED_TO_RECIPIENT':
       return { stage: 'DELIVERED', label: '已签收', tone: 'green' }
     case 'DELIVERY_FAILED':

@@ -2,6 +2,7 @@ package org.example.delivery.fulfillment;
 
 import java.time.LocalDateTime;
 
+import org.example.delivery.identity.EmployeePrincipal;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
@@ -15,10 +16,12 @@ import tools.jackson.databind.node.ObjectNode;
 public class TransferCustody {
     private final JdbcClient jdbc;
     private final ObjectMapper json;
+    private final InboundReceipts events;
 
-    TransferCustody(JdbcClient jdbc, ObjectMapper json) {
+    TransferCustody(JdbcClient jdbc, ObjectMapper json, InboundReceipts events) {
         this.jdbc = jdbc;
         this.json = json;
+        this.events = events;
     }
 
     public long send(Audit audit, CheckedParcel checked) {
@@ -50,20 +53,43 @@ public class TransferCustody {
                 .param("unit", audit.unit()).param("operation", audit.operation()).param("now", audit.now())
                 .param("details", json.writeValueAsString(details)).update(key, "id");
         long event = key.getKey().longValue();
+        move(checked.parcel(), event, stage, from, to,
+                checked.approval() == null ? "NORMAL" : "IN_PERSON_INSPECTION", audit.now());
+        return event;
+    }
+
+    public long recordCarry(EmployeePrincipal actor, long parcel, long operation, LocalDateTime now, ObjectNode details) {
+        return events.writeEvent(actor, parcel, operation, now, "TRANSFER_RETURN_CARRIED", details);
+    }
+
+    public long returnToNetwork(EmployeePrincipal actor, long driver, long parcel, long operation,
+                                LocalDateTime now, ObjectNode details, String condition) {
+        long event = events.writeEvent(actor, parcel, operation, now, "TRANSFER_RETURN_RECEIVED", details);
+        move(parcel, event, "STATION_RETURNED", new Holder("WORKER", null, driver, null),
+                new Holder("NETWORK", actor.unitId(), null, null), condition, now);
+        return event;
+    }
+
+    void giveToRecipient(long parcel, long point, long event, String condition, LocalDateTime now) {
+        move(parcel, event, "DELIVERED", new Holder("PICKUP_STATION", null, null, point),
+                new Holder("RECIPIENT", null, null, null), condition, now);
+    }
+
+    private void move(long parcel, long event, String stage, Holder from, Holder to,
+                      String condition, LocalDateTime now) {
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, from_worker_id, to_kind, to_unit_id,
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, from_worker_id, from_point_id, to_kind, to_unit_id,
                     to_worker_id, to_point_id, condition_code)
-                VALUES (:event,:fromKind,:fromUnit,:fromWorker,:toKind,:toUnit,:toWorker,:toPoint,:condition)
+                VALUES (:event,:fromKind,:fromUnit,:fromWorker,:fromPoint,:toKind,:toUnit,:toWorker,:toPoint,:condition)
                 """).param("event", event).param("fromKind", from.kind()).param("fromUnit", from.unit())
-                .param("fromWorker", from.worker()).param("toKind", to.kind()).param("toUnit", to.unit())
+                .param("fromWorker", from.worker()).param("fromPoint", from.point()).param("toKind", to.kind()).param("toUnit", to.unit())
                 .param("toWorker", to.worker()).param("toPoint", to.point())
-                .param("condition", checked.approval() == null ? "NORMAL" : "IN_PERSON_INSPECTION").update();
+                .param("condition", condition).update();
         jdbc.sql("""
                 UPDATE parcel SET stage=:stage, holder_kind=:kind, holder_unit_id=:unit, holder_worker_id=:worker,
                                   holder_point_id=:point, updated_at=:now, version=version+1 WHERE id=:parcel
                 """).param("stage", stage).param("kind", to.kind()).param("unit", to.unit()).param("worker", to.worker())
-                .param("point", to.point()).param("now", audit.now()).param("parcel", checked.parcel()).update();
-        return event;
+                .param("point", to.point()).param("now", now).param("parcel", parcel).update();
     }
 
     public long reject(Audit audit, Long parcel, Long handover, String type, String observedWaybill, String evidence) {

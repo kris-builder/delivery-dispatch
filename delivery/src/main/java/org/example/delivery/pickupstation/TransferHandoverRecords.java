@@ -88,10 +88,14 @@ class TransferHandoverRecords {
     }
 
     void lockParcel(Batch batch, Prepared entry, Phase phase) {
+        lockParcel(batch, entry.item(), phase);
+    }
+
+    void lockParcel(Batch batch, Item item, Phase phase) {
         var parcel = jdbc.sql("""
                 SELECT stage, holder_kind, holder_unit_id, holder_worker_id, holder_point_id
                 FROM parcel WHERE id=:parcel AND network_id=:network FOR UPDATE
-                """).param("parcel", entry.item().parcel()).param("network", batch.network())
+                """).param("parcel", item.parcel()).param("network", batch.network())
                 .query((row, index) -> new Custody(row.getString("stage"), row.getString("holder_kind"),
                         row.getObject("holder_unit_id", Long.class), row.getObject("holder_worker_id", Long.class),
                         row.getObject("holder_point_id", Long.class)))
@@ -102,24 +106,28 @@ class TransferHandoverRecords {
                 : "IN_TRANSFER".equals(parcel.stage()) && "WORKER".equals(parcel.kind())
                     && Objects.equals(parcel.worker(), batch.driver()) && parcel.unit() == null;
         if (!held || parcel.point() != null) {
-            throw conflict("运单 " + entry.item().waybill() + " 的当前保管或状态不允许交接。");
+            throw conflict("运单 " + item.waybill() + " 的当前保管或状态不允许交接。");
         }
     }
 
     void lockAuthorization(Batch batch, Prepared entry, Phase phase) {
+        lockAuthorization(batch, entry.item(), phase);
+    }
+
+    void lockAuthorization(Batch batch, Item item, Phase phase) {
         // Use the parcel primary key to lock the authorization before reading its current scope.
         var authorization = jdbc.sql("""
                 SELECT kind, status, unit_id, authorized_worker_id, target_unit_id, transfer_item_id
                 FROM parcel_authorization WHERE parcel_id=:parcel FOR UPDATE
-                """).param("parcel", entry.item().parcel()).query((row, index) -> new Authorization(
+                """).param("parcel", item.parcel()).query((row, index) -> new Authorization(
                 row.getString("kind"), row.getString("status"), row.getLong("unit_id"),
                 row.getLong("authorized_worker_id"), row.getLong("target_unit_id"), row.getLong("transfer_item_id")))
                 .optional().orElseThrow(() -> conflict("运单缺少有效分拨授权。"));
         if (!"STATION_TRANSFER".equals(authorization.kind())
                 || !(phase == Phase.LOAD ? "ACTIVE" : "USED").equals(authorization.status())
                 || authorization.unit() != batch.network() || authorization.driver() != batch.driver()
-                || authorization.target() != batch.target() || authorization.item() != entry.item().id()) {
-            throw conflict("运单 " + entry.item().waybill() + " 的分拨授权已变化。");
+                || authorization.target() != batch.target() || authorization.item() != item.id()) {
+            throw conflict("运单 " + item.waybill() + " 的分拨授权已变化。");
         }
     }
 
@@ -167,8 +175,9 @@ class TransferHandoverRecords {
             return;
         }
         if (item.sent() == null || item.received() != null || item.returned() != null || jdbc.sql("""
-                SELECT id FROM transfer_check WHERE batch_id=:batch AND item_id=:item LIMIT 1
-                """).param("batch", batch.id()).param("item", entry.item().id())
+                SELECT id FROM transfer_check WHERE batch_id=:batch
+                    AND (item_id=:item OR observed_waybill_no=:waybill) LIMIT 1
+                """).param("batch", batch.id()).param("item", entry.item().id()).param("waybill", entry.item().waybill())
                 .query(Long.class).optional().isPresent()) {
             throw conflict("运单 " + entry.item().waybill() + " 未实发或已有核对结果。");
         }
@@ -255,10 +264,16 @@ class TransferHandoverRecords {
     Batch advance(Batch batch) {
         jdbc.sql("""
                 UPDATE transfer_batch SET version=version+1,
-                    status=CASE WHEN NOT EXISTS (SELECT 1 FROM transfer_item
-                        WHERE batch_id=:batch AND received_event_id IS NULL)
-                        AND NOT EXISTS (SELECT 1 FROM transfer_check WHERE batch_id=:batch)
-                        THEN 'RECEIVED' ELSE status END
+                    status=CASE
+                        WHEN EXISTS (SELECT 1 FROM transfer_item i WHERE i.batch_id=:batch AND
+                            (i.sent_event_id IS NULL OR (i.received_event_id IS NULL AND i.returned_event_id IS NULL AND
+                                NOT EXISTS (SELECT 1 FROM transfer_check c WHERE c.item_id=i.id)))) THEN status
+                        WHEN NOT EXISTS (SELECT 1 FROM transfer_check c WHERE c.batch_id=:batch) THEN 'RECEIVED'
+                        WHEN EXISTS (SELECT 1 FROM transfer_check c WHERE c.batch_id=:batch
+                            AND c.difference_type IN ('DAMAGED','WRONG') AND NOT EXISTS (
+                                SELECT 1 FROM exception_action a WHERE a.exception_id=c.exception_id
+                                  AND a.action_type='TRANSFER_RETURN_RECEIVED')) THEN status
+                        ELSE 'CLOSED' END
                 WHERE id=:batch
                 """).param("batch", batch.id()).update();
         return batch(batch.network(), batch.id());
@@ -282,7 +297,14 @@ class TransferHandoverRecords {
                 row.getString("received_event_id"), row.getString("returned_event_id"), row.getString("approval_id") != null,
                 row.getString("approval_id"), row.getString("prior_evidence"))).list();
         List<Difference> differences = jdbc.sql("""
-                SELECT c.*,p.waybill_no, (SELECT a.reason FROM exception_action a WHERE a.exception_id=c.exception_id
+                SELECT c.*,p.waybill_no,
+                    CASE WHEN c.difference_type='MISSING' THEN 'MISSING'
+                         WHEN EXISTS (SELECT 1 FROM exception_action a WHERE a.exception_id=c.exception_id
+                             AND a.action_type='TRANSFER_RETURN_RECEIVED') THEN 'RETURNED'
+                         WHEN EXISTS (SELECT 1 FROM exception_action a WHERE a.exception_id=c.exception_id
+                             AND a.action_type='TRANSFER_RETURN_CARRIED') THEN 'CARRIED'
+                         ELSE 'PENDING_CARRY' END AS return_status,
+                    (SELECT a.reason FROM exception_action a WHERE a.exception_id=c.exception_id
                     AND a.action_type='STATION_ARRIVAL_REJECTED' ORDER BY a.acted_at, a.id LIMIT 1) AS evidence
                 FROM transfer_check c LEFT JOIN parcel p ON p.id=c.parcel_id
                 WHERE c.batch_id=:batch ORDER BY c.id
@@ -291,7 +313,8 @@ class TransferHandoverRecords {
                 row.getString("difference_type"), row.getString("exception_id"), row.getString("evidence"),
                 row.getString("checked_by"), java.util.Optional.ofNullable(row.getObject("driver_confirmed_at", LocalDateTime.class))
                         .map(BeijingTime::fromDatabase).map(Object::toString).orElse(null),
-                BeijingTime.fromDatabase(row.getObject("checked_at", LocalDateTime.class)).toString())).list();
+                BeijingTime.fromDatabase(row.getObject("checked_at", LocalDateTime.class)).toString(),
+                row.getString("return_status"))).list();
         return new View(summary, items, differences);
     }
 
