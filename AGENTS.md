@@ -3,7 +3,7 @@
 ## 项目规则与资料入口
 
 - `E:/delivery-dispatch/AGENTS.md` 是公共协作规则的唯一入口。各工作树的 `AGENTS.md` 指向这里。开工核对仓库、分支、工作树、基线和文件访问权限，保护已有改动。路径或权限成为阻塞时报告具体位置。
-- 从 [README](README.md) 找任务入口。[PROJECT](docs/PROJECT.md) 定范围，[ROADMAP](docs/ROADMAP.md) 定阶段，[MODULES](docs/MODULES.md) 定模块职责和业务流，[ARCHITECTURE](docs/ARCHITECTURE.md) 定技术与事务，[DATABASE](docs/DATABASE.md) 定数据模型，[ENGINEERING](docs/ENGINEERING.md) 定接口、权限、时间和验证（读取 `ENGINEERING.md` / `DATABASE.md` / `ARCHITECTURE.md` 时先切前 20 行顶部目录再按行号切片，禁止无故全文加载；行号偏移用 `rg` 搜标题定位）。
+- 从 [README](README.md) 找任务入口。[PROJECT](docs/PROJECT.md) 定范围，[ROADMAP](docs/ROADMAP.md) 定阶段，[MODULES](docs/MODULES.md) 定模块职责和业务流，[ARCHITECTURE](docs/ARCHITECTURE.md) 定技术与事务，[DATABASE](docs/DATABASE.md) 定数据模型，[ENGINEERING](docs/ENGINEERING.md) 定接口、权限、时间和验证（读取 `ENGINEERING.md` / `DATABASE.md` / `ARCHITECTURE.md` 时先切前 30 行顶部目录再按行号切片，禁止无故全文加载；修改上述三份文档后必须运行 `node scripts/sync-doc-toc.mjs` 同步顶部目录行号，CI 自动校验）。
 - 项目级 Spec 在 `docs/`，模块 Spec 在 `docs/specs/<模块>/`，活跃执行子票在 `tickets/active/<模块>/`，子票模板在 `tickets/templates/slice-ticket.md`，已合入票与实验归档在 `.archive/`。[命名及引用](docs/specs/README.md#spec-和-ticket-命名)。业务规则查当前 Spec，活跃状态查对应子票，代码及提交查 Git，PR 与 CI 查 GitHub。
 - 只更新受影响的权威文档。设计变更更新相关 Spec，跨模块契约、数据归属或架构变更追加决策记录。活跃切片进度、Review 发现与返修交接写入 `tickets/active/<模块>/`，禁止往 `docs/specs/` 末尾追加交接或实验日志，禁止另建重复进度文档。
 

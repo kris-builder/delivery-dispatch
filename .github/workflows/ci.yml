@@ -45,6 +45,9 @@ jobs:
           node-version: '24'
       - name: Install locked dependencies
         run: npm ci
+      - name: Verify doc TOC line numbers
+        working-directory: .
+        run: node scripts/sync-doc-toc.mjs --check
       - name: Run frontend tests
         run: node --test tests/*.test.*
       - name: Type-check and build frontend
