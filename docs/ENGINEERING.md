@@ -68,8 +68,8 @@
 | 配送 | `POST /staff/me/pickups`、`POST /staff/delivery-trips/{tripId}/load-returns` | 连续领件提交运单号与已见授权版本，首件成功时返回新趟次。复扫回库返回实领数和实物状态。 |
 | 配送 | `POST /staff/parcels/{parcelId}/delivery-attempts`、`POST /staff/parcels/{parcelId}/delivery-results`、`POST /staff/parcels/{parcelId}/station-returns`、`POST /staff/station-returns` | 登记实际尝试、交付结果及网点返站收回（支持按 `parcelId` 与按 `waybillNo` 扫码两种入口）。失败待返站保留原持有人。 |
 | 配送 | `POST /staff/courier-transfers`、`POST /staff/courier-transfers/{id}/handoffs`、`POST /staff/courier-transfers/{id}/receipts`、`POST /staff/delivery-trips/{tripId}/closures` | 调度确认转交方案，原配送员确认交出，接手人扫码接收。关趟返回未结清运单或已结清结果。 |
-| 分拨 | `POST /staff/transfer-batches`、`GET /staff/transfer-batches/{batchId}`、`POST /staff/transfer-batches/{batchId}/dispatches` | 目标驿站、逐票清单和司机指派（`POST/GET /staff/transfer-batches*` 已随 V19 交付）；实际装车提交实发清单及外观记录。详情分别展示应收、实发、实收及差异。 |
-| 分拨 | `POST /staff/transfer-batches/{batchId}/acceptances`、`POST /staff/transfer-batches/{batchId}/return-receipts` | 站长提交批签和逐票差异，司机确认实际接回。网点扫码确认收回后才转回本网点保管。 |
+| 分拨 | `POST /staff/transfer-batches`、`GET /staff/transfer-batches/{batchId}`、`GET /staff/transfer-batches/{id}/handover`、`POST /staff/transfer-batches/{id}/loads` | 目标驿站、逐票清单、司机指派与网点操作员装车实发（均已交付）；详情分别展示应收、实发、实收及差异。 |
+| 分拨 | `GET /staff/transfer-driver/batches`、`GET /staff/transfer-driver/batches/{id}`、`POST /staff/transfer-driver/batches/{id}/load-confirmations`、`POST /staff/transfer-driver/batches/{id}/arrival-confirmations`、`POST /staff/transfer-batches/{id}/receipts`、`POST /staff/transfer-batches/{batchId}/return-receipts` | 司机本人批次与装车/到站确认、站长批签与逐票差异（以上均已交付）；`return-receipts` 网点扫码收回待下一切片交付。 |
 | 驿站 | `POST /staff/pickup-stations/{stationId}/shelvings`、`POST /staff/pickup-stations/{stationId}/pickup-confirmations` | 站长和分拣员只为本站实收保管的件上架与备货，实际领取由站长核销。库存读取履约保管；改上门诉求走网点跟进入口。 |
 | 异常 | `GET /staff/parcel-exceptions`、`POST /staff/parcel-exceptions`、`GET /staff/parcel-exceptions/{id}`、`POST /staff/parcel-exceptions/{id}/actions` | 按角色及异常阶段查询。登记时可用临时编号，跟进提交操作类型、当前版本和所需证明。找回和赔付分别按履约权限与异常状态校验。 |
 | 停靠与估时 | `POST /staff/delivery-trips/{tripId}/stop-orders`、`GET /staff/parcels/{parcelId}/route-estimate` | 确认本趟站序版本，按票读取基础预计时段。增强阶段按需补有效路线的距离和耗时。 |
