@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { ApiError, requestJson } from './api'
+import { classifyFromEventType, DEMO_WAYBILLS, DEMO_WAYBILL_MAP } from './demoData'
 import { pendingAreaReasons, type PendingAreaReason } from './inboundAreaReasons'
 import { BEIJING_ZONE } from './stationTime'
 
@@ -30,8 +31,16 @@ const statuses = {
   QUARANTINED: '隔离待核', RETURNED_UPSTREAM: '已交回上游',
 }
 const eventNames: Record<string, string> = {
-  INBOUND_RECEIVED: '入站实收', MANUAL_AREA_ASSIGNED: '人工补分', INBOUND_QUARANTINED: '破损实收隔离',
+  INBOUND_RECEIVED: '入站实收',
+  MANUAL_AREA_ASSIGNED: '人工补分',
+  INBOUND_QUARANTINED: '破损实收隔离',
   INBOUND_RETURNED_UPSTREAM: '交回上游',
+  HOME_PICKUP_AUTHORIZED: '已发布领件授权',
+  COURIER_PICKED_UP: '配送员已领件',
+  COURIER_LOAD_RETURNED: '配送员装车回库',
+  DELIVERED_TO_RECIPIENT: '已签收',
+  DELIVERY_FAILED: '投递失败 · 待返站',
+  STATION_RETURN_RECEIVED: '网点已收回',
 }
 const timeFormatter = new Intl.DateTimeFormat('zh-CN', {
   dateStyle: 'medium', timeStyle: 'medium', timeZone: BEIJING_ZONE,
@@ -54,8 +63,13 @@ async function lookup() {
   }
 }
 
+function quickLookup(wb: string) {
+  waybillNo.value = wb
+  void lookup()
+}
+
 function formatTime(value: string) {
-  return timeFormatter.format(new Date(value))
+  return `${timeFormatter.format(new Date(value))} (+08:00)`
 }
 </script>
 
@@ -65,14 +79,39 @@ function formatTime(value: string) {
     <form @submit.prevent="lookup">
       <label>
         完整运单号
-        <input v-model="waybillNo" required maxlength="64" autocomplete="off" spellcheck="false">
+        <input v-model="waybillNo" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="输入或点选下方演示单号">
       </label>
-      <button :disabled="loading">查询运单</button>
+      <button type="submit" :disabled="loading">{{ loading ? '查询中…' : '查询运单' }}</button>
     </form>
+    <div class="quick-chips" aria-label="演示运单快捷查询">
+      <span class="chip-label">快捷查件：</span>
+      <button
+        v-for="item in DEMO_WAYBILLS.slice(0, 4)"
+        :key="item.waybillNo"
+        type="button"
+        class="chip"
+        :disabled="loading"
+        @click="quickLookup(item.waybillNo)"
+      >
+        {{ item.waybillNo.slice(-4) }} · {{ item.recipientName }}
+      </button>
+    </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <div v-if="result" class="lookup-result" aria-live="polite">
-      <p><code>{{ result.waybillNo }}</code> · {{ statuses[result.status] }}</p>
+      <div class="result-head">
+        <code>{{ result.waybillNo }}</code>
+        <span class="badge" :class="`badge--${classifyFromEventType(result.events.at(-1)?.type).tone}`">
+          {{ classifyFromEventType(result.events.at(-1)?.type).label }}
+        </span>
+        <span class="sub-status">{{ statuses[result.status] }}</span>
+      </div>
       <dl>
+        <template v-if="DEMO_WAYBILL_MAP.get(result.waybillNo)">
+          <dt>收件人</dt>
+          <dd>{{ DEMO_WAYBILL_MAP.get(result.waybillNo)?.recipientName }}（{{ DEMO_WAYBILL_MAP.get(result.waybillNo)?.maskedPhone }}）</dd>
+          <dt>派送地址</dt>
+          <dd>{{ DEMO_WAYBILL_MAP.get(result.waybillNo)?.address }}</dd>
+        </template>
         <dt>首次有效实收</dt>
         <dd><time v-if="result.firstReceivedAt" :datetime="result.firstReceivedAt">{{ formatTime(result.firstReceivedAt) }}</time><span v-else>尚未实收</span></dd>
         <template v-if="result.receivedBatch">
@@ -92,23 +131,32 @@ function formatTime(value: string) {
           <dd>{{ pendingAreaReasons[result.pendingAreaReason] }}</dd>
         </template>
       </dl>
-      <details v-if="result.events.length">
-        <summary>履约流水</summary>
-        <ul>
+      <details v-if="result.events.length" open>
+        <summary>履约流水（{{ result.events.length }}）</summary>
+        <ul class="event-list">
           <li v-for="(event, index) in result.events" :key="index">
             <time :datetime="event.occurredAt">{{ formatTime(event.occurredAt) }}</time>
-            {{ eventNames[event.type] ?? event.type }}
+            <strong>{{ eventNames[event.type] ?? event.type }}</strong>
           </li>
         </ul>
       </details>
     </div>
+    <p v-else-if="!loading && !error" class="empty-note">输入运单号或点击上方快捷单号，查看完整履约轨迹。</p>
   </section>
 </template>
 
 <style scoped>
-.lookup, .lookup-result, label { display: grid; gap: 8px; }
+.lookup, .lookup-result, label { display: grid; gap: 10px; }
 form { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
-label { flex: 1 1 180px; }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; }
+label { flex: 1 1 180px; font-size: 14px; font-weight: 500; }
+.quick-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.chip-label { font-size: 12px; color: var(--c-muted); }
+.chip { min-height: 30px; padding: 3px 10px; font-size: 12px; border-radius: 999px; }
+.result-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sub-status { font-size: 12px; color: var(--c-muted); }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; font-size: 14px; }
+dt { color: var(--c-muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
+.event-list { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; }
+.event-list time { color: var(--c-muted); margin-right: 8px; }
 </style>

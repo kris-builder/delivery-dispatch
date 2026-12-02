@@ -1,5 +1,17 @@
 export const BEIJING_ZONE = 'Asia/Shanghai'
 
+const SHIFT_NAMES: Record<string, string> = {
+  MORNING: '早班',
+  AFTERNOON: '午班',
+  EVENING: '晚班',
+  NIGHT: '夜班',
+  ALL_DAY: '全天班',
+}
+
+export function formatShiftCode(code: string): string {
+  return SHIFT_NAMES[code] ?? code
+}
+
 export function createStationTime() {
   const partsFormatter = new Intl.DateTimeFormat('en-GB', {
     timeZone: BEIJING_ZONE,

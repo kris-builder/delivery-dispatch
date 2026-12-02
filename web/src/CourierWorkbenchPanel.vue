@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { type ApiConflict, ApiError, postJson, requestJson } from './api'
 import { failureReasons, type FailureReason, needsDeliveryRetry, recordDelivery } from './courierDeliveryApi'
-import { createStationTime } from './stationTime'
+import { createStationTime, formatShiftCode } from './stationTime'
 
 interface Area {
   id: string
@@ -207,6 +207,35 @@ const closureFeedback = ref<ClosureFeedback | null>(null)
 const failureDraft = ref<{ parcelId: string; reason: FailureReason | '' } | null>(null)
 const sendingDelivery = ref(false)
 const deliveryFeedback = ref('')
+const simulatedWaybill = ref('')
+
+function emitToast(message: string, kind: 'success' | 'error' | 'warning' | 'info' = 'success') {
+  globalThis.window?.dispatchEvent?.(new CustomEvent('app-toast', { detail: { message, kind } }))
+}
+
+const simulatedScanOptions = computed(() => {
+  if (scanMode.value === 'load_return') {
+    return (trip.value?.items ?? [])
+      .filter(item => item.stage === 'OUT_FOR_DELIVERY')
+      .map(item => ({
+        waybillNo: item.waybillNo,
+        label: `${item.waybillNo}${item.area ? ` · ${item.area.name}` : ''}`,
+      }))
+  }
+  return pickupPage.value.items.map(item => ({
+    waybillNo: item.waybillNo,
+    label: `${item.waybillNo} · ${item.area.name}${item.homeAddress ? ` · ${item.homeAddress.slice(0, 14)}` : ''}`,
+  }))
+})
+
+function triggerSimulatedScan() {
+  const chosen = simulatedWaybill.value.trim()
+  if (!chosen) return
+  if (scanMode.value === 'idle') scanMode.value = 'pickup'
+  waybillInput.value = chosen
+  simulatedWaybill.value = ''
+  queueScan()
+}
 type DeliverySubmission = { parcelId: string; waybillNo: string; reason: FailureReason | null; key: string }
 const pendingDelivery = ref<DeliverySubmission | null>(null)
 const tripGroups = computed(() => [
@@ -224,6 +253,7 @@ async function submitDelivery(submission: DeliverySubmission) {
     pendingDelivery.value = null
     failureDraft.value = null
     deliveryFeedback.value = `${result.waybillNo} ${submission.reason ? '已登记失败，待返站。' : '已交给收件人。'}`
+    emitToast(deliveryFeedback.value, submission.reason ? 'warning' : 'success')
     await loadAll()
   } catch (reason) {
     if (needsDeliveryRetry(reason)) {
@@ -602,6 +632,7 @@ async function processQueue() {
           areaName: result.area?.name ?? null,
           pickedUpAt: result.returnedAt,
         })
+        emitToast(`${result.waybillNo} · ${formatLoadReturnOutcome(result)}`, 'info')
         scanQueue.value.shift()
         void refreshQuietly('load_return')
         continue
@@ -653,6 +684,7 @@ async function processQueue() {
         areaName: result.area?.name ?? null,
         pickedUpAt: result.pickedUpAt,
       })
+      emitToast(`${result.waybillNo} · ${formatOutcome(result)}`, 'success')
       scanQueue.value.shift()
       void refreshQuietly('pickup')
     }
@@ -739,7 +771,7 @@ function goToPage(nextPage: number) {
         <h2>本人领件工作台</h2>
         <p class="subtitle">
           <template v-if="trip">
-            当前趟次 #{{ trip.tripId }} · 班次 {{ trip.shiftCode }} · 开趟
+            当前趟次 #{{ trip.tripId }} · 班次 {{ formatShiftCode(trip.shiftCode) }} · 开趟
             <time :datetime="trip.openedAt">{{ stationTime.format(trip.openedAt) }}</time>
           </template>
           <template v-else>
@@ -887,6 +919,25 @@ function goToPage(nextPage: number) {
         </div>
       </div>
 
+      <div v-if="simulatedScanOptions.length" class="sim-scan">
+        <span>模拟扫码：</span>
+        <select
+          v-model="simulatedWaybill"
+          aria-label="模拟扫码待处理运单"
+          :disabled="loading || sending || !!pendingConfirmation"
+          @change="triggerSimulatedScan"
+        >
+          <option value="">
+            {{ scanMode === 'load_return'
+              ? `点选本趟待送件回库（${simulatedScanOptions.length} 件）`
+              : `点选待领运单一键领件（${simulatedScanOptions.length} 件）` }}
+          </option>
+          <option v-for="opt in simulatedScanOptions" :key="opt.waybillNo" :value="opt.waybillNo">
+            {{ opt.label }}
+          </option>
+        </select>
+      </div>
+
       <form
         v-if="scanning"
         class="scan-form"
@@ -989,7 +1040,7 @@ function goToPage(nextPage: number) {
               <li v-for="item in group.items" :key="item.parcelId">
                 <div class="row-top">
                   <code class="waybill">{{ item.waybillNo }}</code>
-                  <span class="tag">班次 {{ item.shiftCode }}</span>
+                  <span class="tag">班次 {{ formatShiftCode(item.shiftCode) }}</span>
                 </div>
                 <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
                 <p class="meta">
@@ -1011,14 +1062,28 @@ function goToPage(nextPage: number) {
       <p v-if="tripGroups.every(group => !group.items.length)" class="empty-note" data-testid="trip-empty">
         本趟暂无已领包裹。
       </p>
-      <section v-for="group in tripGroups.filter(group => group.items.length)" :key="group.label">
-        <h4>{{ group.label }}</h4>
+      <section v-for="group in tripGroups.filter(group => group.items.length)" :key="group.label" class="trip-group">
+        <div class="group-head">
+          <h4>{{ group.label }}</h4>
+          <span
+            class="badge"
+            :class="group.label === '待送' ? 'badge--orange' : group.label === '待返站' ? 'badge--red' : 'badge--green'"
+          >
+            {{ group.label === '待送' ? '派送中' : group.label === '待返站' ? '失败待返站' : '已结清' }} · {{ group.items.length }}
+          </span>
+        </div>
         <ul class="parcel-list" :data-testid="group.label === '待送' ? 'trip-items' : undefined">
         <li v-for="item in group.items" :key="item.tripParcelId">
           <div class="row-top">
             <code class="waybill">{{ item.waybillNo }}</code>
             <span v-if="item.area" class="tag">{{ item.area.name }}</span>
-            <span v-if="item.outcome">{{ item.outcome === 'DELIVERED_TO_RECIPIENT' ? '已交给收件人' : '网点已收回' }}</span>
+            <span
+              v-if="item.outcome"
+              class="badge"
+              :class="item.outcome === 'DELIVERED_TO_RECIPIENT' ? 'badge--green' : 'badge--blue'"
+            >
+              {{ item.outcome === 'DELIVERED_TO_RECIPIENT' ? '已交给收件人' : '网点已收回' }}
+            </span>
           </div>
           <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
           <p class="meta">
@@ -1267,5 +1332,15 @@ function goToPage(nextPage: number) {
 h3 {
   margin: 0;
   font-size: 16px;
+}
+.trip-group {
+  display: grid;
+  gap: 8px;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 </style>
