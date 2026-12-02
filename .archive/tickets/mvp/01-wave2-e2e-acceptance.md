@@ -1,8 +1,8 @@
-# 01 Wave 2 双链路端到端验收
+﻿# 01 Wave 2 双链路端到端验收
 
 **所属 Spec** `MVP Wave 2 端到端验收`（涉及 `fulfillment/0001`、`planning/0002`、`courier/0001`、`fulfillment/0002`、`tracking/0001`）
 
-**状态** `batch-verified`
+**状态** `merged`（PR #22 · Merge Commit `7b689aaad9dd9f701022c21fdad254965f144634`）
 
 **前置依赖 / Worktree** 基线 `main` (`810c361`)；当前工作树 `E:/delivery-dispatch`，分支 `codex/wave2-e2e-acceptance`
 
