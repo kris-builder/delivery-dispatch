@@ -66,7 +66,7 @@ class WaybillLookup {
             default -> parcel.firstReceivedAt() == null ? Status.EXPECTED
                     : parcel.area() == null ? Status.PENDING_AREA : Status.RECEIVED;
         };
-        return new Result(parcel.waybillNo(), status, parcel.firstReceivedAt(), parcel.receivedBatch(),
+        return new Result(Long.toString(parcel.id()), parcel.waybillNo(), status, parcel.firstReceivedAt(), parcel.receivedBatch(),
                 parcel.area(), parcel.pendingAreaReason(), expected, events);
     }
 
@@ -75,6 +75,6 @@ class WaybillLookup {
                           ReceiptArea area, PendingReason pendingAreaReason) {}
     record Batch(String id, String sourceBatchNo) {}
     record Event(String type, OffsetDateTime occurredAt) {}
-    record Result(String waybillNo, Status status, OffsetDateTime firstReceivedAt, Batch receivedBatch,
+    record Result(String parcelId, String waybillNo, Status status, OffsetDateTime firstReceivedAt, Batch receivedBatch,
                   ReceiptArea area, PendingReason pendingAreaReason, List<Batch> expectedBatches, List<Event> events) {}
 }

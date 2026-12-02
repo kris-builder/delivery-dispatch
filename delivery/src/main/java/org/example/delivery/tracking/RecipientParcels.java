@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import org.example.delivery.eta.RouteEstimates;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
@@ -21,6 +22,7 @@ class RecipientParcels {
     private static final Map<String, String> PUBLIC_LABELS = Map.of(
             "INBOUND_RECEIVED", "网点已入站",
             "COURIER_PICKED_UP", "配送员已领件",
+            "COURIER_LOAD_RETURNED", "配送员已回库",
             "DELIVERED_TO_RECIPIENT", "已送达",
             "DELIVERY_FAILED", "未妥投/返站中",
             "STATION_RETURN_RECEIVED", "网点已收回");
@@ -36,8 +38,11 @@ class RecipientParcels {
 
     private final JdbcClient jdbc;
 
-    RecipientParcels(JdbcClient jdbc) {
+    private final RouteEstimates estimates;
+
+    RecipientParcels(JdbcClient jdbc, RouteEstimates estimates) {
         this.jdbc = jdbc;
+        this.estimates = estimates;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -70,11 +75,11 @@ class RecipientParcels {
     public Optional<Detail> detail(String phone, long parcelId) {
         // Probe the recipient's phone/id index for both misses, before reading any event or agreement.
         var parcel = ownedQuery("""
-                SELECT p.id, p.waybill_no
+                SELECT p.id, p.waybill_no, p.stage
                 FROM parcel p FORCE INDEX (ix_parcel_recipient_phone)
                 WHERE p.id = :id AND
                 """ + OWN_PHONE, phone).param("id", parcelId)
-                .query((row, index) -> new Parcel(row.getString("id"), row.getString("waybill_no"))).optional();
+                .query((row, index) -> new Parcel(row.getString("id"), row.getString("waybill_no"), row.getString("stage"))).optional();
         if (parcel.isEmpty()) {
             return Optional.empty();
         }
@@ -94,7 +99,9 @@ class RecipientParcels {
                 ORDER BY occurred_at, id
                 """).param("id", parcelId).param("publicTypes", PUBLIC_LABELS.keySet())
                 .query((row, index) -> publicEvent(row)).list();
-        return Optional.of(new Detail(parcel.get().id(), parcel.get().waybillNo(), agreement.get().method(), timeline));
+        var owned = parcel.orElseThrow();
+        return Optional.of(new Detail(owned.id(), owned.waybillNo(), agreement.orElseThrow().method(), timeline,
+                estimates.recipientEstimate(parcelId, owned.stage()), estimates.actualDelivery(parcelId, owned.stage())));
     }
 
     private JdbcClient.StatementSpec ownedQuery(String sql, String phone) {
@@ -111,10 +118,11 @@ class RecipientParcels {
                 BeijingTime.fromDatabase(row.getObject("occurred_at", LocalDateTime.class)));
     }
 
-    private record Parcel(String id, String waybillNo) {}
+    private record Parcel(String id, String waybillNo, String stage) {}
     private record Agreement(String method) {}
     record Summary(String parcelId, String waybillNo, Event latestEvent) {}
     record Event(String eventType, String label, OffsetDateTime occurredAt) {}
     record Page(List<Summary> items, int page, int pageSize, long total) {}
-    record Detail(String parcelId, String waybillNo, String agreedMethod, List<Event> timeline) {}
+    record Detail(String parcelId, String waybillNo, String agreedMethod, List<Event> timeline,
+                  RouteEstimates.EstimateView eta, RouteEstimates.ActualDelivery actualDelivery) {}
 }

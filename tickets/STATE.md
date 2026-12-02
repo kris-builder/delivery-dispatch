@@ -4,10 +4,10 @@
 
 ## 当前进度
 
-- **里程碑**：**阶段 3 · ETA (`01` 引擎, `V18`)** 与 **阶段 2 · 驿站 (`01` 发布 / `02` 装车与验收, `V19`)** 已审过合入 `main`；当前并行推进 `eta-0001/02` 与 `pickup-station-0001/03`。
+- **里程碑**：**阶段 3 · ETA (`01`/`02` 接口与前端, `V18`)** 与 **阶段 2 · 驿站 (`01`/`02` 装车与验收, `V19`)** 已审过合入 `main`；当前并行收尾 `eta-0001/03`（历史回放）与 `pickup-station-0001/03`（回交/备货/核销）。
 - **活跃子票**：
-  - `eta-0001`：`01`（`merged`）、`02-eta-api-tracking-and-ui.md`（`in-progress`，分支 `codex/eta-02-api-ui`）、`03-eta-replay-and-metrics.md`（`ready-for-agent`）
-  - `pickup-station-0001`：`01`（`merged`）、`02`（`merged`）、`03-return-reconciliation-and-pickup.md`（`in-progress` 即将派发）、`04-transfer-and-station-ui-e2e.md`（`ready-for-agent`）
+  - `eta-0001`：`01`（`merged`）、`02`（`merged`）、`03-eta-replay-and-metrics.md`（`in-progress` 即将派发）
+  - `pickup-station-0001`：`01`（`merged`）、`02`（`merged`）、`03-return-reconciliation-and-pickup.md`（`in-progress`，分支 `codex/pickup-station-03-return-pickup`）、`04-transfer-and-station-ui-e2e.md`（`ready-for-agent`）
 - **基线迁移版本**：`main` 已落地至 `V19__pickup_station_transfer.sql`（含 `V18` 与 `V19`）；后续 `pickup-station-0001/03` 复用 `V19`（如需增量只用 `V20`），`eta-0001/02` 只用 `V21+`。
 
 ## 已生效的长期决策与隐性约束
@@ -26,6 +26,6 @@
 
 ## 已知技术债与待决事项
 
-- **待交付能力（后续里程碑）**：入站作废（`POST /staff/inbound-receipts/{receiptId}/voids`）、计划撤销（`POST /staff/delivery-plans/{planId}/revocations`）、驿站回交/备货核销、ETA 接口展示与回放、AI 客服与真实短信/实体扫码枪适配。
+- **待交付能力（后续里程碑）**：入站作废（`POST /staff/inbound-receipts/{receiptId}/voids`）、计划撤销（`POST /staff/delivery-plans/{planId}/revocations`）、驿站回交/备货核销、ETA 回放（`eta-0001/03`）、AI 客服与真实短信/实体扫码枪适配。
 - **ROADMAP 待复跑项**：地址补分与发布并发、跨收件人越权与会话失效在合并前批次已测，Wave 2 未在单轮 E2E 中重复覆盖，后续整批回归按需补齐。
 - **工程工具链**：T3 Wait 脚本（`scripts/t3-wait.js`）与 `archive-batch.ps1`（注意 `.archive/` 被 `.gitignore` 忽略需 `-f`）沿用现有用法，待有空闲批次再统一优化 `archive-batch.ps1` 的 `-f` 与已删分支兼容。

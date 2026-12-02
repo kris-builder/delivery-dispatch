@@ -1,7 +1,9 @@
 package org.example.delivery.eta;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -33,6 +35,42 @@ public class TripRoutes {
         this.operations = operations;
         this.eta = eta;
         this.json = json;
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public RouteView current(EmployeePrincipal employee, long tripId) {
+        long worker = pickups.requireNetworkCourier(employee);
+        String version = jdbc.sql("""
+                SELECT route_version FROM delivery_trip
+                WHERE id = :trip AND origin_unit_id = :unit AND worker_id = :worker AND status = 'OPEN'
+                """).param("trip", tripId).param("unit", employee.unitId()).param("worker", worker)
+                .query(String.class).optional().orElseThrow(TripRoutes::missingTrip);
+
+        var items = jdbc.sql("""
+                SELECT s.stop_no, s.display_name, s.state, p.id, p.waybill_no
+                FROM trip_parcel tp
+                JOIN parcel p ON p.id = tp.active_parcel_id
+                LEFT JOIN trip_stop_item i ON i.trip_id = tp.trip_id AND i.route_version = :version AND i.parcel_id = p.id
+                LEFT JOIN trip_stop s ON s.trip_id = i.trip_id AND s.route_version = i.route_version
+                    AND s.stop_no = i.stop_no
+                WHERE tp.trip_id = :trip AND p.network_id = :unit AND p.stage = 'OUT_FOR_DELIVERY'
+                  AND p.holder_kind = 'WORKER' AND p.holder_worker_id = :worker
+                ORDER BY s.stop_no, p.id
+                """)
+                .param("version", version).param("trip", tripId).param("unit", employee.unitId()).param("worker", worker)
+                .query((row, index) -> new RouteItem(row.getInt("stop_no"), row.getString("display_name"),
+                        row.getString("state"), new RouteParcel(row.getString("id"), row.getString("waybill_no")))).list();
+        var stops = new LinkedHashMap<Integer, RouteStop>();
+        var unassigned = new ArrayList<RouteParcel>();
+        for (var item : items) {
+            if (item.number() == 0) {
+                unassigned.add(item.parcel());
+            } else {
+                stops.computeIfAbsent(item.number(), number ->
+                        new RouteStop(number, item.name(), item.state(), new ArrayList<>())).parcels().add(item.parcel());
+            }
+        }
+        return new RouteView(version, List.copyOf(stops.values()), unassigned);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -134,7 +172,7 @@ public class TripRoutes {
                 """).param("trip", tripId).param("unit", employee.unitId()).param("worker", worker)
                 .query(Boolean.class).single();
         if (!owned) {
-            throw new ApiProblems.Failure(HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "未查到可操作的趟次。");
+            throw missingTrip();
         }
     }
 
@@ -174,6 +212,10 @@ public class TripRoutes {
         return parcelStops;
     }
 
+    private static ApiProblems.Failure missingTrip() {
+        return new ApiProblems.Failure(HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "未查到可操作的趟次。");
+    }
+
     private static ApiProblems.Failure invalidRoute() {
         return new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_ROUTE", "请提供有效且运单不重复的停靠顺序。");
     }
@@ -181,6 +223,11 @@ public class TripRoutes {
     private static ApiProblems.Failure parcelConflict() {
         return new ApiProblems.Failure(HttpStatus.CONFLICT, "ROUTE_PARCEL_CONFLICT", "停靠顺序包含本趟不可配送的包裹。");
     }
+
+    private record RouteItem(int number, String name, String state, RouteParcel parcel) {}
+    public record RouteView(String routeVersion, List<RouteStop> stops, List<RouteParcel> unassigned) {}
+    public record RouteStop(int stopNo, String displayName, String state, List<RouteParcel> parcels) {}
+    public record RouteParcel(String parcelId, String waybillNo) {}
 
     private record Area(Long id) {}
     private record Confirmation(long tripId, long expectedRouteVersion, List<StopRequest> stops) {}
