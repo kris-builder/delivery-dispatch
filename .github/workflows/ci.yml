@@ -28,15 +28,13 @@ jobs:
           java-version: '21'
           cache: maven
           cache-dependency-path: delivery/pom.xml
-      - name: Warm up Maven wrapper
-        run: |
-          for i in 1 2 3; do
-            bash ./mvnw --version && exit 0
-            sleep 5
-          done
-          exit 1
       - name: Test and build backend
-        run: bash ./mvnw -B -ntp -Duser.timezone=Asia/Shanghai -Dspring.test.context.cache.maxSize=1 verify
+        run: |
+          if command -v mvn >/dev/null 2>&1; then
+            mvn -B -ntp -Duser.timezone=Asia/Shanghai -Dspring.test.context.cache.maxSize=1 verify
+          else
+            bash ./mvnw -B -ntp -Duser.timezone=Asia/Shanghai -Dspring.test.context.cache.maxSize=1 verify
+          fi
 
   frontend:
     name: Frontend
