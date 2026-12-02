@@ -16,8 +16,11 @@ import org.springframework.web.bind.annotation.RestController;
 class TransferHandoverController {
     private final TransferHandovers handovers;
 
-    TransferHandoverController(TransferHandovers handovers) {
+    private final TransferReturns returns;
+
+    TransferHandoverController(TransferHandovers handovers, TransferReturns returns) {
         this.handovers = handovers;
+        this.returns = returns;
     }
 
     @GetMapping("/transfer-driver/batches")
@@ -61,5 +64,18 @@ class TransferHandoverController {
             @PathVariable String id, @RequestBody TransferHandovers.Input input,
             @RequestHeader(name = "Idempotency-Key", required = false) String key) {
         return handovers.commit(employee, TransferRoster.number(id, false), input, key, TransferHandovers.Phase.ARRIVAL);
+    }
+    @PostMapping("/transfer-driver/batches/{id}/return-confirmations")
+    TransferHandovers.View carry(@AuthenticationPrincipal EmployeePrincipal employee,
+            @PathVariable String id, @RequestBody TransferReturns.Input input,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+        return returns.record(employee, TransferRoster.number(id, false), input, key, true);
+    }
+
+    @PostMapping("/transfer-batches/{id}/return-receipts")
+    TransferHandovers.View returnReceipt(@AuthenticationPrincipal EmployeePrincipal employee,
+            @PathVariable String id, @RequestBody TransferReturns.Input input,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+        return returns.record(employee, TransferRoster.number(id, false), input, key, false);
     }
 }

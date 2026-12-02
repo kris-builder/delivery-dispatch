@@ -5,6 +5,8 @@ export type TrackingEvent = {
   eventType: string
   label: string
   occurredAt: string
+  stationName?: string
+  stationAddress?: string
 }
 
 export type RecipientParcel = {

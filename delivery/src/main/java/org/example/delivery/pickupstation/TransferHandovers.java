@@ -228,13 +228,13 @@ class TransferHandovers {
         return new Request(id, TransferRoster.number(input.expectedVersion(), true), lines);
     }
 
-    private static String waybill(JsonNode value) {
+    static String waybill(JsonNode value) {
         if (value == null || value.isNull()) return null;
         if (!value.isTextual()) throw invalid();
         return text(value.asText(), 64);
     }
 
-    private static String text(String value, int max) {
+    static String text(String value, int max) {
         if (value == null) return null;
         String normalized = value.strip();
         if (normalized.isEmpty() || normalized.length() > max) throw invalid();
@@ -245,7 +245,7 @@ class TransferHandovers {
         return new ApiProblems.Failure(HttpStatus.FORBIDDEN, "FORBIDDEN", "当前岗位无权执行该交接操作。");
     }
 
-    private static ApiProblems.Failure invalid() {
+    static ApiProblems.Failure invalid() {
         return new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请核对清单、现场凭证和批次版本。");
     }
 
@@ -290,5 +290,6 @@ class TransferHandovers {
     record ItemView(String id, String waybillNo, String status, String sentEventId, String receivedEventId,
                     String returnedEventId, boolean inPersonInspection, String approvalId, String priorEvidence) {}
     record Difference(String id, String itemId, String waybillNo, String observedWaybillNo, String type,
-                      String exceptionId, String evidence, String checkedBy, String driverConfirmedAt, String checkedAt) {}
+                      String exceptionId, String evidence, String checkedBy, String driverConfirmedAt, String checkedAt,
+                      String returnStatus) {}
 }
