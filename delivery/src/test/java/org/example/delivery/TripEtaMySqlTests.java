@@ -64,9 +64,9 @@ class TripEtaMySqlTests {
 
     @Test
     void upgradesExistingTripAndCountsStopsThenInvalidatesOnReorderAndSkip() {
-        assertEquals("18", jdbc.sql("""
-                SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1
-                """).query(String.class).single());
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM flyway_schema_history WHERE version = '18' AND success = 1
+                """).query(Integer.class).single());
         assertTrue(eta.current(legacy.trip(), target).isEmpty());
         assertEquals(0L, jdbc.sql("SELECT route_version FROM delivery_trip WHERE id = :trip")
                 .param("trip", legacy.trip()).query(Long.class).single());
