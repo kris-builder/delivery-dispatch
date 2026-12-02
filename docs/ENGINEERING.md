@@ -4,21 +4,21 @@
 
 ## 快速定位目录
 
-- RESTful API 接口规范：L23–L103
+- RESTful API 接口规范：L23–L108
 - 通用契约：L25–L39
 - 时间约定：L40–L45
-- 核心接口目录：L46–L79
-- 用户认证和权限设计：L104–L132
-- 异常处理和日志规范：L133–L171
-- 测试策略：L172–L208
-- 开发验证与自检：L199–L208
-- 主协调者专用：L209–末尾
-- 协调者接任与交接：L224–L228
-- 开发对话接续与集中返修：L229–L235
-- 上下文与交接硬规则：L236–L250
-- 模型分级与思考强度选型标准：L251–L264
-- 汇报分流与人话简报硬规则：L265–L269
-- 成本优化与脚本化收尾硬规则：L270–末尾
+- 核心接口目录：L46–L84
+- 用户认证和权限设计：L109–L137
+- 异常处理和日志规范：L138–L176
+- 测试策略：L177–L213
+- 开发验证与自检：L204–L213
+- 主协调者专用：L214–末尾
+- 协调者接任与交接：L229–L233
+- 开发对话接续与集中返修：L234–L240
+- 上下文与交接硬规则：L241–L255
+- 模型分级与思考强度选型标准：L256–L269
+- 汇报分流与人话简报硬规则：L270–L274
+- 成本优化与脚本化收尾硬规则：L275–末尾
 
 ## RESTful API 接口规范
 
@@ -61,7 +61,7 @@
 | 入站 | `GET /staff/parcels/pending-area`、`POST /staff/parcels/{parcelId}/area-assignments` | 操作员读取本站仍在站且待分区的实收件。补分提交 `areaId` 和 `Idempotency-Key`，首次补分同事务记录分区和计件。 |
 | 入站 | `GET /staff/me/sort-credits` | 操作员查询本人有效分拣件数和逐票明细。可选 `date=YYYY-MM-DD`，默认北京时间当天。 |
 | 入站 | `POST /staff/inbound-receipts/{receiptId}/voids` | 作废提交理由和版本（规划中，待交付）。 |
-| 内部查件 | `GET /staff/parcels?waybillNo=…`、`GET /staff/parcels/{parcelId}` | 在授权单位内按完整运单号查件。明细展示状态、当前保管和有权看到的履约时间线。 |
+| 内部查件 | `GET /staff/parcels?waybillNo=…`、`GET /staff/parcels/{parcelId}` | 在授权单位内按完整运单号查件，列表式入口返回字符串 parcelId，可继续查该票估时。明细展示状态、当前保管和有权看到的履约时间线。 |
 | 计划 | `GET /staff/delivery-plans/eligible-shifts`、`POST /staff/delivery-plans`、`GET /staff/delivery-plans/{planId}`、`PATCH /staff/delivery-plans/{planId}`、`GET /staff/delivery-plans/{id}/support-workers` | 查可用班次、生成草案、查草案分组、显式调整条目及查支援配送员列表。 |
 | 计划 | `POST /staff/delivery-plans/{planId}/releases`、`POST /staff/delivery-plans/{planId}/revocations` | 发布接口已交付（原子建授权并刷新版本）；`revocations` 撤销入口待后续交付。 |
 | 配送 | `GET /staff/me/pickup-items`、`GET /staff/me/delivery-trips/current` | 网点配送员查本人有效候领与当前实际趟次。 |
@@ -72,10 +72,15 @@
 | 分拨 | `POST /staff/transfer-batches/{batchId}/acceptances`、`POST /staff/transfer-batches/{batchId}/return-receipts` | 站长提交批签和逐票差异，司机确认实际接回。网点扫码确认收回后才转回本网点保管。 |
 | 驿站 | `POST /staff/pickup-stations/{stationId}/shelvings`、`POST /staff/pickup-stations/{stationId}/pickup-confirmations` | 站长和分拣员只为本站实收保管的件上架与备货，实际领取由站长核销。库存读取履约保管；改上门诉求走网点跟进入口。 |
 | 异常 | `GET /staff/parcel-exceptions`、`POST /staff/parcel-exceptions`、`GET /staff/parcel-exceptions/{id}`、`POST /staff/parcel-exceptions/{id}/actions` | 按角色及异常阶段查询。登记时可用临时编号，跟进提交操作类型、当前版本和所需证明。找回和赔付分别按履约权限与异常状态校验。 |
-| 停靠与估时 | `POST /staff/delivery-trips/{tripId}/stop-orders`、`GET /staff/parcels/{parcelId}/route-estimate` | 确认本趟站序版本，按票读取基础预计时段。增强阶段按需补有效路线的距离和耗时。 |
+| 停靠与估时 | `GET/POST /staff/delivery-trips/{tripId}/stop-orders`、`POST /staff/delivery-trips/{tripId}/stop-orders/skips` | 配送员读取本人开放趟次的站序，按 `expectedRouteVersion` 确认、改序或跳站。写入返回 `routeVersion`。 |
+| 停靠与估时 | `GET /staff/parcels/{parcelId}/route-estimate` | 调度和操作员查本网点票件，配送员仅查本人开放趟次中实际持有的件。返回估时、依据或实际交付。 |
 | 在途位置 | `POST /staff/delivery-trips/{tripId}/positions` | 增强阶段上报本人趟次的采集时间、坐标系、精度和点位。 |
 | 收件人 | `GET /me/parcels`、`GET /me/parcels/{parcelId}`、`POST /me/parcel-follows`、`GET /me/notices` | 本人列表、授权详情、按运单号关注和站内消息。展示实际履约及可用预计时段。其他收件人的运单与不存在的运单对调用方返回同一结果。 |
 | AI 客服 | `POST /me/parcels/{parcelId}/support-messages` | 咨询绑定已授权运单。后端只读工具再次核对归属，返回可核实事实、有效 ETA 或取件信息。模型不可用时仍可查件及联系人工。 |
+
+站序查询返回 `routeVersion`、`stops[{stopNo, displayName, state, parcels: [{parcelId, waybillNo}]}]` 和 `unassigned[{parcelId, waybillNo}]`，只列本趟仍待送且由配送员持有的运单。确认与改序提交 `{expectedRouteVersion, stops: [{displayName, parcelIds}]}`，跳站提交 `{expectedRouteVersion, stopNo}`。运单 ID 与版本为十进制字符串，站号为正整数。写请求带 `Idempotency-Key`，过期版本返回 `409 ROUTE_VERSION_CONFLICT`，已无法跳过的站点返回 `409 STOP_STATE_CONFLICT`，不可访问趟次返回 `404 RESOURCE_NOT_FOUND`。
+
+网点估时响应含 `parcelStage`、`remainingStops`、`calculatedAt`、`routeVersion`、`etaFrom`、`etaUntil`、`availabilityStatus`、`fallbackLevel`，有估算记录时附 `basis`。样本不足保留本次计算依据及 `UNAVAILABLE`，无有效记录时版本、时段、站数和计算时间为空。收件人详情在完成本人归属校验后以 `eta` 返回相同估时（内部计算依据仅员工可见）。已交付详情返回 `actualDelivery{deliveredAt, kind, destination}`，收件人的 `eta` 为空，员工估时时段为空。两个查询均只读，收件人越权与不存在维持同构 404。
 
 ### 接口样例
 

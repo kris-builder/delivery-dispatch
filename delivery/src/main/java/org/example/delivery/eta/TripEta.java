@@ -3,6 +3,7 @@ package org.example.delivery.eta;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.util.Map;
 import java.util.Optional;
 
 import org.example.delivery.time.BeijingTime;
@@ -23,13 +24,13 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class TripEta {
     private static final String PENDING_PARCELS = """
-            SELECT s.stop_no, s.area_id, s.multi_parcel, i.parcel_id
+            SELECT s.stop_no, s.area_id, s.multi_parcel, i.parcel_id, i.trip_id, i.route_version
             FROM trip_stop s
             JOIN trip_stop_item i USING (trip_id, route_version, stop_no)
             JOIN trip_parcel tp ON tp.trip_id = i.trip_id AND tp.active_parcel_id = i.parcel_id
             JOIN delivery_trip t ON t.id = i.trip_id AND t.route_version = i.route_version
             JOIN parcel p ON p.id = i.parcel_id AND p.network_id = t.origin_unit_id
-            WHERE s.trip_id = :trip AND t.status = 'OPEN' AND s.state = 'PENDING'
+            WHERE t.status = 'OPEN' AND s.state = 'PENDING'
               AND p.stage = 'OUT_FOR_DELIVERY' AND p.holder_kind = 'WORKER' AND p.holder_worker_id = t.worker_id
             """;
 
@@ -68,7 +69,7 @@ public class TripEta {
     }
 
     private boolean hasPendingItems(long tripId, int stopNo) {
-        return jdbc.sql("SELECT EXISTS (" + PENDING_PARCELS + " AND s.stop_no = :stop)")
+        return jdbc.sql("SELECT EXISTS (" + PENDING_PARCELS + " AND s.trip_id = :trip AND s.stop_no = :stop)")
                 .param("trip", tripId).param("stop", stopNo).query(Boolean.class).single();
     }
 
@@ -112,7 +113,7 @@ public class TripEta {
     // All write callers hold the delivery_trip row before touching ETA tables.
     void replaceEstimates(long tripId, long networkId, long version, LocalDateTime now) {
         invalidate(tripId, now);
-        var pending = jdbc.sql(PENDING_PARCELS + " ORDER BY s.stop_no, i.parcel_id").param("trip", tripId)
+        var pending = jdbc.sql(PENDING_PARCELS + " AND s.trip_id = :trip ORDER BY s.stop_no, i.parcel_id").param("trip", tripId)
                 .query((row, index) -> new Target(row.getInt(1), row.getObject(2, Long.class),
                         row.getBoolean(3), row.getLong(4))).list();
         if (pending.isEmpty()) {
@@ -162,16 +163,26 @@ public class TripEta {
 
     // Internal read for a caller that has already authorized the parcel. Eligibility and route version share one snapshot.
     public Optional<Estimate> current(long tripId, long parcelId) {
+        return findCurrent(parcelId, tripId);
+    }
+
+    public Optional<Estimate> currentForAuthorizedParcel(long parcelId) {
+        return findCurrent(parcelId, null);
+    }
+
+    private Optional<Estimate> findCurrent(long parcelId, Long tripId) {
         return jdbc.sql("""
                 SELECT e.route_version, e.calculated_at, e.remaining_stops, e.eta_from, e.eta_until,
                        e.availability_status, e.fallback_level, e.basis_json
                 FROM eta_estimate e
                 JOIN (
                 """ + PENDING_PARCELS + """
-                ) pending ON pending.parcel_id = e.parcel_id
-                JOIN delivery_trip t ON t.id = e.trip_id AND t.route_version = e.route_version
-                WHERE e.trip_id = :trip AND e.active_parcel_id = :parcel
-                """).param("trip", tripId).param("parcel", parcelId)
+                ) pending ON pending.parcel_id = e.parcel_id AND pending.trip_id = e.trip_id
+                    AND pending.route_version = e.route_version
+                WHERE e.active_parcel_id = :parcel
+                """ + (tripId == null ? "" : " AND e.trip_id = :trip"))
+                .params(tripId == null ? Map.of("parcel", parcelId)
+                        : Map.of("parcel", parcelId, "trip", tripId))
                 .query((row, i) -> new Estimate(row.getLong(1), BeijingTime.fromDatabase(row.getObject(2, LocalDateTime.class)),
                         row.getInt(3), asBeijing(row.getObject(4, LocalDateTime.class)),
                         asBeijing(row.getObject(5, LocalDateTime.class)), row.getString(6), row.getString(7),

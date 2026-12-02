@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import TripStopOrderPanel from './TripStopOrderPanel.vue'
 import { type ApiConflict, ApiError, postJson, requestJson } from './api'
 import { failureReasons, type FailureReason, needsDeliveryRetry, recordDelivery } from './courierDeliveryApi'
 import { createStationTime, formatShiftCode } from './stationTime'
@@ -1055,6 +1056,8 @@ function goToPage(nextPage: number) {
 
     <div class="list-section">
       <h3>本趟投递</h3>
+      <TripStopOrderPanel v-if="trip && tripGroups[0]?.items.length" :key="trip.tripId" :trip-id="trip.tripId"
+        :trip-version="trip.version" @session-expired="emit('sessionExpired')" />
       <p v-if="deliveryFeedback" role="status">{{ deliveryFeedback }}</p>
       <button v-if="pendingDelivery" :disabled="sendingDelivery" @click="submitDelivery(pendingDelivery)">
         重试本次登记

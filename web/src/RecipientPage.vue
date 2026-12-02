@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
+import EtaPanel from './EtaPanel.vue'
+import { startEtaRefresh } from './etaApi'
 import { ApiError, postJson, requestJson } from './api'
 import { classifyFromEventType, DEMO_WAYBILL_MAP } from './demoData'
 import { notify } from './toast'
@@ -24,6 +26,42 @@ const challenge = ref<Challenge | null>(null)
 const error = ref('')
 const parcels = ref<RecipientParcelPage | null>(null)
 const detail = ref<RecipientParcelDetail | null>(null)
+const etaFailed = ref(false)
+
+watch(() => detail.value?.parcelId, (parcelId, _, onCleanup) => {
+  etaFailed.value = false
+  if (!parcelId) return
+  let pending: AbortController | undefined
+  const stopRefresh = startEtaRefresh(async () => {
+    const current = detail.value
+    if (pending || busy.value
+        || !current || current.parcelId !== parcelId || current.actualDelivery) return
+    const request = new AbortController()
+    pending = request
+    try {
+      const fresh = await getRecipientParcel(parcelId, request.signal)
+      if (!request.signal.aborted && detail.value === current) {
+        detail.value = fresh
+        etaFailed.value = false
+      }
+    } catch (reason) {
+      if (request.signal.aborted || detail.value !== current) return
+      if (reason instanceof ApiError && (reason.status === 401 || reason.status === 404)) {
+        detail.value = null
+        showError(reason)
+      } else {
+        detail.value = { ...current, eta: null }
+        etaFailed.value = true
+      }
+    } finally {
+      pending = undefined
+    }
+  })
+  onCleanup(() => {
+    stopRefresh()
+    pending?.abort()
+  })
+})
 
 const eventTime = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit',
@@ -93,7 +131,13 @@ function changePage(page: number) {
 
 function openParcel(parcelId: string) {
   return run(async () => {
-    detail.value = await getRecipientParcel(parcelId)
+    try {
+      detail.value = await getRecipientParcel(parcelId)
+      etaFailed.value = false
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 404) detail.value = null
+      throw reason
+    }
   })
 }
 
@@ -219,6 +263,8 @@ function logout() {
         </div>
 
         <h2 class="panel-title">履约时间轴</h2>
+        <EtaPanel :estimate="detail.eta" :actual-delivery="detail.actualDelivery" :refresh-error="etaFailed"
+          :refreshable="!busy" @refresh="openParcel(detail.parcelId)" />
         <p v-if="!detail.timeline.length" class="empty-state">暂无可公开的履约进度。</p>
         <ol v-else class="v-timeline" aria-label="履约时间线（北京时间）">
           <li

@@ -1,4 +1,5 @@
 import { requestJson } from './api'
+import type { ActualDelivery, EtaEstimate } from './etaApi'
 
 export type TrackingEvent = {
   eventType: string
@@ -24,12 +25,14 @@ export type RecipientParcelDetail = {
   waybillNo: string
   agreedMethod: 'HOME' | 'PICKUP' | null
   timeline: TrackingEvent[]
+  eta: EtaEstimate | null
+  actualDelivery: ActualDelivery | null
 }
 
 export function listRecipientParcels(page: number) {
   return requestJson<RecipientParcelPage>(`/me/parcels?page=${page}`)
 }
 
-export function getRecipientParcel(parcelId: string) {
-  return requestJson<RecipientParcelDetail>(`/me/parcels/${encodeURIComponent(parcelId)}`)
+export function getRecipientParcel(parcelId: string, signal?: AbortSignal) {
+  return requestJson<RecipientParcelDetail>(`/me/parcels/${encodeURIComponent(parcelId)}`, { signal })
 }

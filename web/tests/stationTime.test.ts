@@ -14,6 +14,8 @@ test('北京时间跨午夜的输入和回显保持业务日期', () => {
   const stationTime = createStationTime()
   assert.equal(stationTime.fromInput('2026-11-26T00:30'), '2026-11-26T00:30:00+08:00')
   assert.equal(stationTime.toInput('2026-11-25T16:30:00Z'), '2026-11-26T00:30')
+  assert.match(stationTime.format('2026-11-25T23:50:00+08:00'), /11月25日.*23:50/)
+  assert.match(stationTime.format('2026-11-26T00:10:00+08:00'), /11月26日.*00:10/)
 })
 
 test('拒绝无效日期，而不是自动顺延', () => {

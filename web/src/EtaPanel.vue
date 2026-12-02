@@ -1,0 +1,94 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { ApiError, requestJson } from './api'
+import { startEtaRefresh, type ActualDelivery, type EtaEstimate, type StaffEstimate } from './etaApi'
+import { createStationTime } from './stationTime'
+
+const props = defineProps<{
+  parcelId?: string
+  estimate?: EtaEstimate | null
+  actualDelivery?: ActualDelivery | null
+  refreshError?: boolean
+  refreshable?: boolean
+}>()
+const emit = defineEmits<{ sessionExpired: []; refresh: [] }>()
+const staff = ref<StaffEstimate | null>(null)
+const busy = ref(false)
+const failed = ref(false)
+const estimate = computed(() => props.parcelId ? staff.value : props.estimate)
+const actual = computed(() => props.parcelId ? staff.value?.actualDelivery : props.actualDelivery)
+let stopRefresh: (() => void) | undefined
+let pending: AbortController | undefined
+
+const { format } = createStationTime()
+
+async function refresh() {
+  if (!props.parcelId || busy.value) return
+  busy.value = true
+  pending = new AbortController()
+  try {
+    staff.value = await requestJson<StaffEstimate>(
+      `/staff/parcels/${encodeURIComponent(props.parcelId)}/route-estimate`, { signal: pending.signal },
+    )
+    failed.value = false
+  } catch (reason) {
+    if (pending.signal.aborted) return
+    staff.value = null
+    failed.value = true
+    if (reason instanceof ApiError && reason.status === 401) emit('sessionExpired')
+  } finally {
+    busy.value = false
+  }
+}
+
+onMounted(() => {
+  if (!props.parcelId) return
+  void refresh()
+  stopRefresh = startEtaRefresh(() => {
+    if (!actual.value) void refresh()
+  })
+})
+
+onUnmounted(() => {
+  stopRefresh?.()
+  pending?.abort()
+})
+
+defineExpose({ refresh })
+</script>
+
+<template>
+  <section class="eta-panel" aria-label="配送时间">
+    <div v-if="actual">
+      <strong>实际交付</strong>
+      <p><time :datetime="actual.deliveredAt">{{ format(actual.deliveredAt) }}</time>（北京时间）</p>
+      <p>{{ actual.kind === 'DELIVERED_TO_RECIPIENT' ? '已交给收件人' : '实际去向' }}<span v-if="actual.destination"> · {{ actual.destination }}</span></p>
+    </div>
+    <div v-else>
+      <strong>预计送达</strong>
+      <p v-if="estimate?.availabilityStatus === 'AVAILABLE' && estimate.etaFrom && estimate.etaUntil">
+        <time :datetime="estimate.etaFrom">{{ format(estimate.etaFrom) }}</time>
+        至 <time :datetime="estimate.etaUntil">{{ format(estimate.etaUntil) }}</time>（北京时间）
+      </p>
+      <p v-else-if="failed || refreshError" role="status">暂时无法刷新预计送达时间。</p>
+      <p v-else-if="busy && !estimate" role="status">正在读取配送时间…</p>
+      <p v-else>暂无预计送达时间，请查看履约进度。</p>
+      <p v-if="estimate?.remainingStops != null || estimate?.calculatedAt">
+        <span v-if="estimate.remainingStops != null">前方 {{ estimate.remainingStops }} 站</span>
+        <span v-if="estimate.calculatedAt"> · 更新于 <time :datetime="estimate.calculatedAt">{{ format(estimate.calculatedAt) }}</time>（北京时间）</span>
+      </p>
+      <p v-if="estimate?.basis">
+        路线版本 {{ estimate.routeVersion }} · 第 {{ estimate.basis.stopNo }} 站
+        · 同类样本 {{ estimate.basis.narrowSampleCount }} 条，较宽范围样本 {{ estimate.basis.wideSampleCount }} 条
+        <span v-if="estimate.fallbackLevel === 'WIDE'"> · 已使用较宽范围</span>
+      </p>
+      <button v-if="parcelId || refreshable" type="button" :disabled="busy"
+        @click="parcelId ? refresh() : emit('refresh')">刷新估时</button>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.eta-panel { margin-block: 12px; padding: 12px; border: 1px solid var(--c-border, #d5dce5); border-radius: 8px; }
+.eta-panel p { margin: 6px 0; overflow-wrap: anywhere; }
+</style>

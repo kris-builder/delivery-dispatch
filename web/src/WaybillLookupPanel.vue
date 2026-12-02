@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import EtaPanel from './EtaPanel.vue'
 import { ApiError, requestJson } from './api'
 import { classifyFromEventType, DEMO_WAYBILLS, DEMO_WAYBILL_MAP } from './demoData'
 import { pendingAreaReasons, type PendingAreaReason } from './inboundAreaReasons'
@@ -11,6 +12,7 @@ interface Batch {
 }
 
 interface Waybill {
+  parcelId: string
   waybillNo: string
   status: 'EXPECTED' | 'PENDING_AREA' | 'RECEIVED' | 'QUARANTINED' | 'RETURNED_UPSTREAM'
   firstReceivedAt: string | null
@@ -131,6 +133,8 @@ function formatTime(value: string) {
           <dd>{{ pendingAreaReasons[result.pendingAreaReason] }}</dd>
         </template>
       </dl>
+      <EtaPanel v-if="result.parcelId" :key="result.parcelId" :parcel-id="result.parcelId"
+        @session-expired="emit('sessionExpired')" />
       <details v-if="result.events.length" open>
         <summary>履约流水（{{ result.events.length }}）</summary>
         <ul class="event-list">
