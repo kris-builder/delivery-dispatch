@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { ApiError, postJson, requestJson } from './api'
-import { createStationTime } from './stationTime'
+import { createStationTime, formatShiftCode } from './stationTime'
 
 type Session = { role: string; mustChangePassword: boolean }
 type Batch = { id: string; sourceBatchNo: string; receivedCount: number }
@@ -103,6 +103,12 @@ watch(at, () => {
   queriedAt.value = ''
   shifts.value = []
   shiftId.value = ''
+})
+
+watch(status, (message) => {
+  if (message) {
+    globalThis.window?.dispatchEvent?.(new CustomEvent('app-toast', { detail: { message, kind: 'success' } }))
+  }
 })
 
 onMounted(() => run(async () => {
@@ -248,56 +254,96 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
 </script>
 
 <template>
-  <main>
-    <header>
-      <h1>配送草案</h1>
-      <a href="/">员工入口</a>
-    </header>
-    <p v-if="status" role="status">{{ status }}</p>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <section v-if="ready" aria-labelledby="create-title">
-      <h2 id="create-title">保存草案</h2>
-      <p v-if="!batches.length">当前网点暂无入站批次。</p>
-      <form @submit.prevent="createDraft">
-        <label>入站批次
-          <select v-model="batchId" :disabled="editingDisabled" required>
-            <option v-for="batch in batches" :key="batch.id" :value="batch.id">
-              {{ batch.sourceBatchNo }} · 已实收 {{ batch.receivedCount }} 票
-            </option>
-          </select>
-        </label>
-        <label>北京时间
-          <input v-model="at" type="datetime-local" :disabled="editingDisabled" required>
-        </label>
-        <button type="button" :disabled="editingDisabled" @click="run(queryShifts)">查班次</button>
-        <label>班次
-          <select v-model="shiftId" :disabled="editingDisabled" required>
-            <option v-for="shift in shifts" :key="shift.shiftId" :value="shift.shiftId">
-              {{ shift.code }} · {{ time.formatRange(shift.startsAt, shift.endsAt) }}
-            </option>
-          </select>
-        </label>
-        <button type="submit" :disabled="editingDisabled || !batchId || !shiftId || !queriedAt">生成并保存</button>
-        <p v-if="queriedAt && !shifts.length">该北京时间暂无有效班次。</p>
-      </form>
-    </section>
-    <section v-if="verified" aria-labelledby="reopen-title">
-      <h2 id="reopen-title">重新打开</h2>
-      <form @submit.prevent="reopenDraft">
-        <label>草案编号 <input v-model.trim="reopenId" inputmode="numeric" pattern="[1-9][0-9]*" required></label>
-        <button type="submit" :disabled="editingDisabled">查草案</button>
-      </form>
-    </section>
-    <section v-if="draft" aria-labelledby="draft-title">
-      <h2 id="draft-title">草案 {{ draft.id }} · 版本 {{ draft.version }}</h2>
-      <p>{{ draft.batchNumber }} · 班次 {{ draft.shiftId }} · 创建人账号 {{ draft.createdBy }}</p>
-      <p>北京时间 {{ time.format(draft.createdAt) }} 创建 · 按 {{ time.format(draft.evaluatedAt) }} 的班次计算</p>
-      <p>总数 {{ draft.total }} / 已拟派 {{ draft.assigned }} / 待安排 {{ draft.pending }}</p>
-      <details v-for="group in draft.groups" :key="group.areaId ?? 'unconfirmed'" open>
-        <summary>{{ group.areaName ?? '待分区' }} · 总数 {{ group.total }} / 已拟派 {{ group.assigned }} / 待安排 {{ group.pending }}</summary>
-        <button v-if="group.areaId && group.items.some(item => !item.released)" type="button" :disabled="editingDisabled" @click="toggleGroup(group)">
-          {{ group.items.every(item => item.released || selected.includes(item.parcelId)) ? '取消整组选中' : '选中整组' }}
-        </button>
+  <header class="draft-top">
+    <div class="draft-top-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">配</span>
+        <div>
+          <strong>江岸末端配送 · 配送草案</strong>
+          <small>上门直派拟派与领件授权发布</small>
+        </div>
+      </div>
+      <nav class="draft-nav">
+        <a class="nav-pill" href="/">返回运营控制台</a>
+        <a class="nav-pill" href="/recipient.html">收件人查件</a>
+      </nav>
+    </div>
+  </header>
+  <main class="draft-main">
+    <p v-if="status" class="panel status-banner" role="status">{{ status }}</p>
+    <p v-if="error" class="panel error" role="alert">{{ error }}</p>
+
+    <div class="draft-top-grid">
+      <section v-if="ready" class="panel" aria-labelledby="create-title">
+        <h2 id="create-title">保存草案</h2>
+        <p v-if="!batches.length" class="empty-note">当前网点暂无入站批次。</p>
+        <form @submit.prevent="createDraft">
+          <label>入站批次
+            <select v-model="batchId" :disabled="editingDisabled" required>
+              <option v-for="batch in batches" :key="batch.id" :value="batch.id">
+                {{ batch.sourceBatchNo }} · 已实收 {{ batch.receivedCount }} 票
+              </option>
+            </select>
+          </label>
+          <label>北京时间
+            <input v-model="at" type="datetime-local" :disabled="editingDisabled" required>
+          </label>
+          <button type="button" :disabled="editingDisabled" @click="run(queryShifts)">查班次</button>
+          <label>班次
+            <select v-model="shiftId" :disabled="editingDisabled" required>
+              <option v-for="shift in shifts" :key="shift.shiftId" :value="shift.shiftId">
+                {{ formatShiftCode(shift.code) }} · {{ time.formatRange(shift.startsAt, shift.endsAt) }}
+              </option>
+            </select>
+          </label>
+          <button type="submit" :disabled="editingDisabled || !batchId || !shiftId || !queriedAt">生成并保存</button>
+          <p v-if="queriedAt && !shifts.length" class="empty-note">该北京时间暂无有效班次。</p>
+        </form>
+      </section>
+
+      <section v-if="verified" class="panel" aria-labelledby="reopen-title">
+        <h2 id="reopen-title">重新打开</h2>
+        <form @submit.prevent="reopenDraft">
+          <label>草案编号 <input v-model.trim="reopenId" inputmode="numeric" pattern="[1-9][0-9]*" placeholder="例如 1" required></label>
+          <button type="submit" :disabled="editingDisabled">查草案</button>
+        </form>
+      </section>
+    </div>
+
+    <section v-if="draft" class="panel draft-detail" aria-labelledby="draft-title">
+      <div class="draft-head">
+        <div>
+          <h2 id="draft-title">草案 #{{ draft.id }} · 版本 {{ draft.version }}</h2>
+          <p class="muted">{{ draft.batchNumber }} · 班次 {{ draft.shiftId }} · 创建人账号 {{ draft.createdBy }}</p>
+          <p class="muted">北京时间 {{ time.format(draft.createdAt) }} 创建 · 按 {{ time.format(draft.evaluatedAt) }} 的班次计算</p>
+        </div>
+      </div>
+
+      <div class="metric-grid">
+        <div class="metric blue">
+          <span class="metric-label">草案总票数</span>
+          <strong class="metric-value">{{ draft.total }}</strong>
+        </div>
+        <div class="metric green">
+          <span class="metric-label">已拟派</span>
+          <strong class="metric-value">{{ draft.assigned }}</strong>
+        </div>
+        <div class="metric orange">
+          <span class="metric-label">待安排</span>
+          <strong class="metric-value">{{ draft.pending }}</strong>
+        </div>
+      </div>
+
+      <details v-for="group in draft.groups" :key="group.areaId ?? 'unconfirmed'" class="group-box" open>
+        <summary>
+          <strong>{{ group.areaName ?? '待分区' }}</strong>
+          <span class="muted">总数 {{ group.total }} / 已拟派 {{ group.assigned }} / 待安排 {{ group.pending }}</span>
+        </summary>
+        <div class="group-actions">
+          <button v-if="group.areaId && group.items.some(item => !item.released)" type="button" :disabled="editingDisabled" @click="toggleGroup(group)">
+            {{ group.items.every(item => item.released || selected.includes(item.parcelId)) ? '取消整组选中' : '选中整组' }}
+          </button>
+        </div>
         <table>
           <thead><tr><th scope="col">选择</th><th scope="col">运单号</th><th scope="col">包裹版本</th><th scope="col">拟领件人</th><th scope="col">草案状态</th></tr></thead>
           <tbody><tr v-for="item in group.items" :key="item.parcelId">
@@ -305,47 +351,54 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
               <input v-if="group.areaId && !item.released" v-model="selected" type="checkbox" :value="item.parcelId"
                 :aria-label="`选择运单 ${item.waybillNo}`" :disabled="editingDisabled">
             </td>
-            <td>{{ item.waybillNo }}</td><td>{{ item.parcelVersion }}</td><td>{{ item.proposedWorkerName ?? '—' }}</td>
-            <td v-if="item.released">已发布</td>
-            <td v-else-if="item.pendingReason">{{ pendingLabels[item.pendingReason] ?? item.pendingReason }}</td>
-            <td v-else>{{ item.hasAgreementSnapshot ? '已拟派' : '需重新生成草案后发布' }}</td>
+            <td><code>{{ item.waybillNo }}</code></td><td>{{ item.parcelVersion }}</td><td>{{ item.proposedWorkerName ?? '—' }}</td>
+            <td v-if="item.released"><span class="badge badge--green">已发布</span></td>
+            <td v-else-if="item.pendingReason"><span class="badge badge--orange">{{ pendingLabels[item.pendingReason] ?? item.pendingReason }}</span></td>
+            <td v-else><span class="badge badge--blue">{{ item.hasAgreementSnapshot ? '已拟派' : '需重新生成草案后发布' }}</span></td>
           </tr></tbody>
         </table>
       </details>
-      <h3>调整选中运单</h3>
-      <form @submit.prevent="assignSupport">
-        <label v-if="workers.length">当班配送员
-          <select v-model="supportWorkerId" :disabled="editingDisabled">
-            <option value="" disabled>请选择</option>
-            <option v-for="worker in workers" :key="worker.id" :value="worker.id">{{ worker.displayName }}</option>
-          </select>
-        </label>
-        <p v-else>该班次暂无在岗配送员。</p>
-        <label>调整原因 <input v-model="reason" maxlength="500" :disabled="editingDisabled" required></label>
-        <button v-if="workers.length" type="submit" :disabled="editingDisabled || !selected.length || !supportWorkerId || !reason.trim()">
-          安排选中 {{ selected.length }} 票
-        </button>
-        <button type="button" :disabled="editingDisabled || !selected.length || !reason.trim()" @click="holdSelected">
-          留站选中 {{ selected.length }} 票
-        </button>
-      </form>
-      <h3>发布领件授权</h3>
-      <button type="button" :disabled="busy || (!releaseAttempt && !releaseSelection.length)" @click="publishSelected">
-        {{ releaseAttempt ? '重试原发布请求' : `确认发布选中 ${releaseSelection.length} 票` }}
-      </button>
-      <p v-if="selected.length && !releaseSelection.length">请选择已拟派且具备约定快照的运单。</p>
-      <div v-if="releaseResult" role="status">
-        <p>发布单 {{ releaseResult.releaseId }} · 草案版本 {{ releaseResult.planVersion }} · 北京时间 {{ time.format(releaseResult.publishedAt) }}</p>
-        <p>授权截止于北京时间 {{ time.format(releaseResult.validUntil) }}</p>
-        <ul><li v-for="item in releaseResult.items" :key="item.parcelId">{{ item.waybillNo }} · {{ item.authorizedWorkerName }}</li></ul>
+
+      <div class="action-block">
+        <h3>调整选中运单</h3>
+        <form @submit.prevent="assignSupport">
+          <label v-if="workers.length">当班配送员
+            <select v-model="supportWorkerId" :disabled="editingDisabled">
+              <option value="" disabled>请选择</option>
+              <option v-for="worker in workers" :key="worker.id" :value="worker.id">{{ worker.displayName }}</option>
+            </select>
+          </label>
+          <p v-else class="empty-note">该班次暂无在岗配送员。</p>
+          <label>调整原因 <input v-model="reason" maxlength="500" :disabled="editingDisabled" placeholder="例如：东片区高峰支援" required></label>
+          <button v-if="workers.length" type="submit" :disabled="editingDisabled || !selected.length || !supportWorkerId || !reason.trim()">
+            安排选中 {{ selected.length }} 票
+          </button>
+          <button type="button" :disabled="editingDisabled || !selected.length || !reason.trim()" @click="holdSelected">
+            留站选中 {{ selected.length }} 票
+          </button>
+        </form>
       </div>
+
+      <div class="action-block">
+        <h3>发布领件授权</h3>
+        <button type="button" class="primary" :disabled="busy || (!releaseAttempt && !releaseSelection.length)" @click="publishSelected">
+          {{ releaseAttempt ? '重试原发布请求' : `确认发布选中 ${releaseSelection.length} 票` }}
+        </button>
+        <p v-if="selected.length && !releaseSelection.length" class="muted">请选择已拟派且具备约定快照的运单。</p>
+        <div v-if="releaseResult" class="release-banner" role="status">
+          <p><strong>发布单 #{{ releaseResult.releaseId }}</strong> · 草案版本 {{ releaseResult.planVersion }} · 北京时间 {{ time.format(releaseResult.publishedAt) }}</p>
+          <p class="muted">授权截止于北京时间 {{ time.format(releaseResult.validUntil) }}</p>
+          <ul><li v-for="item in releaseResult.items" :key="item.parcelId"><code>{{ item.waybillNo }}</code> · {{ item.authorizedWorkerName }}</li></ul>
+        </div>
+      </div>
+
       <template v-if="draft.adjustments.length">
         <h3>调整记录</h3>
         <table>
           <thead><tr><th scope="col">运单号</th><th scope="col">前后拟领件人</th><th scope="col">原因</th><th scope="col">操作人与时间（北京时间）</th></tr></thead>
           <tbody>
             <tr v-for="change in draft.adjustments" :key="`${change.planVersion}-${change.parcelId}`">
-              <td>{{ change.waybillNo }}</td><td>{{ change.oldWorkerName ?? '待安排' }} → {{ change.newWorkerName ?? '调度留站' }}</td>
+              <td><code>{{ change.waybillNo }}</code></td><td>{{ change.oldWorkerName ?? '待安排' }} → {{ change.newWorkerName ?? '调度留站' }}</td>
               <td>{{ change.reason }}</td><td>{{ change.changedByName }} · {{ time.format(change.changedAt) }}</td>
             </tr>
           </tbody>
@@ -355,17 +408,73 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
   </main>
 </template>
 
-<style>
-body { margin: 0; background: #f2f5f8; color: #162235; font: 16px/1.5 system-ui, sans-serif; }
-main { max-width: 980px; margin: auto; padding: 24px 16px; }
-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-section { background: white; border: 1px solid #ccd6e0; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-h2 { margin-top: 0; }
+<style scoped>
+.draft-top { background: var(--c-nav); color: #f8fafc; box-shadow: 0 2px 10px rgb(15 23 42 / 14%); }
+.draft-top-inner {
+  width: min(calc(100% - 32px), 1160px);
+  margin: 0 auto;
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand-mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #14b8a6, #0f766e);
+  color: #fff;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+.brand small { display: block; font-size: 12px; color: #94a3b8; }
+.draft-nav { display: flex; gap: 10px; flex-wrap: wrap; }
+.nav-pill {
+  padding: 6px 14px;
+  border-radius: 999px;
+  color: #e2e8f0;
+  text-decoration: none;
+  font-size: 14px;
+  border: 1px solid rgb(255 255 255 / 18%);
+}
+.nav-pill:hover { background: rgb(255 255 255 / 12%); }
+.draft-main {
+  width: min(calc(100% - 32px), 1160px);
+  margin: 24px auto 48px;
+  display: grid;
+  gap: 18px;
+}
+.draft-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.8fr);
+  gap: 18px;
+  align-items: start;
+}
+@media (max-width: 820px) { .draft-top-grid { grid-template-columns: minmax(0, 1fr); } }
+.draft-detail { display: grid; gap: 16px; }
+.status-banner { border-left: 4px solid var(--c-green); color: var(--c-green); font-weight: 500; }
+.muted { color: var(--c-muted); font-size: 13px; }
 form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
-label { display: grid; gap: 4px; }
-button, input, select { font: inherit; padding: 5px 8px; }
-details { margin-top: 14px; }
-table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-th, td { text-align: left; padding: 5px; border-bottom: 1px solid #e1e6ee; }
-[role=alert] { color: #8c1c18; }
+label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; flex: 1 1 180px; }
+input[type='checkbox'] { width: 18px; min-height: 18px; }
+.group-box {
+  padding: 12px 14px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface-2);
+}
+.group-box summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
+.group-actions { margin: 10px 0 4px; }
+.action-block { display: grid; gap: 10px; padding-top: 8px; border-top: 1px solid var(--c-border); }
+.release-banner {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--c-green-soft);
+  border: 1px solid #b7e4c7;
+  display: grid;
+  gap: 6px;
+}
 </style>

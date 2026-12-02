@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, postJson, requestJson } from './api'
-import { createStationTime } from './stationTime'
+import { createStationTime, formatShiftCode } from './stationTime'
 
 interface Page<T> { items: T[]; page: number; pageSize: number; total: number }
 interface Courier { id: string; displayName: string }
@@ -138,7 +138,7 @@ onBeforeUnmount(() => {
     <ul v-if="members?.items.length" class="shift-members">
       <li v-for="member in members.items" :key="`${member.shiftId}/${member.workerId}`">
         <div>
-          <strong>{{ member.displayName }}</strong> · {{ member.code }} · {{ member.status === 'ON_LEAVE' ? '请假' : '在岗' }}
+          <strong>{{ member.displayName }}</strong> · {{ formatShiftCode(member.code) }} · {{ member.status === 'ON_LEAVE' ? '请假' : '在岗' }}
           <div>{{ stationTime.formatRange(member.startsAt, member.endsAt) }}</div>
         </div>
         <button

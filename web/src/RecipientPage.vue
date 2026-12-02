@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ApiError, postJson, requestJson } from './api'
+import { classifyFromEventType, DEMO_WAYBILL_MAP } from './demoData'
+import { notify } from './toast'
+import ToastHost from './ToastHost.vue'
+import PhoneShell from './PhoneShell.vue'
 import {
   getRecipientParcel, listRecipientParcels, type RecipientParcelDetail, type RecipientParcelPage,
 } from './recipientApi'
@@ -8,6 +12,8 @@ import {
 type RecipientSession = { type: 'RECIPIENT'; recipientId: string }
 type Session = RecipientSession | { type: 'EMPLOYEE' }
 type Challenge = { challengeId: string; expiresAt: string }
+
+const DEMO_RECIPIENT_PHONE = '+8610000000101'
 
 const loading = ref(true)
 const busy = ref(false)
@@ -18,6 +24,7 @@ const challenge = ref<Challenge | null>(null)
 const error = ref('')
 const parcels = ref<RecipientParcelPage | null>(null)
 const detail = ref<RecipientParcelDetail | null>(null)
+
 const eventTime = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Shanghai', hourCycle: 'h23',
@@ -25,6 +32,10 @@ const eventTime = new Intl.DateTimeFormat('zh-CN', {
 const expiryTime = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Shanghai', hourCycle: 'h23',
 })
+
+function formatBeijingTime(iso: string) {
+  return `${eventTime.format(new Date(iso))} (+08:00)`
+}
 
 function showError(reason: unknown) {
   if (session.value?.type === 'RECIPIENT' && reason instanceof ApiError && reason.status === 401) {
@@ -41,6 +52,10 @@ onMounted(async () => {
     if (!(reason instanceof ApiError && reason.status === 401)) showError(reason)
   } finally {
     loading.value = false
+  }
+  const params = new URLSearchParams(window.location.search)
+  if (params.get('demo') === 'zhang' && session.value?.type !== 'RECIPIENT') {
+    await quickDemoLogin()
   }
 })
 
@@ -91,6 +106,7 @@ function sendCode() {
   return run(async () => {
     challenge.value = await postJson<Challenge>('/recipient-auth/otp-challenges', { phone: phone.value })
     code.value = ''
+    notify('验证码已发送，请查收', 'info')
   })
 }
 
@@ -102,6 +118,36 @@ function login() {
     clearChallenge()
     phone.value = ''
     await loadParcels()
+    notify('登录成功，已同步您的包裹', 'success')
+  })
+}
+
+async function quickDemoLogin() {
+  await run(async () => {
+    if (session.value?.type === 'EMPLOYEE') {
+      try { await postJson<void>('/auth/logout') } catch { /* ignore */ }
+      clearSession()
+    }
+    phone.value = DEMO_RECIPIENT_PHONE
+    const issued = await postJson<Challenge>('/recipient-auth/otp-challenges', { phone: DEMO_RECIPIENT_PHONE })
+    challenge.value = issued
+    const otpResp = await fetch('/__demo/recipient-otp').catch(() => null)
+    if (otpResp?.ok) {
+      const data = await otpResp.json() as { code?: string }
+      if (data.code && /^\d{6}$/.test(data.code)) {
+        session.value = await postJson<RecipientSession>('/recipient-auth/login', {
+          phone: DEMO_RECIPIENT_PHONE,
+          challengeId: issued.challengeId,
+          code: data.code,
+        })
+        clearChallenge()
+        phone.value = ''
+        await loadParcels()
+        notify('已一键登录：收件人-张先生', 'success')
+        return
+      }
+    }
+    notify('已为张先生发送演示验证码，请在收件箱查看 6 位验证码后登录', 'info')
   })
 }
 
@@ -113,95 +159,271 @@ function logout() {
       if (!(reason instanceof ApiError && reason.status === 401)) throw reason
     }
     clearSession()
+    notify('已退出登录', 'info')
   })
 }
 </script>
 
 <template>
-  <header><strong>末端配送</strong><a href="/">员工入口</a></header>
-  <main>
-    <p v-if="loading" role="status">正在读取会话</p>
-    <section v-else-if="session?.type === 'EMPLOYEE'" class="panel">
+  <ToastHost />
+  <PhoneShell
+    title="收件人查件"
+    :subtitle="session?.type === 'RECIPIENT' ? '张先生 · 100****0101' : '江岸末端配送 · 实时追踪'"
+  >
+    <template #actions>
+      <a class="bar-link" href="/">员工端</a>
+      <button v-if="session?.type === 'RECIPIENT'" type="button" :disabled="busy" @click="logout">退出</button>
+    </template>
+
+    <p v-if="loading" class="panel" role="status">正在读取会话…</p>
+
+    <section v-else-if="session?.type === 'EMPLOYEE'" class="panel stack">
       <h1>当前使用员工会话</h1>
-      <p>退出员工会话后即可登录收件人账号。</p>
-      <button type="button" :disabled="busy" @click="logout">退出员工会话</button>
+      <p class="muted">退出员工会话后即可登录收件人账号，或直接点下方一键切换。</p>
+      <div class="btn-row">
+        <button type="button" class="primary" :disabled="busy" @click="quickDemoLogin">一键切换：收件人-张先生</button>
+        <button type="button" :disabled="busy" @click="logout">仅退出员工会话</button>
+      </div>
     </section>
-    <section v-else-if="session?.type === 'RECIPIENT'" class="panel">
+
+    <section v-else-if="session?.type === 'RECIPIENT'" class="panel stack">
       <div class="actions">
         <h1>{{ detail ? '运单详情' : '我的包裹' }}</h1>
-        <button type="button" :disabled="busy" @click="logout">退出登录</button>
+        <span v-if="!detail && parcels" class="badge badge--blue">共 {{ parcels.total }} 件</span>
       </div>
-      <p v-if="busy" role="status">正在处理</p>
+      <p v-if="busy" class="muted" role="status">正在同步最新履约进度…</p>
+
+      <!-- 运单详情 + 纵向履约时间轴 -->
       <template v-if="detail">
-        <button type="button" :disabled="busy" @click="closeParcel">返回包裹列表</button>
-        <p>运单号 <strong>{{ detail.waybillNo }}</strong></p>
-        <p v-if="detail.agreedMethod">约定方式 {{ detail.agreedMethod === 'HOME' ? '上门配送' : '自取' }}</p>
-        <h2>履约时间线</h2>
-        <p v-if="!detail.timeline.length">暂无可公开的履约进度。</p>
-        <ol v-else class="timeline" aria-label="履约时间线（北京时间）">
-          <li v-for="(event, index) in detail.timeline" :key="index">
-            <strong>{{ event.label }}</strong>
-            <time :datetime="event.occurredAt">{{ eventTime.format(new Date(event.occurredAt)) }}</time>
+        <button type="button" class="back-btn" :disabled="busy" @click="closeParcel">← 返回包裹列表</button>
+
+        <div class="detail-card">
+          <div class="detail-top">
+            <div>
+              <span class="muted">运单号</span>
+              <strong class="waybill-code">{{ detail.waybillNo }}</strong>
+            </div>
+            <span
+              class="badge"
+              :class="`badge--${classifyFromEventType(detail.timeline.at(-1)?.eventType).tone}`"
+            >
+              {{ classifyFromEventType(detail.timeline.at(-1)?.eventType).label }}
+            </span>
+          </div>
+          <p v-if="detail.agreedMethod" class="detail-meta">
+            约定方式：<strong>{{ detail.agreedMethod === 'HOME' ? '上门配送' : '驿站自取' }}</strong>
+          </p>
+          <p v-if="DEMO_WAYBILL_MAP.get(detail.waybillNo)" class="detail-meta">
+            收货地址：{{ DEMO_WAYBILL_MAP.get(detail.waybillNo)?.address }}
+          </p>
+        </div>
+
+        <h2 class="panel-title">履约时间轴</h2>
+        <p v-if="!detail.timeline.length" class="empty-state">暂无可公开的履约进度。</p>
+        <ol v-else class="v-timeline" aria-label="履约时间线（北京时间）">
+          <li
+            v-for="(event, index) in detail.timeline"
+            :key="index"
+            class="v-node"
+            :class="{
+              latest: index === detail.timeline.length - 1,
+              done: index < detail.timeline.length - 1,
+              toneRed: event.eventType === 'DELIVERY_FAILED',
+              toneGreen: event.eventType === 'DELIVERED_TO_RECIPIENT',
+              toneOrange: event.eventType === 'COURIER_PICKED_UP',
+            }"
+          >
+            <span class="v-dot" aria-hidden="true" />
+            <div class="v-content">
+              <div class="v-head">
+                <strong>{{ event.label }}</strong>
+                <span v-if="index === detail.timeline.length - 1" class="badge"
+                      :class="`badge--${classifyFromEventType(event.eventType).tone}`">最新</span>
+              </div>
+              <time :datetime="event.occurredAt">{{ formatBeijingTime(event.occurredAt) }}</time>
+            </div>
           </li>
         </ol>
-        <p v-if="detail.timeline.length">以上时间为北京时间。</p>
+        <p v-if="detail.timeline.length" class="tz-note">所有节点均按北京时间（UTC+08:00）展示。</p>
       </template>
+
+      <!-- 我的包裹列表 -->
       <template v-else-if="parcels">
-        <p v-if="!parcels.items.length">本页暂无包裹。</p>
+        <p v-if="!parcels.items.length" class="empty-state">本页暂无包裹。</p>
         <ul v-else class="parcels">
           <li v-for="parcel in parcels.items" :key="parcel.parcelId">
-            <button type="button" :disabled="busy" @click="openParcel(parcel.parcelId)">
-              <strong>{{ parcel.waybillNo }}</strong>
-              <span>{{ parcel.latestEvent?.label ?? '暂无可公开的进度' }}</span>
+            <button type="button" class="parcel-card" :disabled="busy" @click="openParcel(parcel.parcelId)">
+              <div class="parcel-row">
+                <code class="waybill-code">{{ parcel.waybillNo }}</code>
+                <span class="badge" :class="`badge--${classifyFromEventType(parcel.latestEvent?.eventType).tone}`">
+                  {{ classifyFromEventType(parcel.latestEvent?.eventType).label }}
+                </span>
+              </div>
+              <p class="parcel-latest">{{ parcel.latestEvent?.label ?? '暂无可公开的进度' }}</p>
+              <p v-if="DEMO_WAYBILL_MAP.get(parcel.waybillNo)" class="parcel-addr">
+                {{ DEMO_WAYBILL_MAP.get(parcel.waybillNo)?.address }}
+              </p>
+              <div class="parcel-foot">
+                <time v-if="parcel.latestEvent?.occurredAt" :datetime="parcel.latestEvent.occurredAt">
+                  {{ formatBeijingTime(parcel.latestEvent.occurredAt) }}
+                </time>
+                <span class="chevron">详情 ›</span>
+              </div>
             </button>
           </li>
         </ul>
         <nav v-if="parcels.page > 1 || parcels.total > parcels.pageSize" class="actions" aria-label="包裹分页">
           <button type="button" :disabled="busy || parcels.page <= 1" @click="changePage(parcels.page - 1)">上一页</button>
-          <span>第 {{ parcels.page }} 页</span>
+          <span class="muted">第 {{ parcels.page }} 页</span>
           <button type="button" :disabled="busy || parcels.page * parcels.pageSize >= parcels.total"
                   @click="changePage(parcels.page + 1)">下一页</button>
         </nav>
       </template>
       <button v-else-if="!busy" type="button" @click="changePage(1)">重新读取包裹</button>
     </section>
-    <form v-else class="panel" @submit.prevent="login">
-      <h1>收件人登录</h1>
-      <label>手机号
-        <input v-model="phone" type="tel" autocomplete="tel" required maxlength="32" :disabled="busy" @input="clearChallenge">
-      </label>
-      <template v-if="challenge">
-        <p role="status">请求已受理，验证码有效至北京时间 {{ expiryTime.format(new Date(challenge.expiresAt)) }}。</p>
-        <label>验证码
-          <input v-model="code" autocomplete="one-time-code" inputmode="numeric" required pattern="[0-9]{6}" maxlength="6" :disabled="busy">
+
+    <!-- 收件人登录 + 演示快捷入口 -->
+    <template v-else>
+      <form class="panel stack" @submit.prevent="login">
+        <span class="badge badge--green">安全验证码登录</span>
+        <h1>收件人登录</h1>
+        <label>手机号
+          <input v-model="phone" type="tel" autocomplete="tel" required maxlength="32"
+                 placeholder="请输入收件手机号" :disabled="busy" @input="clearChallenge">
         </label>
-        <button :disabled="busy">登录</button>
-        <button type="button" :disabled="busy" @click="sendCode">重新获取</button>
-      </template>
-      <button v-else :disabled="busy">获取验证码</button>
-    </form>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
-  </main>
+        <template v-if="challenge">
+          <p class="muted" role="status">请求已受理，验证码有效至北京时间 {{ expiryTime.format(new Date(challenge.expiresAt)) }}。</p>
+          <label>验证码
+            <input v-model="code" autocomplete="one-time-code" inputmode="numeric" required pattern="[0-9]{6}"
+                   maxlength="6" placeholder="6 位数字验证码" :disabled="busy">
+          </label>
+          <button type="submit" :disabled="busy">登录</button>
+          <button type="button" :disabled="busy" @click="sendCode">重新获取</button>
+        </template>
+        <button v-else type="submit" :disabled="busy">获取验证码</button>
+      </form>
+
+      <section class="panel stack demo-recipient-card">
+        <div class="actions">
+          <strong>演示快捷角色</strong>
+          <span class="badge badge--orange">免输验证码</span>
+        </div>
+        <p class="muted">一键以「收件人-张先生（100****0101）」登录，体验 5 票真实包裹与纵向履约时间轴。</p>
+        <button type="button" class="primary" :disabled="busy" @click="quickDemoLogin">
+          {{ busy ? '正在登录…' : '一键登录：收件人-张先生' }}
+        </button>
+      </section>
+    </template>
+
+    <p v-if="error" class="error panel" role="alert">{{ error }}</p>
+  </PhoneShell>
 </template>
 
-<style>
-:root { font: 15px/1.5 system-ui, 'Microsoft YaHei', sans-serif; background: #f1f5f2; color: #192c26; }
-body, h1, h2, p { margin: 0; }
-header { display: flex; justify-content: space-between; background: #17382f; color: white; padding: 16px; }
-header a { color: inherit; }
-main { width: min(calc(100% - 32px), 420px); margin: 30px auto; }
-.panel { display: grid; gap: 14px; background: white; border: 1px solid #d7e3dd; border-radius: 7px; padding: 18px; }
-h1 { font-size: 25px; }
-h2 { font-size: 18px; }
+<style scoped>
+.bar-link {
+  color: #cbd5e1;
+  font-size: 13px;
+  text-decoration: none;
+  margin-right: 6px;
+}
+.stack { display: grid; gap: 12px; }
 .actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.parcels, .timeline { display: grid; gap: 8px; margin: 0; }
-.parcels { padding: 0; list-style: none; }
-.parcels button { display: flex; justify-content: space-between; gap: 8px; width: 100%; text-align: left; overflow-wrap: anywhere; }
-.timeline { padding-inline-start: 24px; }
-.timeline time { display: block; color: #4b6258; }
-label { display: grid; gap: 5px; }
-button, input { box-sizing: border-box; min-height: 44px; font: inherit; border: 1px solid #acc9bd; border-radius: 5px; padding: 7px 10px; }
-button { color: #0c5946; background: #edf7f1; cursor: pointer; }
-button:disabled { opacity: .55; cursor: default; }
-.error { color: #972b2b; margin-top: 12px; }
+.btn-row { display: grid; gap: 8px; }
+.muted { color: var(--c-muted); font-size: 13px; }
+label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
+
+.parcels { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.parcel-card {
+  width: 100%;
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  text-align: left;
+  color: var(--c-text);
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+}
+.parcel-card:hover:not(:disabled) {
+  background: #fff;
+  border-color: var(--c-brand);
+}
+.parcel-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.waybill-code { display: block; font-size: 15px; font-weight: 700; letter-spacing: .02em; }
+.parcel-latest { font-size: 14px; font-weight: 600; color: var(--c-text); }
+.parcel-addr { font-size: 12px; color: var(--c-muted); }
+.parcel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--c-muted);
+  margin-top: 2px;
+}
+.chevron { color: var(--c-brand); font-weight: 600; }
+
+.back-btn { justify-self: start; min-height: 34px; padding: 4px 12px; font-size: 13px; }
+.detail-card {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+}
+.detail-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.detail-meta { font-size: 13px; color: var(--c-muted); }
+
+/* 纵向履约时间轴 */
+.v-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0 0 6px;
+  display: grid;
+  gap: 0;
+}
+.v-node {
+  position: relative;
+  padding: 0 0 18px 26px;
+}
+.v-node::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 12px;
+  bottom: 0;
+  width: 2px;
+  background: #cbd5e1;
+}
+.v-node:last-child { padding-bottom: 4px; }
+.v-node:last-child::before { display: none; }
+.v-node.done::before { background: var(--c-brand); }
+.v-dot {
+  position: absolute;
+  left: 0;
+  top: 4px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--c-brand);
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 2px #b6d7d1;
+}
+.v-node.latest .v-dot {
+  width: 16px;
+  height: 16px;
+  left: -1px;
+  top: 3px;
+  background: var(--c-blue);
+  box-shadow: 0 0 0 4px var(--c-blue-soft);
+}
+.v-node.latest.toneGreen .v-dot { background: var(--c-green); box-shadow: 0 0 0 4px var(--c-green-soft); }
+.v-node.latest.toneOrange .v-dot { background: var(--c-orange); box-shadow: 0 0 0 4px var(--c-orange-soft); }
+.v-node.latest.toneRed .v-dot { background: var(--c-red); box-shadow: 0 0 0 4px var(--c-red-soft); }
+.v-content { display: grid; gap: 3px; }
+.v-head { display: flex; align-items: center; gap: 8px; }
+.v-node.latest strong { font-size: 15px; color: var(--c-text); }
+.v-node.done strong { font-size: 14px; color: #334155; }
+.v-content time { font-size: 12px; color: var(--c-muted); font-family: ui-monospace, Consolas, monospace; }
+.tz-note { font-size: 12px; color: var(--c-muted); text-align: center; }
 </style>

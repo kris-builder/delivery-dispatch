@@ -1,0 +1,5 @@
+delivery:
+  recipient:
+    demo-inbox: file:${user.dir}/target/demo-recipient-inbox
+  demo:
+    temporary-password: ${DELIVERY_DEMO_TEMPORARY_PASSWORD:Demo1234!}
