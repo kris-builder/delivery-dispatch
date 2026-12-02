@@ -288,7 +288,27 @@ class CourierPickupHttpTests {
         jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id SET a.status = 'REVOKED' WHERE p.waybill_no = '000726050022'").update();
         jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id SET a.valid_until = :past WHERE p.waybill_no = '000726050023'")
                 .param("past", BeijingTime.now().minusMinutes(5)).update();
-        jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id SET a.kind = 'STATION_TRANSFER' WHERE p.waybill_no = '000726050024'").update();
+        jdbc.sql("""
+                INSERT INTO transfer_batch (network_id, target_unit_id, driver_id, batch_no, status, published_by, published_at)
+                SELECT dispatcher.unit_id, station.id, driver.worker_id, 'COURIER-KIND-FIXTURE', 'PUBLISHED', dispatcher.id, :at
+                FROM employee_account dispatcher
+                JOIN org_unit station ON station.parent_id = dispatcher.unit_id AND station.code = 'PICKUP-DEMO-A'
+                JOIN employee_account driver ON driver.unit_id = dispatcher.unit_id AND driver.login_name = 'driver-jiangan'
+                WHERE dispatcher.login_name = 'dispatcher-zhou'
+                """).param("at", BeijingTime.now()).update();
+        jdbc.sql("""
+                INSERT INTO transfer_item (batch_id, parcel_id)
+                SELECT b.id, p.id FROM transfer_batch b JOIN parcel p ON p.network_id = b.network_id
+                WHERE b.batch_no = 'COURIER-KIND-FIXTURE' AND p.waybill_no = '000726050024'
+                """).update();
+        // Keep Chen's worker ID so the denial specifically exercises the authorization kind guard.
+        jdbc.sql("""
+                UPDATE parcel_authorization a JOIN transfer_item i ON i.parcel_id = a.parcel_id
+                JOIN transfer_batch b ON b.id = i.batch_id
+                SET a.kind = 'STATION_TRANSFER', a.shift_id = NULL, a.release_id = NULL, a.valid_until = NULL,
+                    a.target_unit_id = b.target_unit_id, a.transfer_item_id = i.id
+                WHERE b.batch_no = 'COURIER-KIND-FIXTURE'
+                """).update();
 
         try (var chen = login(port, "courier-chen-acc"); var liu = login(port, "courier-liu-acc");
              var wang = login(port, "courier-wang-acc"); var dispatcher = login(port, "dispatcher-zhou");
