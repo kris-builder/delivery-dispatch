@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 
+import org.example.delivery.eta.TripEta;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
@@ -67,12 +68,14 @@ public class CourierPickups {
     private final OperationReceipts operations;
     private final InboundReceipts events;
     private final ObjectMapper json;
+    private final TripEta eta;
 
-    CourierPickups(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events, ObjectMapper json) {
+    CourierPickups(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events, ObjectMapper json, TripEta eta) {
         this.jdbc = jdbc;
         this.operations = operations;
         this.events = events;
         this.json = json;
+        this.eta = eta;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -511,7 +514,7 @@ public class CourierPickups {
                 .query(Boolean.class).single();
     }
 
-    long requireNetworkCourier(EmployeePrincipal employee) {
+    public long requireNetworkCourier(EmployeePrincipal employee) {
         if (employee == null
                 || !"NETWORK_COURIER".equals(employee.role())
                 || employee.unitId() != employee.networkId()
@@ -832,6 +835,7 @@ public class CourierPickups {
             throw loadReturnStateConflict();
         }
 
+        eta.parcelChanged(trip.id(), parcel.id(), now);
         int pickedUpCount = countActiveTripParcels(trip.id());
         Area area = parcel.addressAreaId() == null ? null
                 : new Area(parcel.addressAreaId().toString(), parcel.addressAreaName());
@@ -1080,6 +1084,7 @@ public class CourierPickups {
                     "趟次状态已变化，请刷新当前趟次后再试。");
         }
 
+        eta.invalidate(trip.id(), now);
         String shiftCode = jdbc.sql("SELECT code FROM duty_shift WHERE id = :shiftId")
                 .param("shiftId", trip.shiftId()).query(String.class).single();
         int settledCount = tripParcels.size();
