@@ -1,0 +1,244 @@
+package org.example.delivery.eta;
+
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.util.Optional;
+
+import org.example.delivery.time.BeijingTime;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.core.task.TaskExecutor;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionalEventListener;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+@Service
+public class TripEta {
+    private static final String PENDING_PARCELS = """
+            SELECT s.stop_no, s.area_id, s.multi_parcel, i.parcel_id
+            FROM trip_stop s
+            JOIN trip_stop_item i USING (trip_id, route_version, stop_no)
+            JOIN trip_parcel tp ON tp.trip_id = i.trip_id AND tp.active_parcel_id = i.parcel_id
+            JOIN delivery_trip t ON t.id = i.trip_id AND t.route_version = i.route_version
+            JOIN parcel p ON p.id = i.parcel_id AND p.network_id = t.origin_unit_id
+            WHERE s.trip_id = :trip AND t.status = 'OPEN' AND s.state = 'PENDING'
+              AND p.stage = 'OUT_FOR_DELIVERY' AND p.holder_kind = 'WORKER' AND p.holder_worker_id = t.worker_id
+            """;
+
+    private final JdbcClient jdbc;
+    private final ObjectMapper json;
+    private final ApplicationEventPublisher events;
+
+    TripEta(JdbcClient jdbc, ObjectMapper json, ApplicationEventPublisher events) {
+        this.jdbc = jdbc;
+        this.json = json;
+        this.events = events;
+    }
+
+    // The caller already holds the trip and affected trip-parcel locks and has written the fulfillment result.
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void parcelChanged(long tripId, long parcelId, LocalDateTime now) {
+        var stop = jdbc.sql("""
+                SELECT s.route_version, s.stop_no, s.state
+                FROM trip_stop s
+                JOIN delivery_trip t ON t.id = s.trip_id AND t.route_version = s.route_version
+                JOIN trip_stop_item i ON i.trip_id = s.trip_id
+                    AND i.route_version = s.route_version AND i.stop_no = s.stop_no
+                WHERE s.trip_id = :trip AND i.parcel_id = :parcel
+                """)
+                .param("trip", tripId).param("parcel", parcelId)
+                .query((row, i) -> new Stop(row.getLong(1), row.getInt(2), row.getString(3))).optional();
+        if (stop.isEmpty()) {
+            return;
+        }
+        var affected = stop.orElseThrow();
+        if ("PENDING".equals(affected.state()) && !hasPendingItems(tripId, affected.number())) {
+            settleStop(tripId, affected);
+        }
+        invalidate(tripId, now);
+        events.publishEvent(new RefreshRequested(tripId));
+    }
+
+    private boolean hasPendingItems(long tripId, int stopNo) {
+        return jdbc.sql("SELECT EXISTS (" + PENDING_PARCELS + " AND s.stop_no = :stop)")
+                .param("trip", tripId).param("stop", stopNo).query(Boolean.class).single();
+    }
+
+    private void settleStop(long tripId, Stop stop) {
+        var lastDelivery = jdbc.sql("""
+                SELECT MAX(r.completed_at)
+                FROM trip_stop_item i
+                JOIN trip_parcel tp ON tp.trip_id = i.trip_id AND tp.parcel_id = i.parcel_id
+                JOIN delivery_result r ON r.event_id = tp.closed_event_id AND r.kind = 'DELIVERED_TO_RECIPIENT'
+                WHERE i.trip_id = :trip AND i.route_version = :version AND i.stop_no = :stop
+                """).param("trip", tripId).param("version", stop.version()).param("stop", stop.number())
+                .query(LocalDateTime.class).optional();
+        Integer seconds = null;
+        if (lastDelivery.isPresent()) {
+            var prior = jdbc.sql("SELECT MAX(completed_at) FROM trip_stop WHERE trip_id = :trip")
+                    .param("trip", tripId).query(LocalDateTime.class).optional();
+            if (prior.isPresent()) {
+                long gap = Duration.between(prior.orElseThrow(), lastDelivery.orElseThrow()).toSeconds();
+                // Ignore out-of-order observations and long gaps between delivery work.
+                if (gap > 0 && gap <= 3600) {
+                    seconds = (int) gap;
+                }
+            }
+        }
+        jdbc.sql("""
+                UPDATE trip_stop SET state = :state, completed_at = :completed, segment_seconds = :seconds
+                WHERE trip_id = :trip AND route_version = :version AND stop_no = :stop
+                """).param("state", lastDelivery.isPresent() ? "COMPLETED" : "SKIPPED")
+                .param("completed", lastDelivery.orElse(null)).param("seconds", seconds)
+                .param("trip", tripId).param("version", stop.version()).param("stop", stop.number()).update();
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void invalidate(long tripId, LocalDateTime now) {
+        jdbc.sql("""
+                UPDATE eta_estimate SET superseded_at = :now
+                WHERE trip_id = :trip AND superseded_at IS NULL
+                """).param("trip", tripId).param("now", now).update();
+    }
+
+    // All write callers hold the delivery_trip row before touching ETA tables.
+    void replaceEstimates(long tripId, long networkId, long version, LocalDateTime now) {
+        invalidate(tripId, now);
+        var pending = jdbc.sql(PENDING_PARCELS + " ORDER BY s.stop_no, i.parcel_id").param("trip", tripId)
+                .query((row, index) -> new Target(row.getInt(1), row.getObject(2, Long.class),
+                        row.getBoolean(3), row.getLong(4))).list();
+        if (pending.isEmpty()) {
+            return;
+        }
+
+        var history = jdbc.sql("""
+                SELECT s.area_id, HOUR(TIMESTAMPADD(SECOND, -s.segment_seconds, s.completed_at)) AS departure_hour,
+                       s.multi_parcel, s.segment_seconds
+                FROM trip_stop s JOIN delivery_trip t ON t.id = s.trip_id
+                WHERE t.origin_unit_id = :unit AND s.trip_id <> :trip AND s.segment_seconds IS NOT NULL
+                  AND s.completed_at >= :since AND s.completed_at <= :now
+                ORDER BY s.completed_at DESC, s.trip_id DESC, s.route_version DESC, s.stop_no DESC
+                LIMIT 1000
+                """).param("unit", networkId).param("trip", tripId).param("since", now.minusDays(30)).param("now", now)
+                .query((row, index) -> new EtaDistribution.Sample(row.getObject(1, Long.class),
+                        EtaDistribution.bucketStartHour(row.getInt(2)), row.getBoolean(3), row.getInt(4))).list();
+        int lastStop = 0;
+        int remainingStops = -1;
+        EtaDistribution.Window window = null;
+        for (var target : pending) {
+            if (target.stopNo() != lastStop) {
+                lastStop = target.stopNo();
+                remainingStops++;
+                window = EtaDistribution.estimate(now, target.areaId(), target.multiParcel(), remainingStops, history);
+            }
+            var basis = json.createObjectNode().put("stopNo", lastStop).put("remainingStops", remainingStops)
+                    .put("beijingBucketStartHour", EtaDistribution.bucketStartHour(now.getHour()))
+                    .put("multiParcelStop", target.multiParcel())
+                    .put("narrowSampleCount", window.narrowCount()).put("wideSampleCount", window.wideCount())
+                    .put("lowerSecondsPerLeg", window.lowerSeconds()).put("upperSecondsPerLeg", window.upperSeconds());
+            if (target.areaId() != null) {
+                basis.put("areaId", target.areaId().toString());
+            }
+            jdbc.sql("""
+                    INSERT INTO eta_estimate (trip_id, route_version, parcel_id, calculated_at, remaining_stops,
+                                              eta_from, eta_until, availability_status, fallback_level, basis_json)
+                    VALUES (:trip, :version, :parcel, :now, :remaining, :from, :until, :status, :fallback, :basis)
+                    """).param("trip", tripId).param("version", version).param("parcel", target.parcelId())
+                    .param("now", now).param("remaining", remainingStops)
+                    .param("from", window.from() == null ? null : window.from().toLocalDateTime())
+                    .param("until", window.until() == null ? null : window.until().toLocalDateTime())
+                    .param("status", window.from() == null ? "UNAVAILABLE" : "AVAILABLE")
+                    .param("fallback", window.level()).param("basis", json.writeValueAsString(basis)).update();
+        }
+    }
+
+    // Internal read for a caller that has already authorized the parcel. Eligibility and route version share one snapshot.
+    public Optional<Estimate> current(long tripId, long parcelId) {
+        return jdbc.sql("""
+                SELECT e.route_version, e.calculated_at, e.remaining_stops, e.eta_from, e.eta_until,
+                       e.availability_status, e.fallback_level, e.basis_json
+                FROM eta_estimate e
+                JOIN (
+                """ + PENDING_PARCELS + """
+                ) pending ON pending.parcel_id = e.parcel_id
+                JOIN delivery_trip t ON t.id = e.trip_id AND t.route_version = e.route_version
+                WHERE e.trip_id = :trip AND e.active_parcel_id = :parcel
+                """).param("trip", tripId).param("parcel", parcelId)
+                .query((row, i) -> new Estimate(row.getLong(1), BeijingTime.fromDatabase(row.getObject(2, LocalDateTime.class)),
+                        row.getInt(3), asBeijing(row.getObject(4, LocalDateTime.class)),
+                        asBeijing(row.getObject(5, LocalDateTime.class)), row.getString(6), row.getString(7),
+                        json.readTree(row.getString(8)))).optional();
+    }
+
+    private static OffsetDateTime asBeijing(LocalDateTime time) {
+        return time == null ? null : BeijingTime.fromDatabase(time);
+    }
+
+    private record Target(int stopNo, Long areaId, boolean multiParcel, long parcelId) {}
+    private record Stop(long version, int number, String state) {}
+    record RefreshRequested(long tripId) {}
+
+    public record Estimate(long routeVersion, OffsetDateTime calculatedAt, int remainingStops, OffsetDateTime from,
+                           OffsetDateTime until, String status, String fallbackLevel, JsonNode basis) {}
+}
+
+@Service
+class EtaRefresh {
+    private static final Logger log = LoggerFactory.getLogger(EtaRefresh.class);
+    private final EtaRecalculation recalculation;
+
+    private final TaskExecutor executor;
+
+    EtaRefresh(EtaRecalculation recalculation, @Qualifier("applicationTaskExecutor") TaskExecutor executor) {
+        this.recalculation = recalculation;
+        this.executor = executor;
+    }
+
+    @TransactionalEventListener
+    void afterFulfillment(TripEta.RefreshRequested event) {
+        try {
+            executor.execute(() -> refresh(event.tripId()));
+        } catch (RuntimeException failure) {
+            log.error("Could not schedule ETA refresh for trip {}", event.tripId(), failure);
+        }
+    }
+
+    private void refresh(long tripId) {
+        try {
+            recalculation.refresh(tripId);
+        } catch (RuntimeException failure) {
+            // Fulfillment already committed and invalidated the old rows.
+            log.error("ETA refresh failed for trip {}", tripId, failure);
+        }
+    }
+}
+
+@Service
+class EtaRecalculation {
+    private final JdbcClient jdbc;
+    private final TripEta eta;
+
+    EtaRecalculation(JdbcClient jdbc, TripEta eta) {
+        this.jdbc = jdbc;
+        this.eta = eta;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
+    public void refresh(long tripId) {
+        jdbc.sql("""
+                SELECT origin_unit_id, route_version FROM delivery_trip WHERE id = :trip AND status = 'OPEN' FOR UPDATE
+                """).param("trip", tripId)
+                .query((row, i) -> new Route(row.getLong(1), row.getLong(2))).optional()
+                .ifPresent(route -> eta.replaceEstimates(tripId, route.unitId(), route.version(), BeijingTime.now()));
+    }
+
+    private record Route(long unitId, long version) {}
+}

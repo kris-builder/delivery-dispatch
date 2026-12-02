@@ -5,6 +5,7 @@ import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.Set;
 
+import org.example.delivery.eta.TripEta;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
@@ -26,14 +27,16 @@ public class CourierDelivery {
     private final InboundReceipts events;
     private final CourierPickups pickups;
     private final ObjectMapper json;
+    private final TripEta eta;
 
     CourierDelivery(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events,
-                    CourierPickups pickups, ObjectMapper json) {
+                    CourierPickups pickups, ObjectMapper json, TripEta eta) {
         this.jdbc = jdbc;
         this.operations = operations;
         this.events = events;
         this.pickups = pickups;
         this.json = json;
+        this.eta = eta;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -171,6 +174,7 @@ public class CourierDelivery {
                     .param("event", eventId).param("outcome", action.eventType).param("tripParcel", tripParcelId).update();
         }
 
+        eta.parcelChanged(tripId, parcelId, now);
         var result = new Result(Long.toString(parcelId), parcel.waybillNo(), Long.toString(tripId),
                 Long.toString(unit), Long.toString(worker), action.eventType, action.stage, action.holder,
                 BeijingTime.fromDatabase(now), reason);
