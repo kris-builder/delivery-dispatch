@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -14,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 
 import javax.sql.DataSource;
 
+import org.example.delivery.eta.EtaReplay;
 import org.example.delivery.eta.TripEta;
 import org.example.delivery.eta.TripRoutes;
 import org.example.delivery.eta.TripRoutes.StopRequest;
@@ -61,6 +63,7 @@ class TripEtaMySqlTests {
     @Autowired DataSource dataSource;
     @Autowired TripRoutes routes;
     @Autowired TripEta eta;
+    @Autowired EtaReplay replay;
     @Autowired CourierDelivery delivery;
     @Autowired ObjectMapper json;
     @Autowired PlatformTransactionManager transactions;
@@ -278,6 +281,8 @@ class TripEtaMySqlTests {
             assertEquals("AVAILABLE", estimate.path("availabilityStatus").asText());
             assertEquals(1, estimate.path("remainingStops").asInt());
             assertTrue(estimate.path("basis").isObject());
+            assertFalse(estimate.path("basis").has("replayHistory"));
+            assertFalse(estimate.path("basis").has("replaySnapshotId"));
             assertTrue(estimate.path("etaFrom").asText().endsWith("+08:00"));
             assertSharedEstimate(estimate, expect(200, owner.get(personal)).path("eta"));
 
@@ -397,6 +402,132 @@ class TripEtaMySqlTests {
     private int segmentCount(long trip) {
         return jdbc.sql("SELECT COUNT(segment_seconds) FROM trip_stop WHERE trip_id = :trip")
                 .param("trip", trip).query(Integer.class).single();
+    }
+
+    @Test
+    void replaysCommittedHistoryAcrossDisjointBeijingTripDates() {
+        var f = fixture();
+        var day = BeijingTime.now().toLocalDate().minusDays(1);
+        jdbc.sql("UPDATE delivery_trip SET opened_at = :opened WHERE id = :trip")
+                .param("opened", day.atStartOfDay()).param("trip", f.trip()).update();
+        var calibrationDate = day.minusDays(1);
+        seedHistory(f, f.area(), calibrationDate.atTime(23, 0));
+        seedHistory(f, f.area(), day.atTime(23, 0));
+        long delivered = parcel(f);
+        long pending = parcel(f);
+        long returned = parcel(f);
+        long missing = parcel(f);
+        routes.confirm(f.courier(), f.trip(), 0,
+                List.of(stop(delivered), stop(pending), stop(returned), stop(missing)), "replay-confirm");
+        var unit = f.courier().unitId();
+        var before = replay.evaluate(unit, day);
+        assertEquals(before, replay.evaluate(unit, day));
+        var point = before.points().stream().filter(p -> p.parcelId() == delivered).findFirst().orElseThrow();
+        var t0 = point.at().toLocalDateTime();
+        assertFalse(point.at().isBefore(eta.current(f.trip(), delivered).orElseThrow().calculatedAt()));
+        assertEquals(1, point.routeVersion());
+        assertEquals(0, point.remainingStops());
+        assertEquals(1, point.calibrationTrips().size());
+        assertEquals(calibrationDate, point.calibrationTrips().getFirst().date());
+        assertFalse(point.calibrationTrips().stream().anyMatch(trip -> trip.id() == f.trip()));
+        assertEquals(5, point.calibrationSamples());
+        assertTrue(before.points().stream().allMatch(p -> p.calibrationSamples() == 5));
+        assertTrue(point.at().toLocalDate().isAfter(day));
+
+        replayOutcome(f, delivered, "DELIVERED_TO_RECIPIENT", t0.plusSeconds(120), true);
+        replayOutcome(f, returned, "STATION_RETURN_RECEIVED", t0.plusMinutes(4), false);
+        replayOutcome(f, missing, "DELIVERED_TO_RECIPIENT", t0.plusMinutes(5), false);
+        jdbc.sql("""
+                UPDATE trip_stop SET state = 'COMPLETED', completed_at = :later, segment_seconds = 600
+                WHERE trip_id = :trip AND route_version = 1 AND stop_no = 1
+                """).param("trip", f.trip()).param("later", t0.plusSeconds(120)).update();
+        // Backdated history inserted after the prediction must also stay outside its captured inputs.
+        seedHistory(f, f.area(), calibrationDate.atTime(21, 0));
+        seedHistory(f, f.area(), t0.plusHours(2));
+        routes.confirm(f.courier(), f.trip(), 1, List.of(stop(pending)), "replay-reorder");
+
+        var after = replay.evaluate(unit, day);
+        assertEquals(after, replay.evaluate(unit, day));
+        var samePoint = after.points().stream().filter(p -> p.estimateId() == point.estimateId()).findFirst().orElseThrow();
+        assertEquals(point.baseline(), samePoint.baseline());
+        assertEquals(point.dynamic(), samePoint.dynamic());
+        assertEquals(point.calibrationTrips(), samePoint.calibrationTrips());
+        assertEquals(point.calibrationSamples(), samePoint.calibrationSamples());
+        assertEquals(1, samePoint.routeVersion());
+        assertEquals(1L, after.buckets().get(EtaReplay.Bucket.DELIVERED));
+        assertEquals(2L, after.buckets().get(EtaReplay.Bucket.UNDELIVERED));
+        assertEquals(1L, after.buckets().get(EtaReplay.Bucket.RETURNED));
+        assertEquals(1L, after.buckets().get(EtaReplay.Bucket.MISSING_DATA));
+        assertEquals(60.0, after.baseline().maeSeconds());
+        assertEquals(1.0, after.baseline().coverageRate());
+        assertEquals(120.0, after.baseline().averageWidthSeconds());
+        assertEquals(30.0, after.dynamic().maeSeconds());
+        assertEquals(1.0, after.dynamic().coverageRate());
+        assertEquals(180.0, after.dynamic().averageWidthSeconds());
+        assertEquals(1.0, after.baseline().availabilityRatio());
+        assertEquals(1.0, after.dynamic().availabilityRatio());
+        System.out.println("ETA_REPLAY " + json.writeValueAsString(after));
+    }
+
+    @Test
+    void reportsUnavailableDynamicEtaAndLegacyMissingSnapshot() {
+        var f = fixture();
+        var unit = f.courier().unitId();
+        var day = jdbc.sql("SELECT DATE(opened_at) FROM delivery_trip WHERE id = :trip")
+                .param("trip", f.trip()).query(LocalDate.class).single();
+        assertNull(replay.evaluate(unit, day).dynamic().availabilityRatio());
+        long delivered = parcel(f);
+        long legacyParcel = parcel(f);
+        routes.confirm(f.courier(), f.trip(), 0, List.of(stop(delivered), stop(legacyParcel)), "replay-no-history");
+        var t0 = replay.evaluate(unit, day).points().getFirst().at().toLocalDateTime();
+        replayOutcome(f, delivered, "DELIVERED_TO_RECIPIENT", t0.plusSeconds(180), true);
+        jdbc.sql("""
+                UPDATE eta_estimate SET basis_json = JSON_REMOVE(basis_json, '$.replaySnapshotId')
+                WHERE trip_id = :trip AND parcel_id = :parcel
+                """).param("trip", f.trip()).param("parcel", legacyParcel).update();
+
+        var report = replay.evaluate(unit, day);
+        assertEquals(1L, report.buckets().get(EtaReplay.Bucket.DELIVERED));
+        assertEquals(1L, report.buckets().get(EtaReplay.Bucket.MISSING_DATA));
+        assertEquals(0.0, report.baseline().maeSeconds());
+        assertEquals(1.0, report.baseline().availabilityRatio());
+        assertEquals(0.0, report.dynamic().availabilityRatio());
+        assertEquals(0, report.dynamic().scored());
+        assertNull(report.dynamic().maeSeconds());
+        assertNull(report.dynamic().coverageRate());
+        assertNull(report.dynamic().averageWidthSeconds());
+    }
+
+    private void replayOutcome(Fixture f, long parcel, String outcome, LocalDateTime at, boolean hasResult) {
+        new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            writeReplayOutcome(f, parcel, outcome, at, hasResult);
+        });
+    }
+
+    private void writeReplayOutcome(Fixture f, long parcel, String outcome, LocalDateTime at, boolean hasResult) {
+        long operation = id(jdbc.sql("""
+                INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash, result, committed_at)
+                VALUES ('EMPLOYEE', :actor, 'REPLAY_FIXTURE', :key, UNHEX(SHA2('seed', 256)), '{}', :at)
+                """).param("actor", f.courier().accountId()).param("key", Long.toString(parcel)).param("at", at));
+        long event = id(jdbc.sql("""
+                INSERT INTO parcel_event (parcel_id, event_type, actor_employee_id, actor_unit_id,
+                                          operation_receipt_id, occurred_at, details)
+                VALUES (:parcel, :outcome, :actor, :unit, :op, :at, '{}')
+                """).param("parcel", parcel).param("outcome", outcome).param("actor", f.courier().accountId())
+                .param("unit", f.courier().unitId()).param("op", operation).param("at", at));
+        jdbc.sql("""
+                UPDATE trip_parcel SET closed_event_id = :event, outcome = :outcome
+                WHERE trip_id = :trip AND parcel_id = :parcel
+                """).param("event", event).param("outcome", outcome).param("trip", f.trip()).param("parcel", parcel).update();
+        if (hasResult) {
+            jdbc.sql("""
+                    INSERT INTO delivery_result (parcel_id, event_id, kind, completed_at)
+                    VALUES (:parcel, :event, :outcome, :at)
+                    """).param("parcel", parcel).param("event", event).param("outcome", outcome).param("at", at).update();
+        }
+        jdbc.sql("UPDATE parcel SET stage = :stage, holder_kind = 'NETWORK', holder_worker_id = NULL, holder_unit_id = :unit WHERE id = :parcel")
+                .param("stage", hasResult ? "DELIVERED" : "STATION_RETURNED")
+                .param("unit", f.courier().unitId()).param("parcel", parcel).update();
     }
 
     private String stopState(Fixture f, int stop) {

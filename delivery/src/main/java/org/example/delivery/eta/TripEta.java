@@ -1,8 +1,10 @@
 package org.example.delivery.eta;
 
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -13,6 +15,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
@@ -120,17 +123,13 @@ public class TripEta {
             return;
         }
 
-        var history = jdbc.sql("""
-                SELECT s.area_id, HOUR(TIMESTAMPADD(SECOND, -s.segment_seconds, s.completed_at)) AS departure_hour,
-                       s.multi_parcel, s.segment_seconds
-                FROM trip_stop s JOIN delivery_trip t ON t.id = s.trip_id
-                WHERE t.origin_unit_id = :unit AND s.trip_id <> :trip AND s.segment_seconds IS NOT NULL
-                  AND s.completed_at >= :since AND s.completed_at <= :now
-                ORDER BY s.completed_at DESC, s.trip_id DESC, s.route_version DESC, s.stop_no DESC
-                LIMIT 1000
-                """).param("unit", networkId).param("trip", tripId).param("since", now.minusDays(30)).param("now", now)
-                .query((row, index) -> new EtaDistribution.Sample(row.getObject(1, Long.class),
-                        EtaDistribution.bucketStartHour(row.getInt(2)), row.getBoolean(3), row.getInt(4))).list();
+        var history = history(tripId, networkId, now, false).stream().map(HistorySample::value).toList();
+        // Capture what the database actually let this calculation see. A later reader cannot
+        // infer commit visibility from completed_at, which is a business timestamp.
+        var calibration = history(tripId, networkId, now, true);
+        var calculatedAt = BeijingTime.now();
+        var replayHistory = json.valueToTree(calibration);
+        Long replaySnapshotId = null;
         int lastStop = 0;
         int remainingStops = -1;
         EtaDistribution.Window window = null;
@@ -138,28 +137,67 @@ public class TripEta {
             if (target.stopNo() != lastStop) {
                 lastStop = target.stopNo();
                 remainingStops++;
-                window = EtaDistribution.estimate(now, target.areaId(), target.multiParcel(), remainingStops, history);
+                window = EtaDistribution.estimate(calculatedAt, target.areaId(), target.multiParcel(), remainingStops, history);
             }
             var basis = json.createObjectNode().put("stopNo", lastStop).put("remainingStops", remainingStops)
-                    .put("beijingBucketStartHour", EtaDistribution.bucketStartHour(now.getHour()))
+                    .put("beijingBucketStartHour", EtaDistribution.bucketStartHour(calculatedAt.getHour()))
                     .put("multiParcelStop", target.multiParcel())
                     .put("narrowSampleCount", window.narrowCount()).put("wideSampleCount", window.wideCount())
                     .put("lowerSecondsPerLeg", window.lowerSeconds()).put("upperSecondsPerLeg", window.upperSeconds());
+            if (replaySnapshotId == null) {
+                basis.set("replayHistory", replayHistory);
+            } else {
+                basis.put("replaySnapshotId", replaySnapshotId);
+            }
             if (target.areaId() != null) {
                 basis.put("areaId", target.areaId().toString());
             }
-            jdbc.sql("""
+            var insert = jdbc.sql("""
                     INSERT INTO eta_estimate (trip_id, route_version, parcel_id, calculated_at, remaining_stops,
                                               eta_from, eta_until, availability_status, fallback_level, basis_json)
                     VALUES (:trip, :version, :parcel, :now, :remaining, :from, :until, :status, :fallback, :basis)
                     """).param("trip", tripId).param("version", version).param("parcel", target.parcelId())
-                    .param("now", now).param("remaining", remainingStops)
+                    .param("now", calculatedAt).param("remaining", remainingStops)
                     .param("from", window.from() == null ? null : window.from().toLocalDateTime())
                     .param("until", window.until() == null ? null : window.until().toLocalDateTime())
                     .param("status", window.from() == null ? "UNAVAILABLE" : "AVAILABLE")
-                    .param("fallback", window.level()).param("basis", json.writeValueAsString(basis)).update();
+                    .param("fallback", window.level()).param("basis", json.writeValueAsString(basis));
+            if (replaySnapshotId == null) {
+                var key = new GeneratedKeyHolder();
+                insert.update(key, "id");
+                replaySnapshotId = key.getKey().longValue();
+            } else {
+                insert.update();
+            }
         }
+        events.publishEvent(new ReplaySnapshotWritten(tripId, replaySnapshotId));
     }
+
+    private List<HistorySample> history(long tripId, long networkId, LocalDateTime now, boolean calibration) {
+        return jdbc.sql("""
+                SELECT s.area_id, HOUR(TIMESTAMPADD(SECOND, -s.segment_seconds, s.completed_at)) AS departure_hour,
+                       s.multi_parcel, s.segment_seconds, t.id, DATE(t.opened_at)
+                FROM trip_stop s JOIN delivery_trip t ON t.id = s.trip_id
+                WHERE t.origin_unit_id = :unit AND s.trip_id <> :trip AND s.segment_seconds IS NOT NULL
+                  AND s.completed_at >= :since AND s.completed_at <= :now
+                """ + (calibration ? """
+                  AND s.confirmed_at <= s.completed_at
+                  AND t.opened_at <= s.confirmed_at
+                  AND GREATEST(t.opened_at, s.completed_at) < (
+                      SELECT DATE(held_out.opened_at) FROM delivery_trip held_out WHERE held_out.id = :trip
+                  )
+                """ : "") + """
+                ORDER BY s.completed_at DESC, s.trip_id DESC, s.route_version DESC, s.stop_no DESC
+                LIMIT 1000
+                """).param("unit", networkId).param("trip", tripId).param("since", now.minusDays(30)).param("now", now)
+                .query((row, index) -> new HistorySample(row.getLong(5), row.getObject(6, LocalDate.class),
+                        new EtaDistribution.Sample(row.getObject(1, Long.class),
+                                EtaDistribution.bucketStartHour(row.getInt(2)), row.getBoolean(3), row.getInt(4))))
+                .list();
+    }
+
+    record HistorySample(long tripId, LocalDate tripDate, EtaDistribution.Sample value) {}
+    record ReplaySnapshotWritten(long tripId, long estimateId) {}
 
     // Internal read for a caller that has already authorized the parcel. Eligibility and route version share one snapshot.
     public Optional<Estimate> current(long tripId, long parcelId) {
@@ -173,7 +211,8 @@ public class TripEta {
     private Optional<Estimate> findCurrent(long parcelId, Long tripId) {
         return jdbc.sql("""
                 SELECT e.route_version, e.calculated_at, e.remaining_stops, e.eta_from, e.eta_until,
-                       e.availability_status, e.fallback_level, e.basis_json
+                       e.availability_status, e.fallback_level,
+                       JSON_REMOVE(e.basis_json, '$.replayHistory', '$.replaySnapshotId', '$.replayAt') AS basis_json
                 FROM eta_estimate e
                 JOIN (
                 """ + PENDING_PARCELS + """
@@ -222,6 +261,15 @@ class EtaRefresh {
         }
     }
 
+    @TransactionalEventListener
+    void afterSnapshotWritten(TripEta.ReplaySnapshotWritten event) {
+        try {
+            recalculation.markReplayPoint(event);
+        } catch (RuntimeException failure) {
+            log.error("Could not record committed ETA replay point for trip {}", event.tripId(), failure);
+        }
+    }
+
     private void refresh(long tripId) {
         try {
             recalculation.refresh(tripId);
@@ -240,6 +288,19 @@ class EtaRecalculation {
     EtaRecalculation(JdbcClient jdbc, TripEta eta) {
         this.jdbc = jdbc;
         this.eta = eta;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
+    public void markReplayPoint(TripEta.ReplaySnapshotWritten event) {
+        // A route written by the calculation transaction only becomes eligible for replay after
+        // commit. Under the trip lock, mark it only if nothing has superseded that calculation.
+        jdbc.sql("SELECT id FROM delivery_trip WHERE id = :trip FOR UPDATE")
+                .param("trip", event.tripId()).query(Long.class).single();
+        jdbc.sql("""
+                UPDATE eta_estimate SET basis_json = JSON_SET(basis_json, '$.replayAt', CAST(:at AS CHAR))
+                WHERE id = :estimate AND trip_id = :trip AND superseded_at IS NULL
+                """).param("estimate", event.estimateId()).param("trip", event.tripId())
+                .param("at", BeijingTime.now()).update();
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
