@@ -24,7 +24,7 @@ class CourierMigrationTests {
     @Autowired JdbcClient jdbc;
 
     @Test
-    void upgradesThroughV15AndV16WithExistingParcelsAndAuthorizationsWithoutUsingV14() {
+    void upgradesThroughV19WithExistingParcelsResultsAndAuthorizations() {
         long unitId = jdbc.sql("SELECT id FROM org_unit WHERE code = 'JIANGAN-DEMO'").query(Long.class).single();
         long dispatcherId = jdbc.sql("SELECT id FROM employee_account WHERE login_name = 'dispatcher-zhou'")
                 .query(Long.class).single();
@@ -133,6 +133,18 @@ class CourierMigrationTests {
                 INSERT INTO delivery_trip (origin_unit_id, worker_id, shift_id, opened_at)
                 VALUES (:unit, :worker, :shift, :at)
                 """).param("unit", unitId).param("worker", workerId).param("shift", shiftId).param("at", at).update();
+        Flyway.configure().dataSource(dataSource).target("17.1").load().migrate();
+        jdbc.sql("""
+                INSERT INTO parcel_event (parcel_id, event_type, actor_employee_id, actor_unit_id,
+                                          operation_receipt_id, occurred_at, details)
+                VALUES (:parcel, 'DELIVERED_TO_RECIPIENT', :actor, :unit, :operation, :at, '{}')
+                """).param("parcel", parcelId).param("actor", operatorId).param("unit", unitId)
+                .param("operation", releaseOpId).param("at", at).update();
+        jdbc.sql("""
+                INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, completed_at)
+                SELECT parcel_id, id, 'HOME', '旧上门地址快照', occurred_at FROM parcel_event
+                WHERE parcel_id = :parcel AND event_type = 'DELIVERED_TO_RECIPIENT'
+                """).param("parcel", parcelId).update();
         var flyway = Flyway.configure().dataSource(dataSource).load();
         flyway.migrate();
         flyway.validate();
@@ -143,14 +155,18 @@ class CourierMigrationTests {
                 .query(Integer.class).single());
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '16' AND success = 1")
                 .query(Integer.class).single());
+        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '19' AND success = 1")
+                .query(Integer.class).single());
+        assertNull(jdbc.sql("SELECT holder_point_id FROM parcel WHERE id = :id")
+                .param("id", parcelId).query().singleRow().get("holder_point_id"));
         assertNull(jdbc.sql("SELECT holder_worker_id FROM parcel WHERE waybill_no = '0000150001'")
                 .query().singleRow().get("holder_worker_id"));
 
-        // Verify pre-existing V13.1 release and active authorization are preserved verbatim after V15 migration.
+        // Verify the existing V13.1 release and active authorization survive the upgrade.
         var auth = jdbc.sql("""
                 SELECT a.kind, a.status, a.unit_id, a.authorized_worker_id, a.shift_id, a.release_id,
                        a.valid_until, a.version, p.stage, p.holder_kind, p.holder_unit_id,
-                       pri.authorized_event_id
+                       pri.authorized_event_id, a.target_unit_id, a.transfer_item_id
                 FROM parcel_authorization a
                 JOIN parcel p ON p.id = a.parcel_id
                 JOIN plan_release_item pri ON pri.release_id = a.release_id AND pri.parcel_id = a.parcel_id
@@ -168,12 +184,22 @@ class CourierMigrationTests {
         assertEquals("NETWORK", auth.get("holder_kind"));
         assertEquals(unitId, auth.get("holder_unit_id"));
         assertEquals(authEventId, auth.get("authorized_event_id"));
+        assertNull(auth.get("target_unit_id"));
+        assertNull(auth.get("transfer_item_id"));
 
         assertEquals(workerId, jdbc.sql("SELECT active_worker_id FROM delivery_trip WHERE status = 'OPEN'")
                 .query(Long.class).single());
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM trip_parcel").query(Integer.class).single());
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM custody_handover").query(Integer.class).single());
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM delivery_attempt").query(Integer.class).single());
-        assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM delivery_result").query(Integer.class).single());
+        var result = jdbc.sql("""
+                SELECT destination_snapshot, actual_point_id, point_name_snapshot, pickup_reference, supersedes_result_id
+                FROM delivery_result WHERE parcel_id = :id
+                """).param("id", parcelId).query().singleRow();
+        assertEquals("旧上门地址快照", result.get("destination_snapshot"));
+        assertNull(result.get("actual_point_id"));
+        assertNull(result.get("point_name_snapshot"));
+        assertNull(result.get("pickup_reference"));
+        assertNull(result.get("supersedes_result_id"));
     }
 }

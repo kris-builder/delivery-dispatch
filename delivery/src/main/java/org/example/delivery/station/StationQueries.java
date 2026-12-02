@@ -154,7 +154,7 @@ public class StationQueries {
         return queryPage(select, filter, parameters, page, pageSize, "id", mapper);
     }
 
-    private <T> Page<T> queryPage(String select, String filter, Map<String, ?> parameters,
+    <T> Page<T> queryPage(String select, String filter, Map<String, ?> parameters,
             int page, int pageSize, String orderBy, RowMapper<T> mapper) {
         if (page < 1 || pageSize < 1 || pageSize > 100) {
             throw new IllegalArgumentException("page must be positive and pageSize must be between 1 and 100");
