@@ -8,14 +8,14 @@
 
 - 字段约定：L20–L29
 - ER 图：L30–L102
-- 表结构：L103–L189
+- 表结构：L103–L192
 - 网点、运力、账号：L111–L126
 - 包裹、入站和作业计件：L127–L141
 - 计划、现行授权、趟次与交接：L142–L158
 - 分拨及实际投递：L159–L168
 - 异常、证据、在途及通知：L169–L183
-- Redis 与估时：L184–L189
-- 落库与验收要点：L190–L204
+- Redis、RocketMQ 与规划演进（V20+）：L184–L192
+- 落库与验收要点：L193–L207
 
 ## 字段约定
 
@@ -25,7 +25,7 @@
 | 必填与引用 | 表中字段默认 `NOT NULL`，`?` 表示可空。`FK → 表名` 默认引用该表主键。`UQ` 是唯一键，`IX` 是普通索引。外键默认限制删除，已有业务引用时通过状态停用或作废。 |
 | 编码及时间 | InnoDB、`utf8mb4`。`waybill_no VARCHAR(64)` 按字符串精确匹配，保留前导零。业务代码使用 `VARCHAR`，命名和允许值由对应 Spec 的迁移明确。`*_at`、`*_from`、`*_until` 为北京时间的 `DATETIME(6)`，业务日期以北京时间划分并存为 `DATE`。 |
 | 金额、坐标及凭证 | 金额用 `DECIMAL(12,2)`，币种 `CHAR(3)`，计数用 `INT`。经纬度 `DECIMAL(10,7)` 并记录坐标系。照片只在库里保存受控对象引用及元数据。 |
-| 数据边界 | MySQL 保存可追溯的业务状态和事件。增强阶段用 Redis 保存趟次最近有效点位。账号会话、地图路段及估时各有生命周期。 [MySQL CHECK 约束](https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html) |
+| 数据边界 | MySQL 保存可追溯的业务状态、不可变账务流水与事务发件箱。Stage 5 起用 Redis 保存趟次最近有效点位、GEO 电子围栏与分布式锁。账号会话、地图路段及估时各有生命周期。 [MySQL CHECK 约束](https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html) |
 
 ## ER 图
 
@@ -181,11 +181,14 @@ erDiagram
 | `recipient_notice` · tracking | `id`, `recipient_id`, `parcel_id`, `kind 代码`, `source_event_id`, `body 说明`, `created_at`, `read_at?` | `UQ(recipient_id, kind, source_event_id)`。以已提交履约事件为来源，优先可领取通知。 |
 | `notice_delivery` · tracking | `id`, `notice_id`, `channel 代码`, `status 代码`, `attempted_at?`, `provider_reference? VARCHAR(128)` | `UQ(notice_id, channel)`。按原通知和渠道记录投递结果。外部渠道重试及未知结果处理随通知交付确定。 |
 
-### Redis 与估时
+### Redis、RocketMQ 与规划演进（V20+）
 
-- 增强阶段使用 `delivery:trip:{tripId}:position` 保存最新 GPS 位置、采集与接收时间及精度。有效且较新才原子替换，TTL 按采集时刻计算剩余有效期。Java 校验本人开放趟次，位置缓存只用于在途查询和增强预测。
-- 基础 ETA 使用计划、已确认站序、实际进度及历史耗时。在 `eta_estimate.basis_json` 中封存预测时刻、可见样本输入及提交后回放时点（不另建评估表），实际标签取 MySQL 履约交付时间。定位与路线只在增强阶段接入。 [在途位置 Spec](specs/presence/0001-trip-location-and-remaining-route.md) · [估时 Spec](specs/eta/0001-in-transit-delivery-estimate.md)
-- 若通知阶段确定采用 RabbitMQ，Outbox 与履约事件在同一事务提交，发布进度与消费结果分别记录。按原事件及渠道查询、幂等和重放。具体存储随该阶段的通知契约落定。
+- **Stage 5 · Redis 治理与在途定位**：`delivery:trip:{tripId}:position` 保存趟次最新有效 GPS（TTL 按采集时刻计算剩余有效期，乱序/重复不延长 TTL）；同步引入 Redis GEO（网点片区/自取点电子围栏校验与最近驿站计算）、热点只读缓存与 Redisson 分布式锁（保护派费并发结算）。 [在途位置 Spec](specs/presence/0001-trip-location-and-remaining-route.md) · [估时 Spec](specs/eta/0001-in-transit-delivery-estimate.md)
+- **基础 ETA**：使用计划、已确认站序、实际进度及历史耗时。在 `eta_estimate.basis_json` 中封存预测时刻、可见样本输入及提交后回放时点（不另建评估表），实际标签取 MySQL 履约交付时间。
+- **Stage 4–7 增量迁移规划（`V20+`，随对应 Spec 落地）**：
+  - Stage 4：`parcel` 增补 `brand_code`（共配品牌）、`grid_code`（三段码）；`parcel_exception` / `exception_action` 扩展外部电商 Webhook 来源与 `idempotency_key` 关联，并补齐入站作废与计划撤销审计边界；
+  - Stage 6：新增事务发件箱 `outbox_event`（与履约事件同事务提交，事务外投递至 **RocketMQ**）、消费去重表 `mq_consume_dedup`（`UQ(biz_key)` + `consume_status` 消费中/已完成状态分离，支持 3 次重试进 DLQ 与重放）、不可变派费流水账 `settlement_ledger`（`DECIMAL(12,2)` / 分，`UQ(waybill_no, biz_type, account_id)`，申诉通过插正数红冲流水，严禁覆盖余额）与 T+1 对账差异表 `settlement_reconcile_diff`；
+  - Stage 7：`parcel_event` 等核心审计表增补 `trace_id` 透传 SLF4J MDC 链路追踪号。
 
 ## 落库与验收要点
 

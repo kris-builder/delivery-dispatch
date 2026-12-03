@@ -162,7 +162,7 @@
 
 | 层级 | 记录内容 |
 | --- | --- |
-| HTTP 和应用日志 | 结构化记录 `timestamp`、`level`、`requestId`、`module`、`route`（路径模板）、`method`、`status`、`durationMs`、`errorCode`。适用时附内部账号 ID、单位 ID 和业务 ID。异常可按请求号关联。 |
+| HTTP 和应用日志 | 结构化记录 `timestamp`、`level`、`traceId` / `requestId`（MDC 全链路透传 HTTP → 独立线程池 → RocketMQ → Python AI Facade）、`module`、`route`（路径模板）、`method`、`status`、`durationMs`、`errorCode`。适用时附内部账号 ID、单位 ID 和业务 ID。 |
 | Java 到外部服务 | 传递请求号，记录依赖名、耗时、失败类型及降级结果。地图、模型、短信等调用的请求或响应正文默认排除。 |
 | 业务审计 | 包裹的入站、授权变更、转交、返站、投递、更正及计件走同事务的持久化事件。记录操作人、时间、受影响对象及必要前后状态。账号重置和停用记录操作者与目标。使用数据库审计追溯实际责任，应用日志用于排障。 |
 | 分级与数据范围 | 正常完成及预期业务冲突用 `INFO`，依赖降级和需关注的失败用 `WARN`，未处理异常或数据一致性故障用 `ERROR`。异常只在统一边界记录一次。密码、验证码、Cookie、令牌、完整手机号、详细地址、取件码、原始凭证和客服正文从应用日志中排除。 |
@@ -176,7 +176,7 @@
 | 单元测试 | 自动分区、状态流转、网点有效投递次数、估时输入和响应映射。 | JUnit，时间和外部接口使用可控输入。覆盖正常、边界和拒绝路径。 |
 | HTTP 契约 | 会话类型、资源归属、CSRF、请求字段、状态码、幂等重试和 Problem Details。 | Spring Boot 测试及 MockMvc，从实际入口发请求。定点故障用可控替身验证返回与状态。 |
 | MySQL 集成 | 唯一键、行锁、库存与计件事务、Flyway 空库和有数据升级。 | MySQL 8.4 Testcontainers，固定镜像版本。并发使用独立事务和可控同步点，核对授权、保管、事件、计件和回执。 [MySQL Testcontainers](https://java.testcontainers.org/modules/databases/mysql/) |
-| 阶段依赖 | 增强定位、通知与客服各自验证正常和失败路径。 | 位置过期、乱序和原子更新用真实 Redis。地图、短信和模型故障用可控替身。交付 RabbitMQ 时用真实 MySQL 与 RabbitMQ 验回滚、补发、重复、乱序和重放。 |
+| 阶段依赖 | Redis、RocketMQ、XXL-JOB、治理与 AI 各自验证正常、并发与故障降级路径。 | GEO 围栏、分布式锁、位置过期与乱序用真实 Redis；RocketMQ 用真实/容器代理验 Outbox 回滚、分区顺序、延时预警、10 次并发幂等与 DLQ 重放；百并发派费结算验红冲账平与 T+1 漏账检出；Stage 7 输出 JMeter 压测报告；Stage 8 用模拟与真实模型（100+ Eval）验越权拦截与降级。 |
 | 前端端到端 | 角色入口、跨角色结果一致、扫码枪回车后缀、焦点、前导零、连扫与弱网重试。 | 先用模拟数据跑页面，再用合成账号和独立测试库跑实际 HTTP。浏览器验证操作反馈，数据库核对事件数量和实际状态。 |
 
 ### 必验业务场景

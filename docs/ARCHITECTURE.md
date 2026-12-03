@@ -6,26 +6,26 @@
 
 - 当前有效决策：L17–L29
 - 整体架构：L30–L41
-- 技术栈：L42–L60
-- 履约写入与重试：L61–L69
-- 计划发布与交接一致性：L70–L82
-- 在途查件与估时的故障处理：L83–L88
-- 异常待办与可靠投递：L89–L98
-- 收件人授权与客服调用：L99–L104
-- 决策记录：L105–L157
+- 技术栈：L42–L61
+- 履约写入与重试：L62–L70
+- 计划发布与交接一致性：L71–L83
+- 在途查件与估时的故障处理：L84–L89
+- 异常待办与可靠投递：L90–L100
+- 收件人授权与客服调用：L101–L106
+- 决策记录：L107–L160
 
 ## 当前有效决策
 
 | 范围 | 当前决定 |
 | --- | --- |
-| 主线 | 模块化单体加 MySQL。入站、清单发布、实物交接、投递、返站与再投优先验收。 |
-| 一致性 | 草案、现行领件授权和实际保管独立记录。履约状态与事件同事务。对错录追加更正并保留历史。 |
+| 主线 | 模块化单体加 MySQL（`JdbcClient` + Flyway 增量演进）。入站、清单发布、实物交接、投递、返站与基础 ETA 已验收；后续按 Stage 4–7 依次补齐状态机/多品牌拦截、Redis、RocketMQ/派费红冲对账与工程压测，Stage 8 收官交付 AI 客服。 |
+| 一致性 | 草案、现行领件授权和实际保管独立记录。履约状态、事件、Outbox 与站内待办同事务；派费使用不可变红冲流水账与 T+1 对账，严禁覆盖余额。 |
 | 投递去向 | 网点直派或下属驿站分拨。按同一运单记录实发、驿站实收、拒收回交和实际领取。站长登记改上门诉求后由网点跟进。 |
 | 身份 | 员工会话区分网点调度、操作员、网点配送员、网点转运司机、驿站站长和驿站分拣员，按所属单位及具体资源授权。废弃驿站配送员只保留历史引用。收件人使用手机号验证码和独立会话。 |
-| 收件人服务 | 按已验证手机号查本人运单。AI 客服以逐票授权的只读工具查询履约、有效 ETA 和取件信息。 |
-| 异常处理 | 履约结果和网点异常待办同事务写入，实际返站后走网点暂存、跟进和退回。保留网点有效投递次数和改投确认依据。见 ADR-021、ADR-032 的适用部分及 ADR-043。 |
-| 在途与估时 | 基础 ETA 在 Spring Boot 内读取计划、进度、剩余停靠和历史耗时。增强阶段用 Redis 保存趟次最近有效点位，按需调用高德评估估时收益。 |
-| 收件人通知 | 履约事务提交后的事件可触发通知。实际需要独立可靠补发时评估 RabbitMQ 与事务发件箱。 |
+| 收件人服务 | 按已验证手机号查本人运单。AI 客服移至终局 Stage 8，由独立 Python（`FastAPI + LangGraph`）服务通过 Java 只读 Facade 与 Sentinel 超时降级接入，严禁直连核心库。 |
+| 异常处理 | 履约结果和网点异常待办同事务写入，实际返站后走网点暂存、跟进和退回；外部电商拦截经幂等 Webhook 并入同一异常流。保留网点有效投递次数和改投确认依据。见 ADR-021、ADR-032、ADR-043 与 ADR-047。 |
+| 在途与估时 | 基础 ETA 在 Spring Boot 内读取计划、进度、剩余停靠和历史耗时。Stage 5 引入 Redis 承接 GEO 围栏、只读缓存、Redisson 锁及趟次有效点位，按需调用高德评估估时收益。 |
+| 异步、预警与对账 | Stage 6 采用 **RocketMQ + Outbox**（按运单号分区顺序消费、延时滞留预警、消费去重与 DLQ 重放）与 **XXL-JOB**（夜间 T+1 派费对账与超时兜底）。 |
 
 ## 整体架构
 
@@ -49,14 +49,15 @@
 | 接口和权限 | Spring MVC 提供 HTTP API。员工密码使用 BCrypt 摘要，两类账号各自使用 Spring Security 服务端会话。收件人用手机号验证码登录，演示时通过模拟发送接口取码。 [Spring Security 会话机制](https://docs.spring.io/spring-security/reference/servlet/authentication/session-management.html) |
 | 人员与配送计划 | Spring Boot、JDBC 和 MySQL 保存片区、班次、草案与调整记录。Java 按片区分组和匹配在岗的常规责任人。 |
 | 扫码、查件与交接 | Java 校验业务状态。MySQL InnoDB 事务同时写状态和操作流水。趟次实领数按去重后的领件记录扣除装车回库。 |
-| AI 智能客服 | Java 使用 Spring `RestClient` 调用有超时的模型 HTTP API，由应用协调只读工具及上下文校验。查件和结果核实使用相同的授权数据，验收覆盖模拟与真实模型。 [Spring HTTP 客户端](https://docs.spring.io/spring-framework/reference/integration/rest-clients.html) |
-| 在途查件 | 增强阶段由浏览器经授权采集位置，Spring Boot 校验趟次后将最新有效点位存入 Redis，按已确认站序调用高德算路。 [W3C 定位接口](https://www.w3.org/TR/geolocation/) · [Redis SET](https://redis.io/docs/latest/commands/set/) · [高德路径规划 2.0](https://lbs.amap.com/api/webservice/guide/api/newroute) |
+| AI 智能客服 | Stage 8 独立部署 Python `FastAPI + LangGraph` 服务（`ai-agent-service`）。Java 使用 `WebClient` / 独立线程池 + Sentinel 超时熔断调用，透传 `X-Trace-Id`，仅暴露逐票授权只读 Facade API，严禁 AI 直连核心 MySQL。 |
+| 在途与缓存治理 | Stage 5 启用 Redis（GEO 电子围栏与最近驿站、热点只读缓存、Redisson 分布式锁）及 `presence/0001` 趟次有效点位（TTL 保鲜）；按已确认站序调用高德算路。 [W3C 定位接口](https://www.w3.org/TR/geolocation/) · [Redis SET](https://redis.io/docs/latest/commands/set/) · [高德路径规划 2.0](https://lbs.amap.com/api/webservice/guide/api/newroute) |
 | 预计送达 | Spring Boot 内的基础 ETA 按实际进度和历史耗时返回时段。增强用有效位置、道路耗时与同一版停靠顺序校正，独立计算进程按实际需要再评估。 |
-| 消息投递 | 可选 RabbitMQ 承接已提交履约事件的通知投递。事务发件箱可在故障恢复后补发，通知由消费者幂等处理。 |
+| 消息与调度对账 | Stage 6 采用 **RocketMQ + Outbox**（按 `waybill_no` 分区顺序消息、定时/延时滞留预警、`mq_consume_dedup` 幂等去重、3 次重试进 DLQ 重放）与 **XXL-JOB**（T+1 派费红冲对账与扫描兜底）。 |
+| 治理与可观测 | Stage 7 引入独立 `ThreadPoolExecutor` 隔离、Sentinel QPS 限流与熔断降级、SLF4J + MDC 全链路 `TraceID` 透传及 JMeter 基准压测。 |
 | 异常待办 | 履约结果和待办在同一个 MySQL 事务提交，网点工作台直接读取。 |
 | 构建、迁移和验收 | Maven Wrapper 构建，Flyway 管理迁移，JUnit 和 Testcontainers 使用同一 MySQL 8.4 系列验证并发、回滚、空库迁移和已有业务数据升级。 |
 
-开工阶段用 Docker Compose 运行 MySQL，Java 和 Vite 在宿主机启动，前端同源代理 `/api`。Compose 和 Testcontainers 固定同一 `mysql:8.4.13` 镜像，并统一追加 `--default-time-zone=+08:00` 与 **`--innodb-use-native-aio=OFF`**（规避宿主机/共享 Docker 环境 InnoDB 原生 AIO 资源不足报错）；JDBC 连接显式携带 `connectionTimeZone=%2B08:00&forceConnectionTimeZoneToSession=true`。演示由同一站点提供前后端。Redis 随增强阶段启用，RabbitMQ 随已确认通知需求决定是否部署。 [本地开工冒烟](../README.md#本地开工冒烟)
+开工阶段用 Docker Compose 运行 MySQL，Java 和 Vite 在宿主机启动，前端同源代理 `/api`。Compose 和 Testcontainers 固定同一 `mysql:8.4.13` 镜像，并统一追加 `--default-time-zone=+08:00` 与 **`--innodb-use-native-aio=OFF`**（规避宿主机/共享 Docker 环境 InnoDB 原生 AIO 资源不足报错）；JDBC 连接显式携带 `connectionTimeZone=%2B08:00&forceConnectionTimeZoneToSession=true`。演示由同一站点提供前后端。Redis、RocketMQ、XXL-JOB 及 Python AI 服务随对应阶段（Stage 5–8）启用。 [本地开工冒烟](../README.md#本地开工冒烟)
 
 ## 履约写入与重试
 
@@ -88,19 +89,20 @@
 
 ## 异常待办与可靠投递
 
-履约事件和异常待办在同一 MySQL 事务提交，四类内部工作台按职责读取。保存待办失败时整笔操作回滚。同一异常的超时、找回和赔付申请按异常状态与版本校验，重试按操作标识去重。找回时沿用原包裹标识并追加交接。
+履约事件和异常待办在同一 MySQL 事务提交，四类内部工作台按职责读取；外部电商仅退款拦截/改址 Webhook 经签名校验与 `operation_receipt` 幂等后联动 `parcel_exception`。保存待办失败时整笔操作回滚。同一异常的超时、找回和赔付申请按异常状态与版本校验，重试按操作标识去重。
 
-待退回清单按 MySQL 中的异常处理状态和截止时间查询。交接前重新核对实物在站、联系人跟进结果和异常版本。到期只改变待办分类，退回交接通过员工扫码确认。
+核心扫码、交接与签收继续在 MySQL 短事务内保持强一致，同时在 Stage 6 同事务写入 `outbox_event`，事务外投递至 **RocketMQ** 驱动异步下游：
 
-收件人通知优先承接已备货可领取事件，按需求增加到站签收或实际配送结果通知。签收和可领取分别表达。单一站内通知可沿用数据库后台处理。外部渠道需要独立重试、故障隔离或可靠补发时，再决定是否部署 RabbitMQ。
-
-若采用 RabbitMQ，履约事务同时写事件与 Outbox，事务外发布并根据发布确认和路由结果标记投递。消费者按事件及渠道幂等，持久化处理结果后确认消费。可能过时的通知按当前履约事实抑制。有限次退避重试后记录死信和原因，支持按运单或事件查证、由授权人员按原事件重放。外部渠道结果未知时先依渠道幂等键或结果查询核实。消费者只写通知记录。
+1. **分区顺序消费**：以 `waybill_no` 为 `ShardingKey` 发送分区顺序消息，保证同一运单状态投影、派费入账与收件人通知严格保序；
+2. **延时滞留预警**：入站/领件时投递延时消息（如 6h 未派送、24h 未签收）精准触发滞留异常待办，消除高频全表扫描；
+3. **双层幂等与死信重放**：消费端结合状态机前置校验与 `mq_consume_dedup` 唯一键（`consume_status` 消费中/已完成隔离），单条异常最多重试 3 次后转入死信队列（DLQ）告警并提供授权重放入口；
+4. **不可变派费账务与 T+1 对账**：派费与扣款写入 `settlement_ledger`（严禁直接 `UPDATE` 余额覆盖），申诉通过插正数红冲流水，配合 Redisson 分布式锁与夜间 **XXL-JOB** T+1 自动对账及漏账补偿。
 
 ## 收件人授权与客服调用
 
-收件人入口先通过 `identity` 取得有效会话和已验证手机号（`recipient_login_challenge` 以手机号 SHA-256 为主键，对未注册与已注册手机号统一 1 分钟冷却、5 分钟有效期、5 次上限，且受 Spring Security `.anonymous()` 约束防止员工会话混用）。`tracking` 按运单归属授权添加、查件和咨询，使用 `REPEATABLE_READ` 只读事务、`FORCE INDEX (ix_parcel_recipient_phone)` 与 `CAST(... AS BINARY)`（同时兼容含 `+86` 与不含 `+86` 的历史手机号），未找到运单与越权访问他人运单返回**完全同构的 `404 RESOURCE_NOT_FOUND` 响应体**（请求号仅放响应头 `X-Request-Id`）以防运单枚举。模型可挑选履约时间线、ETA 或取件只读工具，每次工具调用由服务端重新核对该运单权限。上下文仅提供允许模型读取的必要字段，凭证、个人联系方式、完整地址、精确位置与原始签收凭证由应用控制。
+收件人入口先通过 `identity` 取得有效会话和已验证手机号（`recipient_login_challenge` 以手机号 SHA-256 为主键，对未注册与已注册手机号统一 1 分钟冷却、5 分钟有效期、5 次上限，且受 Spring Security `.anonymous()` 约束防止员工会话混用）。`tracking` 按运单归属授权添加、查件和咨询，使用 `REPEATABLE_READ` 只读事务、`FORCE INDEX (ix_parcel_recipient_phone)` 与 `CAST(... AS BINARY)`（同时兼容含 `+86` 与不含 `+86` 的历史手机号），未找到运单与越权访问他人运单返回**完全同构的 `404 RESOURCE_NOT_FOUND` 响应体**（请求号仅放响应头 `X-Request-Id`）以防运单枚举。
 
-模型调用在业务事务外执行。应用校验事实引用，用实际履约、预测服务和业务联系信息呈现结果。通用规则说明如有独立资料再评估 RAG。工具鉴权、无依据回答和模型故障用固定问答集验证；模型不可用时提供原查件和人工入口。
+Stage 8 的 AI 客服采用“**80% Java 核心履约 + 20% 独立 Python（`FastAPI + LangGraph`）服务**”解耦架构：Python 服务禁止直连核心 MySQL，仅通过内部只读 Facade 接口调用履约时间线、有效 ETA 与取件工具，每次工具调用由 Java 服务端重新校验当前运单归属并过滤完整地址、电话与原始凭证；Java 侧使用独立线程池/`WebClient` + Sentinel 超时熔断调用并透传 `X-Trace-Id`，模型超时、异常或连续失败自动平滑降级为常规查件与人工联络摘要，最后以 100+ 边界问答集离线 Eval 验证工具准确率、越权拦截率与端到端延迟。
 
 ## 决策记录
 
@@ -154,3 +156,4 @@
 | ADR-044 基础 ETA 与只读 AI 客服 | 基础 ETA 在 Spring Boot 内读取业务进度与历史耗时，增强阶段交付 Redis 位置和按需算路。AI 客服复用实时履约、有效 ETA 和取件只读工具，按运单归属授权。 | 验无 GPS 的动态 ETA、离线回放、旧预测失效、定位降级、工具越权和事实准确。 |
 | ADR-045 有需求再接可靠通知 | 保留 ADR-021 的站内异常待办事务。首选已备货可领取通知，实际渠道需要独立可靠补发时评估 RabbitMQ 与事务发件箱。 | 验回滚、停机补发、发布路由、消费幂等、乱序抑制、死信及原事件重放。 |
 | ADR-046 驿站分拣员与旧配送员账号边界 | 补充 ADR-043。本站分拣员保留上架和备货，站长确认实物验收、拒收与领取。废弃驿站配送员账号和档案保留历史引用，登录和已有会话使用同一现行岗位集合。 | 验旧账号登录拒绝及旧会话失效，保留站长与分拣员认证；驿站阶段验本站备货与交接权限。 |
+| ADR-047 工程化增量补齐、RocketMQ 替换与 AI 后置（2026-12-03） | 保留现有 `JdbcClient + Flyway + parcel/parcel_event/operation_receipt` 强一致底座，不推翻重写为 MyBatis-Plus。先按 Stage 4–7 依次补齐显式 FSM + 多品牌适配 + 拦截 Webhook、Redis（GEO 围栏/缓存/Redisson 锁/在途点位）、**RocketMQ + Outbox**（替换 ADR-045 原 RabbitMQ 选型，承接分区顺序/延时滞留预警/DLQ）+ 不可变派费红冲流水与 **XXL-JOB** T+1 对账、以及线程池隔离/Sentinel 限流/MDC TraceID/JMeter 压测；原 AI 客服顺延至终局 Stage 8，并以独立 Python（`FastAPI + LangGraph`）通过隔离网关与 Java 只读 Facade 协作。 | 验 FSM 非法跃迁拦截、多品牌与 Webhook 幂等、Redis 围栏与锁、RocketMQ 10 次并发去重与延时/DLQ 重放、百并发派费红冲与 T+1 漏账检出、JMeter 压测基准，以及 Stage 8 Python AI 超时熔断降级与 100+ Eval 评测。 |

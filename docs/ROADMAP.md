@@ -6,7 +6,7 @@
 
 **网点直派 MVP（Wave 1/2）、阶段 2 · 驿站轻量协作与阶段 3 · 基础动态 ETA 已全部交付并合入 `main`。** 驿站分拨发布、司机接手、20/18/1/1 到站核对批签与差异、破损拒收网点收回、驿站备货自取核销及改上门诉求已在独立 MySQL 8.4 + 前后端真实浏览器完成全链路验收（`pickup-station-0001/01..04`）；基础动态 ETA 引擎、防枚举联动、前端面板及零泄漏历史回放已随 `eta-0001/01..03` 合入主干。
 
-下一步将进入 **阶段 4 · AI 智能客服**（[收件人 AI 客服](specs/tracking/0002-recipient-ai-support.md)），随后推进阶段 5 增强验收（Redis、高德与 MQ 评估）。
+按最新架构评审（见 [ADR-047](ARCHITECTURE.md#决策记录)），**AI 智能客服整体顺延至终局阶段（阶段 8）**，先按优先级依次夯实 Java 核心底座与分布式工程能力：下一步进入 **阶段 4 · 显式状态机、多品牌与在途拦截收口**（`fulfillment/0003` + 原待办入站作废/计划撤销），随后推进阶段 5（Redis 治理与在途位置）、阶段 6（RocketMQ 异步闭环、派费红冲与 XXL-JOB T+1 对账）、阶段 7（线程隔离/限流/TraceID/JMeter 压测），最后在阶段 8 交付 Python AI 客服。
 
 ## 开工前的一轮准备
 
@@ -80,13 +80,16 @@
 | --- | --- | --- |
 | **2 · 驿站轻量协作（已交付验收）** | [分拨交接](specs/pickup-station/0001-transfer-and-receiving.md)与[司机工作台](specs/transfer-driver/0001-station-transfer-workbench.md)同批对齐实发、验收差异与返还。本站库存读取履约保管事实，站长备货并核销自取。 | 已通过真实浏览器 + MySQL 8.4 验收：实发 20 件、实收 18 件、破损拒收实退 1 件、缺件 1 件待查（0 伪回交），走通备货与自取核销及改上门诉求保留原状态。 |
 | **3 · 基础动态 ETA（已交付合入）** | [ETA](specs/eta/0001-in-transit-delivery-estimate.md)在 Spring Boot 内使用网点计划、实际趟次进度、剩余停靠、片区、任务特征和历史耗时。 | 已落地停靠版控、基础估时接口与 `EtaPanel.vue`；确定性历史回放无未来泄漏，真实回库归入 `RETURNED`，合成回放报告 MAE、覆盖率与宽度并单列异常桶。 |
-| **4 · AI 智能客服** | [客服](specs/tracking/0002-recipient-ai-support.md)同步调用逐票授权的履约、ETA 与取件只读工具。 | 用模拟模型验权限、脱敏与降级，用真实模型评估固定业务问题、工具选择和事实正确性。 |
-| **5 · 在途增强与工程质量** | [在途位置](specs/presence/0001-trip-location-and-remaining-route.md)使用 Redis 按趟次保存最新位置并设置 TTL，按需调用高德。评估 GPS、路程和速度对 ETA 的收益。实际通知需求明确后评估 RabbitMQ 与事务发件箱。 | 真实 Redis 验乱序和过期，模拟高德验改序、错误和降级。比较基础与增强预测的误差、覆盖和延迟。若交付 MQ，验证停机补发、幂等、乱序、死信和重放；站内待办沿用 MySQL 事务。 |
+| **4 · 核心状态机、多品牌与拦截收口** | [状态机与拦截](specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md)收敛显式有限状态机（FSM）、`BrandWaybillAdapter` 多品牌共配与三段码、外部电商在途拦截/改址 Webhook，并补齐入站作废与计划撤销。 | 非法状态跃迁拦截并留审计；新增品牌不改核心 Service；外部拦截 Webhook 验签+幂等闭环；作废同步扣回 `sort_credit`、计划撤销释放未领授权。 |
+| **5 · Redis 治理与在途位置** | 引入 Redis 与 Redisson：GEO 电子围栏校验与最近驿站计算、片区/查件只读缓存、分布式锁，并落地 [在途位置](specs/presence/0001-trip-location-and-remaining-route.md)（按趟次保存点位+TTL，按需高德算路评估 ETA 收益）。 | 真实 Redis 验 GEO 围栏、防穿透缓存、锁互斥、位置乱序与过期；模拟高德验改序、错误和降级；比较基础与增强 ETA 误差、覆盖与延迟。 |
+| **6 · RocketMQ 异步、派费红冲与对账** | 落地 `outbox_event` + **RocketMQ**（按 `waybill_no` 分区顺序消费、6h/24h 延时滞留预警、`mq_consume_dedup` 去重、3 次重试进 DLQ 重放）；新增不可变 `settlement_ledger`（签收计派费、申诉正数红冲）与 **XXL-JOB** T+1 自动对账补偿。 | 10 次并发相同回调与乱序消息最终一致且 DLQ 可告警重放；百并发派费结算与申诉红冲分毫不差；XXL-JOB 夜间对账可检出人为漏账并自动补平。 |
+| **7 · 工程治理与压测验收** | 拆分批量入库/外部回调/跨语言独立 `ThreadPoolExecutor`；接入 **Sentinel** 限流与熔断降级；SLF4J + **MDC TraceID** 透传至日志、`parcel_event` 与 MQ；使用 **JMeter** 压测核心入库、查件与结算。 | 压测输出完整 QPS、P95/P99、错误率与线程池监控报告写入 README；限流触发 `429 RATE_LIMITED`，TraceID 全链路可查。 |
+| **8 · AI 智能客服（终局收官）** | [客服](specs/tracking/0002-recipient-ai-support.md)按 **80% Java 核心 + 20% 独立 Python（`FastAPI + LangGraph`）**架构交付：Python 仅调逐票鉴权只读 Java Facade API（禁直连核心库），Java 侧用 `WebClient`/隔离池 + Sentinel 超时降级保护主链路。 | 模拟模型验权限/脱敏/超时降级（5s 降级人工摘要）；Python 离线 Eval 对 100+ 边界用例给出工具准确率、越权拦截率与 P95 耗时报告。 |
 
-网点装车回库、实际转交、返站后再投、遗失找回和入站更正仍按[既有履约增量](specs/fulfillment/0002-exception-ownership-and-recovery.md)及相应 Ticket 补齐。按实际依赖排批次，复用已验收的分拣计件、入站隔离等结果。
+装车回库、实际转交、返站后再投、遗失找回和入站更正仍按[既有履约增量](specs/fulfillment/0002-exception-ownership-and-recovery.md)及相应 Ticket 补齐。按实际依赖排批次，复用已验收的分拣计件、入站隔离等结果。
 
 将各阶段已验收版本整理为可复跑演示。简历与演示记录写明已实证的业务效果、实现方式和验证环境。 [异常待办与可靠投递](ARCHITECTURE.md#异常待办与可靠投递)
 
 ## 开工时可以直接给总管的任务
 
-> 从已合入阶段 2（V19）与阶段 3（V18）的主线接续 [AI 智能客服](specs/tracking/0002-recipient-ai-support.md)。按逐票授权只读工具与模拟/真实模型双阶段验收，确保权限边界、脱敏、降级与核实摘要可复现。
+> 从已合入基线（`800409f`，含 Stage 2 `V19` 与 Stage 3 `V18`）接续 **阶段 4 · 核心状态机、多品牌与拦截收口**，按 `tickets/active/fulfillment/01..03` 依次以 `t3` 派发开发与跨模型独立审查；RocketMQ（含 XXL-JOB）及后续阶段依路线图 5–8 顺序推进，AI 客服留作阶段 8 收官。

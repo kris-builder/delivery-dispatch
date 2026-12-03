@@ -4,8 +4,8 @@
 
 ## 当前进度
 
-- **里程碑**：**阶段 2 · 驿站轻量协作 (`01..04`, `V19`)** 与 **阶段 3 · 基础动态 ETA (`01..03`, `V18`)** 已全部合入 `main` 并归档；下一步准备进入 **阶段 4 · AI 智能客服**。
-- **活跃子票**：无（`tickets/active/` 仅余 `.gitkeep`）。
+- **里程碑**：**Stage 2 (`V19`)** 与 **Stage 3 (`V18`)** 已合入 `main`；按 **ADR-047** 重新排期：Stage 4 状态机/多品牌/拦截收口 → Stage 5 Redis 治理与在途 → Stage 6 RocketMQ 异步/派费红冲/XXL-JOB 对账 → Stage 7 治理与压测 → **Stage 8 收官 AI 客服（Python `FastAPI + LangGraph`）**。
+- **活跃子票**：`tickets/active/fulfillment/01-explicit-fsm-and-brand-adapter.md`（优先基线）、`02-external-intercept-webhook.md`、`03-inbound-void-and-plan-revocation.md`。
 - **基线迁移版本**：`main` 已落地至 `V19__pickup_station_transfer.sql`（含 `V18` 与 `V19`）。
 
 ## 已生效的长期决策与隐性约束
@@ -24,6 +24,7 @@
 
 ## 已知技术债与待决事项
 
-- **待交付能力（后续里程碑）**：入站作废（`POST /staff/inbound-receipts/{receiptId}/voids`）、计划撤销（`POST /staff/delivery-plans/{planId}/revocations`）、AI 客服（`tracking/0002`）、在途增强与真实短信/实体扫码枪适配。
+- **架构演进边界（ADR-047）**：保留 `JdbcClient + Flyway` 与现有锁序增量演进（禁用 MyBatis-Plus 推翻重写）；MQ 统一采用 **RocketMQ** + `outbox_event` + `mq_consume_dedup`，定时对账采用 **XXL-JOB**；AI 客服后置至 Stage 8 并严禁 Python 直连核心 MySQL。
+- **待交付能力（Stage 4–8）**：Stage 4（`01..03` 含入站作废与计划撤销）、Stage 5（Redis GEO/缓存/Redisson/在途 `presence`）、Stage 6（RocketMQ 顺序/延时/DLQ + `settlement_ledger` 红冲 + XXL-JOB T+1 对账）、Stage 7（线程池隔离/Sentinel/MDC TraceID/JMeter 压测）、Stage 8（AI 客服 `tracking/0002` + 离线 Eval）。
 - **ROADMAP 待复跑项**：地址补分与发布并发、跨收件人越权与会话失效在合并前批次已测，Wave 2 未在单轮 E2E 中重复覆盖，后续整批回归按需补齐。
 - **工程工具链**：T3 Wait 脚本（`scripts/t3-wait.js`）与 `archive-batch.ps1`（注意 `.archive/` 被 `.gitignore` 忽略需 `-f`）沿用现有用法，待有空闲批次再统一优化 `archive-batch.ps1` 的 `-f` 与已删分支兼容。
