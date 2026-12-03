@@ -13,6 +13,9 @@ import WaybillLookupPanel from './WaybillLookupPanel.vue'
 import AreaRulePanel from './AreaRulePanel.vue'
 import CourierWorkbenchPanel from './CourierWorkbenchPanel.vue'
 import StationReturnPanel from './StationReturnPanel.vue'
+import NetworkTransferPanel from './NetworkTransferPanel.vue'
+import TransferDriverWorkbench from './TransferDriverWorkbench.vue'
+import PickupStationWorkbench from './PickupStationWorkbench.vue'
 
 interface EmployeeSession {
   type: 'EMPLOYEE'
@@ -225,7 +228,15 @@ async function logout() {
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </PhoneShell>
 
-  <!-- 桌面端：登录 / 调度员后台 / 网点操作员后台 -->
+  <PhoneShell v-else-if="employee?.role === 'NETWORK_TRANSFER_DRIVER' && !employee.mustChangePassword"
+              title="转运司机工作台" :subtitle="employee.unitName">
+    <template #actions>
+      <button type="button" :disabled="working" @click="logout">退出</button>
+    </template>
+    <TransferDriverWorkbench :key="employee.employeeId" @session-expired="sessionExpired" />
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+  </PhoneShell>
+
   <template v-else>
     <header class="top">
       <div class="top-inner">
@@ -241,6 +252,7 @@ async function logout() {
           <a v-if="employee?.role === 'NETWORK_DISPATCHER' && !employee.mustChangePassword"
              class="nav-pill primary-link" href="./planning-draft.html">配送草案</a>
           <a class="nav-pill" href="/recipient.html">收件人查件</a>
+          <a v-if="isDesktopStaff" class="nav-pill" href="#network-transfers">驿站分拨</a>
           <button v-if="employee" type="button" class="nav-logout" :disabled="working" @click="logout">退出登录</button>
         </nav>
       </div>
@@ -380,12 +392,14 @@ async function logout() {
             />
           </div>
         </div>
+        <NetworkTransferPanel id="network-transfers" :key="employee.employeeId"
+                              :dispatcher="employee.role === 'NETWORK_DISPATCHER'"
+                              @session-expired="sessionExpired" />
       </template>
 
-      <section v-else class="panel">
-        <h1>{{ roleNames[employee.role] }}</h1>
-        <p class="muted">{{ employee.unitName }}</p>
-      </section>
+      <PickupStationWorkbench v-else-if="employee.role === 'PICKUP_STATION_LEADER' || employee.role === 'PICKUP_STATION_SORTER'"
+                              :key="employee.employeeId" :station-id="employee.unitId"
+                              :leader="employee.role === 'PICKUP_STATION_LEADER'" @session-expired="sessionExpired" />
 
       <p v-if="error" class="error" role="alert">{{ error }}</p>
     </main>
