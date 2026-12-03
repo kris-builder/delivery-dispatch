@@ -73,6 +73,14 @@ class TransferHandoverRecords {
                 .param("network", network).param("driver", driver).query(SUMMARY_ROW).list();
     }
 
+    List<Summary> forStaff(long network, long unit, boolean leader) {
+        String scope = leader ? "b.target_unit_id" : "b.network_id";
+        return jdbc.sql(SUMMARY + " WHERE b.network_id=:network AND " + scope + """
+                =:unit AND b.status='PUBLISHED'
+                ORDER BY b.id DESC
+                """).param("network", network).param("unit", unit).query(SUMMARY_ROW).list();
+    }
+
     void requireActiveDriver(Batch batch) {
         jdbc.sql("SELECT b.id FROM transfer_batch b WHERE b.id=:id AND " + ACTIVE_DRIVER).param("id", batch.id())
                 .query(Long.class).optional().orElseThrow(TransferRoster::notFound);

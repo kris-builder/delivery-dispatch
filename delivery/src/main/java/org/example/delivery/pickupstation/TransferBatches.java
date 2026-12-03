@@ -90,6 +90,29 @@ class TransferBatches {
         return load(employee.unitId(), id);
     }
 
+    @Transactional(readOnly = true)
+    public Candidate candidate(EmployeePrincipal employee, long station, String waybillNo) {
+        roster.requireDispatcher(employee);
+        return jdbc.sql("""
+                SELECT p.id, p.waybill_no, p.version FROM parcel p
+                JOIN delivery_agreement a ON a.active_parcel_id=p.id AND a.method='PICKUP'
+                JOIN pickup_point pt ON pt.id=a.pickup_point_id AND pt.site_unit_id=:station
+                JOIN org_unit s ON s.id=pt.site_unit_id AND s.parent_id=:unit AND s.kind='PICKUP_STATION' AND s.active
+                JOIN delivery_area da ON da.id=pt.area_id AND da.network_id=:unit AND da.active
+                WHERE p.network_id=:unit AND p.waybill_no=:waybill AND p.stage='IN_STATION'
+                  AND p.holder_kind='NETWORK' AND p.holder_unit_id=:unit
+                  AND p.holder_worker_id IS NULL AND p.holder_point_id IS NULL
+                  AND pt.network_id=:unit AND pt.kind='PICKUP_STATION' AND pt.active
+                  AND NOT EXISTS (SELECT 1 FROM parcel_authorization pa WHERE pa.parcel_id=p.id)
+                  AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id=p.id)
+                """).param("unit", employee.unitId()).param("station", station)
+                .param("waybill", TransferHandovers.text(waybillNo, 64))
+                .query((row, index) -> new Candidate(row.getString("id"), row.getString("waybill_no"),
+                        row.getString("version"))).optional().orElseThrow(TransferRoster::notFound);
+    }
+
+    record Candidate(String parcelId, String waybillNo, String expectedParcelVersion) {}
+
     private String lockParcel(long unit, long parcel, long version) {
         var current = jdbc.sql("""
                 SELECT waybill_no, version, stage, holder_kind, holder_unit_id, holder_worker_id, holder_point_id

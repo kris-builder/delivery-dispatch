@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import EtaPanel from './EtaPanel.vue'
 import { startEtaRefresh } from './etaApi'
 import { ApiError, postJson, requestJson } from './api'
@@ -27,6 +27,8 @@ const error = ref('')
 const parcels = ref<RecipientParcelPage | null>(null)
 const detail = ref<RecipientParcelDetail | null>(null)
 const etaFailed = ref(false)
+const pickupFact = computed(() => detail.value?.timeline.filter(event =>
+  event.eventType === 'STATION_PICKUP_READY' || event.eventType === 'STATION_PICKED_UP').at(-1))
 
 watch(() => detail.value?.parcelId, (parcelId, _, onCleanup) => {
   etaFailed.value = false
@@ -262,6 +264,12 @@ function logout() {
           </p>
         </div>
 
+        <section v-if="pickupFact" class="panel stack" aria-label="驿站自取">
+          <h2 class="panel-title">{{ pickupFact.eventType === 'STATION_PICKED_UP' ? '驿站已领取' : '驿站已备好待取' }}</h2>
+          <strong v-if="pickupFact.stationName">{{ pickupFact.stationName }}</strong>
+          <p v-if="pickupFact.stationAddress" class="detail-meta">{{ pickupFact.stationAddress }}</p>
+          <time :datetime="pickupFact.occurredAt">{{ formatBeijingTime(pickupFact.occurredAt) }}</time>
+        </section>
         <h2 class="panel-title">履约时间轴</h2>
         <EtaPanel :estimate="detail.eta" :actual-delivery="detail.actualDelivery" :refresh-error="etaFailed"
           :refreshable="!busy" @refresh="openParcel(detail.parcelId)" />

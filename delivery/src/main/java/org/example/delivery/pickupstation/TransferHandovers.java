@@ -41,6 +41,16 @@ class TransferHandovers {
         return new Workbench(records.assigned(employee.networkId(), employee.workerId()));
     }
 
+    @Transactional(readOnly = true)
+    public Workbench staffWorkbench(EmployeePrincipal employee) {
+        boolean leader = "PICKUP_STATION_LEADER".equals(employee.role());
+        if (!leader && !"NETWORK_OPERATOR".equals(employee.role())
+                && !"NETWORK_DISPATCHER".equals(employee.role())) {
+            throw forbidden();
+        }
+        return new Workbench(records.forStaff(employee.networkId(), employee.unitId(), leader));
+    }
+
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public View detail(EmployeePrincipal employee, long id, boolean driver) {
         if (driver) {

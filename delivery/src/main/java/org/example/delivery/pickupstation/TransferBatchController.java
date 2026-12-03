@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -35,5 +36,11 @@ class TransferBatchController {
     @GetMapping("/{id}")
     TransferBatches.Batch detail(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable String id) {
         return batches.detail(employee, TransferRoster.number(id, false));
+    }
+
+    @GetMapping("/candidates")
+    TransferBatches.Candidate candidate(@AuthenticationPrincipal EmployeePrincipal employee,
+            @RequestParam String targetUnitId, @RequestParam String waybillNo) {
+        return batches.candidate(employee, TransferRoster.number(targetUnitId, false), waybillNo);
     }
 }

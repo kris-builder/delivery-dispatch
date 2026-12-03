@@ -28,6 +28,11 @@ class TransferHandoverController {
         return handovers.workbench(employee);
     }
 
+    @GetMapping("/transfer-batches")
+    TransferHandovers.Workbench batches(@AuthenticationPrincipal EmployeePrincipal employee) {
+        return handovers.staffWorkbench(employee);
+    }
+
     @GetMapping("/transfer-driver/batches/{id}")
     TransferHandovers.View driverDetail(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable String id) {
         return handovers.detail(employee, TransferRoster.number(id, false), true);
