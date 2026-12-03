@@ -18,9 +18,9 @@
 | 幂等占位 | 可重试写入口须先在 `operation_receipt` 做 `ON DUPLICATE KEY UPDATE` + `FOR UPDATE` 占位并校验 SHA-256 `request_hash`；重放前先校验当前单位/领件人归属。 |
 | 防枚举 404 | `RecipientTrackingController` 对不存在与越权访问返回完全同构 `404 RESOURCE_NOT_FOUND`（`requestId` 仅放响应头 `X-Request-Id`）；`RecipientParcels` 用 `REPEATABLE_READ`、`FORCE INDEX (ix_parcel_recipient_phone)`、`CAST(... AS BINARY)` 兼容 `+86` 与本地号；`recipient_login_challenge` 以手机号 SHA-256 为主键，登录端点受 `.anonymous()` 约束。 |
 | 时间与运单 | 业务时间全链路锁定 `+08:00`（`BeijingTime.now()`、JDBC `connectionTimeZone=%2B08:00`、MySQL `--default-time-zone=+08:00`）；`waybill_no` 用 `utf8mb4_0900_bin` 保前导零与大小写精确匹配。 |
-| 容器与环境 | Docker / Testcontainers `mysql:8.4.13` 必须带 `--innodb-use-native-aio=OFF`，防宿主 InnoDB AIO 资源耗尽。 |
+| 容器与环境 | Docker / Testcontainers `mysql:8.4.13` 必须带 `--innodb-use-native-aio=OFF`；`TestcontainersConfiguration` 使用 JVM 单例容器 + 每上下文独立库（`test_N`），避免全量 `verify` 启停 26 个容器；所有有限命令必设超时。 |
 | 迁移测试 | Flyway 升级测试断言目标 `version = '<target>' AND success = 1`，严禁硬编码 `ORDER BY installed_rank DESC LIMIT 1` 为最新版本号（防并行迁移合入语义冲突）。 |
-| 文档与审查 | 常规避坑优先写本页（保护静态文档缓存）；知识晋升仅收外部契约/跨模块隐性坑/里程碑推进（内部细节不晋升）；Reviewer 对纯文档缺失给 **`PASS WITH MERGE CHECKLIST`**（由协调者合入落盘，不为文档打回开发者），改三大文档须跑 `node scripts/sync-doc-toc.mjs`。 |
+| 文档与审查 | 常规避坑优先写本页；开发仅跑定向测试+构建，**Reviewer 只读禁止跑 Maven/Testcontainers**，仅协调者合入 `main` 后跑 1 次全量；知识晋升仅收外部契约/跨模块隐性坑/里程碑，纯文档缺失给 `PASS WITH MERGE CHECKLIST`；每阶段收官协调者**自动流程复盘**；改三大文档须跑 `node scripts/sync-doc-toc.mjs`。 |
 
 ## 已知技术债与待决事项
 

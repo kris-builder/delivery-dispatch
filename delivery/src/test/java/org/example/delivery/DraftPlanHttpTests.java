@@ -505,8 +505,9 @@ class DraftPlanHttpTests {
                         """
                 : "UPDATE parcel SET version = version + 1 WHERE waybill_no = '000726030001'";
         // Change the selected source after the draft header insert, before the write reads the prepared items.
+        String database = jdbc.sql("SELECT DATABASE()").query(String.class).single();
         var trigger = mysql.execInContainer("env", "MYSQL_PWD=" + mysql.getPassword(), "mysql", "-uroot",
-                "--database=" + mysql.getDatabaseName(), "-e",
+                "--database=" + database, "-e",
                 "CREATE TRIGGER change_prepared_item AFTER INSERT ON delivery_plan FOR EACH ROW " + sourceChange);
         assertEquals(0, trigger.getExitCode(), trigger.getStderr());
         try (var dispatcher = login(port, "dispatcher-zhou")) {
