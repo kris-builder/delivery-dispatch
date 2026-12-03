@@ -17,15 +17,16 @@ class TestcontainersConfiguration {
             .withCommand("--default-time-zone=+08:00", "--innodb-use-native-aio=OFF");
     private static final AtomicInteger NEXT_DB = new AtomicInteger();
 
-    // Prevent Spring context eviction from stopping the shared container across test classes.
-    @Bean(destroyMethod = "")
-    MySQLContainer mysqlContainer() {
+    // Do not expose MySQLContainer as a Spring bean: Spring Boot's Testcontainers lifecycle stops
+    // container beans on context close regardless of destroyMethod = "".
+    static MySQLContainer sharedMysql() {
         ensureStarted();
         return SHARED_MYSQL;
     }
 
     @Bean
-    JdbcConnectionDetails mysqlConnectionDetails(MySQLContainer mysql) {
+    JdbcConnectionDetails mysqlConnectionDetails() {
+        MySQLContainer mysql = sharedMysql();
         String dbName = "test_" + NEXT_DB.incrementAndGet();
         String rootUrl = "jdbc:mysql://%s:%d/?useSSL=false&allowPublicKeyRetrieval=true"
                 .formatted(mysql.getHost(), mysql.getMappedPort(3306));

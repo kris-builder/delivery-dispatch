@@ -21,7 +21,6 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
-import org.testcontainers.mysql.MySQLContainer;
 import tools.jackson.databind.JsonNode;
 
 import static org.example.delivery.AuthHttpClient.expect;
@@ -43,7 +42,6 @@ class DraftPlanHttpTests {
 
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
-    @Autowired MySQLContainer mysql;
     private String batchId;
     private String shiftId;
     private String foreignShiftId;
@@ -506,6 +504,7 @@ class DraftPlanHttpTests {
                 : "UPDATE parcel SET version = version + 1 WHERE waybill_no = '000726030001'";
         // Change the selected source after the draft header insert, before the write reads the prepared items.
         String database = jdbc.sql("SELECT DATABASE()").query(String.class).single();
+        var mysql = TestcontainersConfiguration.sharedMysql();
         var trigger = mysql.execInContainer("env", "MYSQL_PWD=" + mysql.getPassword(), "mysql", "-uroot",
                 "--database=" + database, "-e",
                 "CREATE TRIGGER change_prepared_item AFTER INSERT ON delivery_plan FOR EACH ROW " + sourceChange);
