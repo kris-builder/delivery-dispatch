@@ -176,7 +176,7 @@ erDiagram
 | `evidence_file` · fulfillment | `id`, `event_id?`, `exception_id?`, `object_key VARCHAR(255)`, `mime_type VARCHAR(100)`, `sha256 BINARY(32)`, `uploaded_by`, `uploaded_at` | 至少关联事件或异常。对象引用经权限校验访问，证据文件与操作日志分开。 |
 | `trip_stop` · eta | `trip_id`, `route_version BIGINT`, `stop_no INT`, `display_name 名称`, `state 代码`, `confirmed_at`, `completed_at?`, `area_id?`, `multi_parcel BOOLEAN`, `segment_seconds? INT` | **V18 已落地**：`PK(trip_id, route_version, stop_no)`、`IX(completed_at, trip_id)`。保存已确认站序、完成时间与相邻站间有效耗时；基础估时使用站序、片区和历史耗时。 |
 | `trip_stop_item` · eta | `trip_id`, `route_version BIGINT`, `stop_no INT`, `parcel_id` | **V18 已落地**：`PK(trip_id, route_version, parcel_id)`。复合 FK 指向 `trip_stop`。同站可包含多票运单。 |
-| `eta_estimate` · eta | `id`, `trip_id`, `route_version BIGINT`, `parcel_id`, `calculated_at`, `remaining_stops INT`, `eta_from?`, `eta_until?`, `availability_status VARCHAR(16)`, `fallback_level VARCHAR(16)`, `basis_json JSON`, `superseded_at?`, `active_parcel_id?` | **V18 已落地**：生成列 `active_parcel_id` 仅在未失效时取 `parcel_id` 并建 `UQ(active_parcel_id)`；复合 FK `(trip_id, route_version, parcel_id) → trip_stop_item`、`IX(trip_id, superseded_at)`。 |
+| `eta_estimate` · eta | `id`, `trip_id`, `route_version BIGINT`, `parcel_id`, `calculated_at`, `remaining_stops INT`, `eta_from?`, `eta_until?`, `availability_status VARCHAR(16)`, `fallback_level VARCHAR(16)`, `basis_json JSON`, `superseded_at?`, `active_parcel_id?` | **V18 已落地**：生成列 `active_parcel_id` 仅在未失效时取 `parcel_id` 并建 `UQ(active_parcel_id)`；复合 FK `(trip_id, route_version, parcel_id) → trip_stop_item`、`IX(trip_id, superseded_at)`；回放快照与回放时点直接封存于 `basis_json`（对外读取剥离内部回放键）。 |
 | `recipient_follow` · tracking | `recipient_id`, `parcel_id`, `created_at` | `PK(recipient_id, parcel_id)`。添加和每次查件重新校验已验证手机号与运单手机号一致。 |
 | `recipient_notice` · tracking | `id`, `recipient_id`, `parcel_id`, `kind 代码`, `source_event_id`, `body 说明`, `created_at`, `read_at?` | `UQ(recipient_id, kind, source_event_id)`。以已提交履约事件为来源，优先可领取通知。 |
 | `notice_delivery` · tracking | `id`, `notice_id`, `channel 代码`, `status 代码`, `attempted_at?`, `provider_reference? VARCHAR(128)` | `UQ(notice_id, channel)`。按原通知和渠道记录投递结果。外部渠道重试及未知结果处理随通知交付确定。 |
@@ -184,7 +184,7 @@ erDiagram
 ### Redis 与估时
 
 - 增强阶段使用 `delivery:trip:{tripId}:position` 保存最新 GPS 位置、采集与接收时间及精度。有效且较新才原子替换，TTL 按采集时刻计算剩余有效期。Java 校验本人开放趟次，位置缓存只用于在途查询和增强预测。
-- 基础 ETA 使用计划、已确认站序、实际进度及历史耗时。在评估记录中保留预测时刻、版本、当时输入及结果，实际标签取 MySQL 履约交付时间。定位与路线只在增强阶段接入。 [在途位置 Spec](specs/presence/0001-trip-location-and-remaining-route.md) · [估时 Spec](specs/eta/0001-in-transit-delivery-estimate.md)
+- 基础 ETA 使用计划、已确认站序、实际进度及历史耗时。在 `eta_estimate.basis_json` 中封存预测时刻、可见样本输入及提交后回放时点（不另建评估表），实际标签取 MySQL 履约交付时间。定位与路线只在增强阶段接入。 [在途位置 Spec](specs/presence/0001-trip-location-and-remaining-route.md) · [估时 Spec](specs/eta/0001-in-transit-delivery-estimate.md)
 - 若通知阶段确定采用 RabbitMQ，Outbox 与履约事件在同一事务提交，发布进度与消费结果分别记录。按原事件及渠道查询、幂等和重放。具体存储随该阶段的通知契约落定。
 
 ## 落库与验收要点
