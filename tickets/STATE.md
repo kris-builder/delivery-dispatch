@@ -4,10 +4,10 @@
 
 ## 当前进度
 
-- **里程碑**：**阶段 3 · ETA (`01`/`02`, `V18`)** 与 **阶段 2 · 驿站 (`01`/`02`/`03`, `V19`)** 后端及核心联调已合入 `main`；当前双线收尾 `eta-0001/03`（历史回放）与 `pickup-station-0001/04`（工作台前端与 20/18/1/1 E2E）。
+- **里程碑**：**阶段 2 · 驿站轻量协作 (`01..04`, `V19`)** 已全线验收合入 `main`；**阶段 3 · ETA (`01`/`02` 已合, `03` 复审 PASS 待合, `V18`)** 即将收官。
 - **活跃子票**：
-  - `eta-0001`：`01`（`merged`）、`02`（`merged`）、`03-eta-replay-and-metrics.md`（`in-progress`，分支 `codex/eta-03-replay`）
-  - `pickup-station-0001`：`01`（`merged`）、`02`（`merged`）、`03`（`merged`）、`04-transfer-and-station-ui-e2e.md`（`in-progress` 即将派发）
+  - `eta-0001`：`01`（`merged`）、`02`（`merged`）、`03-eta-replay-and-metrics.md`（复审 `PASS` 待合入 `main`）
+  - `pickup-station-0001`：`01`..`04` 已全部 `merged`，待批次健康容器全量复跑后归档。
 - **基线迁移版本**：`main` 已落地至 `V19__pickup_station_transfer.sql`（含 `V18` 与 `V19`）；后续 `eta-0001/03` 与 `pickup-station-0001/04` 均不再新增迁移。
 
 ## 已生效的长期决策与隐性约束
@@ -22,10 +22,10 @@
 | 时间与运单 | 业务时间全链路锁定 `+08:00`（`BeijingTime.now()`、JDBC `connectionTimeZone=%2B08:00`、MySQL `--default-time-zone=+08:00`）；`waybill_no` 用 `utf8mb4_0900_bin` 保前导零与大小写精确匹配。 |
 | 容器与环境 | Docker / Testcontainers `mysql:8.4.13` 必须带 `--innodb-use-native-aio=OFF`，防宿主 InnoDB AIO 资源耗尽。 |
 | 迁移测试 | Flyway 升级测试断言目标 `version = '<target>' AND success = 1`，严禁硬编码 `ORDER BY installed_rank DESC LIMIT 1` 为最新版本号（防并行迁移合入语义冲突）。 |
-| 文档与审查 | 常规避坑与约束优先写本页（保护静态文档缓存命中），仅跨阶段改表/公开接口/架构契约时改 `docs/`；改三大文档须跑 `node scripts/sync-doc-toc.mjs`（CI `--check` 拦截）；漏同步由 Reviewer 判 **Medium 阻塞**打回。 |
+| 文档与审查 | 常规避坑优先写本页（保护静态文档缓存）；知识晋升仅收外部契约/跨模块隐性坑/里程碑推进（内部细节不晋升）；Reviewer 对纯文档缺失给 **`PASS WITH MERGE CHECKLIST`**（由协调者合入落盘，不为文档打回开发者），改三大文档须跑 `node scripts/sync-doc-toc.mjs`。 |
 
 ## 已知技术债与待决事项
 
-- **待交付能力（后续里程碑）**：入站作废（`POST /staff/inbound-receipts/{receiptId}/voids`）、计划撤销（`POST /staff/delivery-plans/{planId}/revocations`）、驿站/司机工作台前端 E2E（`pickup-station-0001/04`）、ETA 回放（`eta-0001/03`）、AI 客服与真实短信/实体扫码枪适配。
+- **待交付能力（后续里程碑）**：入站作废（`POST /staff/inbound-receipts/{receiptId}/voids`）、计划撤销（`POST /staff/delivery-plans/{planId}/revocations`）、ETA 回放合入（`eta-0001/03`）、AI 客服与真实短信/实体扫码枪适配。
 - **ROADMAP 待复跑项**：地址补分与发布并发、跨收件人越权与会话失效在合并前批次已测，Wave 2 未在单轮 E2E 中重复覆盖，后续整批回归按需补齐。
 - **工程工具链**：T3 Wait 脚本（`scripts/t3-wait.js`）与 `archive-batch.ps1`（注意 `.archive/` 被 `.gitignore` 忽略需 `-f`）沿用现有用法，待有空闲批次再统一优化 `archive-batch.ps1` 的 `-f` 与已删分支兼容。
