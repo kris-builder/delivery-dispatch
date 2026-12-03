@@ -8,11 +8,11 @@
 | --- | --- | --- |
 | 项目级 Spec | `docs/` 下现有的项目设计文档，按主题维护。 | 用文档名和章节链接。 |
 | 模块 Ticket | `docs/specs/<模块>/<四位编号>-<英文短名>.md`。一级标题用「四位编号 中文业务结果」。编号在模块内递增。 | 用 `模块/编号` 加中文标题，链接到 Ticket 文件。 |
-| 本地执行子票 | `.scratch/<模块>-<模块票编号>/issues/<两位票号>-<英文短名>.md`。已有 `11A` 等子票编号沿用。 | 用 `模块/编号#子票号` 加中文标题，并给出实际文件路径。 |
+| 活跃执行子票 | `tickets/active/<模块>/<两位票号>-<英文短名>.md`（模板见 `tickets/templates/slice-ticket.md`，已合入票归档至 `.archive/tickets/`）。 | 用 `模块/编号#子票号` 加中文标题，并给出实际文件路径。 |
 
-文件名的英文短名用小写单词，以连字符分隔。标题和索引使用一致的业务术语，例如「生成领件草案」「发布直派清单」「扫码领件」。模块 Ticket 链接适用的项目级 Spec 章节。已有执行子票继续用原文件记录状态和验收证据。
+文件名的英文短名用小写单词，以连字符分隔。标题和索引使用一致的业务术语，例如「生成领件草案」「发布直派清单」「扫码领件」。模块 Ticket 链接适用的项目级 Spec 章节。新开或进行中的切片统一在 `tickets/active/<模块>/` 维护，禁止在 `.scratch/` 存放正式任务状态。
 
-例如，[planning/0001 按片区生成和调整领件草案](planning/0001-area-pickup-plan.md) 是模块 Ticket。`planning/0001#07` 是已有执行子票「配送草案接入真实上门候选」，位于本地 `.scratch/planning-0001/issues/07-use-real-home-candidates.md`。已有编号和文件路径继续使用。
+例如，[planning/0001 按片区生成和调整领件草案](planning/0001-area-pickup-plan.md) 是模块 Ticket，后续切片按 `tickets/active/<模块>/<两位票号>-<英文短名>.md` 建票并在合入 `main` 后归档至 `.archive/tickets/`。
 
 ## 模块索引
 
@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | 网点与运力 `station` | [0001 片区责任与当班人员](station/0001-station-areas-and-capacity.md) | 可独立验收片区、班次和当前在岗人员。 |
 | 包裹履约 `fulfillment` | [0001 扫码入站、自动分区与查件](fulfillment/0001-inbound-scan-and-area-matching.md) · [0002 异常跟进、遗失与找回](fulfillment/0002-exception-ownership-and-recovery.md) | 验实收与分区，再验异常归属、按期限处理、赔付申请与扫码找回。 |
-| 配送计划 `planning` | [0001 按片区生成和调整领件草案](planning/0001-area-pickup-plan.md) · [0002 发布网点直派清单与逐票领件授权](planning/0002-release-home-pickup-authorizations.md) | 草案已交付，发布沿用真实 HOME 候选与站内保管规则。草案的执行子票见本地 `.scratch/planning-0001/issues/`。 |
+| 配送计划 `planning` | [0001 按片区生成和调整领件草案](planning/0001-area-pickup-plan.md) · [0002 发布网点直派清单与逐票领件授权](planning/0002-release-home-pickup-authorizations.md) | 草案与直派发布均已交付并验收，沿用真实 HOME 候选与站内保管规则。 |
 | 账号与身份 `identity` | [0001 网点与驿站员工权限](identity/0001-station-accounts-and-access.md) · [0002 收件人账号与登录](identity/0002-recipient-accounts-and-access.md) | 验网点岗位、站长与收件人各自的单位或运单权限。 |
 | 下属驿站 `pickup-station` | [0001 分拨交接、对账与自取](pickup-station/0001-transfer-and-receiving.md) | 第 2 阶段验实际发出、驿站批签、拒收回交、备货与核销。 |
 | 转运司机工作台 `transfer-driver` | [0001 网点转运司机工作台](transfer-driver/0001-station-transfer-workbench.md) | 使用驿站分拨批次和履约交接，验司机接手、现场核对和异常回交。 |
