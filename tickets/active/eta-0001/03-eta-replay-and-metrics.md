@@ -33,6 +33,8 @@
   - `git diff --check f1009e4` 退出码 0。
   - 演示只跑合成回放可将测试选择改为 `'-Dtest=TripEtaMySqlTests#replaysCommittedHistoryAcrossDisjointBeijingTripDates'`。定向日志中的 `ETA_REPLAY` 行记录实际数据库查询结果。
   - 开发者自检核对同日不同趟的排除、跨午夜开趟日归组、追加未来及回填旧历史后旧时点预测保持、同一数据库状态重复回放、无校准样本动态不可用以及旧记录缺少快照；核对变更仅涉及 ETA 模块与本票。Flyway V18/V19 内容保持基线版本。
+  - ETA-03-REV 返修使用 `pickups.loadReturn` 写入真实装车回库。旧分类在独立 MySQL 8.4.13 上复现 `expected: RETURNED but was: MISSING_DATA`，退出码 1，见 `logs/eta-replay-fix-native-red.log`。核对 `DELIVERY_FAILED` 仅写投递尝试及事件，回站实收前趟次成员保持未闭环。
+  - 本轮以 `.\mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' '-Dtest=EtaDistributionTests,TripEtaMySqlTests' test` 复测。Docker Desktop 的 WSL 网络锁导致 Testcontainers 的 MySQL 启动挂起，终止该轮，见 `logs/eta-replay-fix-docker.log`。临时副本改用独立 Windows MySQL 8.4.13、会话时区 `+08:00`，保留相同生产源码、迁移、测试和 Maven 参数，仅替换测试数据源连接。替代复测退出码 0，9 项通过，见 `logs/eta-replay-fix-test.log`。工作树的 Testcontainers 配置沿用原样。
 
   | 方案 | MAE | 区间覆盖率 | 平均宽度 | 可出预测比例 |
   | --- | ---: | ---: | ---: | ---: |
@@ -40,13 +42,15 @@
   | 基础动态 ETA | 30 秒 | 100% | 180 秒 | 100%（5/5） |
 
   留出趟次共 5 个预测点，有效交付 1、未交付 2、返站 1、缺失 1。两个方案均在同一有效交付点评分。无校准样本用例的动态可用率为 0%，有效交付评分数为 0。
-- **Unverified Items / Blockers**：尚无生产历史精度、样本量分布或快照开销测量。合成样本验证流程及数值可复算。独立审查由协调者接续。
+- **Unverified Items / Blockers**：尚无生产历史精度、样本量分布或快照开销测量。合成样本验证流程及数值可复算。等待 ETA-03-REV 定向复审和协调者同步长期规则。
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**（严重度 | `file:line` | 依据与修复要求）：
-- **复审结论**：
+- **审查者与基线**：ETA-03-REV（Gemini 4 Hydrogen），开发交付基线 `fbc3af6`。
+- **有效发现**：
+  - Medium · `EtaReplay.classify`：真实装车回库的 `LOAD_RETURNED` / `COURIER_LOAD_RETURNED` 配对被判为缺失。按履约写入值校验合法配对，补真实服务回归。
+  - Medium · 本票知识晋升：补齐回放时点的锁序和对外隔离、快照存储与阶段状态的合入同步项。
+- **复审结论**：已返修，等待定向复审。
 
 ## 交接摘要 (UTF-8)
 
@@ -60,4 +64,7 @@
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
 - **偏离原 Spec 的改动**：无。既有估时记录没有封存的样本与提交后时点，归数据缺失；若估时在提交后确认回放时点前已失效，同样归数据缺失。
-- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：无。
+- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：
+  1. 合入时同步 `tickets/STATE.md`。回放时点由 `AFTER_COMMIT` 触发，`EtaRecalculation.markReplayPoint` 在 `REQUIRES_NEW`、`READ_COMMITTED` 事务内按 `delivery_trip FOR UPDATE → eta_estimate` 加锁，向仍有效的估时回写 `$.replayAt`。`TripEta.findCurrent` 在查询时用 `JSON_REMOVE` 剥离 `replayHistory`、`replaySnapshotId`、`replayAt`，隔离内部快照与对外估时依据。
+  2. 合入时同步 `docs/DATABASE.md` L179、L187。复用 `eta_estimate.basis_json` 封存历史评估输入和提交后回放时点，同次估时共享一份快照，沿用 V18 表结构。
+  3. 阶段 3 的三张子票全部收尾后，由协调者在合入时同步更新 `docs/specs/eta/0001-in-transit-delivery-estimate.md` 与 `docs/ROADMAP.md` 的阶段状态。

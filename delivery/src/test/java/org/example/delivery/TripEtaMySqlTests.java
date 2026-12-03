@@ -326,6 +326,8 @@ class TripEtaMySqlTests {
     @Test
     void loadReturnAndCloseTripSupersedePersistedEstimates() {
         var f = fixture();
+        var holdoutDate = jdbc.sql("SELECT DATE(opened_at) FROM delivery_trip WHERE id = :trip")
+                .param("trip", f.trip()).query(LocalDate.class).single();
         long parcel = parcel(f);
         routes.confirm(f.courier(), f.trip(), 0, List.of(stop(parcel)), "confirm");
         String waybill = jdbc.sql("SELECT waybill_no FROM parcel WHERE id = :id").param("id", parcel)
@@ -348,6 +350,12 @@ class TripEtaMySqlTests {
         assertEquals("CLOSED", jdbc.sql("SELECT status FROM delivery_trip WHERE id = :trip")
                 .param("trip", f.trip()).query(String.class).single());
         assertEquals(1, countSuperseded(f.trip(), 1));
+        var report = replay.evaluate(f.courier().unitId(), holdoutDate);
+        assertEquals(1, report.points().size());
+        assertEquals(parcel, report.points().getFirst().parcelId());
+        assertEquals(EtaReplay.Bucket.RETURNED, report.points().getFirst().bucket());
+        assertEquals(1L, report.buckets().get(EtaReplay.Bucket.RETURNED));
+        assertEquals(0L, report.buckets().get(EtaReplay.Bucket.MISSING_DATA));
     }
 
     private List<Map<String, Object>> estimateRows(long trip) {

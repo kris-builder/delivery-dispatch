@@ -95,15 +95,19 @@ public class EtaReplay {
             return Bucket.MISSING_DATA;
         }
         if (outcome == null && closedAt == null) {
+            // DELIVERY_FAILED records an attempt and leaves the trip membership open until receipt.
             return Bucket.UNDELIVERED;
         }
-        if (closedAt == null || closedAt.isBefore(at) || outcome == null || !outcome.equals(eventType)) {
+        if (closedAt == null || closedAt.isBefore(at) || outcome == null) {
             return Bucket.MISSING_DATA;
         }
         return switch (outcome) {
-            case "LOAD_RETURNED", "STATION_RETURN_RECEIVED" -> Bucket.RETURNED;
-            case "DELIVERED_TO_RECIPIENT" -> deliveredAt == null || deliveredAt.isBefore(at)
-                    ? Bucket.MISSING_DATA : Bucket.DELIVERED;
+            case "LOAD_RETURNED" -> "COURIER_LOAD_RETURNED".equals(eventType)
+                    ? Bucket.RETURNED : Bucket.MISSING_DATA;
+            case "STATION_RETURN_RECEIVED" -> "STATION_RETURN_RECEIVED".equals(eventType)
+                    ? Bucket.RETURNED : Bucket.MISSING_DATA;
+            case "DELIVERED_TO_RECIPIENT" -> "DELIVERED_TO_RECIPIENT".equals(eventType)
+                    && deliveredAt != null && !deliveredAt.isBefore(at) ? Bucket.DELIVERED : Bucket.MISSING_DATA;
             default -> Bucket.MISSING_DATA;
         };
     }
