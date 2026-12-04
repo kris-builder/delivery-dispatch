@@ -41,8 +41,8 @@
 - **Source Branch / Source Commit**：`codex/fulfillment-0003-02` / `240965c`，基线 `b090104`。
 - **Changed Files**：新增 `EcommerceWebhookSecurity`、`EcommerceWebhookController`、`ExternalIntercepts`；复用 `OperationReceipts`、`InboundReceipts` 与 `ParcelStateMachine`；在 `HomePickupAuthorizations`、`TransferBatches` 和 `CourierPickups` 接入拦截待办检查；新增 V21 和存量迁移测试，扩充 `CourierPickupHttpTests`。
 - **Tests / Test Results**：
-  - 红灯（2026-12-04 北京时间，退出码 1） `mvn -o -B -ntp "-Dtest=CourierPickupHttpTests#webhook*" test`。实现前两项预期失败，回调分别返回原会话链的 403，未达到 401 和 200。日志 `%TEMP%/dd-s4-02-red-offline.log`。
-  - 回归和构建（同日，Java 21、Testcontainers MySQL 8.4.13，退出码 0） `mvn -o -B -ntp "-Dtest=CourierPickupHttpTests,ParcelStateMachineTests,CourierLoadReturnHttpTests,TransferBatchHttpTests,BrandParcelMigrationTests,StationAuthorizationTests,WebhookEventMigrationTests,RecipientAuthTests,DraftPlanHttpTests" package`。58 项通过，0 失败、0 错误、0 跳过。核对了十路并发回执、换键重投、同键换参、异常与审计落库、授权撤销、后续扫码拒绝、退款与改址签名鉴权、员工会话无法替代回调签名、跨网点和终态拒绝、实领后改址与回库、V21 空库和已有员工事件升级。日志 `%TEMP%/dd-s4-02-final.log`。
+  - 红灯（2026-12-04 北京时间，退出码 1） `mvn -o -B -ntp "-Dtest=CourierPickupHttpTests#webhook*" test`。实现前两项预期失败，回调分别返回原会话链的 403，未达到 401 和 200。日志 `delivery/target/dd-s4-02-red-offline.log`。
+  - 回归和构建（同日，Java 21、Testcontainers MySQL 8.4.13，退出码 0） `mvn -o -B -ntp "-Dtest=CourierPickupHttpTests,ParcelStateMachineTests,CourierLoadReturnHttpTests,TransferBatchHttpTests,BrandParcelMigrationTests,StationAuthorizationTests,WebhookEventMigrationTests,RecipientAuthTests,DraftPlanHttpTests" package`。58 项通过，0 失败、0 错误、0 跳过。核对了十路并发回执、换键重投、同键换参、异常与审计落库、授权撤销、后续扫码拒绝、退款与改址签名鉴权、员工会话无法替代回调签名、跨网点和终态拒绝、实领后改址与回库、V21 空库和已有员工事件升级。日志 `delivery/target/dd-s4-02-final.log`。
 - **开发者自检**：逐条对照验收，确认固定网点范围、签名链路隔离、锁序、已领件保管与退款终态冲突。检查暂存文件与 `git diff --cached --check`，通过。
 - **Unverified Items / Blockers**：真实电商调用方签名联调、独立 Review 和合入后的全量 `verify` 待执行。当前开发无阻塞。
 
