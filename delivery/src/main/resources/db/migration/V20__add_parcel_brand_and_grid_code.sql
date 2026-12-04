@@ -1,0 +1,3 @@
+ALTER TABLE parcel
+    ADD COLUMN brand_code VARCHAR(32) NULL,
+    ADD COLUMN grid_code VARCHAR(32) NULL;

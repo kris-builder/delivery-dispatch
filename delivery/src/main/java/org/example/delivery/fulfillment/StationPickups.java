@@ -110,7 +110,12 @@ public class StationPickups {
                 """).param("parcel", parcel.id()).query((row, index) -> row.getObject(1, Long.class))
                 .optional().orElse(null);
         roster.requireStationPoint(actor.networkId(), station, parcel.point());
-        if (!parcel.point().equals(agreedPoint) || !"AT_PICKUP_STATION".equals(parcel.stage())) throw conflict();
+        if (!parcel.point().equals(agreedPoint)) throw conflict();
+        if (action == Action.PICKUP) {
+            ParcelStateMachine.advance(parcel.stage(), ParcelStateMachine.Action.STATION_PICKUP);
+        } else if (!"AT_PICKUP_STATION".equals(parcel.stage())) {
+            throw conflict();
+        }
         var auth = authorization.filter(a -> "USED".equals(a.status()) && "STATION_TRANSFER".equals(a.kind())
                 && a.network() == actor.networkId() && a.station() == station).orElseThrow(StationPickups::conflict);
         var receipt = jdbc.sql("""

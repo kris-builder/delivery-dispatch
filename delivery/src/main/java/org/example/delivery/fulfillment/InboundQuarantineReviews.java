@@ -6,6 +6,7 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 
 import org.example.delivery.fulfillment.InboundQuarantines.Kind;
+import org.example.delivery.fulfillment.ParcelStateMachine.Action;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
@@ -93,16 +94,17 @@ class InboundQuarantineReviews {
         if (receipts.activeReceipt(parcel.id()).isPresent()) {
             throw blocked("该运单已有有效实收，请核对是否为同一实物。");
         }
+        Action action = Action.RECEIVE_EXPECTED;
         if (pending.kind() == Kind.UNLISTED) {
-            if (!"QUARANTINED".equals(parcel.stage()) || !pending.parcelId().equals(parcel.id())) {
-                throw blocked("该暂存件的当前状态不支持放行。");
+            if (!pending.parcelId().equals(parcel.id())) {
+                throw blocked("核对运单与暂存件不一致。");
             }
+            action = Action.RELEASE_QUARANTINE;
+            ParcelStateMachine.advance(parcel.stage(), action);
             supplementExpected(targetBatch, parcel.id(), request, now);
-        } else if (!"EXPECTED".equals(parcel.stage())) {
-            throw blocked("该运单仍有其他拦截，请先核对异常状态。");
         }
         // The dispatcher records the verification and receipt. The on-site operator retains the sorting credit.
-        var receipt = receipts.createReceipt(employee, targetBatch, parcel.id(), waybill, operation, now, false,
+        var receipt = receipts.createReceipt(employee, targetBatch, parcel, waybill, operation, now, action,
                 pending.reportedBy());
         return record(employee, id, request, "RELEASED", parcel.id(), waybill,
                 Long.parseLong(receipt.receiptId()), operation, now);
@@ -123,13 +125,14 @@ class InboundQuarantineReviews {
         if (pending.parcelId() != null) {
             var parcel = receipts.lockParcel(employee.unitId(), pending.waybill()).orElseThrow(() ->
                     blocked("查不到需要交回的暂存件。"));
-            if (!"QUARANTINED".equals(parcel.stage()) || receipts.activeReceipt(parcel.id()).isPresent()) {
+            if (receipts.activeReceipt(parcel.id()).isPresent()) {
                 throw blocked("该件的当前状态不支持交回。");
             }
+            String nextStage = ParcelStateMachine.advance(parcel.stage(), Action.RETURN_UPSTREAM);
             jdbc.sql("""
-                    UPDATE parcel SET stage = 'RETURNED_UPSTREAM', holder_kind = NULL, holder_unit_id = NULL,
+                    UPDATE parcel SET stage = :stage, holder_kind = NULL, holder_unit_id = NULL,
                                       version = version + 1, updated_at = :now WHERE id = :id
-                    """).param("now", now).param("id", parcel.id()).update();
+                    """).param("stage", nextStage).param("now", now).param("id", parcel.id()).update();
             var details = json.createObjectNode();
             details.put("quarantineId", Long.toString(id));
             receipts.writeEvent(employee, parcel.id(), operation, now, "INBOUND_RETURNED_UPSTREAM", details);

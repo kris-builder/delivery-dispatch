@@ -100,6 +100,81 @@ class InboundBatchTests {
         }
     }
 
+    @Test
+    void importsAndReceivesBrandedParcelsWithoutChangingExactWaybills() throws Exception {
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
+            var sf = Map.of("waybillNo", "00SF-a", "brandCode", "SF",
+                    "brandPayload", Map.of("routing", Map.of("threeSegmentCode", "01-HB-A9")));
+            var zto = Map.of("waybillNo", "00ZTO-a", "brandCode", "ZTO",
+                    "brandPayload", Map.of("routingSegments", List.of("09", "WH", "a2")));
+            var legacy = Map.of("waybillNo", "000LEGACY");
+            var request = manifest("S4-BRAND", List.of(sf, Map.of("waybillNo", "00ZTO-a"), legacy));
+            var batch = expect(201, dispatcher.post(BATCHES, request, dispatcher.csrf()));
+            assertParcel("00SF-a", "EXPECTED|SF|01-HB-A9");
+            assertParcel("00ZTO-a", "EXPECTED|-|-");
+            assertEquals("INVALID_REQUEST", expect(400, dispatcher.post(BATCHES,
+                    manifest("S4-UNKNOWN", List.of(Map.of("waybillNo", "000UNKNOWN", "brandCode", "UNKNOWN"))),
+                    dispatcher.csrf())).path("code").asText());
+            var changed = manifest("S4-BRAND", List.of(Map.of("waybillNo", "00SF-a", "brandCode", "SF"),
+                    Map.of("waybillNo", "00ZTO-a"), legacy));
+            assertEquals("INBOUND_MANIFEST_CONFLICT", expect(409, dispatcher.post(BATCHES, changed,
+                    dispatcher.csrf())).path("code").asText());
+
+            String scans = BATCHES + "/" + batch.path("id").asText() + "/receipts";
+            var csrf = operator.csrf();
+            assertEquals("WAYBILL_NOT_EXPECTED", expect(409, operator.post(scans,
+                    Map.of("waybillNo", "00SF-A"), csrf, "s4-brand-wrong-case")).path("code").asText());
+            expect(201, operator.post(scans, Map.of("waybillNo", "00SF-a"), csrf, "s4-brand-sf"));
+            var receipt = expect(201, operator.post(scans, zto, csrf, "s4-brand-zto"));
+            assertEquals(receipt, expect(201, operator.post(scans, zto, csrf, "s4-brand-zto")));
+            assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, operator.post(scans,
+                    Map.of("waybillNo", "00ZTO-a", "brandCode", "ZTO"), csrf, "s4-brand-zto")).path("code").asText());
+            assertEquals("WAYBILL_BRAND_CONFLICT", expect(409, operator.post(scans,
+                    Map.of("waybillNo", "00ZTO-a", "brandCode", "SF"), csrf, "s4-brand-conflict")).path("code").asText());
+            expect(201, operator.post(scans, legacy, csrf, "s4-brand-legacy"));
+            assertParcel("00SF-a", "IN_STATION|SF|01-HB-A9");
+            assertParcel("00ZTO-a", "IN_STATION|ZTO|09-WH-a2");
+            assertParcel("000LEGACY", "IN_STATION|-|-");
+        }
+    }
+
+    @Test
+    void preservesTheLegacyManifestFingerprint() throws Exception {
+        try (var dispatcher = login(port, "dispatcher-zhou")) {
+            var request = manifest("S4-LEGACY-HASH", List.of(Map.of("waybillNo", "000OLD")));
+            var batch = expect(201, dispatcher.post(BATCHES, request, dispatcher.csrf()));
+            String oldPayload = """
+                    [{"waybillNo":"000OLD","recipientPhone":null,"street":null,"community":null,"address":null}]
+                    """.strip();
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM inbound_batch WHERE id = :batch
+                      AND source_fingerprint = UNHEX(SHA2(:legacy, 256))
+                    """).param("batch", batch.path("id").asText()).param("legacy", oldPayload).query(Integer.class).single());
+        }
+    }
+
+    @Test
+    void rejectsReceiptFromTerminalStateWithoutCreatingAnActiveReceipt() throws Exception {
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
+            var line = Map.of("waybillNo", "000S4-DELIVERED");
+            var batch = expect(201, dispatcher.post(BATCHES, manifest("S4-FSM", List.of(line)), dispatcher.csrf()));
+            jdbc.sql("UPDATE parcel SET stage = 'DELIVERED' WHERE waybill_no = '000S4-DELIVERED'").update();
+            String scans = BATCHES + "/" + batch.path("id").asText() + "/receipts";
+            assertEquals("PARCEL_STATE_CONFLICT", expect(409, operator.post(scans, line, operator.csrf(),
+                    "s4-fsm-terminal")).path("code").asText());
+            assertParcel("000S4-DELIVERED", "DELIVERED|-|-");
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM inbound_receipt WHERE batch_id = :batch")
+                    .param("batch", batch.path("id").asText()).query(Integer.class).single());
+        }
+    }
+
+    private void assertParcel(String waybill, String state) {
+        assertEquals(state, jdbc.sql("""
+                SELECT CONCAT(stage, '|', COALESCE(brand_code, '-'), '|', COALESCE(grid_code, '-'))
+                FROM parcel WHERE waybill_no = :waybill
+                """).param("waybill", waybill).query(String.class).single());
+    }
+
     static Map<String, ?> manifest(String code, List<? extends Map<String, ?>> parcels) {
         return Map.of("targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", code, "parcels", parcels);
     }

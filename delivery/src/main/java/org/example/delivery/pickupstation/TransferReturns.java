@@ -3,6 +3,7 @@ package org.example.delivery.pickupstation;
 import java.time.LocalDateTime;
 import java.util.Objects;
 
+import org.example.delivery.fulfillment.ParcelStateMachine;
 import org.example.delivery.fulfillment.TransferCustody;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
@@ -77,7 +78,7 @@ class TransferReturns {
             throw conflict("扫码运单与现场差异不一致。");
         }
         if (item != null) {
-            records.lockParcel(batch, item, TransferHandovers.Phase.ARRIVAL);
+            records.lockParcel(batch, item, ParcelStateMachine.Action.RECEIVE_TRANSFER_RETURN);
             records.lockAuthorization(batch, item, TransferHandovers.Phase.ARRIVAL);
         }
         jdbc.sql("SELECT id FROM parcel_exception WHERE id=:exception FOR UPDATE")

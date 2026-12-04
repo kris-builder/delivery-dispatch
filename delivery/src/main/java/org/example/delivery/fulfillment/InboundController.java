@@ -71,8 +71,7 @@ class InboundController {
     ResponseEntity<InboundReceipts.Receipt> scan(@AuthenticationPrincipal EmployeePrincipal employee,
                                                  @PathVariable long batchId, @RequestBody ScanInput input,
                                                  @RequestHeader("Idempotency-Key") String key) {
-        String waybill = InboundBatches.requiredText(input.waybillNo(), 64, "运单号");
-        var operation = receipts.scan(employee, batchId, waybill, key);
+        var operation = receipts.scan(employee, batchId, input.waybillNo(), input.brandCode(), input.brandPayload(), key);
         var result = operation.result();
         return operation.status() == 201
                 ? ResponseEntity.created(URI.create("/api/v1/staff/inbound-receipts/" + result.receiptId())).body(result)
@@ -132,5 +131,5 @@ class InboundController {
 
     record HomeStagingDetail(String batchId, List<HomeStagingCandidates.Candidate> candidates) {}
     record AssignmentInput(long areaId) {}
-    record ScanInput(JsonNode waybillNo) {}
+    record ScanInput(JsonNode waybillNo, JsonNode brandCode, JsonNode brandPayload) {}
 }

@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
+import org.example.delivery.fulfillment.ParcelStateMachine;
 import org.example.delivery.fulfillment.TransferCustody;
 import org.example.delivery.fulfillment.TransferCustody.Approval;
 import org.example.delivery.fulfillment.TransferCustody.Audit;
@@ -96,10 +97,11 @@ class TransferHandoverRecords {
     }
 
     void lockParcel(Batch batch, Prepared entry, Phase phase) {
-        lockParcel(batch, entry.item(), phase);
+        lockParcel(batch, entry.item(), phase == Phase.LOAD
+                ? ParcelStateMachine.Action.SEND_TO_STATION : ParcelStateMachine.Action.RECEIVE_AT_STATION);
     }
 
-    void lockParcel(Batch batch, Item item, Phase phase) {
+    void lockParcel(Batch batch, Item item, ParcelStateMachine.Action transition) {
         var parcel = jdbc.sql("""
                 SELECT stage, holder_kind, holder_unit_id, holder_worker_id, holder_point_id
                 FROM parcel WHERE id=:parcel AND network_id=:network FOR UPDATE
@@ -108,11 +110,10 @@ class TransferHandoverRecords {
                         row.getObject("holder_unit_id", Long.class), row.getObject("holder_worker_id", Long.class),
                         row.getObject("holder_point_id", Long.class)))
                 .optional().orElseThrow(TransferRoster::notFound);
-        boolean held = phase == Phase.LOAD
-                ? "IN_STATION".equals(parcel.stage()) && "NETWORK".equals(parcel.kind())
-                    && Objects.equals(parcel.unit(), batch.network()) && parcel.worker() == null
-                : "IN_TRANSFER".equals(parcel.stage()) && "WORKER".equals(parcel.kind())
-                    && Objects.equals(parcel.worker(), batch.driver()) && parcel.unit() == null;
+        ParcelStateMachine.advance(parcel.stage(), transition);
+        boolean held = transition == ParcelStateMachine.Action.SEND_TO_STATION
+                ? "NETWORK".equals(parcel.kind()) && Objects.equals(parcel.unit(), batch.network()) && parcel.worker() == null
+                : "WORKER".equals(parcel.kind()) && Objects.equals(parcel.worker(), batch.driver()) && parcel.unit() == null;
         if (!held || parcel.point() != null) {
             throw conflict("运单 " + item.waybill() + " 的当前保管或状态不允许交接。");
         }

@@ -3,6 +3,7 @@ package org.example.delivery.fulfillment;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 
+import org.example.delivery.fulfillment.ParcelStateMachine.Action;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
@@ -85,7 +86,8 @@ class InboundQuarantines {
         }
 
         if (report.kind() == Kind.DAMAGED) {
-            var receipt = receipts.createReceipt(employee, batch, parcel.id(), report.waybill(), operation, now, true);
+            var receipt = receipts.createReceipt(employee, batch, parcel, report.waybill(), operation, now,
+                    Action.QUARANTINE, employee.accountId());
             return insert(employee, batch, report, parcel.id(), Long.parseLong(receipt.receiptId()), null, operation, now);
         }
 
@@ -98,11 +100,12 @@ class InboundQuarantines {
         if (receipts.isExpected(parcel.id())) {
             throw InboundReceipts.batchMismatch();
         }
+        String nextStage = ParcelStateMachine.advance(parcel.stage(), Action.QUARANTINE);
         jdbc.sql("""
-                UPDATE parcel SET stage = 'QUARANTINED', holder_kind = 'NETWORK', holder_unit_id = :unit,
+                UPDATE parcel SET stage = :stage, holder_kind = 'NETWORK', holder_unit_id = :unit,
                                   version = version + 1, updated_at = :now
                 WHERE id = :parcel
-                """).param("unit", unit).param("now", now).param("parcel", parcel.id()).update();
+                """).param("stage", nextStage).param("unit", unit).param("now", now).param("parcel", parcel.id()).update();
         return insert(employee, batch, report, parcel.id(), null, null, operation, now);
     }
 

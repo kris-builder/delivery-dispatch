@@ -6,6 +6,9 @@ import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.Optional;
 
+import org.example.delivery.fulfillment.BrandWaybillAdapter.Metadata;
+import org.example.delivery.fulfillment.BrandWaybillAdapter.Waybill;
+import org.example.delivery.fulfillment.ParcelStateMachine.Action;
 import org.example.delivery.fulfillment.InboundAreaMatcher.Match;
 import org.example.delivery.fulfillment.InboundAreaMatcher.PendingReason;
 import org.example.delivery.identity.EmployeePrincipal;
@@ -45,23 +48,32 @@ class InboundReceipts {
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final InboundBatches batches;
+    private final BrandWaybillAdapterFactory waybills;
     private final Optional<InboundAreaMatcher> matcher;
 
     InboundReceipts(JdbcClient jdbc, ObjectMapper json, InboundBatches batches,
-                    Optional<InboundAreaMatcher> matcher, OperationReceipts operations) {
+                    Optional<InboundAreaMatcher> matcher, OperationReceipts operations,
+                    BrandWaybillAdapterFactory waybills) {
         this.jdbc = jdbc;
         this.operations = operations;
         this.json = json;
         this.batches = batches;
         this.matcher = matcher;
+        this.waybills = waybills;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Operation scan(EmployeePrincipal employee, long batchId, String waybill, String key) {
+    public Operation scan(EmployeePrincipal employee, long batchId, JsonNode waybillNo, JsonNode brandCode,
+                          JsonNode brandPayload, String key) {
         requireOperator(employee);
         OperationReceipts.requireOperationKey(key);
         batches.requireBatch(employee.unitId(), batchId);
-        byte[] hash = OperationReceipts.hash((batchId + "\n" + waybill).getBytes(StandardCharsets.UTF_8));
+        var input = waybills.parse(waybillNo, brandCode, brandPayload);
+        String waybill = input.waybillNo();
+        // Preserve operation receipts hashed before branded scans were introduced.
+        byte[] hash = OperationReceipts.hash(input.brandCode() == null
+                ? (batchId + "\n" + waybill).getBytes(StandardCharsets.UTF_8)
+                : json.writeValueAsBytes(new BrandedScan(batchId, input)));
         var operation = operations.reserveOperation(employee.accountId(), COMMAND, key, hash);
         if (operation.result() != null) {
             return json.readValue(operation.result(), Operation.class);
@@ -72,9 +84,14 @@ class InboundReceipts {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "WAYBILL_QUARANTINED", "此件已暂存，等待上游核对。");
         }
         LocalDateTime now = BeijingTime.now();
-        Operation response = active.isPresent()
-                ? new Operation(200, active.get().asDuplicate())
-                : new Operation(201, createReceipt(employee, batchId, parcel.id(), waybill, operation.id(), now, false));
+        Operation response;
+        if (active.isPresent()) {
+            parcel.metadata().merge(input);
+            response = new Operation(200, active.get().asDuplicate());
+        } else {
+            response = new Operation(201, createReceipt(employee, batchId, parcel, waybill, operation.id(), now,
+                    Action.RECEIVE, employee.accountId(), input));
+        }
         operations.completeOperation(operation.id(), response, now);
         return response;
     }
@@ -104,9 +121,10 @@ class InboundReceipts {
     }
 
     Optional<LockedParcel> lockParcel(long unit, String waybill) {
-        return jdbc.sql("SELECT id, stage FROM parcel WHERE network_id = :network AND waybill_no = :waybill FOR UPDATE")
+        return jdbc.sql("SELECT id, stage, brand_code, grid_code FROM parcel WHERE network_id = :network AND waybill_no = :waybill FOR UPDATE")
                 .param("network", unit).param("waybill", waybill)
-                .query((row, index) -> new LockedParcel(row.getLong("id"), row.getString("stage"))).optional();
+                .query((row, index) -> new LockedParcel(row.getLong("id"), row.getString("stage"),
+                        new Metadata(row.getString("brand_code"), row.getString("grid_code")))).optional();
     }
 
     Optional<Receipt> activeReceipt(long parcel) {
@@ -114,30 +132,36 @@ class InboundReceipts {
                 .param("parcel", parcel).query(RECEIPT_MAPPER).optional();
     }
 
-    Receipt createReceipt(EmployeePrincipal employee, long batch, long parcel, String waybill, long operation,
-                          LocalDateTime now, boolean damaged) {
-        return createReceipt(employee, batch, parcel, waybill, operation, now, damaged, employee.accountId());
+    Receipt createReceipt(EmployeePrincipal employee, long batch, LockedParcel parcel, String waybill, long operation,
+                          LocalDateTime now, Action action, long creditedEmployee) {
+        return createReceipt(employee, batch, parcel, waybill, operation, now, action, creditedEmployee,
+                new Waybill(waybill, null, null));
     }
 
-    Receipt createReceipt(EmployeePrincipal employee, long batch, long parcel, String waybill, long operation,
-                          LocalDateTime now, boolean damaged, long creditedEmployee) {
+    private Receipt createReceipt(EmployeePrincipal employee, long batch, LockedParcel locked, String waybill,
+                                  long operation, LocalDateTime now, Action action, long creditedEmployee, Waybill input) {
+        long parcel = locked.id();
         ExpectedAddress expected = jdbc.sql("""
                 SELECT recipient_phone, street, community, address FROM inbound_expected
                 WHERE batch_id = :batch AND parcel_id = :parcel
                 """).param("batch", batch).param("parcel", parcel).query((row, index) -> new ExpectedAddress(
                         row.getString("recipient_phone"), row.getString("street"), row.getString("community"),
                         row.getString("address"))).optional().orElseThrow(() -> wrongBatch(parcel));
+        String nextStage = ParcelStateMachine.advance(locked.stage(), action);
+        var metadata = locked.metadata().merge(input);
+        boolean damaged = action == Action.QUARANTINE;
         Match match = damaged ? null : matchAddress(employee.unitId(), expected);
         Long areaId = match == null || match.area() == null ? null : match.area().id();
         String name = areaId == null ? null : match.area().name();
         PendingReason pending = match == null ? null : match.pendingReason();
         jdbc.sql("""
                 UPDATE parcel SET stage = :stage, holder_kind = 'NETWORK', holder_unit_id = :unit,
+                    brand_code = :brand, grid_code = :grid,
                     recipient_phone = :phone, street = :street, community = :community, address = :address,
                     address_area_id = :area, address_area_name = :areaName, pending_area_reason = :pending,
                     version = version + 1, updated_at = :now
                 WHERE id = :parcel
-                """).param("stage", damaged ? "QUARANTINED" : "IN_STATION")
+                """).param("stage", nextStage).param("brand", metadata.brandCode()).param("grid", metadata.gridCode())
                 .param("unit", employee.unitId()).param("phone", expected.phone()).param("street", expected.street())
                 .param("community", expected.community()).param("address", expected.address()).param("area", areaId)
                 .param("areaName", name).param("pending", pending == null ? null : pending.name())
@@ -233,7 +257,8 @@ class InboundReceipts {
     }
 
     private record ExpectedAddress(String phone, String street, String community, String address) {}
-    record LockedParcel(long id, String stage) {}
+    private record BrandedScan(long batchId, Waybill waybill) {}
+    record LockedParcel(long id, String stage, Metadata metadata) {}
     record Operation(int status, Receipt result) {}
     record ReceiptArea(String id, String name) {}
     record Receipt(String status, String receiptId, String batchId, String waybillNo, OffsetDateTime receivedAt,

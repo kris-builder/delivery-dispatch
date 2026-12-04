@@ -274,8 +274,8 @@ public class CourierPickups {
         }
 
         // Verify in-station custody and lock receipt, area, agreement (matching HomeStagingCandidates order).
-        if (!"IN_STATION".equals(parcel.stage())
-                || !"NETWORK".equals(parcel.holderKind())
+        String nextStage = ParcelStateMachine.advance(parcel.stage(), ParcelStateMachine.Action.PICK_UP);
+        if (!"NETWORK".equals(parcel.holderKind())
                 || !Objects.equals(parcel.holderUnitId(), unitId)
                 || parcel.holderWorkerId() != null
                 || parcel.pendingAreaReason() != null
@@ -349,10 +349,10 @@ public class CourierPickups {
         // Update parcel custody, consume authorization, write event, handover, and trip_parcel atomically.
         jdbc.sql("""
                 UPDATE parcel
-                SET stage = 'OUT_FOR_DELIVERY', holder_kind = 'WORKER', holder_unit_id = NULL,
+                SET stage = :stage, holder_kind = 'WORKER', holder_unit_id = NULL,
                     holder_worker_id = :worker, version = version + 1, updated_at = :now
                 WHERE id = :parcel
-                """).param("worker", workerId).param("now", now).param("parcel", parcel.id()).update();
+                """).param("stage", nextStage).param("worker", workerId).param("now", now).param("parcel", parcel.id()).update();
 
         long nextAuthVersion = auth.version() + 1;
         jdbc.sql("""
@@ -748,8 +748,8 @@ public class CourierPickups {
             throw loadReturnStateConflict();
         }
 
+        String nextStage = ParcelStateMachine.advance(parcel.stage(), ParcelStateMachine.Action.RETURN_LOAD);
         if (latest.outcome() != null
-                || !"OUT_FOR_DELIVERY".equals(parcel.stage())
                 || !"WORKER".equals(parcel.holderKind())
                 || parcel.holderUnitId() != null
                 || !Objects.equals(parcel.holderWorkerId(), workerId)) {
@@ -787,10 +787,10 @@ public class CourierPickups {
         long nextParcelVersion = parcel.version() + 1;
         jdbc.sql("""
                 UPDATE parcel
-                SET stage = 'IN_STATION', holder_kind = 'NETWORK', holder_unit_id = :unit,
+                SET stage = :stage, holder_kind = 'NETWORK', holder_unit_id = :unit,
                     holder_worker_id = NULL, version = :nextVersion, updated_at = :now
                 WHERE id = :parcel
-                """).param("unit", unitId).param("nextVersion", nextParcelVersion)
+                """).param("stage", nextStage).param("unit", unitId).param("nextVersion", nextParcelVersion)
                 .param("now", now).param("parcel", parcel.id()).update();
 
         String finalAuthStatus = authOpt.map(LockedAuthorization::status).orElse(null);

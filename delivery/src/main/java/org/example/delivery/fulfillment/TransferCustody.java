@@ -2,6 +2,7 @@ package org.example.delivery.fulfillment;
 
 import java.time.LocalDateTime;
 
+import org.example.delivery.fulfillment.ParcelStateMachine.Action;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -25,16 +26,16 @@ public class TransferCustody {
     }
 
     public long send(Audit audit, CheckedParcel checked) {
-        return transfer(audit, checked, "STATION_TRANSFER_SENT", "IN_TRANSFER",
+        return transfer(audit, checked, "STATION_TRANSFER_SENT", Action.SEND_TO_STATION,
                 new Holder("NETWORK", audit.network(), null, null), new Holder("WORKER", null, audit.driver(), null));
     }
 
     public long receive(Audit audit, CheckedParcel checked, long point) {
-        return transfer(audit, checked, "STATION_TRANSFER_RECEIVED", "AT_PICKUP_STATION",
+        return transfer(audit, checked, "STATION_TRANSFER_RECEIVED", Action.RECEIVE_AT_STATION,
                 new Holder("WORKER", null, audit.driver(), null), new Holder("PICKUP_STATION", null, null, point));
     }
 
-    private long transfer(Audit audit, CheckedParcel checked, String type, String stage, Holder from, Holder to) {
+    private long transfer(Audit audit, CheckedParcel checked, String type, Action action, Holder from, Holder to) {
         var details = details(audit).put("transferItemId", Long.toString(checked.item()));
         if (checked.approval() != null) {
             details.put("approvalId", Long.toString(checked.approval().id())).put("inPersonInspection", true)
@@ -53,7 +54,7 @@ public class TransferCustody {
                 .param("unit", audit.unit()).param("operation", audit.operation()).param("now", audit.now())
                 .param("details", json.writeValueAsString(details)).update(key, "id");
         long event = key.getKey().longValue();
-        move(checked.parcel(), event, stage, from, to,
+        move(checked.parcel(), event, action, from, to,
                 checked.approval() == null ? "NORMAL" : "IN_PERSON_INSPECTION", audit.now());
         return event;
     }
@@ -65,17 +66,17 @@ public class TransferCustody {
     public long returnToNetwork(EmployeePrincipal actor, long driver, long parcel, long operation,
                                 LocalDateTime now, ObjectNode details, String condition) {
         long event = events.writeEvent(actor, parcel, operation, now, "TRANSFER_RETURN_RECEIVED", details);
-        move(parcel, event, "STATION_RETURNED", new Holder("WORKER", null, driver, null),
+        move(parcel, event, Action.RECEIVE_TRANSFER_RETURN, new Holder("WORKER", null, driver, null),
                 new Holder("NETWORK", actor.unitId(), null, null), condition, now);
         return event;
     }
 
     void giveToRecipient(long parcel, long point, long event, String condition, LocalDateTime now) {
-        move(parcel, event, "DELIVERED", new Holder("PICKUP_STATION", null, null, point),
+        move(parcel, event, Action.STATION_PICKUP, new Holder("PICKUP_STATION", null, null, point),
                 new Holder("RECIPIENT", null, null, null), condition, now);
     }
 
-    private void move(long parcel, long event, String stage, Holder from, Holder to,
+    private void move(long parcel, long event, Action action, Holder from, Holder to,
                       String condition, LocalDateTime now) {
         jdbc.sql("""
                 INSERT INTO custody_handover (event_id, from_kind, from_unit_id, from_worker_id, from_point_id, to_kind, to_unit_id,
@@ -88,7 +89,7 @@ public class TransferCustody {
         jdbc.sql("""
                 UPDATE parcel SET stage=:stage, holder_kind=:kind, holder_unit_id=:unit, holder_worker_id=:worker,
                                   holder_point_id=:point, updated_at=:now, version=version+1 WHERE id=:parcel
-                """).param("stage", stage).param("kind", to.kind()).param("unit", to.unit()).param("worker", to.worker())
+                """).param("stage", ParcelStateMachine.target(action)).param("kind", to.kind()).param("unit", to.unit()).param("worker", to.worker())
                 .param("point", to.point()).param("now", now).param("parcel", parcel).update();
     }
 

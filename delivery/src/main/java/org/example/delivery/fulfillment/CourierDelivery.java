@@ -99,9 +99,8 @@ public class CourierDelivery {
         if (courier != null && !Objects.equals(courier, parcel.workerId())) {
             throw notFound();
         }
-        String requiredStage = action == Action.RETURNED ? Action.FAILED.stage : "OUT_FOR_DELIVERY";
-        if (!requiredStage.equals(parcel.stage()) || !"WORKER".equals(parcel.holderKind())
-                || parcel.workerId() == null) {
+        String nextStage = ParcelStateMachine.advance(parcel.stage(), action.transition);
+        if (!"WORKER".equals(parcel.holderKind()) || parcel.workerId() == null) {
             throw stateConflict();
         }
         long worker = parcel.workerId();
@@ -140,7 +139,7 @@ public class CourierDelivery {
                 UPDATE parcel SET stage = :stage, holder_kind = :holder, holder_unit_id = :holderUnit,
                     holder_worker_id = :holderWorker, version = version + 1, updated_at = :now
                 WHERE id = :parcel
-                """).param("stage", action.stage).param("holder", action.holder)
+                """).param("stage", nextStage).param("holder", action.holder)
                 .param("holderUnit", holderUnit).param("holderWorker", action == Action.FAILED ? worker : null)
                 .param("now", now).param("parcel", parcelId).update();
 
@@ -176,7 +175,7 @@ public class CourierDelivery {
 
         eta.parcelChanged(tripId, parcelId, now);
         var result = new Result(Long.toString(parcelId), parcel.waybillNo(), Long.toString(tripId),
-                Long.toString(unit), Long.toString(worker), action.eventType, action.stage, action.holder,
+                Long.toString(unit), Long.toString(worker), action.eventType, nextStage, action.holder,
                 BeijingTime.fromDatabase(now), reason);
         operations.completeOperation(operation.id(), result, now);
         return result;
@@ -191,17 +190,17 @@ public class CourierDelivery {
     }
 
     private enum Action {
-        DELIVERED("DELIVERED_TO_RECIPIENT", "DELIVERED", "RECIPIENT"),
-        FAILED("DELIVERY_FAILED", "PENDING_STATION_RETURN", "WORKER"),
-        RETURNED("STATION_RETURN_RECEIVED", "STATION_RETURNED", "NETWORK");
+        DELIVERED("DELIVERED_TO_RECIPIENT", ParcelStateMachine.Action.DELIVER, "RECIPIENT"),
+        FAILED("DELIVERY_FAILED", ParcelStateMachine.Action.FAIL_DELIVERY, "WORKER"),
+        RETURNED("STATION_RETURN_RECEIVED", ParcelStateMachine.Action.RECEIVE_FAILED_RETURN, "NETWORK");
 
         final String eventType;
-        final String stage;
+        final ParcelStateMachine.Action transition;
         final String holder;
 
-        Action(String eventType, String stage, String holder) {
+        Action(String eventType, ParcelStateMachine.Action transition, String holder) {
             this.eventType = eventType;
-            this.stage = stage;
+            this.transition = transition;
             this.holder = holder;
         }
     }
