@@ -19,13 +19,15 @@ public class HomePickupAuthorizations {
     private final HomeStagingCandidates candidates;
     private final InboundReceipts events;
     private final ObjectMapper json;
+    private final ExternalIntercepts intercepts;
 
     HomePickupAuthorizations(JdbcClient jdbc, HomeStagingCandidates candidates,
-                             InboundReceipts events, ObjectMapper json) {
+                             InboundReceipts events, ObjectMapper json, ExternalIntercepts intercepts) {
         this.jdbc = jdbc;
         this.candidates = candidates;
         this.events = events;
         this.json = json;
+        this.intercepts = intercepts;
     }
 
     public void requireAvailable(long unit, long batch, long parcel, String waybill, Snapshot snapshot) {
@@ -34,6 +36,9 @@ public class HomePickupAuthorizations {
                 .param("id", parcel).param("unit", unit).query(Long.class).optional();
         if (version.isEmpty() || version.get() != snapshot.parcelVersion()) {
             throw conflict(waybill, "包裹版本已变化。");
+        }
+        if (intercepts.hasOpenIntercept(parcel)) {
+            throw conflict(waybill, "有外部拦截待处理。");
         }
         var candidate = candidates.lockConfirmed(unit, batch, parcel)
                 .orElseThrow(() -> conflict(waybill, "已不符合本网点当前批次的上门备货条件。"));

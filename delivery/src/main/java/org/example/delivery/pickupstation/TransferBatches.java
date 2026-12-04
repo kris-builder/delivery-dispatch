@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.TreeMap;
 
+import org.example.delivery.fulfillment.ExternalIntercepts;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.station.TransferRoster;
@@ -25,12 +26,15 @@ class TransferBatches {
     private final TransferRoster roster;
     private final OperationReceipts operations;
     private final ObjectMapper json;
+    private final ExternalIntercepts intercepts;
 
-    TransferBatches(JdbcClient jdbc, TransferRoster roster, OperationReceipts operations, ObjectMapper json) {
+    TransferBatches(JdbcClient jdbc, TransferRoster roster, OperationReceipts operations, ObjectMapper json,
+                    ExternalIntercepts intercepts) {
         this.jdbc = jdbc;
         this.roster = roster;
         this.operations = operations;
         this.json = json;
+        this.intercepts = intercepts;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -64,6 +68,9 @@ class TransferBatches {
             if (jdbc.sql("SELECT id FROM inbound_quarantine WHERE active_parcel_id = :id")
                     .param("id", parcel).query(Long.class).optional().isPresent()) {
                 throw conflict(waybill, "仍在隔离待核。");
+            }
+            if (intercepts.hasOpenIntercept(parcel)) {
+                throw conflict(waybill, "有外部拦截待处理。");
             }
             long point = jdbc.sql("""
                     SELECT pickup_point_id FROM delivery_agreement
