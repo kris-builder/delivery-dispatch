@@ -4,14 +4,14 @@
 
 ## 快速定位目录
 
-- RESTful API 接口规范：L16–L101
+- RESTful API 接口规范：L16–L104
 - 通用契约：L18–L32
 - 时间约定：L33–L38
-- 核心接口目录：L39–L77
-- 用户认证和权限设计：L102–L130
-- 异常处理和日志规范：L131–L169
-- 测试策略：L170–L206
-- 开发验证与自检：L197–L206
+- 核心接口目录：L39–L80
+- 用户认证和权限设计：L105–L133
+- 异常处理和日志规范：L134–L172
+- 测试策略：L173–L209
+- 开发验证与自检：L200–L209
 
 ## RESTful API 接口规范
 
@@ -65,6 +65,7 @@
 | 分拨 | `GET /staff/transfer-driver/batches`、`GET /staff/transfer-driver/batches/{id}`、`POST /staff/transfer-driver/batches/{id}/load-confirmations`、`POST /staff/transfer-driver/batches/{id}/arrival-confirmations`、`POST /staff/transfer-driver/batches/{id}/return-confirmations`、`POST /staff/transfer-batches/{id}/receipts`、`POST /staff/transfer-batches/{id}/return-receipts` | 司机本人批次与装车/到站/带回确认、站长批签与逐票差异、原网点操作员扫码收回实退件（均已交付；`MISSING` 绝不伪造回交，所有写请求须 `Idempotency-Key`）。 |
 | 驿站 | `GET /staff/pickup-stations/{stationId}/inventory`、`POST /staff/pickup-stations/{stationId}/shelvings`、`POST /staff/pickup-stations/{stationId}/pickup-confirmations`、`POST /staff/pickup-stations/{stationId}/home-delivery-requests` | 站长/分拣员查本站实收库存并上架备货；仅站长核销自取（写 `delivery_result` 并释放授权）与登记改上门诉求（保持原自取约定与保管；均已交付，写请求须 `Idempotency-Key`）。 |
 | 异常 | `GET /staff/parcel-exceptions`、`POST /staff/parcel-exceptions`、`GET /staff/parcel-exceptions/{id}`、`POST /staff/parcel-exceptions/{id}/actions` | 按角色及异常阶段查询。登记时可用临时编号，跟进提交操作类型、当前版本和所需证明。找回和赔付分别按履约权限与异常状态校验。 |
+| 电商回调 | `POST /integrations/ecommerce/intercepts` | 对绑定网点的运单登记退款拦截或改址待办。返回 `exceptionId`、`eventId`、`kind` 和 `status`，并撤销未实领件的有效授权。 |
 | 停靠与估时 | `GET/POST /staff/delivery-trips/{tripId}/stop-orders`、`POST /staff/delivery-trips/{tripId}/stop-orders/skips` | 配送员读取本人开放趟次的站序，按 `expectedRouteVersion` 确认、改序或跳站。写入返回 `routeVersion`。 |
 | 停靠与估时 | `GET /staff/parcels/{parcelId}/route-estimate` | 调度和操作员查本网点票件，配送员仅查本人开放趟次中实际持有的件。返回估时、依据或实际交付。 |
 | 在途位置 | `POST /staff/delivery-trips/{tripId}/positions` | 增强阶段上报本人趟次的采集时间、坐标系、精度和点位。 |
@@ -74,6 +75,8 @@
 站序查询返回 `routeVersion`、`stops[{stopNo, displayName, state, parcels: [{parcelId, waybillNo}]}]` 和 `unassigned[{parcelId, waybillNo}]`，只列本趟仍待送且由配送员持有的运单。确认与改序提交 `{expectedRouteVersion, stops: [{displayName, parcelIds}]}`，跳站提交 `{expectedRouteVersion, stopNo}`。运单 ID 与版本为十进制字符串，站号为正整数。写请求带 `Idempotency-Key`，过期版本返回 `409 ROUTE_VERSION_CONFLICT`，已无法跳过的站点返回 `409 STOP_STATE_CONFLICT`，不可访问趟次返回 `404 RESOURCE_NOT_FOUND`。
 
 网点估时响应含 `parcelStage`、`remainingStops`、`calculatedAt`、`routeVersion`、`etaFrom`、`etaUntil`、`availabilityStatus`、`fallbackLevel`，有估算记录时附 `basis`。样本不足保留本次计算依据及 `UNAVAILABLE`，无有效记录时版本、时段、站数和计算时间为空。收件人详情在完成本人归属校验后以 `eta` 返回相同估时（内部计算依据仅员工可见）。已交付详情返回 `actualDelivery{deliveredAt, kind, destination}`，收件人的 `eta` 为空，员工估时时段为空。两个查询均只读，收件人越权与不存在维持同构 404。
+
+电商回调使用独立配置 `delivery.ecommerce-webhook.network-code` 和 `delivery.ecommerce-webhook.secret`。发送 `application/json`，正文不超过 8 KiB，字段为 `waybillNo`、`kind`（`INTERCEPT_REFUND` 或 `REROUTE_REQUEST`）及改址必填的 `newAddress`。将幂等键放在 `Idempotency-Key` 头或 `idempotencyKey` 字段，两处同时提供时须相同。用 UTF-8 编码的密钥对「幂等键头原值（缺省为空）+ LF + 原始请求体字节」做 HMAC-SHA256，将十六进制签名放在 `X-Webhook-Signature` 头。不合法的签名返回 `401 INVALID_WEBHOOK_SIGNATURE`，未绑定或已停用网点返回 `403 FORBIDDEN`。本次回调接入同一异常待办，保留实际保管人及原地址。同键同请求返回首次结果，同键换参返回 `409 IDEMPOTENCY_KEY_REUSED`，新拦截命中终态返回 `409 PARCEL_STATE_CONFLICT`。
 
 ### 接口样例
 
