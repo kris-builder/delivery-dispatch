@@ -36,7 +36,10 @@ class RecipientParcels {
             AND CAST(p.recipient_phone AS BINARY) IN (:phone, :localPhone)
             """;
     private static final String HAS_FULFILLMENT = """
-            EXISTS (SELECT 1 FROM parcel_event recorded
+            NOT (p.stage = 'EXPECTED' AND EXISTS (
+                SELECT 1 FROM inbound_receipt vr WHERE vr.parcel_id = p.id AND vr.voided_at IS NOT NULL
+            ))
+            AND EXISTS (SELECT 1 FROM parcel_event recorded
                     WHERE recorded.parcel_id = p.id
                       AND CAST(recorded.event_type AS BINARY) NOT IN ('INTERCEPT_REFUND', 'REROUTE_REQUEST'))
             """;
@@ -65,6 +68,7 @@ class RecipientParcels {
                 LEFT JOIN parcel_event latest ON latest.id = (
                     SELECT e.id FROM parcel_event e
                     WHERE e.parcel_id = p.id AND CAST(e.event_type AS BINARY) IN (:publicTypes)
+                      AND NOT EXISTS (SELECT 1 FROM inbound_receipt vr WHERE vr.scan_event_id = e.id AND vr.voided_at IS NOT NULL)
                     ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1
                 )
                 LEFT JOIN delivery_result r ON r.event_id=latest.id
@@ -107,6 +111,7 @@ class RecipientParcels {
                 FROM parcel_event e LEFT JOIN delivery_result r ON r.event_id=e.id
                     AND r.kind IN ('STATION_PICKUP_READY','STATION_PICKED_UP')
                 WHERE e.parcel_id = :id AND CAST(e.event_type AS BINARY) IN (:publicTypes)
+                  AND NOT EXISTS (SELECT 1 FROM inbound_receipt vr WHERE vr.scan_event_id = e.id AND vr.voided_at IS NOT NULL)
                 ORDER BY e.occurred_at, e.id
                 """).param("id", parcelId).param("publicTypes", PUBLIC_LABELS.keySet())
                 .query((row, index) -> publicEvent(row)).list();

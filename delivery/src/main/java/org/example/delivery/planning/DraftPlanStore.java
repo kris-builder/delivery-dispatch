@@ -104,6 +104,11 @@ class DraftPlanStore {
                 row.getString("status"), row.getLong("version"))).optional().orElseThrow(DraftPlanStore::notFound);
     }
 
+    void requireOwnership(long network, long id) {
+        jdbc.sql("SELECT id FROM delivery_plan WHERE id = :id AND network_id = :network")
+                .param("id", id).param("network", network).query(Long.class).optional().orElseThrow(DraftPlanStore::notFound);
+    }
+
     void updateVersion(long id, long version) {
         jdbc.sql("UPDATE delivery_plan SET version = :version WHERE id = :id")
                 .param("version", version).param("id", id).update();

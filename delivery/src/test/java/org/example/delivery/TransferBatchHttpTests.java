@@ -181,6 +181,21 @@ class TransferBatchHttpTests {
             }
             expect(201, dispatcher.post(BATCHES, retry, dispatcher.csrf(), "rollback"));
             assertPublishCounts("3", "6");
+
+            String receipt = jdbc.sql("SELECT id FROM inbound_receipt WHERE active_parcel_id = :parcel")
+                    .param("parcel", first).query(String.class).single();
+            String receiptPath = "/staff/inbound-receipts/" + receipt;
+            String version = expect(200, dispatcher.get(receiptPath)).path("parcelVersion").asText();
+            expect(409, dispatcher.post(receiptPath + "/voids",
+                    Map.of("expectedVersion", version, "reason", "误录运单号"), dispatcher.csrf(), "void-transfer-active"));
+            assertFalse(expect(200, dispatcher.get(receiptPath)).path("voided").asBoolean());
+
+            jdbc.sql("UPDATE parcel_authorization SET status = 'REVOKED', version = 1 WHERE parcel_id = :parcel")
+                    .param("parcel", first).update();
+            expect(200, dispatcher.get(BATCHES + "/candidates?waybillNo=V19-PICKUP1&targetUnitId=" + station));
+            expect(201, dispatcher.post(BATCHES, request(station, driver, first), dispatcher.csrf(), "republish-revoked"));
+            assertEquals("2", jdbc.sql("SELECT version FROM parcel_authorization WHERE parcel_id = :parcel AND status = 'ACTIVE'")
+                    .param("parcel", first).query(String.class).single());
         }
     }
 

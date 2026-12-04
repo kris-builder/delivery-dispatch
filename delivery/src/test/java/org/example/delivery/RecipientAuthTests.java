@@ -113,7 +113,7 @@ class RecipientAuthTests {
     }
 
     @Test
-    void trackingKeepsWebhookOnlyParcelHiddenUntilInboundReceipt() throws Exception {
+    void trackingShowsOnlyEffectiveInboundReceiptsAndPreservesLegacyVisibility() throws Exception {
         String waybill = "IDENTITY02-EXPECTED";
         String legacyWaybill = "IDENTITY02-LEGACY";
         jdbc.sql("""
@@ -159,7 +159,7 @@ class RecipientAuthTests {
             expect(404, stillHidden);
             assertEquals(hidden.body(), stillHidden.body());
 
-            expect(201, operator.post(batches + "/" + batch + "/receipts", Map.of("waybillNo", waybill),
+            var inbound = expect(201, operator.post(batches + "/" + batch + "/receipts", Map.of("waybillNo", waybill),
                     operator.csrf(), "recipient-expected-inbound"));
             assertEquals("IN_STATION", jdbc.sql("SELECT stage FROM parcel WHERE id=:parcel")
                     .param("parcel", parcel).query(String.class).single());
@@ -183,6 +183,18 @@ class RecipientAuthTests {
             assertTrue(withLegacy.path("items").valueStream()
                     .anyMatch(item -> legacyWaybill.equals(item.path("waybillNo").asText())));
             assertEquals(0, expect(200, recipient.get(PARCELS + "/" + legacyParcel)).path("timeline").size());
+
+            String receipt = inbound.path("receiptId").asText();
+            expect(200, dispatcher.post("/staff/inbound-receipts/" + receipt + "/voids",
+                    Map.of("reason", "误录运单号", "expectedVersion", inbound.path("parcelVersion").asText()),
+                    dispatcher.csrf(), "recipient-void-inbound"));
+            assertEquals(hidden.body(), recipient.get(detailPath).body());
+            assertEquals(withLegacy.path("total").asInt() - 1, expect(200, recipient.get(PARCELS)).path("total").asInt());
+            expect(201, operator.post(batches + "/" + batch + "/receipts", Map.of("waybillNo", waybill),
+                    operator.csrf(), "recipient-received-after-void"));
+            var currentTimeline = expect(200, recipient.get(detailPath)).path("timeline");
+            assertEquals(1, currentTimeline.size());
+            assertEquals("INBOUND_RECEIVED", currentTimeline.get(0).path("eventType").asText());
         }
     }
 

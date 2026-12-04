@@ -17,6 +17,7 @@ class ParcelStateMachineTests {
         Map<Action, Map<Stage, Stage>> allowed = Map.ofEntries(
                 Map.entry(RECEIVE, Map.of(EXPECTED, IN_STATION, STATION_RETURNED, IN_STATION, RETURNED_UPSTREAM, IN_STATION)),
                 Map.entry(RECEIVE_EXPECTED, Map.of(EXPECTED, IN_STATION)),
+                Map.entry(VOID_RECEIPT, Map.of(IN_STATION, EXPECTED)),
                 Map.entry(QUARANTINE, Map.of(EXPECTED, QUARANTINED, STATION_RETURNED, QUARANTINED, RETURNED_UPSTREAM, QUARANTINED)),
                 Map.entry(RELEASE_QUARANTINE, Map.of(QUARANTINED, IN_STATION)),
                 Map.entry(RETURN_UPSTREAM, Map.of(QUARANTINED, RETURNED_UPSTREAM)),
