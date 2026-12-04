@@ -2,7 +2,7 @@
 
 **所属 Spec** `fulfillment/0003`（链接：`../../../docs/specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md`）
 
-**状态** `ready-for-agent`
+**状态** `dev-complete`
 
 **前置依赖 / Worktree** 依赖 `fulfillment/0003#01` 合入 `main`（需先具备 `ParcelStateMachine`）；合入后从 `main` 新建 `codex/fulfillment-0003-02` 工作树开发
 
@@ -21,18 +21,30 @@
    - 对未终态且属于目标网点的运单：写入 `parcel_exception`（如 `INTERCEPT_REFUND` / `REROUTE_REQUEST`）与 `exception_action` / `parcel_event`，并在尚未领件时撤销有效 `parcel_authorization` 阻止继续出库；
    - 对已交付（`DELIVERED` 等终态）运单：按 `ParcelStateMachine` 拦截并返回 `409 PARCEL_STATE_CONFLICT`，不写伪异常或伪撤权。
 
+## 已实现接口契约
+
+- `POST /api/v1/integrations/ecommerce/intercepts` 接收 UTF-8 JSON（最多 8192 字节）。服务端通过 `delivery.ecommerce-webhook.secret` 和 `delivery.ecommerce-webhook.network-code` 绑定一个真实网点，配置为空时接入关闭。
+- `X-Webhook-Signature` 为 HMAC-SHA256 的 64 位十六进制值。签名输入依次是 `Idempotency-Key` 头的 UTF-8 字节（无头时为空）、一个 LF 字节和未经改写的请求体字节。也可将键放在请求体 `idempotencyKey`，两处均传时必须相同。
+- `waybillNo` 必须是保留大小写和前导零的字符串。`kind` 为 `INTERCEPT_REFUND` 或 `REROUTE_REQUEST`，改址必填 `newAddress`。示例 `{"waybillNo":"000726059995","kind":"REROUTE_REQUEST","newAddress":"合成改址一号"}`。
+- 成功返回 `200` 和 `exceptionId`、`eventId`、`kind`、`status=OPEN`。同键同业务字段重放初次回执。不同键重复送达相同业务字段时复用开放异常内的原事件。改址内容变化且使用新键时追加跟进动作，地址只写异常动作详情。
+- 网点收到开放异常待办。原包裹阶段、地址和实物保管沿用已登记事实；待办开放期间阻止新领件或分拨授权，配送员可以正常实物回库且回库不会恢复授权。Webhook 审计身份来自事件关联的 `operation_receipt`（`actor_type=WEBHOOK`、`actor_id=网点 ID`），V21 允许对应事件不填员工 ID。
+- 签名无效返回 `401 INVALID_WEBHOOK_SIGNATURE`，未绑定有效网点返回 `403 FORBIDDEN`，找不到本网点运单返回 `404 WAYBILL_NOT_FOUND`。同键换参及终态分别返回 `409 IDEMPOTENCY_KEY_REUSED`、`409 PARCEL_STATE_CONFLICT`。
+
 ## 验收场景
 
-- [ ] 合法签名对未领件运单发起仅退款拦截，成功落库 `parcel_exception`、`exception_action` 并撤销 `parcel_authorization`；随后配送员扫码领件被拦截。
-- [ ] 并发 10 次使用同一幂等键（及同业务重复投递）发送相同 Webhook，最终仅产生一条有效拦截异常，所有请求返回一致成功结果；同键改参数返回 `409`。
-- [ ] 错误签名/未授权请求被 `401`/`403` 拒绝；对已送达运单发起拦截返回 `409`，数据库状态保持不变。
+- [x] 合法签名对未领件运单发起仅退款拦截，成功落库 `parcel_exception`、`exception_action` 并撤销 `parcel_authorization`；随后配送员扫码领件被拦截。
+- [x] 并发 10 次使用同一幂等键（及同业务重复投递）发送相同 Webhook，最终仅产生一条有效拦截异常，所有请求返回一致成功结果；同键改参数返回 `409`。
+- [x] 错误签名/未授权请求被 `401`/`403` 拒绝；对已送达运单发起拦截返回 `409`，数据库状态保持不变。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
-- **Changed Files**：
+- **Source Branch / Source Commit**：`codex/fulfillment-0003-02` / `240965c`，基线 `b090104`。
+- **Changed Files**：新增 `EcommerceWebhookSecurity`、`EcommerceWebhookController`、`ExternalIntercepts`；复用 `OperationReceipts`、`InboundReceipts` 与 `ParcelStateMachine`；在 `HomePickupAuthorizations`、`TransferBatches` 和 `CourierPickups` 接入拦截待办检查；新增 V21 和存量迁移测试，扩充 `CourierPickupHttpTests`。
 - **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+  - 红灯（2026-12-04 北京时间，退出码 1） `mvn -o -B -ntp "-Dtest=CourierPickupHttpTests#webhook*" test`。实现前两项预期失败，回调分别返回原会话链的 403，未达到 401 和 200。日志 `%TEMP%/dd-s4-02-red-offline.log`。
+  - 回归和构建（同日，Java 21、Testcontainers MySQL 8.4.13，退出码 0） `mvn -o -B -ntp "-Dtest=CourierPickupHttpTests,ParcelStateMachineTests,CourierLoadReturnHttpTests,TransferBatchHttpTests,BrandParcelMigrationTests,StationAuthorizationTests,WebhookEventMigrationTests,RecipientAuthTests,DraftPlanHttpTests" package`。58 项通过，0 失败、0 错误、0 跳过。核对了十路并发回执、换键重投、同键换参、异常与审计落库、授权撤销、后续扫码拒绝、退款与改址签名鉴权、员工会话无法替代回调签名、跨网点和终态拒绝、实领后改址与回库、V21 空库和已有员工事件升级。日志 `%TEMP%/dd-s4-02-final.log`。
+- **开发者自检**：逐条对照验收，确认固定网点范围、签名链路隔离、锁序、已领件保管与退款终态冲突。检查暂存文件与 `git diff --cached --check`，通过。
+- **Unverified Items / Blockers**：真实电商调用方签名联调、独立 Review 和合入后的全量 `verify` 待执行。当前开发无阻塞。
 
 ## Review 发现
 
@@ -42,11 +54,11 @@
 
 ## 交接摘要 (UTF-8)
 
-- **目标与基线**：等待 `fulfillment/0003#01` 合入后再建工作树，严防 Flyway 版本号冲突（若需新增/放宽 `parcel_exception` 约束，迁移版本号递增至 `V21`）。
+- **目标与基线**：在已合入 #01 的 `b090104` 上开发。V21 放宽的是 `parcel_event.actor_employee_id`，后续并行票使用 V22+。
 - **本轮约束**：严格遵守全局加锁序；日志中脱敏收件人完整手机号与具体门牌号；不得让 Webhook 路径削弱现有 `/api/v1/staff/**` 或 `/api/v1/recipient/**` 的 Session 边界。
 - **下一步**：合入后与 `03` 共同完成 Stage 4 收口验收。
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
-- **偏离原 Spec 的改动**：无（待开发结束后按实际核填）
-- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：无（待开发结束后按实际核填）
+- **偏离原 Spec 的改动**：无。
+- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：建议合入时同步外部接口鉴权契约、Webhook 审计身份与开放拦截对授权发布及恢复的约束。
