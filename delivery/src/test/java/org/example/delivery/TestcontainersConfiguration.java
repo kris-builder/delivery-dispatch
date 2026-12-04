@@ -14,7 +14,7 @@ import org.testcontainers.utility.DockerImageName;
 @TestConfiguration(proxyBeanMethods = false)
 class TestcontainersConfiguration {
     private static final MySQLContainer SHARED_MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4.13"))
-            .withCommand("--default-time-zone=+08:00", "--innodb-use-native-aio=OFF");
+            .withCommand("--default-time-zone=+08:00", "--innodb-use-native-aio=OFF", "--max-connections=500");
     private static final AtomicInteger NEXT_DB = new AtomicInteger();
 
     // Do not expose MySQLContainer as a Spring bean: Spring Boot's Testcontainers lifecycle stops
