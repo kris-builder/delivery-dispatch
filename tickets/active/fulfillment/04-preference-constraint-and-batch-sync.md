@@ -10,7 +10,7 @@
 
 - **工程规范**：`docs/ENGINEERING.md`（通用契约 L18–L32、异常与日志 L131–L169）
 - **数据库 / 全局约束**：`tickets/STATE.md`（锁序与幂等约束 L16–L18）
-- **前端对接参考**：`E:\delivery-dispatch-ui-exp\TECH-GAPS.md`（仅参考 2.1、2.2、2.7 接口语义；禁止直接修改无关演示脚本）
+- **前端对接参考**：本票「业务结果」与已合入主干的 `web/src/RecipientPage.vue`、`web/src/OfflineSyncPanel.vue`、`web/src/BatchOpsPanel.vue`。
 - **现状代码**：`tracking/`（收件人逐票鉴权）、`fulfillment/DeliveryAgreements.java`、`fulfillment/InboundReceipts.java`、`fulfillment/CourierDelivery.java`
 
 ## 业务结果
@@ -45,7 +45,7 @@
 
 - **目标与基线**：在不破坏既有 `api.ts` 旧契约和 `waybill_no` 精确匹配的前提下，落地合规硬约束与批量幂等接口；真实短信(2.3)/VRP导航(2.4)/水印POD(2.6) 不在本票范围内。
 - **本轮约束**：严格按 `parcel_id` 升序锁定批量条目；`occurredAt` 与落库时间统一 `+08:00`。
-- **下一步**：合入后接通 `exp/ui-redesign` 对应真实前端面板，Stage 4 收官并跑 1 次主线全量 `verify` + 自动复盘。
+- **下一步**：用真实接口接通主干的偏好、离线扫码和批量作业面板，随 Stage 4 收官执行 1 次主线全量 `verify` 与自动复盘。
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
