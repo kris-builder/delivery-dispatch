@@ -24,15 +24,32 @@ public final class ParcelStateMachine {
 
     private static final Map<Action, Transition> TRANSITIONS = transitions();
 
+    private static final Set<Stage> INTERCEPTABLE = Set.of(EXPECTED, QUARANTINED, IN_STATION, OUT_FOR_DELIVERY,
+            PENDING_STATION_RETURN, STATION_RETURNED, IN_TRANSFER, AT_PICKUP_STATION);
+
     private ParcelStateMachine() {}
+
+    public static void requireInterceptable(String current) {
+        if (!allows(current, INTERCEPTABLE)) {
+            throw conflict();
+        }
+    }
 
     public static String advance(String current, Action action) {
         var transition = TRANSITIONS.get(action);
-        if (transition.sources().stream().noneMatch(stage -> stage.name().equals(current))) {
-            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT",
-                    "包裹当前状态不允许此操作，请刷新后核对。");
+        if (!allows(current, transition.sources())) {
+            throw conflict();
         }
         return transition.target().name();
+    }
+
+    private static boolean allows(String current, Set<Stage> stages) {
+        return stages.stream().anyMatch(stage -> stage.name().equals(current));
+    }
+
+    private static ApiProblems.Failure conflict() {
+        return new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT",
+                "包裹当前状态不允许此操作，请刷新后核对。");
     }
 
     // Use after validating the action against the locked row earlier in the same transaction.

@@ -1,13 +1,23 @@
 package org.example.delivery;
 
 import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Future;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -51,7 +61,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Import({TestcontainersConfiguration.class, CourierPickupHttpTests.TimeoutConfiguration.class})
 @ActiveProfiles("identity-demo")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"delivery.demo.temporary-password=Demo-Temporary-001"})
+        properties = {"delivery.demo.temporary-password=Demo-Temporary-001",
+                "delivery.ecommerce-webhook.secret=Test-Webhook-Secret",
+                "delivery.ecommerce-webhook.network-code=JIANGAN-DEMO"})
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CourierPickupHttpTests {
     private static final String PICKUP_ITEMS = "/staff/me/pickup-items";
@@ -97,6 +109,140 @@ class CourierPickupHttpTests {
 
         jianganShiftId = createActiveShift("JIANGAN-DEMO", "COURIER-NOW", List.of("courier-chen", "courier-liu"));
         otherShiftId = createActiveShift("OTHER-DEMO", "COURIER-OTHER-NOW", List.of("courier-wang"));
+    }
+
+    @Test
+    void webhookRevokesUncollectedAuthorizationAndDeduplicatesConcurrentDelivery() throws Exception {
+        String waybill = "000726059991";
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId,
+                List.of(Map.of("waybillNo", waybill, "street", "江岸配送街", "community", "东区直派小区")));
+        String body = interceptBody(waybill, "INTERCEPT_REFUND");
+        String key = "refund-001";
+        try (var client = HttpClient.newHttpClient();
+             var tasks = Executors.newFixedThreadPool(10)) {
+            var start = new CountDownLatch(1);
+            var requests = new ArrayList<Future<HttpResponse<String>>>();
+            for (int i = 0; i < 10; i++) {
+                requests.add(tasks.submit(() -> {
+                    assertTrue(start.await(5, TimeUnit.SECONDS));
+                    return sendIntercept(client, body, key, true);
+                }));
+            }
+            start.countDown();
+            var result = expect(200, requests.getFirst().get(15, TimeUnit.SECONDS));
+            for (var request : requests) {
+                assertEquals(result, expect(200, request.get(15, TimeUnit.SECONDS)));
+            }
+            assertEquals(result, expect(200, sendIntercept(client, body, "refund-redelivery", true)));
+            String changed = """
+                    {"waybillNo":"000726059991","kind":"REROUTE_REQUEST","newAddress":"合成改址"}
+                    """;
+            assertEquals("IDEMPOTENCY_KEY_REUSED",
+                    expect(409, sendIntercept(client, changed, key, true)).path("code").asText());
+        }
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM parcel_exception x
+                JOIN parcel p ON p.id=x.parcel_id
+                JOIN exception_action a ON a.exception_id=x.id
+                JOIN parcel_event e ON e.id=a.event_id
+                JOIN operation_receipt o ON o.id=e.operation_receipt_id
+                WHERE p.waybill_no=:waybill AND p.stage='IN_STATION' AND p.holder_kind='NETWORK'
+                  AND x.kind='INTERCEPT_REFUND' AND x.status='OPEN' AND x.handling_unit_id=p.network_id
+                  AND a.actor_id IS NULL AND e.actor_employee_id IS NULL AND o.actor_type='WEBHOOK'
+                """).param("waybill", waybill).query(Integer.class).single());
+        assertEquals("REVOKED", jdbc.sql("""
+                SELECT a.status FROM parcel_authorization a JOIN parcel p ON p.id=a.parcel_id
+                WHERE p.waybill_no=:waybill AND a.version=1
+                """).param("waybill", waybill).query(String.class).single());
+        try (var courier = login(port, "courier-chen-acc")) {
+            assertEquals("PICKUP_NOT_AUTHORIZED", expect(403, courier.post(PICKUPS,
+                    Map.of("waybillNo", waybill), courier.csrf(), "intercepted-pickup")).path("code").asText());
+        }
+    }
+
+    @Test
+    void webhookRejectsBadSignaturesForeignWaybillsAndTerminalStates() throws Exception {
+        jdbc.sql("""
+                INSERT INTO parcel (network_id,waybill_no,stage,created_at,updated_at)
+                SELECT id,'000726059992','DELIVERED',CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6)
+                FROM org_unit WHERE code='JIANGAN-DEMO'
+                UNION ALL
+                SELECT id,'000726059993','EXPECTED',CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6)
+                FROM org_unit WHERE code='OTHER-DEMO'
+                UNION ALL
+                SELECT id,'000726059994','RETURNED_UPSTREAM',CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6)
+                FROM org_unit WHERE code='JIANGAN-DEMO'
+                """).update();
+        try (var client = HttpClient.newHttpClient(); var operator = login(port, "operator-xu")) {
+            String body = interceptBody("000726059992", "INTERCEPT_REFUND");
+            expect(401, sendIntercept(client, body, "bad-signature", false));
+            expect(401, operator.post("/integrations/ecommerce/intercepts",
+                    Map.of("waybillNo", "000726059992", "kind", "INTERCEPT_REFUND"), operator.csrf(), "no-signature"));
+            assertEquals("PARCEL_STATE_CONFLICT",
+                    expect(409, sendIntercept(client, body, "delivered", true)).path("code").asText());
+            assertEquals("PARCEL_STATE_CONFLICT", expect(409, sendIntercept(client,
+                    interceptBody("000726059994", "INTERCEPT_REFUND"), "returned", true)).path("code").asText());
+            expect(404, sendIntercept(client, interceptBody("000726059993", "INTERCEPT_REFUND"), "foreign", true));
+        }
+        assertEquals(0, jdbc.sql("""
+                SELECT COUNT(*) FROM operation_receipt
+                WHERE operation_key IN ('bad-signature','no-signature','delivered','returned','foreign')
+                """).query(Integer.class).single());
+        assertEquals(0, jdbc.sql("""
+                SELECT COUNT(*) FROM parcel_exception x JOIN parcel p ON p.id=x.parcel_id
+                WHERE p.waybill_no IN ('000726059992','000726059993','000726059994')
+                """).query(Integer.class).single());
+    }
+
+    @Test
+    void rerouteUsesBodyKeyAndAllowsPhysicalReturnWithoutRestoringAuthorization() throws Exception {
+        String waybill = "000726059995";
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId,
+                List.of(Map.of("waybillNo", waybill, "street", "江岸配送街", "community", "东区直派小区")));
+        try (var courier = login(port, "courier-chen-acc"); var client = HttpClient.newHttpClient()) {
+            String tripId = expect(201, courier.post(PICKUPS, Map.of("waybillNo", waybill),
+                    courier.csrf(), "reroute-before-intercept")).path("tripId").asText();
+            String body = """
+                    {"waybillNo":"000726059995","kind":"REROUTE_REQUEST",
+                     "newAddress":"合成改址一号","idempotencyKey":"reroute-body"}
+                    """;
+            expect(400, sendIntercept(client, body, "mismatched-header", true));
+            var result = expect(200, sendIntercept(client, body, null, true));
+            assertEquals(result, expect(200, sendIntercept(client, body, "reroute-body", true)));
+            assertEquals("合成改址一号", jdbc.sql("""
+                    SELECT JSON_UNQUOTE(JSON_EXTRACT(a.details, '$.newAddress'))
+                    FROM exception_action a JOIN parcel_event e ON e.id=a.event_id JOIN parcel p ON p.id=e.parcel_id
+                    WHERE e.id=:event AND p.stage='OUT_FOR_DELIVERY' AND p.holder_kind='WORKER'
+                    """).param("event", Long.parseLong(result.path("eventId").asText())).query(String.class).single());
+            var returned = expect(200, courier.post("/staff/delivery-trips/" + tripId + "/load-returns",
+                    Map.of("waybillNo", waybill), courier.csrf(), "reroute-load-return"));
+            assertEquals("NETWORK", returned.path("holderKind").asText());
+            assertEquals("USED", returned.path("authorizationStatus").asText());
+            assertFalse(returned.path("authorizationRestored").asBoolean());
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    private static String interceptBody(String waybill, String kind) {
+        return """
+                {"waybillNo":"%s","kind":"%s"}
+                """.formatted(waybill, kind);
+    }
+
+    private HttpResponse<String> sendIntercept(HttpClient client, String body, String key, boolean valid)
+            throws Exception {
+        var mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec("Test-Webhook-Secret".getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        String signature = valid ? HexFormat.of().formatHex(mac.doFinal(((key == null ? "" : key) + "\n" + body)
+                .getBytes(StandardCharsets.UTF_8))) : "0".repeat(64);
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/integrations/ecommerce/intercepts"))
+                .timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
+                .header("X-Webhook-Signature", signature).POST(HttpRequest.BodyPublishers.ofString(body));
+        if (key != null) {
+            request.header("Idempotency-Key", key);
+        }
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     @Test

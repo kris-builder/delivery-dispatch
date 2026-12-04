@@ -198,12 +198,17 @@ class InboundReceipts {
 
     long writeEvent(EmployeePrincipal employee, long parcel, long operation, LocalDateTime now,
                     String type, JsonNode details) {
+        return writeEvent(employee.accountId(), employee.unitId(), parcel, operation, now, type, details);
+    }
+
+    long writeEvent(Long employeeId, long unit, long parcel, long operation, LocalDateTime now,
+                    String type, JsonNode details) {
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
                 INSERT INTO parcel_event (parcel_id, event_type, actor_employee_id, actor_unit_id, operation_receipt_id,
                     occurred_at, details)
                 VALUES (:parcel, :type, :actor, :unit, :operation, :now, :details)
-                """).param("parcel", parcel).param("type", type).param("actor", employee.accountId()).param("unit", employee.unitId())
+                """).param("parcel", parcel).param("type", type).param("actor", employeeId).param("unit", unit)
                 .param("operation", operation).param("now", now).param("details", json.writeValueAsString(details))
                 .update(key, "id");
         return Objects.requireNonNull(key.getKey()).longValue();

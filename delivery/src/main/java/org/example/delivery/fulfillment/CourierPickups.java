@@ -69,13 +69,16 @@ public class CourierPickups {
     private final InboundReceipts events;
     private final ObjectMapper json;
     private final TripEta eta;
+    private final ExternalIntercepts intercepts;
 
-    CourierPickups(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events, ObjectMapper json, TripEta eta) {
+    CourierPickups(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events, ObjectMapper json, TripEta eta,
+                   ExternalIntercepts intercepts) {
         this.jdbc = jdbc;
         this.operations = operations;
         this.events = events;
         this.json = json;
         this.eta = eta;
+        this.intercepts = intercepts;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -781,6 +784,7 @@ public class CourierPickups {
         // Re-read Beijing time after all locks so expiry occurring during lock waits cannot resurrect authorization.
         LocalDateTime now = BeijingTime.now();
         boolean restoreAuth = authOpt.isPresent()
+                && !intercepts.hasOpenIntercept(parcel.id())
                 && canRestoreAuthorization(authOpt.get(), unitId, workerId, trip.shiftId(),
                         receivedReleaseId, shiftOpt.orElse(null), onDuty, now);
 
