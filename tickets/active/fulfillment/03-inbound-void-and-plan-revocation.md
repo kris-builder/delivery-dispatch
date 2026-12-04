@@ -45,7 +45,16 @@
 ## Review 发现
 
 - **审查者与基线**：T3 `gpt-6.2-sol` (`low`)，审查 `5472cb3..d77e434`，结论 `CHANGES_REQUESTED`（1 项 P2）。复用开发定向证据，`git diff --check` 通过。
-- **有效发现**（P2，待修） | `delivery/src/main/java/org/example/delivery/fulfillment/SortCredits.java:34` | [入站 Spec](../../../docs/specs/fulfillment/0001-inbound-scan-and-area-matching.md#验收场景)要求扣回后明细可查原因。当前查询过滤掉作废计件，原计件员工只能看到有效分拣数减少。沿用本人计件明细入口和现有页面，在会话授权范围内让原计件员工可查作废的运单及原因，保留有效计件统计和既有有效明细口径。补定向 HTTP 验证覆盖原计件人可查和同网点另一员工不可查，核对页面展示。仅修这一发现，不改作废及计划撤销事务。
+- **有效发现**（P2，已修待复审） | `delivery/src/main/java/org/example/delivery/fulfillment/SortCredits.java:34` | [入站 Spec](../../../docs/specs/fulfillment/0001-inbound-scan-and-area-matching.md#验收场景)要求扣回后明细可查原因。原查询过滤掉作废计件，原计件员工只能看到有效分拣数减少。沿用本人计件明细入口和现有页面，在会话授权范围内让原计件员工可查作废的运单及原因，保留有效计件统计和既有有效明细口径。补定向 HTTP 验证覆盖原计件人可查和同网点另一员工不可查，核对页面展示。仅修这一发现，不改作废及计划撤销事务。
+- **返修 Source Branch / Source Commit**：`codex/fulfillment-0003-03-fix` / `d42ce54fc6e2fdaff34e218ddb04f5b626429cd7`，基线 `77306a0`。
+- **返修 Changed Files**：`SortCredits.java` 在既有本人计件查询中增加 `voidedItems`，按原计件日和会话所属网点、员工查回关联作废事件的运单、原因和时间。`SortCreditsPanel.vue` 增加可展开的作废计件明细。`InboundReceiptTests.java` 验证原计件员工可见，同网点另一员工即使提交原员工 `employeeId` 也查不到，并验证再次实收后新有效计件与原作废明细并存。
+- **返修 Tests / Test Results**：
+  - 在 `delivery/` 以 Java 21 运行 `./mvnw.cmd -o '-Dtest=InboundReceiptTests#dispatcherVoidsMistakenReceiptAndOperatorCanReceiveTheRealParcel' test`。原实现退出码 `1`，作废明细预期 1 条、实际 0 条。日志 `delivery/target/stage4-03-credit-red.log`。
+  - 在 `delivery/` 运行 `./mvnw.cmd -o '-Dtest=InboundReceiptTests,InboundBatchTests' package`，退出码 `0`。Testcontainers MySQL 8.4.13 上 26 项通过，生成 Spring Boot JAR。日志 `delivery/target/stage4-03-credit-package.log`，结束时间 2026-12-04 22:11:35 +08:00。
+  - 在 `web/` 运行 `node --test tests/courierWorkbench.test.mjs tests/planningDraftPage.test.mjs tests/stationTime.test.ts tests/workbenchEntries.test.mjs` 和 `npm.cmd run build`，退出码均为 `0`，24 项通过，前端类型检查和生产构建通过。日志 `delivery/target/stage4-03-credit-web.log`。
+  - 在 `web/` 运行 `node ../delivery/target/stage4-03-credit-page.mjs`，退出码 `0`。Playwright 用合成 API 响应加载真实前端产物，验证有效计件为 0 时仍可展开作废明细，保留前导零、显示原因和北京时间，刷新后同一运单的新有效计件和原作废记录分别可见。日志 `delivery/target/stage4-03-credit-page.log`。
+- **返修开发者自检**：核对差异及暂存范围，`git diff --cached --check` 通过。查询仍按原计件日筛选，有效明细及统计沿用原过滤条件，作废原因来自同一实收的审计事件。
+- **返修 Unverified Items / Blockers**：无返修阻塞。页面使用合成 API 响应，HTTP 权限与落库由真实 MySQL 定向测试覆盖。待原审查者复核，批次全量验证及实体扫码枪验收仍待进行。
 - **复审结论**：待原审查者复核。
 
 ## 交接摘要 (UTF-8)
