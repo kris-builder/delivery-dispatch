@@ -409,9 +409,9 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
 </template>
 
 <style scoped>
-.draft-top { background: var(--c-nav); color: #f8fafc; box-shadow: 0 2px 10px rgb(15 23 42 / 14%); }
+.draft-top { background: var(--c-nav); color: #f8fafc; border-bottom: 2px solid var(--c-brand); box-shadow: 0 2px 10px rgb(15 23 42 / 14%); }
 .draft-top-inner {
-  width: min(calc(100% - 32px), 1160px);
+  width: min(calc(100% - 32px), 1280px);
   margin: 0 auto;
   min-height: 64px;
   display: flex;
@@ -423,8 +423,8 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
 .brand-mark {
   width: 36px;
   height: 36px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #14b8a6, #0f766e);
+  border-radius: 6px;
+  background: var(--c-brand);
   color: #fff;
   font-weight: 700;
   display: grid;
@@ -434,7 +434,7 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
 .draft-nav { display: flex; gap: 10px; flex-wrap: wrap; }
 .nav-pill {
   padding: 6px 14px;
-  border-radius: 999px;
+  border-radius: 4px;
   color: #e2e8f0;
   text-decoration: none;
   font-size: 14px;
@@ -442,7 +442,7 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
 }
 .nav-pill:hover { background: rgb(255 255 255 / 12%); }
 .draft-main {
-  width: min(calc(100% - 32px), 1160px);
+  width: min(calc(100% - 32px), 1280px);
   margin: 24px auto 48px;
   display: grid;
   gap: 18px;
@@ -473,8 +473,11 @@ input[type='checkbox'] { width: 18px; min-height: 18px; }
   padding: 12px 14px;
   border-radius: var(--radius-sm);
   background: var(--c-green-soft);
-  border: 1px solid #b7e4c7;
+  border: 1px solid var(--c-green-line);
+  border-left: 3px solid var(--c-green);
   display: grid;
   gap: 6px;
 }
+.release-banner ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.release-banner code { font-weight: 600; }
 </style>

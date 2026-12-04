@@ -6,6 +6,7 @@ import AreaAssignmentPanel from './AreaAssignmentPanel.vue'
 import SortCreditsPanel from './SortCreditsPanel.vue'
 import QuarantineReviewPanel from './QuarantineReviewPanel.vue'
 import { createStationTime } from './stationTime'
+import { demoPreferenceReminder } from './demoPreferences'
 import demo from '../../fixtures/mvp.json'
 
 interface BatchSummary {
@@ -66,8 +67,8 @@ interface QuarantineDraft {
   physicalConfirmed: boolean
 }
 
-const props = defineProps<{ dispatcher: boolean }>()
-const emit = defineEmits<{ sessionExpired: [] }>()
+const props = defineProps<{ dispatcher: boolean; mobile?: boolean }>()
+const emit = defineEmits<{ sessionExpired: []; credited: [] }>()
 const root = '/staff/inbound-batches'
 const batches = ref<BatchSummary[]>([])
 const selected = ref('')
@@ -103,6 +104,10 @@ const quarantineCounts = computed(() => {
   for (const item of detail.value?.quarantines ?? []) counts[item.kind]++
   return counts
 })
+// 最近一次扫码的运单命中演示偏好时，展示分拣强提醒（真实偏好以后端下发为准）
+const scanPreference = computed(() =>
+  history.value.length ? demoPreferenceReminder(history.value[0].waybill) : null,
+)
 
 function showError(reason: unknown) {
   if (reason instanceof ApiError && reason.status === 401) {
@@ -233,7 +238,10 @@ async function sendQueued() {
     }
   } finally {
     sending.value = false
-    if (creditsChanged) creditRevision.value++
+    if (creditsChanged) {
+      creditRevision.value++
+      emit('credited')
+    }
   }
 }
 
@@ -245,13 +253,17 @@ function retryScan() {
 
 function refreshAfterAssignment() {
   creditRevision.value++
+  emit('credited')
   return run(loadBatches)
 }
 
 function refreshAfterReview() {
   reviewing.value = null
+  emit('credited')
   return run(loadBatches)
 }
+
+defineExpose({ refresh: () => run(loadBatches) })
 
 function switchBatch() {
   stopScanning()
@@ -300,7 +312,7 @@ async function saveQuarantine() {
 </script>
 
 <template>
-  <section class="panel inbound">
+  <section class="panel inbound" :class="{ mobile }">
     <div class="inbound-header">
       <h2>网点入站</h2>
       <button v-if="dispatcher" :disabled="loading" type="button" @click="importDemo">导入江岸合成清单</button>
@@ -317,12 +329,20 @@ async function saveQuarantine() {
       <div class="inbound-totals">
         <p>应到 <strong>{{ detail.expectedCount }}</strong></p>
         <p>实收 <strong>{{ detail.receivedCount }}</strong></p>
-        <p>已分区 <strong>{{ detail.assignedCount }}</strong></p>
+        <p v-if="!mobile">已分区 <strong>{{ detail.assignedCount }}</strong></p>
         <p>待分区 <strong>{{ detail.pendingAreaCount }}</strong></p>
-        <p>计件 <strong>{{ detail.sortCreditCount }}</strong></p>
+        <p v-if="!mobile">计件 <strong>{{ detail.sortCreditCount }}</strong></p>
       </div>
+      <!-- 手机端：扫完即大字高亮目标片区/格口 -->
+      <div v-if="mobile && history.length" class="scan-display" :class="{ rejected: history[0].errorCode }" aria-live="polite">
+        <code>{{ history[0].waybill }}</code>
+        <strong>{{ history[0].message }}</strong>
+      </div>
+      <p v-if="mobile && scanPreference" class="preference-alert" role="note">
+        收件人偏好：{{ scanPreference }}（演示联动 · 待后端下发）
+      </p>
       <div v-if="!dispatcher" class="scan-controls">
-        <button v-if="!scanning" type="button" :disabled="loading" @click="startScanning">开始扫码</button>
+        <button v-if="!scanning" type="button" class="scan-start" :disabled="loading" @click="startScanning">开始扫码</button>
         <form v-else class="scan-form" @submit.prevent="queueScan">
           <label>
             扫码或手输运单号
@@ -347,7 +367,7 @@ async function saveQuarantine() {
                     :disabled="sending || queue.length > 0 || !!quarantineDraft" @click="switchBatch">切换批次</button>
           </li>
         </ul>
-        <div class="quarantine-actions">
+        <div class="quarantine-actions" :class="{ prominent: mobile }">
           <button type="button" :disabled="!!quarantineDraft" @click="beginQuarantine('DAMAGED')">登记破损</button>
           <button type="button" :disabled="!!quarantineDraft" @click="beginQuarantine('MISSING_LABEL')">登记缺单号</button>
         </div>
@@ -413,7 +433,7 @@ async function saveQuarantine() {
           </li>
         </ul>
       </details>
-      <details>
+      <details v-if="!mobile" class="inbound-expected">
         <summary>应到明细</summary>
         <ul class="expected-lines">
           <li v-for="line in detail.expected" :key="line.waybillNo">
@@ -424,14 +444,14 @@ async function saveQuarantine() {
       </details>
     </div>
     <AreaAssignmentPanel
-      v-if="!dispatcher"
+      v-if="!dispatcher && !mobile"
       v-show="!scanning"
       :scanning="scanning"
       @assigned="refreshAfterAssignment"
       @session-expired="emit('sessionExpired')"
     />
     <SortCreditsPanel
-      v-if="!dispatcher"
+      v-if="!dispatcher && !mobile"
       :revision="creditRevision"
       @session-expired="emit('sessionExpired')"
     />
@@ -443,20 +463,99 @@ async function saveQuarantine() {
 .inbound-header, .inbound-totals { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
 .inbound-header { justify-content: space-between; }
 .inbound select { padding: 6px 8px; font: inherit; margin-inline-start: 8px; }
-.expected-lines { display: grid; gap: 8px; padding: 0; list-style: none; }
-.expected-lines li { display: flex; gap: 4px 12px; flex-wrap: wrap; }
+.inbound-totals p { display: flex; align-items: baseline; gap: 6px; font-size: 13px; color: var(--c-muted); }
+.inbound-totals strong { font-family: var(--font-mono); font-size: 20px; color: var(--c-text); }
+.expected-lines { display: grid; gap: 6px; padding: 0; list-style: none; }
+.expected-lines li {
+  display: flex;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+.expected-lines code { font-weight: 600; }
 .scan-controls, .scan-form label { display: grid; gap: 8px; }
 .scan-controls > button { justify-self: start; }
 .scan-form { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
-.scan-form label { flex: 1 1 200px; }
-.scan-retry { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.scan-results { padding: 0; margin: 0; list-style: none; }
-.scan-results li { display: flex; gap: 6px 12px; flex-wrap: wrap; padding: 7px 0; border-bottom: 1px solid #e7edea; }
+.scan-form label { flex: 1 1 200px; font-size: 14px; font-weight: 500; }
+.scan-form input { font-family: var(--font-mono); letter-spacing: .04em; }
+.scan-retry {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--c-red-line);
+  border-radius: var(--radius-sm);
+  background: var(--c-red-soft);
+}
+.scan-results { padding: 0; margin: 0; list-style: none; display: grid; gap: 4px; }
+.scan-results li {
+  display: flex;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 7px 10px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface-2);
+  font-size: 13px;
+}
+.scan-results li.error { border-color: var(--c-red-line); background: var(--c-red-soft); }
+.scan-results code { font-weight: 600; }
 .quarantine-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .quarantine-form, .quarantine-form fieldset, .quarantine-form label { display: grid; gap: 8px; }
-.quarantine-form fieldset { border: 1px solid #d7e3dd; min-width: 0; }
-.quarantine-form h3 { font-size: 16px; margin: 0; }
-.quarantine-form .confirm-physical { display: flex; align-items: center; min-height: 36px; }
+.quarantine-form {
+  padding: 12px;
+  border: 1px solid var(--c-orange-line);
+  border-left: 3px solid var(--c-orange);
+  border-radius: var(--radius-sm);
+  background: var(--c-orange-soft);
+}
+.quarantine-form fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.quarantine-form label { font-size: 13px; font-weight: 500; }
+.quarantine-form h3 { font-size: 15px; margin: 0; }
+.quarantine-form .confirm-physical { display: flex; align-items: center; gap: 8px; min-height: 36px; }
 .quarantine-form input[type=checkbox] { width: auto; min-height: 0; }
 .quarantine-lines { display: grid; gap: 8px; padding-left: 20px; }
+.quarantine-lines li {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface-2);
+  font-size: 13px;
+}
+/* 手机端作业态：大字格口高亮 + 醒目异常登记 */
+.inbound.mobile > label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.inbound.mobile > label select { flex: 1; min-height: 38px; }
+.inbound.mobile .inbound-totals { gap: 10px; font-size: 13px; }
+.scan-display {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 14px 12px;
+  text-align: center;
+  background: var(--c-brand-soft);
+  border: 1px solid var(--c-blue-line);
+  border-radius: var(--radius-sm);
+}
+.scan-display code { font-size: 16px; font-weight: 600; letter-spacing: .04em; word-break: break-all; }
+.scan-display strong { font-size: 26px; line-height: 1.25; color: var(--c-brand-strong); }
+.scan-display.rejected { background: var(--c-red-soft); border-color: var(--c-red-line); }
+.scan-display.rejected strong { color: var(--c-red-strong); font-size: 18px; }
+.scan-start { min-height: 52px; width: 100%; font-size: 16px; justify-self: stretch; }
+.quarantine-actions.prominent button {
+  min-height: 46px;
+  flex: 1 1 140px;
+  color: var(--c-orange);
+  border-color: var(--c-orange-line);
+  background: var(--c-orange-soft);
+  font-weight: 600;
+}
+.quarantine-actions.prominent button:hover:not(:disabled) { border-color: var(--c-orange); }
 </style>

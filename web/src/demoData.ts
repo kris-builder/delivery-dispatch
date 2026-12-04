@@ -31,8 +31,8 @@ export const DEMO_ROLES: DemoRole[] = [
   {
     id: 'operator',
     name: '网点操作员',
-    badge: '桌面后台',
-    desc: '入站实收扫码、待补分处理与返站实物收回',
+    badge: '手机端',
+    desc: '手机扫码分拣、大字格口指引与异常隔离登记',
     kind: 'employee',
     loginName: 'operator-xu',
   },

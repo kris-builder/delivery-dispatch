@@ -89,6 +89,23 @@ defineExpose({ refresh })
 </template>
 
 <style scoped>
-.eta-panel { margin-block: 12px; padding: 12px; border: 1px solid var(--c-border, #d5dce5); border-radius: 8px; }
-.eta-panel p { margin: 6px 0; overflow-wrap: anywhere; }
+.eta-panel {
+  margin-block: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--c-blue-line, #bfdbfe);
+  border-left: 3px solid var(--c-brand, #2563eb);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--c-brand-soft, #eff6ff);
+}
+.eta-panel > div { display: grid; gap: 6px; }
+.eta-panel strong { font-size: 13px; color: var(--c-brand-strong, #1d4ed8); letter-spacing: .02em; }
+.eta-panel p { margin: 0; font-size: 13px; color: var(--c-ink-2, #1e293b); overflow-wrap: anywhere; }
+.eta-panel time { font-family: var(--font-mono, ui-monospace, Consolas, monospace); font-weight: 600; }
+.eta-panel button {
+  justify-self: start;
+  min-height: 36px;
+  padding: 5px 14px;
+  font-size: 13px;
+  background: #fff;
+}
 </style>

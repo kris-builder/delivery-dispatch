@@ -28,6 +28,9 @@ onUnmounted(() => clearInterval(timer))
       <div class="phone-body">
         <slot />
       </div>
+      <div v-if="$slots.footer" class="phone-tabbar">
+        <slot name="footer" />
+      </div>
     </div>
   </div>
 </template>

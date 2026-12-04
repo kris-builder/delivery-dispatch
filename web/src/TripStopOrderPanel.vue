@@ -141,47 +141,61 @@ onMounted(() => void refresh())
 
 <template>
   <section class="stop-order">
-    <h3>配送停靠顺序</h3>
-    <p v-if="message" role="status">{{ message }}</p>
-    <button v-if="retry" type="button" :disabled="busy" @click="submit">重试本次提交</button>
-    <template v-else-if="!draft">
-      <button type="button" :disabled="busy" @click="refresh">刷新站序</button>
-      <button v-if="parcels.length" type="button" :disabled="busy" @click="begin">
-        {{ route?.routeVersion === '0' ? '安排停靠顺序' : '调整停靠顺序' }}
-      </button>
-      <p v-if="route && !route.stops.length">暂无已确认的待送站点。</p>
-      <ul v-else-if="route">
-        <li v-for="stop in route.stops" :key="stop.stopNo">
-          第 {{ stop.stopNo }} 站 · {{ stop.displayName }}
-          · {{ stop.parcels.map(parcel => parcel.waybillNo).join('、') }}
-          <span v-if="stop.state === 'SKIPPED'">（已跳过）</span>
+    <div class="stop-head">
+      <h3>配送停靠顺序</h3>
+      <div class="stop-actions">
+        <button v-if="retry" type="button" :disabled="busy" @click="submit">重试本次提交</button>
+        <template v-else-if="!draft">
+          <button type="button" :disabled="busy" @click="refresh">刷新站序</button>
+          <button v-if="parcels.length" type="button" :disabled="busy" @click="begin">
+            {{ route?.routeVersion === '0' ? '安排停靠顺序' : '调整停靠顺序' }}
+          </button>
+        </template>
+      </div>
+    </div>
+    <p v-if="message" class="stop-message" role="status">{{ message }}</p>
+    <template v-if="!draft && !retry">
+      <p v-if="route && !route.stops.length" class="stop-empty">暂无已确认的待送站点。</p>
+      <ul v-else-if="route" class="stop-list">
+        <li v-for="stop in route.stops" :key="stop.stopNo" class="stop-row" :class="{ skipped: stop.state === 'SKIPPED' }">
+          <span class="stop-no">第 {{ stop.stopNo }} 站</span>
+          <div class="stop-info">
+            <strong>{{ stop.displayName }}</strong>
+            <code class="stop-waybills">{{ stop.parcels.map(parcel => parcel.waybillNo).join('、') }}</code>
+          </div>
+          <span v-if="stop.state === 'SKIPPED'" class="badge">已跳过</span>
           <button v-else type="button" :disabled="busy" @click="skip(stop.stopNo)">跳过本站</button>
         </li>
       </ul>
     </template>
-    <form v-if="draft" @submit.prevent="confirm">
+    <form v-if="draft" class="draft-form" @submit.prevent="confirm">
       <fieldset :disabled="busy || !!retry">
         <legend>调整待配送站点</legend>
-        <ol>
-          <li v-for="(stop, index) in draft" :key="stop.parcels[0]?.parcelId">
+        <ol class="draft-list">
+          <li v-for="(stop, index) in draft" :key="stop.parcels[0]?.parcelId" class="draft-stop">
             <label>站点名称 <input v-model="stop.displayName" required maxlength="128"></label>
-            <p>{{ stop.parcels.map(parcel => parcel.waybillNo).join('、') }}</p>
-            <button type="button" :disabled="index === 0" @click="move(index, -1)">上移</button>
-            <button type="button" :disabled="index === draft.length - 1" @click="move(index, 1)">下移</button>
-            <button type="button" :disabled="index === 0" @click="merge(index)">并入上一站</button>
-            <button type="button" @click="draft.splice(index, 1)">从站序移除</button>
+            <code class="stop-waybills">{{ stop.parcels.map(parcel => parcel.waybillNo).join('、') }}</code>
+            <div class="draft-actions">
+              <button type="button" :disabled="index === 0" @click="move(index, -1)">上移</button>
+              <button type="button" :disabled="index === draft.length - 1" @click="move(index, 1)">下移</button>
+              <button type="button" :disabled="index === 0" @click="merge(index)">并入上一站</button>
+              <button type="button" class="danger" @click="draft.splice(index, 1)">从站序移除</button>
+            </div>
           </li>
         </ol>
-        <ul v-if="outsideDraft.length">
+        <ul v-if="outsideDraft.length" class="outside-list">
           <li v-for="parcel in outsideDraft" :key="parcel.parcelId">
-            {{ parcel.waybillNo }} <button type="button" @click="add(parcel)">加入站序</button>
+            <code>{{ parcel.waybillNo }}</code>
+            <button type="button" @click="add(parcel)">加入站序</button>
           </li>
         </ul>
-        <button type="submit" :disabled="!draft.length">确认停靠顺序</button>
-        <button type="button" @click="draft = null">取消</button>
+        <div class="draft-actions">
+          <button type="submit" :disabled="!draft.length">确认停靠顺序</button>
+          <button type="button" @click="draft = null">取消</button>
+        </div>
       </fieldset>
     </form>
-    <label v-if="parcels.length">
+    <label v-if="parcels.length" class="eta-select">
       查本趟运单估时
       <select v-model="selected">
         <option v-for="parcel in parcels" :key="parcel.parcelId" :value="parcel.parcelId">{{ parcel.waybillNo }}</option>
@@ -193,8 +207,63 @@ onMounted(() => void refresh())
 </template>
 
 <style scoped>
-.stop-order { margin-block: 16px; }
-.stop-order li { margin-block: 8px; overflow-wrap: anywhere; }
-.stop-order button { margin: 4px; }
-.stop-order > label { display: block; margin-top: 12px; }
+.stop-order {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface-2);
+}
+.stop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.stop-head h3 { margin: 0; font-size: 15px; }
+.stop-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.stop-actions button { min-height: 36px; padding: 5px 12px; font-size: 13px; }
+.stop-message { font-size: 13px; color: var(--c-muted); overflow-wrap: anywhere; }
+.stop-empty { font-size: 13px; color: var(--c-muted); }
+.stop-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.stop-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+}
+.stop-row.skipped { opacity: .6; }
+.stop-no {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-brand-strong);
+  background: var(--c-brand-soft);
+  border: 1px solid var(--c-blue-line);
+  border-radius: 3px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+.stop-info { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.stop-info strong { font-size: 14px; overflow-wrap: anywhere; }
+.stop-waybills { font-size: 12px; color: var(--c-muted); overflow-wrap: anywhere; }
+.stop-row button { flex: none; min-height: 34px; padding: 4px 10px; font-size: 13px; }
+.draft-form fieldset { display: grid; gap: 10px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.draft-form legend { font-size: 13px; font-weight: 600; color: var(--c-muted); padding: 0; }
+.draft-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.draft-stop {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+}
+.draft-stop label { display: grid; gap: 4px; font-size: 13px; font-weight: 500; }
+.draft-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.draft-actions button { min-height: 34px; padding: 4px 10px; font-size: 13px; }
+.outside-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.outside-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.outside-list button { min-height: 32px; padding: 3px 10px; font-size: 12px; }
+.eta-select { display: grid; gap: 4px; font-size: 13px; font-weight: 500; }
 </style>

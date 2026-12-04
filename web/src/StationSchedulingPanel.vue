@@ -180,16 +180,20 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.scheduling { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid #d7e3dd; }
-h3 { margin: 0; }
-.shift-members { list-style: none; padding: 0; margin: 0; }
+.scheduling { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--c-border); }
+h3 { margin: 0; font-size: 15px; }
+.shift-members { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .shift-members li {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
-  gap: 8px; padding: 8px 0; border-bottom: 1px solid #d7e3dd;
+  gap: 8px; padding: 8px 12px; border: 1px solid var(--c-border); border-radius: var(--radius-sm);
+  background: var(--c-surface-2); font-size: 14px;
 }
+.shift-members li > div { display: grid; gap: 2px; }
+.shift-members li > div > div { font-size: 12px; color: var(--c-muted); font-family: var(--font-mono); }
 .schedule-form { display: grid; gap: 8px; max-width: 390px; margin-top: 8px; }
-.schedule-form label { display: grid; gap: 4px; }
+.schedule-form label { display: grid; gap: 4px; font-size: 13px; font-weight: 500; }
 .schedule-form select { min-height: 40px; font: inherit; }
 .actions { display: flex; gap: 8px; }
-summary { cursor: pointer; }
+details { padding: 10px 12px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-surface-2); }
+summary { cursor: pointer; font-size: 14px; }
 </style>

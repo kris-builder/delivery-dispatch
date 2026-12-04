@@ -136,10 +136,11 @@ watch(() => props.scanning, scanning => { if (!scanning) void refresh() })
 </template>
 
 <style scoped>
-.assignment { display: grid; gap: 8px; border-top: 1px solid #d7e3dd; padding-top: 12px; }
+.assignment { display: grid; gap: 8px; border-top: 1px solid var(--c-border); padding-top: 12px; }
 .assignment-header, .assignment-form { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
 .assignment-header { align-items: center; justify-content: space-between; }
-.assignment-form label { flex: 1 1 auto; display: grid; gap: 4px; }
+.assignment-header h2 { font-size: 15px; }
+.assignment-form label { flex: 1 1 auto; display: grid; gap: 4px; font-size: 13px; font-weight: 500; }
 .assignment-form select { min-height: 40px; padding-inline: 6px; font: inherit; }
-.assignment-reason { flex-basis: 100%; }
+.assignment-reason { flex-basis: 100%; font-size: 12px; color: var(--c-orange); }
 </style>

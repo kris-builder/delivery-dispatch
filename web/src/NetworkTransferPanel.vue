@@ -97,7 +97,7 @@ function publish() {
 </script>
 
 <template>
-  <div class="transfer-stack">
+  <div class="transfer-stack nt-root">
     <template v-if="dispatcher">
       <section class="panel transfer-stack" aria-label="驿站和转运司机名册">
         <div class="transfer-row">
@@ -188,3 +188,29 @@ function publish() {
                            @session-expired="emit('session-expired')" />
   </div>
 </template>
+
+<style scoped>
+/* 宽屏：名册 / 发布分拨 双栏并排，交接横贯整行，避免整宽长条表单 */
+@media (min-width: 921px) {
+  .nt-root { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+  .nt-root > :last-child { grid-column: 1 / -1; }
+}
+details {
+  padding: 10px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface-2);
+}
+details summary { font-size: 14px; }
+details[open] { display: grid; gap: 10px; }
+.transfer-list { padding-left: 0; list-style: none; }
+.transfer-list li {
+  padding: 6px 10px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface);
+  font-size: 13px;
+}
+.transfer-list code { font-weight: 600; }
+legend { font-size: 13px; font-weight: 600; color: var(--c-muted); padding: 0; }
+</style>

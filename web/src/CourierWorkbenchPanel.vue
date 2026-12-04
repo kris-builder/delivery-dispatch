@@ -210,6 +210,54 @@ const sendingDelivery = ref(false)
 const deliveryFeedback = ref('')
 const simulatedWaybill = ref('')
 
+// 语音播报交接区（对标商用共配混扫的格口播报）；嘈杂环境可一键关闭。
+const voiceEnabled = ref(true)
+function speak(text: string) {
+  if (!voiceEnabled.value) return
+  const synth = globalThis.speechSynthesis
+  if (!synth || typeof SpeechSynthesisUtterance === 'undefined') return
+  try {
+    synth.cancel()
+    const utterance = new SpeechSynthesisUtterance(text)
+    utterance.lang = 'zh-CN'
+    utterance.rate = 1.05
+    synth.speak(utterance)
+  } catch { /* 语音不可用时不阻塞扫码 */ }
+}
+
+// 拦截件红屏强警扩展点：后端在途拦截（Stage 4 #02）接入后，把实际错误码补进
+// 此集合即可触发“红屏 + 震动 + 语音 + 锁定连扫”的强警流程；当前为占位，不影响现有错误处理。
+const INTERCEPT_ERROR_CODES = new Set(['PARCEL_INTERCEPTED', 'INTERCEPT_ACTIVE'])
+const interceptAlert = ref<{ waybillNo: string; message: string; code: string } | null>(null)
+function raiseInterceptAlert(waybillNo: string, message: string, code: string) {
+  interceptAlert.value = { waybillNo, message, code }
+  globalThis.navigator?.vibrate?.([220, 90, 220])
+  speak('拦截件，严禁派送，请转入异常退回格口')
+}
+function confirmInterceptAlert() {
+  interceptAlert.value = null
+  if (scanning.value) scanInput.value?.focus()
+  void processQueue()
+}
+
+// 有派无签考核红线：已派超 6 小时橙色预警，临近/超过 24 小时红色倒计时。
+const nowTick = ref(Date.now())
+let ageTimer: ReturnType<typeof setInterval> | undefined
+const SIGN_WARN_MS = 6 * 3600 * 1000
+const SIGN_RED_MS = 24 * 3600 * 1000
+function signAge(item: TripParcelItem): { label: string; tone: 'orange' | 'red' } | null {
+  const elapsed = nowTick.value - Date.parse(item.pickedUpAt)
+  if (!Number.isFinite(elapsed) || elapsed < SIGN_WARN_MS) return null
+  if (elapsed >= SIGN_RED_MS) return { label: `超24h未签 · 已派 ${Math.floor(elapsed / 3600000)}h`, tone: 'red' }
+  if (elapsed >= 18 * 3600 * 1000) {
+    return { label: `距24h红线剩 ${Math.ceil((SIGN_RED_MS - elapsed) / 3600000)}h`, tone: 'red' }
+  }
+  return { label: `已派 ${Math.floor(elapsed / 3600000)}h 未签`, tone: 'orange' }
+}
+
+// 待送列表按地址/运单号模糊筛单（仅影响展示，不改动 tripGroups 数据）。
+const deliveryFilter = ref('')
+
 function emitToast(message: string, kind: 'success' | 'error' | 'warning' | 'info' = 'success') {
   globalThis.window?.dispatchEvent?.(new CustomEvent('app-toast', { detail: { message, kind } }))
 }
@@ -237,6 +285,14 @@ function triggerSimulatedScan() {
   simulatedWaybill.value = ''
   queueScan()
 }
+
+// 演示：模拟上游下发拦截指令，触发既有红屏强警 + 震动 + 语音 + 锁扫（真实拦截指令接口待后端接入）。
+function simulateIntercept() {
+  const target = simulatedScanOptions.value[0]?.waybillNo
+    ?? trip.value?.items.find(item => item.stage === 'OUT_FOR_DELIVERY')?.waybillNo
+    ?? '000726080002'
+  raiseInterceptAlert(target, '上游拦截指令：发件人申请退回，严禁派送，请转入异常退回格口（演示数据）', 'PARCEL_INTERCEPTED')
+}
 type DeliverySubmission = { parcelId: string; waybillNo: string; reason: FailureReason | null; key: string }
 const pendingDelivery = ref<DeliverySubmission | null>(null)
 const tripGroups = computed(() => [
@@ -244,6 +300,23 @@ const tripGroups = computed(() => [
   { label: '待返站', items: (trip.value?.items ?? []).filter(item => item.stage === 'PENDING_STATION_RETURN') },
   { label: '已处理', items: trip.value?.processedItems ?? [] },
 ])
+// 展示层：待送按接手时间升序（最紧急在前）并支持地址/运单号筛单；tripGroups 原始数据不变。
+const visibleTripGroups = computed(() => {
+  const keyword = deliveryFilter.value.trim().toLowerCase()
+  return tripGroups.value.map(group => {
+    if (group.label !== '待送') return group
+    const sorted = [...group.items].sort((a, b) => Date.parse(a.pickedUpAt) - Date.parse(b.pickedUpAt))
+    if (!keyword) return { ...group, items: sorted }
+    return {
+      ...group,
+      items: sorted.filter(item =>
+        item.waybillNo.toLowerCase().includes(keyword)
+        || (item.homeAddress ?? '').toLowerCase().includes(keyword)
+        || (item.area?.name ?? '').toLowerCase().includes(keyword)),
+    }
+  })
+})
+const latestScan = computed(() => scanHistory.value[0] ?? null)
 
 async function submitDelivery(submission: DeliverySubmission) {
   if (sendingDelivery.value) return
@@ -381,8 +454,14 @@ async function loadAll(targetPage = page.value) {
   })
 }
 
-onMounted(() => void loadAll(1))
-onUnmounted(() => activeRefreshController?.abort())
+onMounted(() => {
+  void loadAll(1)
+  ageTimer = setInterval(() => { nowTick.value = Date.now() }, 30000)
+})
+onUnmounted(() => {
+  activeRefreshController?.abort()
+  clearInterval(ageTimer)
+})
 
 function startScanning() {
   scanMode.value = 'pickup'
@@ -569,10 +648,10 @@ async function retryPendingClosure() {
 }
 
 async function processQueue() {
-  if (sending.value || pendingConfirmation.value || !scanQueue.value.length) return
+  if (sending.value || pendingConfirmation.value || interceptAlert.value || !scanQueue.value.length) return
   sending.value = true
   try {
-    while (scanQueue.value.length && !pendingConfirmation.value) {
+    while (scanQueue.value.length && !pendingConfirmation.value && !interceptAlert.value) {
       const scan = scanQueue.value[0]
       if (scan.mode === 'load_return') {
         const targetTripId = scan.tripId ?? trip.value?.tripId ?? null
@@ -619,6 +698,10 @@ async function processQueue() {
             errorCode: reason.code ?? 'REQUEST_FAILED',
           })
           scanQueue.value.shift()
+          if (reason.code && INTERCEPT_ERROR_CODES.has(reason.code)) {
+            raiseInterceptAlert(scan.waybillNo, reason.message, reason.code)
+            return
+          }
           if (reason.status === 409) {
             void refreshQuietly('load_return')
           }
@@ -634,6 +717,7 @@ async function processQueue() {
           pickedUpAt: result.returnedAt,
         })
         emitToast(`${result.waybillNo} · ${formatLoadReturnOutcome(result)}`, 'info')
+        speak(result.area?.name ? `${result.area.name}，回库成功` : '回库成功')
         scanQueue.value.shift()
         void refreshQuietly('load_return')
         continue
@@ -671,6 +755,10 @@ async function processQueue() {
           errorCode: reason.code ?? 'REQUEST_FAILED',
         })
         scanQueue.value.shift()
+        if (reason.code && INTERCEPT_ERROR_CODES.has(reason.code)) {
+          raiseInterceptAlert(scan.waybillNo, reason.message, reason.code)
+          return
+        }
         if (reason.status === 409) {
           void refreshQuietly('pickup')
         }
@@ -686,6 +774,7 @@ async function processQueue() {
         pickedUpAt: result.pickedUpAt,
       })
       emitToast(`${result.waybillNo} · ${formatOutcome(result)}`, 'success')
+      speak(result.area?.name ? `${result.area.name}，领件成功` : '领件成功')
       scanQueue.value.shift()
       void refreshQuietly('pickup')
     }
@@ -887,37 +976,89 @@ function goToPage(nextPage: number) {
     <p v-if="error" class="error" role="alert">{{ error }}</p>
 
     <div class="scan-section">
-      <div class="scan-mode-bar">
-        <span
-          class="mode-badge"
-          :class="{ active: scanMode === 'pickup', returning: scanMode === 'load_return' }"
-          data-testid="scan-mode-badge"
-        >
-          <template v-if="scanMode === 'pickup'">领件扫码模式 · 就绪</template>
-          <template v-else-if="scanMode === 'load_return'">装车回库模式 · 复扫恢复未出库</template>
-          <template v-else>未开启扫码模式</template>
-        </span>
-        <div class="mode-actions">
-          <button
-            v-if="scanMode !== 'pickup'"
-            type="button"
-            data-testid="start-scan-btn"
-            :disabled="loading"
-            @click="startScanning"
+      <!-- 上黑下白扫码视口：连扫不跳页，扫完大字显示交接区与结果 -->
+      <div class="scan-viewport" :class="{ returning: scanMode === 'load_return', idle: scanMode === 'idle' }">
+        <div class="scan-mode-bar">
+          <span
+            class="mode-badge"
+            :class="{ active: scanMode === 'pickup', returning: scanMode === 'load_return' }"
+            data-testid="scan-mode-badge"
           >
-            {{ scanMode === 'load_return' ? '切回领件扫码' : '开始领件扫码' }}
-          </button>
-          <button
-            v-if="scanMode !== 'load_return'"
-            type="button"
-            data-testid="start-load-return-btn"
-            :disabled="loading || !trip"
-            @click="startLoadReturnScanning"
-          >
-            进入回库模式
-          </button>
-          <button v-if="scanning" type="button" data-testid="stop-scan-btn" @click="stopScanning">退出扫码</button>
+            <template v-if="scanMode === 'pickup'">领件扫码模式 · 就绪</template>
+            <template v-else-if="scanMode === 'load_return'">装车回库模式 · 复扫恢复未出库</template>
+            <template v-else>未开启扫码模式</template>
+          </span>
+          <div class="mode-actions">
+            <button
+              type="button"
+              class="voice-toggle"
+              :aria-pressed="voiceEnabled"
+              @click="voiceEnabled = !voiceEnabled"
+            >
+              语音播报：{{ voiceEnabled ? '开' : '关' }}
+            </button>
+            <button
+              v-if="scanMode !== 'pickup'"
+              type="button"
+              data-testid="start-scan-btn"
+              :disabled="loading"
+              @click="startScanning"
+            >
+              {{ scanMode === 'load_return' ? '切回领件扫码' : '开始领件扫码' }}
+            </button>
+            <button
+              v-if="scanMode !== 'load_return'"
+              type="button"
+              data-testid="start-load-return-btn"
+              :disabled="loading || !trip"
+              @click="startLoadReturnScanning"
+            >
+              进入回库模式
+            </button>
+            <button v-if="scanning" type="button" data-testid="stop-scan-btn" @click="stopScanning">退出扫码</button>
+          </div>
         </div>
+
+        <div class="scan-display" aria-live="polite">
+          <template v-if="latestScan">
+            <code class="scan-waybill">{{ latestScan.waybillNo }}</code>
+            <strong class="scan-area" :class="{ rejected: !!latestScan.errorCode }">
+              {{ latestScan.areaName ?? (latestScan.errorCode ? '异常件' : '直派交接区') }}
+            </strong>
+            <span class="scan-message" :class="{ rejected: !!latestScan.errorCode }">{{ latestScan.message }}</span>
+          </template>
+          <span v-else class="scan-idle">等待扫码 · 扫描后在此大字显示交接区与结果</span>
+        </div>
+
+        <form
+          v-if="scanning"
+          class="scan-form"
+          :class="{ 'load-return-form': scanMode === 'load_return' }"
+          :data-scan-mode="scanMode"
+          @submit.prevent="queueScan"
+        >
+          <label>
+            {{
+              scanMode === 'load_return'
+                ? '放回交接区后复扫运单号（保留前导零，回车提交回库）'
+                : '扫码或手输运单号（保留前导零，回车提交）'
+            }}
+            <input
+              ref="scanInput"
+              v-model="waybillInput"
+              data-testid="pickup-scan-input"
+              type="text"
+              inputmode="text"
+              maxlength="64"
+              autocomplete="off"
+              spellcheck="false"
+              :placeholder="scanMode === 'load_return' ? '请复扫需装车回库的运单号' : '请扫描或输入运单号'"
+            >
+          </label>
+          <button type="submit" data-testid="pickup-scan-submit">
+            {{ scanMode === 'load_return' ? '确认回库' : '确认领件' }}
+          </button>
+        </form>
       </div>
 
       <div v-if="simulatedScanOptions.length" class="sim-scan">
@@ -939,35 +1080,10 @@ function goToPage(nextPage: number) {
         </select>
       </div>
 
-      <form
-        v-if="scanning"
-        class="scan-form"
-        :class="{ 'load-return-form': scanMode === 'load_return' }"
-        :data-scan-mode="scanMode"
-        @submit.prevent="queueScan"
-      >
-        <label>
-          {{
-            scanMode === 'load_return'
-              ? '放回交接区后复扫运单号（保留前导零，回车提交回库）'
-              : '扫码或手输运单号（保留前导零，回车提交）'
-          }}
-          <input
-            ref="scanInput"
-            v-model="waybillInput"
-            data-testid="pickup-scan-input"
-            type="text"
-            inputmode="text"
-            maxlength="64"
-            autocomplete="off"
-            spellcheck="false"
-            :placeholder="scanMode === 'load_return' ? '请复扫需装车回库的运单号' : '请扫描或输入运单号'"
-          >
-        </label>
-        <button type="submit" data-testid="pickup-scan-submit">
-          {{ scanMode === 'load_return' ? '确认回库' : '确认领件' }}
-        </button>
-      </form>
+      <div class="sim-scan demo-intercept">
+        <span>演示：</span>
+        <button type="button" @click="simulateIntercept">模拟上游拦截件（红屏强警）</button>
+      </div>
 
       <div v-if="pendingConfirmation" class="pending-banner" role="alert" data-testid="pending-confirmation">
         <p class="error">
@@ -1055,7 +1171,17 @@ function goToPage(nextPage: number) {
     </div>
 
     <div class="list-section">
-      <h3>本趟投递</h3>
+      <div class="section-head">
+        <h3>本趟投递</h3>
+        <input
+          v-model="deliveryFilter"
+          class="delivery-filter"
+          type="search"
+          maxlength="64"
+          placeholder="按楼栋/小区/运单号筛单"
+          aria-label="按地址或运单号筛选待送件"
+        >
+      </div>
       <TripStopOrderPanel v-if="trip && tripGroups[0]?.items.length" :key="trip.tripId" :trip-id="trip.tripId"
         :trip-version="trip.version" @session-expired="emit('sessionExpired')" />
       <p v-if="deliveryFeedback" role="status">{{ deliveryFeedback }}</p>
@@ -1065,7 +1191,10 @@ function goToPage(nextPage: number) {
       <p v-if="tripGroups.every(group => !group.items.length)" class="empty-note" data-testid="trip-empty">
         本趟暂无已领包裹。
       </p>
-      <section v-for="group in tripGroups.filter(group => group.items.length)" :key="group.label" class="trip-group">
+      <p v-else-if="deliveryFilter.trim() && visibleTripGroups.every(group => !group.items.length)" class="empty-note">
+        没有匹配「{{ deliveryFilter.trim() }}」的待送运单。
+      </p>
+      <section v-for="group in visibleTripGroups.filter(group => group.items.length)" :key="group.label" class="trip-group">
         <div class="group-head">
           <h4>{{ group.label }}</h4>
           <span
@@ -1081,6 +1210,13 @@ function goToPage(nextPage: number) {
             <code class="waybill">{{ item.waybillNo }}</code>
             <span v-if="item.area" class="tag">{{ item.area.name }}</span>
             <span
+              v-if="group.label === '待送' && signAge(item)"
+              class="badge"
+              :class="signAge(item)?.tone === 'red' ? 'badge--red' : 'badge--orange'"
+            >
+              {{ signAge(item)?.label }}
+            </span>
+            <span
               v-if="item.outcome"
               class="badge"
               :class="item.outcome === 'DELIVERED_TO_RECIPIENT' ? 'badge--green' : 'badge--blue'"
@@ -1094,8 +1230,8 @@ function goToPage(nextPage: number) {
             · 有效投递尝试 {{ item.attemptCount }} 次
           </p>
           <div v-if="group.label === '待送' && item.deliveryMethod === 'HOME'" class="mode-actions">
-            <button :disabled="sendingDelivery || !!pendingDelivery" @click="startDelivery(item, null)">确认交给收件人</button>
-            <button :disabled="sendingDelivery || !!pendingDelivery"
+            <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="startDelivery(item, null)">确认交给收件人</button>
+            <button type="button" :disabled="sendingDelivery || !!pendingDelivery"
               @click="failureDraft = { parcelId: item.parcelId, reason: '' }">登记投递失败</button>
           </div>
           <form v-if="failureDraft?.parcelId === item.parcelId && group.label === '待送'" class="mode-actions"
@@ -1114,6 +1250,18 @@ function goToPage(nextPage: number) {
         </ul>
       </section>
     </div>
+
+    <!-- 拦截件红屏强警：锁定连扫，确认转入异常处理后才继续（错误码扩展点待后端接入） -->
+    <div v-if="interceptAlert" class="intercept-overlay" role="alertdialog" aria-modal="true" aria-label="拦截件强警">
+      <div class="intercept-card">
+        <strong class="intercept-title">拦截件 · 严禁派送</strong>
+        <code class="waybill intercept-waybill">{{ interceptAlert.waybillNo }}</code>
+        <p class="intercept-message">{{ interceptAlert.message }}</p>
+        <p class="intercept-action">请立即转入异常退回格口，确认后继续连扫。</p>
+        <button type="button" class="primary" @click="confirmInterceptAlert">确认转入异常处理</button>
+      </div>
+    </div>
+
   </section>
 </template>
 
@@ -1131,7 +1279,7 @@ function goToPage(nextPage: number) {
 .subtitle {
   margin-top: 4px;
   font-size: 13px;
-  color: #4a635b;
+  color: var(--c-muted);
 }
 .kpi-grid {
   display: grid;
@@ -1139,21 +1287,25 @@ function goToPage(nextPage: number) {
   gap: 10px;
 }
 .kpi-card {
-  padding: 12px;
-  border: 1px solid #d7e3dd;
-  border-radius: 6px;
-  background: #f7fbf8;
+  padding: 12px 14px;
+  border: 1px solid var(--c-border);
+  border-left: 3px solid var(--c-brand);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface-2);
   display: grid;
   gap: 4px;
 }
 .kpi-label {
-  font-size: 13px;
-  color: #4a635b;
+  font-size: 12px;
+  color: var(--c-muted);
+  letter-spacing: .02em;
 }
 .kpi-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 26px;
   line-height: 1.2;
-  color: #0c5946;
+  color: var(--c-text);
 }
 .scan-section,
 .list-section,
@@ -1180,60 +1332,92 @@ function goToPage(nextPage: number) {
   gap: 8px;
   flex-wrap: wrap;
 }
+
+/* 上黑下白扫码视口：连扫不跳页，结果大字显示 */
+.scan-viewport {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  background: var(--c-nav);
+  border: 1px solid #334155;
+  border-radius: var(--radius);
+  color: #e2e8f0;
+}
+.scan-viewport.idle { background: var(--c-ink-2); }
+.scan-viewport.returning { border-color: var(--c-orange); box-shadow: inset 0 0 0 1px var(--c-orange); }
+.scan-viewport .mode-actions button {
+  min-height: 40px;
+  color: #e2e8f0;
+  background: rgb(255 255 255 / 8%);
+  border-color: rgb(255 255 255 / 22%);
+}
+.scan-viewport .mode-actions button:hover:not(:disabled) {
+  background: rgb(255 255 255 / 16%);
+  border-color: rgb(255 255 255 / 40%);
+}
+.scan-viewport .mode-actions button[data-testid='start-scan-btn'] {
+  color: #fff;
+  background: var(--c-brand);
+  border-color: var(--c-brand);
+  font-weight: 600;
+}
+.scan-viewport .mode-actions button[data-testid='start-scan-btn']:hover:not(:disabled) {
+  background: var(--c-brand-strong);
+  border-color: var(--c-brand-strong);
+}
+.voice-toggle { font-size: 13px; }
 .mode-badge {
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 600;
   padding: 4px 10px;
-  border-radius: 999px;
-  background: #e9efec;
-  color: #475d56;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 10%);
+  color: #cbd5e1;
+  border: 1px solid rgb(255 255 255 / 15%);
 }
-.mode-badge.active {
-  background: #d8f3e6;
-  color: #0b5a45;
-  font-weight: 600;
-}
-.mode-badge.returning {
-  background: #fdecc8;
-  color: #8a4b08;
-  font-weight: 600;
-}
-.scan-form {
+.mode-badge.active { background: rgb(37 99 235 / 25%); color: #93c5fd; border-color: rgb(59 130 246 / 50%); }
+.mode-badge.returning { background: rgb(217 119 6 / 22%); color: #fcd34d; border-color: rgb(217 119 6 / 50%); }
+.scan-display {
   display: grid;
-  gap: 10px;
+  gap: 4px;
+  justify-items: center;
+  align-content: center;
+  text-align: center;
+  min-height: 96px;
+  padding: 10px 8px;
+  border: 1px dashed rgb(255 255 255 / 18%);
+  border-radius: var(--radius-sm);
 }
-.scan-form.load-return-form {
-  padding: 10px;
-  border: 1px solid #ecc68c;
-  border-radius: 6px;
-  background: #fffaf0;
-}
-.scan-form label {
-  display: grid;
-  gap: 6px;
-  font-size: 14px;
-}
+.scan-waybill { font-size: 20px; font-weight: 600; color: #fff; letter-spacing: .04em; word-break: break-all; }
+.scan-area { font-size: 26px; line-height: 1.2; color: #93c5fd; letter-spacing: .02em; }
+.scan-area.rejected { color: #fca5a5; }
+.scan-message { font-size: 13px; color: #cbd5e1; }
+.scan-message.rejected { color: #fca5a5; }
+.scan-idle { font-size: 13px; color: #94a3b8; }
+.scan-form { display: grid; gap: 10px; }
+.scan-form label { display: grid; gap: 6px; font-size: 13px; color: #cbd5e1; }
 .scan-form input {
-  min-height: 44px;
-  font-size: 16px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  min-height: 48px;
+  font-size: 17px;
+  font-family: var(--font-mono);
+  letter-spacing: .05em;
+  background: #fff;
+  border-color: #334155;
 }
-.scan-form button,
-.pending-actions button,
-.scan-mode-bar button {
-  min-height: 44px;
-}
+.scan-form button { min-height: 48px; font-size: 16px; }
+.scan-viewport.returning .scan-form input { border-color: var(--c-orange); }
+.pending-actions button { min-height: 44px; }
+
 .pending-banner {
   padding: 12px;
-  border: 1px solid #e4b4b4;
-  border-radius: 6px;
-  background: #fdf3f3;
+  border: 1px solid var(--c-red-line);
+  border-left: 3px solid var(--c-red);
+  border-radius: var(--radius-sm);
+  background: var(--c-red-soft);
   display: grid;
   gap: 8px;
 }
-.trip-closure-section {
-  display: grid;
-  gap: 10px;
-}
+.trip-closure-section { display: grid; gap: 10px; }
 .trip-action-bar {
   display: flex;
   align-items: center;
@@ -1241,18 +1425,22 @@ function goToPage(nextPage: number) {
   gap: 8px;
   flex-wrap: wrap;
   padding: 10px 12px;
-  border: 1px solid #d7e3dd;
-  border-radius: 6px;
-  background: #f7fbf8;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface-2);
 }
 .close-trip-btn {
   min-height: 44px;
+  color: var(--c-red-strong);
+  border-color: var(--c-red-line);
 }
+.close-trip-btn:hover:not(:disabled) { background: var(--c-red-soft); border-color: var(--c-red); }
 .closure-success-banner {
   padding: 12px;
-  border: 1px solid #b7dfc9;
-  border-radius: 6px;
-  background: #effaf3;
+  border: 1px solid var(--c-green-line);
+  border-left: 3px solid var(--c-green);
+  border-radius: var(--radius-sm);
+  background: var(--c-green-soft);
   display: grid;
   gap: 6px;
 }
@@ -1269,19 +1457,16 @@ function goToPage(nextPage: number) {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: #fff;
-  border: 1px solid #f0d0d0;
+  border: 1px solid var(--c-red-line);
 }
-.pending-actions {
-  justify-content: flex-start;
-}
+.pending-actions { justify-content: flex-start; }
 .op-key,
 .meta,
-.queue-status,
-.empty-note {
+.queue-status {
   font-size: 13px;
-  color: #4a635b;
+  color: var(--c-muted);
   overflow-wrap: anywhere;
 }
 .result-list,
@@ -1295,55 +1480,97 @@ function goToPage(nextPage: number) {
 .result-list li,
 .parcel-list li {
   padding: 10px 12px;
-  border: 1px solid #e2ebe6;
-  border-radius: 6px;
-  background: #fbfdfb;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface);
   display: grid;
   gap: 4px;
 }
 .result-list li.rejected {
-  border-color: #ecc6c6;
-  background: #fff8f8;
+  border-color: var(--c-red-line);
+  border-left: 3px solid var(--c-red);
+  background: var(--c-red-soft);
 }
 .area-group {
-  border: 1px solid #d7e3dd;
-  border-radius: 6px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
   padding: 10px;
   display: grid;
   gap: 8px;
+  background: var(--c-surface-2);
 }
+.area-title strong { font-size: 14px; }
+.area-title span { font-size: 12px; color: var(--c-muted); font-family: var(--font-mono); }
 .waybill {
+  font-family: var(--font-mono);
   font-size: 15px;
   font-weight: 600;
+  letter-spacing: .02em;
   word-break: break-all;
 }
 .tag {
   font-size: 12px;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: #edf7f1;
-  color: #0c5946;
+  border-radius: 3px;
+  background: var(--c-gray-soft);
+  border: 1px solid var(--c-border);
+  color: var(--c-ink-2);
 }
 .address {
   font-size: 14px;
-  color: #192c26;
+  color: var(--c-ink-2);
   overflow-wrap: anywhere;
 }
-.ok {
-  color: #0c5946;
-}
-h3 {
-  margin: 0;
-  font-size: 16px;
-}
-.trip-group {
-  display: grid;
-  gap: 8px;
-}
+h3 { margin: 0; font-size: 16px; }
+.trip-group { display: grid; gap: 8px; }
 .group-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
+.delivery-filter {
+  width: min(100%, 230px);
+  min-height: 36px;
+  font-size: 13px;
+}
+.signoff-btn { min-height: 44px; }
+
+/* 拦截件红屏强警 */
+.intercept-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgb(153 27 27 / 72%);
+  animation: intercept-flash .5s ease-in-out 2;
+}
+@keyframes intercept-flash {
+  0%, 100% { background: rgb(153 27 27 / 72%); }
+  50% { background: rgb(220 38 38 / 85%); }
+}
+.intercept-card {
+  width: min(100%, 360px);
+  display: grid;
+  gap: 10px;
+  padding: 20px;
+  background: #fff;
+  border: 2px solid var(--c-red);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+}
+.intercept-title { color: var(--c-red-strong); font-size: 18px; }
+.intercept-waybill { font-size: 20px; word-break: break-all; }
+.intercept-message { font-size: 14px; color: var(--c-ink-2); overflow-wrap: anywhere; }
+.intercept-action { font-size: 13px; color: var(--c-red-strong); font-weight: 600; }
+.intercept-card button {
+  min-height: 48px;
+  background: var(--c-red);
+  border-color: var(--c-red);
+}
+.intercept-card button:hover:not(:disabled) { background: var(--c-red-strong); border-color: var(--c-red-strong); }
+
+.demo-intercept button { min-height: 36px; padding: 4px 12px; color: var(--c-red-strong); border-color: var(--c-red-line); background: var(--c-red-soft); font-weight: 600; }
 </style>

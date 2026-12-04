@@ -7,8 +7,10 @@ import { classifyFromEventType, DEMO_WAYBILL_MAP } from './demoData'
 import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
+import AiChatPanel from './AiChatPanel.vue'
+import { readDemoPreference, writeDemoPreference, type DemoDeliveryPreference } from './demoPreferences'
 import {
-  getRecipientParcel, listRecipientParcels, type RecipientParcelDetail, type RecipientParcelPage,
+  getRecipientParcel, listRecipientParcels, type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
 } from './recipientApi'
 
 type RecipientSession = { type: 'RECIPIENT'; recipientId: string }
@@ -27,8 +29,54 @@ const error = ref('')
 const parcels = ref<RecipientParcelPage | null>(null)
 const detail = ref<RecipientParcelDetail | null>(null)
 const etaFailed = ref(false)
+// 收货偏好本地演示 + AI 客服演示会话（真实下发/对话接口待后端接入）
+const preference = ref<DemoDeliveryPreference>(readDemoPreference())
+const chatOpen = ref(false)
+const chatWaybill = ref('')
+function savePreference() {
+  writeDemoPreference(preference.value)
+  notify('收货偏好已保存（本地演示），操作员/分拣员扫演示运单可见强提醒', 'success')
+}
+function openChat(waybillNo?: string) {
+  chatWaybill.value = waybillNo ?? ''
+  chatOpen.value = true
+}
 const pickupFact = computed(() => detail.value?.timeline.filter(event =>
   event.eventType === 'STATION_PICKUP_READY' || event.eventType === 'STATION_PICKED_UP').at(-1))
+
+// 倒序时间轴：最新节点置顶（对标商用查件页）
+const timelineDesc = computed(() => [...(detail.value?.timeline ?? [])].reverse())
+
+// 包裹卡片流按履约状态分组：待取件 → 派送中 → 在站 → 异常 → 已签收
+const parcelGroups = computed(() => {
+  const groups: { key: string; label: string; tone: string; items: RecipientParcel[] }[] = [
+    { key: 'AT_PICKUP_STATION', label: '待取件', tone: 'blue', items: [] },
+    { key: 'OUT_FOR_DELIVERY', label: '派送中', tone: 'orange', items: [] },
+    { key: 'IN_STATION', label: '在站处理中', tone: 'blue', items: [] },
+    { key: 'PENDING_STATION_RETURN', label: '异常待返站', tone: 'red', items: [] },
+    { key: 'DELIVERED', label: '已签收 / 已领取', tone: 'green', items: [] },
+  ]
+  for (const parcel of parcels.value?.items ?? []) {
+    const stage = classifyFromEventType(parcel.latestEvent?.eventType).stage
+    const group = groups.find(item => item.key === stage) ?? groups[2]
+    group.items.push(parcel)
+  }
+  return groups.filter(group => group.items.length)
+})
+
+// 取件凭证一键复制；无取件码时以运单号 + 收件手机号作为人工核验兜底凭证
+async function copyCredential(value: string) {
+  if (!navigator.clipboard) {
+    notify('当前环境不支持自动复制，请手动记录运单号', 'warning')
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(value)
+    notify('取件凭证已复制', 'success')
+  } catch {
+    notify('复制失败，请手动记录运单号', 'warning')
+  }
+}
 
 watch(() => detail.value?.parcelId, (parcelId, _, onCleanup) => {
   etaFailed.value = false
@@ -239,9 +287,14 @@ function logout() {
       </div>
       <p v-if="busy" class="muted" role="status">正在同步最新履约进度…</p>
 
+      <AiChatPanel v-if="chatOpen" :waybill-no="chatWaybill" @close="chatOpen = false" />
+
       <!-- 运单详情 + 纵向履约时间轴 -->
       <template v-if="detail">
-        <button type="button" class="back-btn" :disabled="busy" @click="closeParcel">← 返回包裹列表</button>
+        <div class="detail-nav">
+          <button type="button" class="back-btn" :disabled="busy" @click="closeParcel">← 返回包裹列表</button>
+          <button type="button" class="chat-entry" @click="openChat(detail.waybillNo)">AI 客服（演示）</button>
+        </div>
 
         <div class="detail-card">
           <div class="detail-top">
@@ -266,6 +319,12 @@ function logout() {
 
         <section v-if="pickupFact" class="panel stack" aria-label="驿站自取">
           <h2 class="panel-title">{{ pickupFact.eventType === 'STATION_PICKED_UP' ? '驿站已领取' : '驿站已备好待取' }}</h2>
+          <div v-if="pickupFact.eventType === 'STATION_PICKUP_READY'" class="pickup-credential">
+            <span class="credential-label">取件凭证 · 运单号</span>
+            <strong class="credential-code">{{ detail.waybillNo }}</strong>
+            <button type="button" class="copy-btn" @click="copyCredential(detail.waybillNo)">复制凭证</button>
+            <p class="credential-note">向驿站工作人员出示运单号与收件手机号，即可人工核验取件。</p>
+          </div>
           <strong v-if="pickupFact.stationName">{{ pickupFact.stationName }}</strong>
           <p v-if="pickupFact.stationAddress" class="detail-meta">{{ pickupFact.stationAddress }}</p>
           <time :datetime="pickupFact.occurredAt">{{ formatBeijingTime(pickupFact.occurredAt) }}</time>
@@ -276,12 +335,12 @@ function logout() {
         <p v-if="!detail.timeline.length" class="empty-state">暂无可公开的履约进度。</p>
         <ol v-else class="v-timeline" aria-label="履约时间线（北京时间）">
           <li
-            v-for="(event, index) in detail.timeline"
+            v-for="(event, index) in timelineDesc"
             :key="index"
             class="v-node"
             :class="{
-              latest: index === detail.timeline.length - 1,
-              done: index < detail.timeline.length - 1,
+              latest: index === 0,
+              done: index > 0,
               toneRed: event.eventType === 'DELIVERY_FAILED',
               toneGreen: classifyFromEventType(event.eventType).tone === 'green',
               toneOrange: event.eventType === 'COURIER_PICKED_UP',
@@ -291,7 +350,7 @@ function logout() {
             <div class="v-content">
               <div class="v-head">
                 <strong>{{ event.label }}</strong>
-                <span v-if="index === detail.timeline.length - 1" class="badge"
+                <span v-if="index === 0" class="badge"
                       :class="`badge--${classifyFromEventType(event.eventType).tone}`">最新</span>
               </div>
               <p v-if="event.stationName" class="detail-meta">
@@ -307,34 +366,59 @@ function logout() {
       <!-- 我的包裹列表 -->
       <template v-else-if="parcels">
         <p v-if="!parcels.items.length" class="empty-state">本页暂无包裹。</p>
-        <ul v-else class="parcels">
-          <li v-for="parcel in parcels.items" :key="parcel.parcelId">
-            <button type="button" class="parcel-card" :disabled="busy" @click="openParcel(parcel.parcelId)">
-              <div class="parcel-row">
-                <code class="waybill-code">{{ parcel.waybillNo }}</code>
-                <span class="badge" :class="`badge--${classifyFromEventType(parcel.latestEvent?.eventType).tone}`">
-                  {{ classifyFromEventType(parcel.latestEvent?.eventType).label }}
-                </span>
-              </div>
-              <p class="parcel-latest">{{ parcel.latestEvent?.label ?? '暂无可公开的进度' }}</p>
-              <p v-if="DEMO_WAYBILL_MAP.get(parcel.waybillNo)" class="parcel-addr">
-                {{ DEMO_WAYBILL_MAP.get(parcel.waybillNo)?.address }}
-              </p>
-              <div class="parcel-foot">
-                <time v-if="parcel.latestEvent?.occurredAt" :datetime="parcel.latestEvent.occurredAt">
-                  {{ formatBeijingTime(parcel.latestEvent.occurredAt) }}
-                </time>
-                <span class="chevron">详情 ›</span>
-              </div>
-            </button>
-          </li>
-        </ul>
+        <template v-else>
+          <section v-for="group in parcelGroups" :key="group.key" class="parcel-group">
+            <div class="group-title">
+              <span class="badge" :class="`badge--${group.tone}`">{{ group.label }}</span>
+              <span class="group-count">{{ group.items.length }} 件</span>
+            </div>
+            <ul class="parcels">
+              <li v-for="parcel in group.items" :key="parcel.parcelId">
+                <button type="button" class="parcel-card" :disabled="busy" @click="openParcel(parcel.parcelId)">
+                  <div class="parcel-row">
+                    <code class="waybill-code">{{ parcel.waybillNo }}</code>
+                    <span class="badge" :class="`badge--${classifyFromEventType(parcel.latestEvent?.eventType).tone}`">
+                      {{ classifyFromEventType(parcel.latestEvent?.eventType).label }}
+                    </span>
+                  </div>
+                  <p class="parcel-latest">{{ parcel.latestEvent?.label ?? '暂无可公开的进度' }}</p>
+                  <p v-if="DEMO_WAYBILL_MAP.get(parcel.waybillNo)" class="parcel-addr">
+                    {{ DEMO_WAYBILL_MAP.get(parcel.waybillNo)?.address }}
+                  </p>
+                  <div class="parcel-foot">
+                    <time v-if="parcel.latestEvent?.occurredAt" :datetime="parcel.latestEvent.occurredAt">
+                      {{ formatBeijingTime(parcel.latestEvent.occurredAt) }}
+                    </time>
+                    <span class="chevron">详情 ›</span>
+                  </div>
+                </button>
+              </li>
+            </ul>
+          </section>
+        </template>
         <nav v-if="parcels.page > 1 || parcels.total > parcels.pageSize" class="actions" aria-label="包裹分页">
           <button type="button" :disabled="busy || parcels.page <= 1" @click="changePage(parcels.page - 1)">上一页</button>
           <span class="muted">第 {{ parcels.page }} 页</span>
           <button type="button" :disabled="busy || parcels.page * parcels.pageSize >= parcels.total"
                   @click="changePage(parcels.page + 1)">下一页</button>
         </nav>
+        <section class="panel stack preference-card" aria-label="收货偏好">
+          <div class="actions">
+            <strong>收货偏好</strong>
+            <span class="badge badge--violet">本地演示</span>
+          </div>
+          <p class="muted">设置后实时下发至片区网点分拣格口规则，分拣员/操作员扫码您的包裹时即刻强提醒。</p>
+          <div class="preference-options">
+            <label class="preference-option"><input type="checkbox" v-model="preference.mustHome"> 必须送货上门</label>
+            <label class="preference-option"><input type="checkbox" v-model="preference.station"> 放驿站自取</label>
+            <label class="preference-option"><input type="checkbox" v-model="preference.callFirst"> 派前必须电联</label>
+          </div>
+          <div class="actions">
+            <button type="button" class="primary" @click="savePreference">保存偏好（演示）</button>
+            <button type="button" @click="openChat()">AI 客服（演示）</button>
+          </div>
+          <p class="muted">偏好下发接口待后端接入；当前保存在本机浏览器，可在操作员/分拣员端扫演示运单查看联动强提醒。</p>
+        </section>
       </template>
       <button v-else-if="!busy" type="button" @click="changePage(1)">重新读取包裹</button>
     </section>
@@ -390,6 +474,9 @@ function logout() {
 label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 
 .parcels { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.parcel-group { display: grid; gap: 8px; }
+.group-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.group-count { font-size: 12px; color: var(--c-muted); font-family: var(--font-mono); }
 .parcel-card {
   width: 100%;
   display: grid;
@@ -397,16 +484,23 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
   padding: 12px 14px;
   text-align: left;
   color: var(--c-text);
-  background: var(--c-surface-2);
+  background: var(--c-surface);
   border: 1px solid var(--c-border);
-  border-radius: 12px;
+  border-radius: 8px;
 }
 .parcel-card:hover:not(:disabled) {
-  background: #fff;
+  background: var(--c-surface-2);
   border-color: var(--c-brand);
 }
 .parcel-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.waybill-code { display: block; font-size: 15px; font-weight: 700; letter-spacing: .02em; }
+.waybill-code {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: .03em;
+}
+.detail-top .waybill-code { font-size: 18px; }
 .parcel-latest { font-size: 14px; font-weight: 600; color: var(--c-text); }
 .parcel-addr { font-size: 12px; color: var(--c-muted); }
 .parcel-foot {
@@ -424,12 +518,55 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
   display: grid;
   gap: 6px;
   padding: 12px 14px;
-  background: var(--c-surface-2);
+  background: var(--c-surface);
   border: 1px solid var(--c-border);
-  border-radius: 12px;
+  border-left: 3px solid var(--c-brand);
+  border-radius: 8px;
 }
 .detail-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .detail-meta { font-size: 13px; color: var(--c-muted); }
+
+/* 取件凭证大卡：超大等宽运单号 + 一键复制（无取件码时的人工核验兜底） */
+.pickup-credential {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 16px 12px;
+  text-align: center;
+  background: var(--c-brand-soft);
+  border: 1px dashed var(--c-blue-line);
+  border-radius: var(--radius-sm);
+}
+.credential-label { font-size: 12px; color: var(--c-brand-strong); letter-spacing: .04em; }
+.credential-code {
+  font-family: var(--font-mono);
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  color: var(--c-text);
+  word-break: break-all;
+}
+.copy-btn { min-height: 38px; padding: 5px 16px; font-size: 13px; color: var(--c-brand-strong); border-color: var(--c-blue-line); background: #fff; }
+.credential-note { font-size: 12px; color: var(--c-muted); }
+
+/* 收货偏好预览（后端接口待接入） */
+.preference-card { border-top: 3px solid var(--c-violet); }
+.detail-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.chat-entry { min-height: 36px; padding: 5px 12px; color: var(--c-violet-strong); border-color: var(--c-violet-line); background: var(--c-violet-soft); font-weight: 600; }
+.chat-entry:hover { border-color: var(--c-violet); }
+.preference-options { display: grid; gap: 8px; }
+.preference-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  font-size: 14px;
+  font-weight: 500;
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+}
+.preference-option input { width: auto; min-height: auto; }
 
 /* 纵向履约时间轴 */
 .v-timeline {
@@ -464,7 +601,7 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
   border-radius: 50%;
   background: var(--c-brand);
   border: 2px solid #fff;
-  box-shadow: 0 0 0 2px #b6d7d1;
+  box-shadow: 0 0 0 2px var(--c-hair);
 }
 .v-node.latest .v-dot {
   width: 16px;
@@ -481,6 +618,6 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 .v-head { display: flex; align-items: center; gap: 8px; }
 .v-node.latest strong { font-size: 15px; color: var(--c-text); }
 .v-node.done strong { font-size: 14px; color: #334155; }
-.v-content time { font-size: 12px; color: var(--c-muted); font-family: ui-monospace, Consolas, monospace; }
+.v-content time { font-size: 12px; color: var(--c-muted); font-family: var(--font-mono); }
 .tz-note { font-size: 12px; color: var(--c-muted); text-align: center; }
 </style>
