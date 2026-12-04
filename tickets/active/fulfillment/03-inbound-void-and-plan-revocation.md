@@ -44,9 +44,9 @@
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**（严重度 | `file:line` | 依据与修复要求）：
-- **复审结论**：
+- **审查者与基线**：T3 `gpt-6.2-sol` (`low`)，审查 `5472cb3..d77e434`，结论 `CHANGES_REQUESTED`（1 项 P2）。复用开发定向证据，`git diff --check` 通过。
+- **有效发现**（P2，待修） | `delivery/src/main/java/org/example/delivery/fulfillment/SortCredits.java:34` | [入站 Spec](../../../docs/specs/fulfillment/0001-inbound-scan-and-area-matching.md#验收场景)要求扣回后明细可查原因。当前查询过滤掉作废计件，原计件员工只能看到有效分拣数减少。沿用本人计件明细入口和现有页面，在会话授权范围内让原计件员工可查作废的运单及原因，保留有效计件统计和既有有效明细口径。补定向 HTTP 验证覆盖原计件人可查和同网点另一员工不可查，核对页面展示。仅修这一发现，不改作废及计划撤销事务。
+- **复审结论**：待原审查者复核。
 
 ## 交接摘要 (UTF-8)
 
