@@ -43,9 +43,14 @@
 
 ## Review 发现
 
-- **审查者与基线**：
+- **审查者与基线**：Independent Reviewer（只读静态审查，未执行任何 Maven/Docker 命令）；审查范围 `3d61789b988eb06432a0f1676df4820e6a7919b1..a8b426c1517b2cc3b7af98f8a728c92418acef59`（分支 `codex/fulfillment-0003-01`，代码提交 `57dc3a39`，验证记录 `a8b426c1`）；核对测试日志 `logs/s4-01-tests.log`（66 passed, 0 failed, 0 errors, 0 skipped）。
 - **有效发现**（严重度 | `file:line` | 依据与修复要求）：
-- **复审结论**：
+  - 无代码、事务锁序、迁移或 Spec 违例发现（`ParcelStateMachine` 覆盖全部 10 个阶段与 14 个跃迁动作并抛出 `409 PARCEL_STATE_CONFLICT`；全局锁序及 `waybill_no` 大小写/前导零精确匹配、`SourceParcel` `@JsonInclude(NON_NULL)` 与 `InboundReceipts` 无品牌 `request_hash` 均保持向后兼容；`BrandWaybillAdapter` + `BrandWaybillAdapterFactory` 满足 Strategy+Factory 开闭原则；`V20__add_parcel_brand_and_grid_code.sql` 可空增量并通过 `version = '20' AND success = 1` 空库/V19 升级验证）。
+  - 仅余合并文档同步清单（Merge Checklist）：
+    1. `docs/DATABASE.md:131,189`：补充 `parcel.brand_code? VARCHAR(32)` / `grid_code? VARCHAR(32)` 并标注 `V20 已落地`。
+    2. `docs/ENGINEERING.md:52,143`：入站实收接口补充可选 `brandCode`/`brandPayload`，`409` 错误码列表补充 `WAYBILL_BRAND_CONFLICT`；更新上述文档后运行 `node scripts/sync-doc-toc.mjs`。
+    3. `tickets/STATE.md:8-9`：合入 `main` 后更新基线迁移版本至 `V20__add_parcel_brand_and_grid_code.sql` 并归档本子票。
+- **复审结论**：`PASS WITH MERGE CHECKLIST`（代码与测试证据完备，无阻塞缺陷；由协调者合入 `main` 时落地上述文档同步与全量回归）。
 
 ## 交接摘要 (UTF-8)
 
