@@ -4,8 +4,8 @@
 
 ## 当前进度
 
-- **里程碑**：**Stage 2 (`V19`)**、**Stage 3 (`V18`)** 与 **Stage 4 #01（`V20` 显式状态机 + 多品牌适配）** 已合入 `main`；当前推进 Stage 4 #02/#03 → Stage 5 Redis 治理与在途 → Stage 6 RocketMQ 异步/派费红冲/XXL-JOB 对账 → Stage 7 治理与压测 → **Stage 8 收官 AI 客服（Python `FastAPI + LangGraph`）**。
-- **活跃子票**：`tickets/active/fulfillment/01-explicit-fsm-and-brand-adapter.md`（`merged`，随 Stage 4 整批归档）、`02-external-intercept-webhook.md`、`03-inbound-void-and-plan-revocation.md`。
+- **里程碑**：**Stage 2 (`V19`)**、**Stage 3 (`V18`)** 与 **Stage 4 #01（`V20` 显式状态机 + 多品牌适配）** 已合入 `main`；当前推进 Stage 4 #02–#04 → Stage 5 Redis/SSE → Stage 6 RocketMQ/预警/派费红冲/XXL-JOB → Stage 7 治理与压测 → **Stage 8 收官 AI 客服（Python `FastAPI + LangGraph`）**。
+- **活跃子票**：`tickets/active/fulfillment/01-explicit-fsm-and-brand-adapter.md`（`merged`）、`02-external-intercept-webhook.md`、`03-inbound-void-and-plan-revocation.md`、`04-preference-constraint-and-batch-sync.md`；另 `exp/ui-redesign`（`E:\delivery-dispatch-ui-exp`）纯前端翻新已构建通过（19/19）待审合并。
 - **基线迁移版本**：`main` 已落地至 `V20__add_parcel_brand_and_grid_code.sql`。
 
 ## 已生效的长期决策与隐性约束
