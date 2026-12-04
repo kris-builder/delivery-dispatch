@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Import(TestcontainersConfiguration.class)
 @ActiveProfiles("identity-demo")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "delivery.demo.temporary-password=Demo-Temporary-001")
+        properties = {"delivery.demo.temporary-password=Demo-Temporary-001", "spring.application.name=delivery-station-auth-tests"})
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class StationAuthorizationTests {
     private static final String AREAS = "/staff/areas";

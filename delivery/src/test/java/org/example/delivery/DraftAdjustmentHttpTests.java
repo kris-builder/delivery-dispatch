@@ -53,7 +53,7 @@ class DraftAdjustmentHttpTests {
     private String foreign;
     private String east;
     private String migratedId;
-    private JsonNode migratedQuarantine;
+    private String migratedQuarantineId;
 
     @BeforeAll
     void prepareRealReceiptsAndUpgradeAnExistingDraft() throws Exception {
@@ -65,12 +65,9 @@ class DraftAdjustmentHttpTests {
                     "street", "演示东路", "community", "草案样例小区", "areaId", east), dispatcher.csrf()));
             legacyBatchId = importLegacyManifest();
             for (String waybill : List.of("000726030001", "000726030002", "000726030003")) {
-                expect(201, operator.post(BATCHES + "/" + legacyBatchId + "/receipts",
-                        Map.of("waybillNo", waybill), operator.csrf(), "support-" + waybill));
+                receiveLegacyParcel(legacyBatchId, waybill, east);
             }
-            migratedQuarantine = expect(200, operator.post(BATCHES + "/" + legacyBatchId + "/quarantines",
-                    Map.of("kind", "UNLISTED", "waybillNo", "000726039999", "physicalConfirmed", true),
-                    operator.csrf(), "support-legacy-unlisted"));
+            migratedQuarantineId = quarantineLegacyUnlisted(legacyBatchId);
             shiftId = expect(200, dispatcher.get("/staff/shifts?at=2026-11-25T08:00:00%2B08:00"))
                     .path("items").get(0).path("shiftId").asText();
         }
@@ -138,6 +135,81 @@ class DraftAdjustmentHttpTests {
         return batch;
     }
 
+    private void receiveLegacyParcel(String batch, String waybill, String areaId) {
+        // The current receipt endpoint reads V20 brand/grid columns, which do not exist at V10.
+        jdbc.sql("""
+                INSERT INTO operation_receipt
+                    (actor_type, actor_id, command, operation_key, request_hash, committed_at)
+                SELECT 'EMPLOYEE', id, 'INBOUND_SCAN', :opKey, UNHEX(SHA2(:waybill, 256)), '2026-11-25 07:05:00'
+                FROM employee_account WHERE login_name = 'operator-xu'
+                """).param("opKey", "support-" + waybill).param("waybill", waybill).update();
+        jdbc.sql("""
+                INSERT INTO parcel_event
+                    (parcel_id, event_type, actor_employee_id, actor_unit_id, operation_receipt_id, occurred_at, details)
+                SELECT p.id, 'INBOUND_RECEIVED', e.id, e.unit_id, o.id, '2026-11-25 07:05:00',
+                       JSON_OBJECT('batchId', CAST(:batch AS CHAR), 'areaId', CAST(:area AS CHAR))
+                FROM parcel p
+                JOIN employee_account e ON e.login_name = 'operator-xu'
+                JOIN operation_receipt o ON o.actor_type = 'EMPLOYEE' AND o.actor_id = e.id
+                    AND o.command = 'INBOUND_SCAN' AND o.operation_key = :opKey
+                WHERE p.network_id = e.unit_id AND p.waybill_no = :waybill
+                """).param("batch", batch).param("area", areaId)
+                .param("opKey", "support-" + waybill).param("waybill", waybill).update();
+        jdbc.sql("""
+                UPDATE parcel p
+                JOIN employee_account e ON e.login_name = 'operator-xu'
+                SET p.stage = 'IN_STATION', p.holder_kind = 'NETWORK', p.holder_unit_id = e.unit_id,
+                    p.address_area_id = :area, p.address_area_name = '东片区',
+                    p.version = p.version + 1, p.updated_at = '2026-11-25 07:05:00'
+                WHERE p.network_id = e.unit_id AND p.waybill_no = :waybill
+                """).param("area", areaId).param("waybill", waybill).update();
+        jdbc.sql("""
+                INSERT INTO inbound_receipt
+                    (batch_id, parcel_id, scan_event_id, received_by, received_at, matched_area_id)
+                SELECT :batch, ev.parcel_id, ev.id, ev.actor_employee_id, ev.occurred_at, :area
+                FROM parcel_event ev
+                JOIN parcel p ON p.id = ev.parcel_id
+                WHERE p.waybill_no = :waybill AND ev.event_type = 'INBOUND_RECEIVED'
+                """).param("batch", batch).param("area", areaId).param("waybill", waybill).update();
+        jdbc.sql("""
+                INSERT INTO sort_credit (receipt_id, unit_id, employee_id, source_event_id, credited_at)
+                SELECT r.id, ev.actor_unit_id, r.received_by, ev.id, ev.occurred_at
+                FROM inbound_receipt r
+                JOIN parcel p ON p.id = r.parcel_id
+                JOIN parcel_event ev ON ev.id = r.scan_event_id
+                WHERE p.waybill_no = :waybill
+                """).param("waybill", waybill).update();
+    }
+
+    private String quarantineLegacyUnlisted(String batch) {
+        // The current quarantine endpoint calls lockParcel, which reads V20 brand/grid columns not present at V10.
+        jdbc.sql("""
+                INSERT INTO parcel (network_id, waybill_no, stage, holder_kind, holder_unit_id, created_at, updated_at)
+                SELECT unit_id, '000726039999', 'QUARANTINED', 'NETWORK', unit_id, '2026-11-25 07:06:00', '2026-11-25 07:06:00'
+                FROM employee_account WHERE login_name = 'operator-xu'
+                """).update();
+        jdbc.sql("""
+                INSERT INTO operation_receipt
+                    (actor_type, actor_id, command, operation_key, request_hash, committed_at)
+                SELECT 'EMPLOYEE', id, 'INBOUND_QUARANTINE', 'support-legacy-unlisted',
+                       UNHEX(SHA2('000726039999', 256)), '2026-11-25 07:06:00'
+                FROM employee_account WHERE login_name = 'operator-xu'
+                """).update();
+        jdbc.sql("""
+                INSERT INTO inbound_quarantine
+                    (batch_id, parcel_id, waybill_no, kind, status, note, reported_by, reported_at, operation_receipt_id)
+                SELECT :batch, p.id, '000726039999', 'UNLISTED', 'UPSTREAM_REVIEW',
+                       '历史未报备隔离件', e.id, '2026-11-25 07:06:00', o.id
+                FROM employee_account e
+                JOIN parcel p ON p.network_id = e.unit_id AND p.waybill_no = '000726039999'
+                JOIN operation_receipt o ON o.actor_type = 'EMPLOYEE' AND o.actor_id = e.id
+                    AND o.command = 'INBOUND_QUARANTINE' AND o.operation_key = 'support-legacy-unlisted'
+                WHERE e.login_name = 'operator-xu'
+                """).param("batch", batch).update();
+        return jdbc.sql("SELECT id FROM inbound_quarantine WHERE batch_id = :batch AND waybill_no = '000726039999'")
+                .param("batch", batch).query(String.class).single();
+    }
+
     @Test
     void preservesQuarantineAndAdjustsDraftMigratedFromV10() throws Exception {
         try (var dispatcher = login(port, "dispatcher-zhou")) {
@@ -145,7 +217,11 @@ class DraftAdjustmentHttpTests {
             assertEquals(3, batch.path("receivedCount").asInt());
             assertEquals(3, batch.path("sortCreditCount").asInt());
             assertEquals(1, batch.path("quarantines").size());
-            assertEquals(migratedQuarantine, batch.path("quarantines").get(0));
+            var quarantine = batch.path("quarantines").get(0);
+            assertEquals(migratedQuarantineId, quarantine.path("id").asText());
+            assertEquals("UNLISTED", quarantine.path("kind").asText());
+            assertEquals("UPSTREAM_REVIEW", quarantine.path("status").asText());
+            assertEquals("000726039999", quarantine.path("waybillNo").asText());
             var old = expect(200, dispatcher.get(PLANS + "/" + migratedId));
             assertEquals("0", old.path("version").asText());
             assertEquals("000726030001", line(old, 0).path("waybillNo").asText());
