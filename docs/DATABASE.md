@@ -128,7 +128,7 @@ erDiagram
 
 | 表 · 写入模块 | 字段 | 关系和约束 |
 | --- | --- | --- |
-| `parcel` · fulfillment | `id`, `network_id`, `waybill_no`, `recipient_phone? VARCHAR(20)`, `street? 名称`, `community? 名称`, `address? 说明`, `address_area_id?`, `address_area_name? 名称`, `pending_area_reason? 代码`, `stage 代码`, `holder_kind? 代码`, `holder_unit_id?`, `holder_worker_id?`, `holder_point_id?`, `version`, `created_at`, `updated_at` | `UQ(network_id, waybill_no)`（`utf8mb4_0900_bin`）。`IX(recipient_phone, id)`、`IX(holder_unit_id, stage, id)`、`IX(holder_worker_id, stage, id)`。保管字段按类型互斥，未实收可无实物持有人。`address_area_id` 是收件地址片区（`holder_point_id` 已随 V19 落地）。 |
+| `parcel` · fulfillment | `id`, `network_id`, `waybill_no`, `brand_code? VARCHAR(32)`, `grid_code? VARCHAR(32)`, `recipient_phone? VARCHAR(20)`, `street? 名称`, `community? 名称`, `address? 说明`, `address_area_id?`, `address_area_name? 名称`, `pending_area_reason? 代码`, `stage 代码`, `holder_kind? 代码`, `holder_unit_id?`, `holder_worker_id?`, `holder_point_id?`, `version`, `created_at`, `updated_at` | `UQ(network_id, waybill_no)`（`utf8mb4_0900_bin`）。`IX(recipient_phone, id)`、`IX(holder_unit_id, stage, id)`、`IX(holder_worker_id, stage, id)`。保管字段按类型互斥，未实收可无实物持有人。`address_area_id` 是收件地址片区（`holder_point_id` 已随 V19 落地，`brand_code` 与 `grid_code` 已随 V20 落地）。 |
 | `inbound_batch` · fulfillment | `id`, `network_id`, `source_system 代码`, `source_batch_no VARCHAR(64)`, `source_fingerprint BINARY(32)`, `imported_by`, `imported_at`, `reconciled_at?`, `reconciled_by?`, `version` | `UQ(network_id, source_system, source_batch_no)`。V6 已落地导入指纹与导入人；`reconciled_*` 为后续对账阶段字段。 |
 | `inbound_expected` · fulfillment | `batch_id`, `parcel_id`, `recipient_phone?`, `street?`, `community?`, `address?`, `source_line_no? VARCHAR(64)`, `imported_at` | `PK(batch_id, parcel_id)`。关联同网点包裹。导入应到仅建立预报；实收从入站记录统计。 |
 | `inbound_receipt` · fulfillment | `id`, `batch_id`, `parcel_id`, `scan_event_id`, `received_by`, `received_at`, `matched_area_id?`, `void_event_id?`, `voided_at?`, `active_parcel_id?` | `scan_event_id → parcel_event`。生成列 `active_parcel_id` 仅在未作废时为 `parcel_id`，`UQ(active_parcel_id)`。保留原片区、原扫码和作废证据。 |
@@ -186,7 +186,7 @@ erDiagram
 - **Stage 5 · Redis 治理与在途定位**：`delivery:trip:{tripId}:position` 保存趟次最新有效 GPS（TTL 按采集时刻计算剩余有效期，乱序/重复不延长 TTL）；同步引入 Redis GEO（网点片区/自取点电子围栏校验与最近驿站计算）、热点只读缓存与 Redisson 分布式锁（保护派费并发结算）。 [在途位置 Spec](specs/presence/0001-trip-location-and-remaining-route.md) · [估时 Spec](specs/eta/0001-in-transit-delivery-estimate.md)
 - **基础 ETA**：使用计划、已确认站序、实际进度及历史耗时。在 `eta_estimate.basis_json` 中封存预测时刻、可见样本输入及提交后回放时点（不另建评估表），实际标签取 MySQL 履约交付时间。
 - **Stage 4–7 增量迁移规划（`V20+`，随对应 Spec 落地）**：
-  - Stage 4：`parcel` 增补 `brand_code`（共配品牌）、`grid_code`（三段码）；`parcel_exception` / `exception_action` 扩展外部电商 Webhook 来源与 `idempotency_key` 关联，并补齐入站作废与计划撤销审计边界；
+  - Stage 4：`parcel` 增补 `brand_code`（共配品牌）、`grid_code`（三段码，**V20 已落地**）；`parcel_exception` / `exception_action` 扩展外部电商 Webhook 来源与 `idempotency_key` 关联，并补齐入站作废与计划撤销审计边界；
   - Stage 6：新增事务发件箱 `outbox_event`（与履约事件同事务提交，事务外投递至 **RocketMQ**）、消费去重表 `mq_consume_dedup`（`UQ(biz_key)` + `consume_status` 消费中/已完成状态分离，支持 3 次重试进 DLQ 与重放）、不可变派费流水账 `settlement_ledger`（`DECIMAL(12,2)` / 分，`UQ(waybill_no, biz_type, account_id)`，申诉通过插正数红冲流水，严禁覆盖余额）与 T+1 对账差异表 `settlement_reconcile_diff`；
   - Stage 7：`parcel_event` 等核心审计表增补 `trace_id` 透传 SLF4J MDC 链路追踪号。
 

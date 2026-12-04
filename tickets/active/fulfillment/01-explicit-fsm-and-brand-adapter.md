@@ -2,7 +2,7 @@
 
 **所属 Spec** `fulfillment/0003`（链接：`../../../docs/specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md`）
 
-**状态** `dev-complete`
+**状态** `merged`
 
 **前置依赖 / Worktree** 基于 `main`（`800409f`，Flyway 已落地至 `V19`）；从 `main` 新建 `codex/fulfillment-0003-01` 独立工作树开发
 
