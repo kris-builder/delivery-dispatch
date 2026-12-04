@@ -52,11 +52,11 @@
 | 入站 | `POST /staff/inbound-batches/{batchId}/receipts`、`GET /staff/inbound-receipts/{receiptId}` | 提交 `waybillNo`（可选 `brandCode`/`brandPayload` 做共配适配与三段码解析）。返回 `RECEIVED`、`PENDING_AREA` 或 `ALREADY_RECEIVED`、片区与实收时间，能在同一页继续扫码。详情可核对该次实收及作废状态。 |
 | 入站 | `POST /staff/inbound-batches/{batchId}/quarantines`、`POST /staff/inbound-batches/{batchId}/quarantines/{quarantineId}/reviews` | 无单号/异常入站隔离登记与上游复核放行。 |
 | 入站 | `GET /staff/parcels/pending-area`、`POST /staff/parcels/{parcelId}/area-assignments` | 操作员读取本站仍在站且待分区的实收件。补分提交 `areaId` 和 `Idempotency-Key`，首次补分同事务记录分区和计件。 |
-| 入站 | `GET /staff/me/sort-credits` | 操作员查询本人有效分拣件数和逐票明细。可选 `date=YYYY-MM-DD`，默认北京时间当天。 |
-| 入站 | `POST /staff/inbound-receipts/{receiptId}/voids` | 作废提交理由和版本（规划中，待交付）。 |
+| 入站 | `GET /staff/me/sort-credits` | 按会话所属网点和员工查询本人有效计件数 `effectiveCount`、有效明细 `items` 及作废明细 `voidedItems`。作废明细包含实收编号、运单号、原因和作废时间。可选 `date=YYYY-MM-DD`，默认北京时间当天，均按原计件日筛选。 |
+| 入站 | `POST /staff/inbound-receipts/{receiptId}/voids` | 本网点调度提交 `Idempotency-Key`、1–256 字符的 `reason` 和字符串 `expectedVersion`（从实收详情获取 `parcelVersion`）。校验当前有效实收尚无实物交接及现行授权，作废并同步扣回已有计件。成功 `200` 返回 `receiptId`、`parcelId`、`parcelVersion`、`voidEventId`、`reason`、`voidedAt`。 |
 | 内部查件 | `GET /staff/parcels?waybillNo=…`、`GET /staff/parcels/{parcelId}` | 在授权单位内按完整运单号查件，列表式入口返回字符串 parcelId，可继续查该票估时。明细展示状态、当前保管和有权看到的履约时间线。 |
 | 计划 | `GET /staff/delivery-plans/eligible-shifts`、`POST /staff/delivery-plans`、`GET /staff/delivery-plans/{planId}`、`PATCH /staff/delivery-plans/{planId}`、`GET /staff/delivery-plans/{id}/support-workers` | 查可用班次、生成草案、查草案分组、显式调整条目及查支援配送员列表。 |
-| 计划 | `POST /staff/delivery-plans/{planId}/releases`、`POST /staff/delivery-plans/{planId}/revocations` | 发布接口已交付（原子建授权并刷新版本）；`revocations` 撤销入口待后续交付。 |
+| 计划 | `POST /staff/delivery-plans/{planId}/releases`、`POST /staff/delivery-plans/{planId}/revocations` | 本网点调度发布时原子建立授权并推进版本。撤销提交 `Idempotency-Key` 与字符串 `expectedVersion`，整批撤销归属该计划的现行直派授权，有件处于出站占用或版本冲突时整批拒绝。成功 `200` 返回 `planId`、`planVersion`、`status`、`revokedCount`、`revokedAt`。 |
 | 配送 | `GET /staff/me/pickup-items`、`GET /staff/me/delivery-trips/current` | 网点配送员查本人有效候领与当前实际趟次。 |
 | 配送 | `POST /staff/me/pickups`、`POST /staff/delivery-trips/{tripId}/load-returns` | 连续领件提交运单号与已见授权版本，首件成功时返回新趟次。复扫回库返回实领数和实物状态。 |
 | 配送 | `POST /staff/parcels/{parcelId}/delivery-attempts`、`POST /staff/parcels/{parcelId}/delivery-results`、`POST /staff/parcels/{parcelId}/station-returns`、`POST /staff/station-returns` | 登记实际尝试、交付结果及网点返站收回（支持按 `parcelId` 与按 `waybillNo` 扫码两种入口）。失败待返站保留原持有人。 |

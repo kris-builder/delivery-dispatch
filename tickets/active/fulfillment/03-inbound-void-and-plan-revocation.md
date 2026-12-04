@@ -24,6 +24,7 @@
 - [x] 入站作废权限与状态：本网点操作员和外网点调度提交作废均按现有权限契约拒绝。当前有效实收已有实物交接、仍有现行领件或分拨授权，或版本已过期时返回 `409`，实收和计件保持原值。
 - [x] 直派计划撤销：未领件时整批撤销使配送员候领列表清空、再次扫码领件失败；任一包裹已领走时撤销整批 `409` 回滚；并发“撤销 vs 配送员领件”在 Testcontainers MySQL 8.4 下双先序结果严格一致。
 - [x] 两入口均支持 `Idempotency-Key` 超时重放，同键不同内容返回 `409 IDEMPOTENCY_KEY_REUSED`。
+- [x] 原计件员工可在本人计件明细查看作废运单和原因。其他员工不可查，同运单重收后的新有效计件和旧作废明细可同时查到。
 
 ## 接口契约
 
@@ -40,12 +41,14 @@
   - 发布授权行锁移至实收、片区和约定共享锁之前后，补跑 `./mvnw.cmd -o '-Dtest=DraftPlanHttpTests,CourierPickupHttpTests,CourierLoadReturnHttpTests' package`，退出码 `0`，42 项通过并重新打包。日志 `target/stage4-03-lock-order.log`，结束时间 2026-12-04 22:03:21 +08:00。
   - 竞争测试在 MySQL 中锁住授权行，确认优先请求已持有包裹锁，再等待另一条 HTTP 请求排队。撤销先行时两件均失效；扫码先行时保留一件 `ACTIVE` 与一件 `USED`，计划状态保留。
 - **开发者自检**：对照票内四类验收核对 HTTP 响应、落库和回滚。核对操作回执先于写锁、计划锁先于包裹锁、逐件按包裹 ID 升序加锁。确认代码提交覆盖 16 个后端源码和测试文件，`git diff --cached --check` 通过。
-- **Unverified Items / Blockers**：独立审查、批次全量 `verify` 和浏览器/扫码枪验收待做。幂等测试覆盖提交后同键再次请求及异参冲突，两个新入口的实际网络超时注入待验证。开发阶段无阻塞。
+- **Unverified Items / Blockers**：批次全量 `verify`、浏览器接真实服务和实体扫码枪验收待做。幂等测试覆盖提交后同键再次请求及异参冲突，两个新入口的实际网络超时注入待验证。无当前阻塞。
+- **Integration Branch / Integration Commit**：`codex/stage4-integration` / `3560c9c50460d3bf02062d6a091b14703c589c55`。
+- **Integration Tests**：集成后的 `delivery/`、`web/` 与复审提交 `a54ebd8` 的差异检查通过，复用原票后端定向和前端构建证据。`node scripts/sync-doc-toc.mjs --check` 和 `git diff --check` 均通过。
 
 ## Review 发现
 
 - **审查者与基线**：T3 `gpt-6.2-sol` (`low`)，审查 `5472cb3..d77e434`，结论 `CHANGES_REQUESTED`（1 项 P2）。复用开发定向证据，`git diff --check` 通过。
-- **有效发现**（P2，已修待复审） | `delivery/src/main/java/org/example/delivery/fulfillment/SortCredits.java:34` | [入站 Spec](../../../docs/specs/fulfillment/0001-inbound-scan-and-area-matching.md#验收场景)要求扣回后明细可查原因。原查询过滤掉作废计件，原计件员工只能看到有效分拣数减少。沿用本人计件明细入口和现有页面，在会话授权范围内让原计件员工可查作废的运单及原因，保留有效计件统计和既有有效明细口径。补定向 HTTP 验证覆盖原计件人可查和同网点另一员工不可查，核对页面展示。仅修这一发现，不改作废及计划撤销事务。
+- **有效发现**（P2，复审关闭） | `delivery/src/main/java/org/example/delivery/fulfillment/SortCredits.java:34` | [入站 Spec](../../../docs/specs/fulfillment/0001-inbound-scan-and-area-matching.md#测试决定)要求扣回后明细可查原因。原查询过滤掉作废计件，原计件员工只能看到有效分拣数减少。沿用本人计件明细入口和现有页面，在会话授权范围内让原计件员工可查作废的运单及原因，保留有效计件统计和既有有效明细口径。补定向 HTTP 验证覆盖原计件人可查和同网点另一员工不可查，核对页面展示。仅修这一发现，不改作废及计划撤销事务。
 - **返修 Source Branch / Source Commit**：`codex/fulfillment-0003-03-fix` / `d42ce54fc6e2fdaff34e218ddb04f5b626429cd7`，基线 `77306a0`。
 - **返修 Changed Files**：`SortCredits.java` 在既有本人计件查询中增加 `voidedItems`，按原计件日和会话所属网点、员工查回关联作废事件的运单、原因和时间。`SortCreditsPanel.vue` 增加可展开的作废计件明细。`InboundReceiptTests.java` 验证原计件员工可见，同网点另一员工即使提交原员工 `employeeId` 也查不到，并验证再次实收后新有效计件与原作废明细并存。
 - **返修 Tests / Test Results**：
@@ -54,16 +57,16 @@
   - 在 `web/` 运行 `node --test tests/courierWorkbench.test.mjs tests/planningDraftPage.test.mjs tests/stationTime.test.ts tests/workbenchEntries.test.mjs` 和 `npm.cmd run build`，退出码均为 `0`，24 项通过，前端类型检查和生产构建通过。日志 `delivery/target/stage4-03-credit-web.log`。
   - 在 `web/` 运行 `node ../delivery/target/stage4-03-credit-page.mjs`，退出码 `0`。Playwright 用合成 API 响应加载真实前端产物，验证有效计件为 0 时仍可展开作废明细，保留前导零、显示原因和北京时间，刷新后同一运单的新有效计件和原作废记录分别可见。日志 `delivery/target/stage4-03-credit-page.log`。
 - **返修开发者自检**：核对差异及暂存范围，`git diff --cached --check` 通过。查询仍按原计件日筛选，有效明细及统计沿用原过滤条件，作废原因来自同一实收的审计事件。
-- **返修 Unverified Items / Blockers**：无返修阻塞。页面使用合成 API 响应，HTTP 权限与落库由真实 MySQL 定向测试覆盖。待原审查者复核，批次全量验证及实体扫码枪验收仍待进行。
-- **复审结论**：待原审查者复核。
+- **返修 Unverified Items / Blockers**：无返修阻塞。页面使用合成 API 响应，HTTP 权限与落库由真实 MySQL 定向测试覆盖。批次全量验证及实体扫码枪验收仍待进行。
+- **复审结论**：原独立审查者复核 `77306a0..a54ebd8`，判定 `PASS WITH MERGE CHECKLIST`，关闭原 P2。`git diff --check` 通过，未重跑 Maven 或 Testcontainers。协调者已同步工程规范中的两个写入契约和本人计件查询契约。
 
 ## 交接摘要 (UTF-8)
 
 - **目标与基线**：以 `5472cb3` 上已集成的 V21 为基线，复用有效实收生成列、计件作废字段、授权表和事件表。
 - **本轮约束**：作废在站实收时保留原事件，包裹退回应到态；即使已领件后来实物回库，原入站实收仍因已有交接而不能作废。计划撤销和领件依赖相同包裹行锁；现行出站占用已结束且回库后恢复授权的包裹可随计划撤销。
-- **下一步**：协调者安排独立审查并接续 `#04`，再汇总进行 Stage 4 批次验收。
+- **下一步**：从已集成 `#03` 的批次分支接续 `#04`，随后统一进行 Stage 4 批次验收。
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
 - **偏离原 Spec 的改动**：无。作废原因及事件与原记录关联，作废实收在收件人公开查件中隐藏，重收显示新实收。
-- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：批次合入时由协调者将两条已交付的接口契约更新到 `ENGINEERING.md` 并同步目录行号，将本票归入当前阶段进度。
+- **已晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：`ENGINEERING.md` 已记录作废、撤销及本人计件查询契约；`tickets/STATE.md` 已记录本票集成状态。
