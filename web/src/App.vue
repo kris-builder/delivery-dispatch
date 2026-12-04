@@ -270,7 +270,7 @@ async function logout() {
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </PhoneShell>
 
-  <!-- 网点操作员手机作业页：顶部计件 + 大字扫码 + 交接常显 + 补分/返站/查件折叠，底部 Tab 锚点切换 -->
+  <!-- 网点操作员手机作业页：顶部计件 + 大字扫码 + 交接常显 + 补分/返站/查询折叠，底部 Tab 锚点切换 -->
   <PhoneShell v-else-if="isOperator && employee" title="网点操作员" :subtitle="`${employee.unitName} · 分拣作业`">
     <template #actions>
       <button type="button" :disabled="working" @click="logout">退出</button>
@@ -292,9 +292,14 @@ async function logout() {
       <TransferHandoverPanel :key="`handover-${employee.employeeId}`" role="operator" @session-expired="sessionExpired" />
     </div>
     <details id="op-lookup" class="panel op-details">
-      <summary>内部查件</summary>
+      <summary>查件与片区</summary>
       <div class="op-details-body">
         <WaybillLookupPanel :key="`lookup-${employee.employeeId}`" @session-expired="sessionExpired" />
+        <StationQueryPanel
+          :key="`station-${employee.employeeId}`"
+          :dispatcher="false"
+          @session-expired="sessionExpired"
+        />
       </div>
     </details>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -302,7 +307,7 @@ async function logout() {
       <button type="button" :aria-pressed="operatorTab === 'scan'" @click="gotoOperatorTab('scan')">扫码</button>
       <button type="button" :aria-pressed="operatorTab === 'aux'" @click="gotoOperatorTab('aux')">补分·返站</button>
       <button type="button" :aria-pressed="operatorTab === 'handover'" @click="gotoOperatorTab('handover')">交接</button>
-      <button type="button" :aria-pressed="operatorTab === 'lookup'" @click="gotoOperatorTab('lookup')">查件</button>
+      <button type="button" :aria-pressed="operatorTab === 'lookup'" @click="gotoOperatorTab('lookup')">查询</button>
     </template>
   </PhoneShell>
 

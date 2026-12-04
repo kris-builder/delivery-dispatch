@@ -258,38 +258,6 @@ function signAge(item: TripParcelItem): { label: string; tone: 'orange' | 'red' 
 // 待送列表按地址/运单号模糊筛单（仅影响展示，不改动 tripGroups 数据）。
 const deliveryFilter = ref('')
 
-// 合规签收确认层：签收人选择 + 拍照留痕占位（上传接口待后端接入）。
-const signoffDraft = ref<{ item: TripParcelItem; recipientType: string; photoConfirmed: boolean } | null>(null)
-const signoffRecipientTypes = [
-  { value: 'SELF', label: '本人签收' },
-  { value: 'FAMILY', label: '家人代收' },
-  { value: 'FRONT_DESK', label: '物业/前台代收' },
-]
-function openSignoff(item: TripParcelItem) {
-  if (pendingDelivery.value || sendingDelivery.value) return
-  if (signoffPhotoUrl.value) { URL.revokeObjectURL(signoffPhotoUrl.value); signoffPhotoUrl.value = '' }
-  signoffDraft.value = { item, recipientType: 'SELF', photoConfirmed: false }
-}
-function confirmSignoff() {
-  const draft = signoffDraft.value
-  if (!draft || !draft.photoConfirmed) return
-  if (signoffPhotoUrl.value) { URL.revokeObjectURL(signoffPhotoUrl.value); signoffPhotoUrl.value = '' }
-  signoffDraft.value = null
-  startDelivery(draft.item, null)
-}
-function closeSignoff() {
-  if (signoffPhotoUrl.value) { URL.revokeObjectURL(signoffPhotoUrl.value); signoffPhotoUrl.value = '' }
-  signoffDraft.value = null
-}
-// 签收拍照「本地演示预览」：仅生成 objectURL 在本机展示，不上传（真实留痕上传接口待后端接入）。
-const signoffPhotoUrl = ref('')
-function onSignoffPhoto(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]
-  if (signoffPhotoUrl.value) URL.revokeObjectURL(signoffPhotoUrl.value)
-  signoffPhotoUrl.value = file ? URL.createObjectURL(file) : ''
-  if (file && signoffDraft.value) signoffDraft.value.photoConfirmed = true
-}
-
 function emitToast(message: string, kind: 'success' | 'error' | 'warning' | 'info' = 'success') {
   globalThis.window?.dispatchEvent?.(new CustomEvent('app-toast', { detail: { message, kind } }))
 }
@@ -1262,7 +1230,7 @@ function goToPage(nextPage: number) {
             · 有效投递尝试 {{ item.attemptCount }} 次
           </p>
           <div v-if="group.label === '待送' && item.deliveryMethod === 'HOME'" class="mode-actions">
-            <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="openSignoff(item)">确认交给收件人</button>
+            <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="startDelivery(item, null)">确认交给收件人</button>
             <button type="button" :disabled="sendingDelivery || !!pendingDelivery"
               @click="failureDraft = { parcelId: item.parcelId, reason: '' }">登记投递失败</button>
           </div>
@@ -1294,43 +1262,6 @@ function goToPage(nextPage: number) {
       </div>
     </div>
 
-    <!-- 合规签收确认层：必须上门件禁止驿站/快递柜；拍照上传接口待后端接入，先本地确认留痕 -->
-    <div v-if="signoffDraft" class="signoff-overlay" role="dialog" aria-modal="true" aria-label="合规签收确认">
-      <div class="signoff-sheet">
-        <h3>合规签收确认</h3>
-        <code class="waybill signoff-waybill">{{ signoffDraft.item.waybillNo }}</code>
-        <p class="signoff-note">该件约定<strong>必须送货上门</strong>，禁止投驿站/快递柜；请当面交付并拍照留痕。</p>
-        <label>合规签收人
-          <select v-model="signoffDraft.recipientType">
-            <option v-for="kind in signoffRecipientTypes" :key="kind.value" :value="kind.value">{{ kind.label }}</option>
-            <option value="STATION" disabled>驿站/快递柜（必须上门件不可选）</option>
-          </select>
-        </label>
-        <label class="signoff-photo">
-          <input v-model="signoffDraft.photoConfirmed" type="checkbox">
-          已拍照留痕（含时间/位置水印；上传接口待后端接入）
-        </label>
-        <div class="signoff-capture">
-          <label class="capture-btn">
-            拍照留痕（本地演示预览）
-            <input type="file" accept="image/*" @change="onSignoffPhoto">
-          </label>
-          <img v-if="signoffPhotoUrl" :src="signoffPhotoUrl" class="signoff-preview" alt="签收拍照本地预览">
-          <p class="capture-note">演示：照片仅本机预览不上传。真实留痕须含时间/位置水印，拍包裹与门牌公共区域，避免室内隐私。</p>
-        </div>
-        <div class="pending-actions">
-          <button
-            type="button"
-            class="primary"
-            :disabled="!signoffDraft.photoConfirmed || sendingDelivery || !!pendingDelivery"
-            @click="confirmSignoff"
-          >
-            确认签收并留痕
-          </button>
-          <button type="button" @click="closeSignoff">取消</button>
-        </div>
-      </div>
-    </div>
   </section>
 </template>
 
@@ -1606,17 +1537,13 @@ h3 { margin: 0; font-size: 16px; }
 .signoff-btn { min-height: 44px; }
 
 /* 拦截件红屏强警 */
-.intercept-overlay,
-.signoff-overlay {
+.intercept-overlay {
   position: fixed;
   inset: 0;
   z-index: 900;
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgb(15 23 42 / 55%);
-}
-.intercept-overlay {
   background: rgb(153 27 27 / 72%);
   animation: intercept-flash .5s ease-in-out 2;
 }
@@ -1645,29 +1572,5 @@ h3 { margin: 0; font-size: 16px; }
 }
 .intercept-card button:hover:not(:disabled) { background: var(--c-red-strong); border-color: var(--c-red-strong); }
 
-/* 合规签收确认层 */
-.signoff-sheet {
-  width: min(100%, 360px);
-  display: grid;
-  gap: 12px;
-  padding: 20px;
-  background: #fff;
-  border: 1px solid var(--c-border);
-  border-top: 3px solid var(--c-brand);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-lg);
-}
-.signoff-waybill { font-size: 18px; word-break: break-all; }
-.signoff-note { font-size: 13px; color: var(--c-muted); }
-.signoff-note strong { color: var(--c-brand-strong); }
-.signoff-sheet label { display: grid; gap: 6px; font-size: 14px; font-weight: 500; }
-.signoff-sheet .signoff-photo { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 400; }
-.signoff-photo input { width: auto; min-height: auto; }
-.signoff-capture { display: grid; gap: 8px; }
-.capture-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 12px; border: 1px dashed var(--c-blue-line); border-radius: var(--radius-sm); background: var(--c-brand-soft); color: var(--c-brand-strong); font-size: 13px; font-weight: 600; cursor: pointer; }
-.capture-btn input { width: auto; min-height: auto; font-size: 12px; }
-.signoff-preview { width: 100%; max-height: 200px; object-fit: contain; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-surface-2); }
-.capture-note { margin: 0; font-size: 12px; color: var(--c-muted); line-height: 1.5; }
 .demo-intercept button { min-height: 36px; padding: 4px 12px; color: var(--c-red-strong); border-color: var(--c-red-line); background: var(--c-red-soft); font-weight: 600; }
-.signoff-sheet .pending-actions button { min-height: 44px; }
 </style>
