@@ -2,7 +2,7 @@
 
 **所属 Spec** `fulfillment/0003`（链接：`../../../docs/specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md`）
 
-**状态** `ready-for-agent`
+**状态** `blocked`
 
 **前置依赖 / Worktree** 依赖 `fulfillment/0003#01` 合入 `main`；若与 `02` 并行且不新增迁移可同批基于 `01` 后主干开工作树 `codex/fulfillment-0003-03`（若需迁移须串行排版本号）
 
@@ -29,7 +29,7 @@
 - **Source Branch / Source Commit**：
 - **Changed Files**：
 - **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+- **Unverified Items / Blockers**：入站实收作废的岗位授权需要确认。本票列出本网点操作员和调度，而 [入站 Spec](../../../docs/specs/fulfillment/0001-inbound-scan-and-area-matching.md#实现决定) 和 [模块业务流](../../../docs/MODULES.md) 均由网点调度作废。协调者建议沿用现有调度边界。若业务确认操作员也可执行，先在权威契约记录授权变更，再派发本票。
 
 ## Review 发现
 
