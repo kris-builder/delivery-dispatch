@@ -2,7 +2,7 @@
 
 **所属 Spec** `fulfillment/0003`（链接：`../../../docs/specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md`）
 
-**状态** `dev-complete`
+**状态** `merged`（PR #25 · Merge Commit `89cd06125d87c2d244d8a12ee610974dc167fc72`）
 
 **前置依赖 / Worktree** 依赖 `fulfillment/0003#01` 合入 `main`（需先具备 `ParcelStateMachine`）；合入后从 `main` 新建 `codex/fulfillment-0003-02` 工作树开发
 
@@ -48,6 +48,7 @@
 
 - **Integration Branch / Integration Commit**：`codex/stage4-integration` / `5f2bf29`。
 - **Integration Tests**：协调者核对 UI 主干与 #02 来源无重叠写入，合并差异与文档目录检查通过。复用开发的 58 项定向验证和返修的 22 项定向回归。与 #03 同批提交 PR 并由 CI 验证，Stage 4 收官验证在 #04 合入后执行。
+- **PR**：[PR #25](https://github.com/kris-builder/delivery-dispatch/pull/25)，[后端全量 `verify` 和前端 CI 均通过](https://github.com/kris-builder/delivery-dispatch/actions/runs/47352640397)。
 
 ## Review 发现
 

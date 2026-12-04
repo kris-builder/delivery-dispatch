@@ -2,7 +2,7 @@
 
 **所属 Spec** `fulfillment/0003`（链接：`../../../docs/specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md`）
 
-**状态** `dev-complete`
+**状态** `merged`（PR #25 · Merge Commit `89cd06125d87c2d244d8a12ee610974dc167fc72`）
 
 **前置依赖 / Worktree** `#01` 已合入 `main`，`#02` 已集成至 `codex/stage4-integration`。从集成分支创建独立工作树 `codex/fulfillment-0003-03`，沿用已有作废字段。若确需新增迁移，从 `V22` 起排号。
 
@@ -44,6 +44,7 @@
 - **Unverified Items / Blockers**：批次全量 `verify`、浏览器接真实服务和实体扫码枪验收待做。幂等测试覆盖提交后同键再次请求及异参冲突，两个新入口的实际网络超时注入待验证。无当前阻塞。
 - **Integration Branch / Integration Commit**：`codex/stage4-integration` / `3560c9c50460d3bf02062d6a091b14703c589c55`。
 - **Integration Tests**：集成后的 `delivery/`、`web/` 与复审提交 `a54ebd8` 的差异检查通过，复用原票后端定向和前端构建证据。`node scripts/sync-doc-toc.mjs --check` 和 `git diff --check` 均通过。
+- **PR**：[PR #25](https://github.com/kris-builder/delivery-dispatch/pull/25)，[后端全量 `verify` 和前端 CI 均通过](https://github.com/kris-builder/delivery-dispatch/actions/runs/47352640397)。
 
 ## Review 发现
 
