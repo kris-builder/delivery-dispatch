@@ -103,7 +103,10 @@ async function submit() {
 
 <style scoped>
 .quarantine-review, fieldset, label { display: grid; gap: 8px; }
-fieldset { border: 1px solid #d7e3dd; min-width: 0; }
+.quarantine-review { padding: 10px; border: 1px solid var(--c-blue-line); border-radius: var(--radius-sm); background: var(--c-brand-soft); }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+legend { font-size: 13px; font-weight: 600; color: var(--c-brand-strong); padding: 0; }
+label { font-size: 13px; font-weight: 500; }
 select { min-height: 40px; font: inherit; }
 .identity-confirmation, .review-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 input[type=checkbox] { width: auto; min-height: 0; }

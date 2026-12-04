@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { requestJson } from './api'
 import TransferHandoverPanel from './TransferHandoverPanel.vue'
+import { demoPreferenceReminder } from './demoPreferences'
 import { stationsPath, useStationActions, type Page } from './stationApi'
 
 const props = defineProps<{ stationId: string; leader: boolean }>()
@@ -23,6 +24,8 @@ const actionLabels = {
   'pickup-confirmations': '核销自取',
   'home-delivery-requests': '登记改上门诉求',
 }
+// 扫入的演示运单命中收件人偏好时，派前强提醒（真实偏好以后端下发为准）
+const scanPreference = computed(() => demoPreferenceReminder(waybill.value.trim()))
 
 async function load(page: number) {
   const query = new URLSearchParams({ page: String(page) })
@@ -96,6 +99,9 @@ async function submit() {
       <h2>驿站扫码作业</h2>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <p v-if="status" role="status">{{ status }}</p>
+      <p v-if="scanPreference" class="preference-alert" role="note">
+        收件人偏好：{{ scanPreference }}（演示联动 · 待后端下发）
+      </p>
       <form @submit.prevent="submit">
         <fieldset :disabled="busy">
           <label v-if="leader">扫码操作
@@ -112,3 +118,17 @@ async function submit() {
     </section>
   </div>
 </template>
+
+<style scoped>
+.transfer-list { padding-left: 0; list-style: none; }
+.transfer-list li {
+  padding: 8px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface-2);
+  font-size: 13px;
+}
+.transfer-list code { font-weight: 600; font-size: 14px; }
+input { font-family: var(--font-mono); letter-spacing: .03em; }
+button[type='submit'] { min-height: 46px; font-size: 15px; }
+</style>

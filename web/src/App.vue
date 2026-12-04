@@ -11,9 +11,17 @@ import StationQueryPanel from './StationQueryPanel.vue'
 import InboundBatchPanel from './InboundBatchPanel.vue'
 import WaybillLookupPanel from './WaybillLookupPanel.vue'
 import AreaRulePanel from './AreaRulePanel.vue'
+import ExceptionPoolPanel from './ExceptionPoolPanel.vue'
+import HitlDeskPanel from './HitlDeskPanel.vue'
 import CourierWorkbenchPanel from './CourierWorkbenchPanel.vue'
 import StationReturnPanel from './StationReturnPanel.vue'
 import NetworkTransferPanel from './NetworkTransferPanel.vue'
+import TransferHandoverPanel from './TransferHandoverPanel.vue'
+import AreaAssignmentPanel from './AreaAssignmentPanel.vue'
+import SortCreditsPanel from './SortCreditsPanel.vue'
+import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
+import OfflineSyncPanel from './OfflineSyncPanel.vue'
+import BatchOpsPanel from './BatchOpsPanel.vue'
 import TransferDriverWorkbench from './TransferDriverWorkbench.vue'
 import PickupStationWorkbench from './PickupStationWorkbench.vue'
 
@@ -53,20 +61,40 @@ const newPassword = ref('')
 
 // 桌面后台概览指标 + 操作员待返站模拟扫码候选
 const overviewLoading = ref(false)
-const overview = ref({ inStation: 0, outForDelivery: 0, pendingReturn: 0, delivered: 0, total: 0 })
+const overview = ref({ inStation: 0, outForDelivery: 0, pendingReturn: 0, delivered: 0, stale24: 0, total: 0 })
 const pendingReturnCandidates = ref<{ waybillNo: string; label: string }[]>([])
+const signRate = computed(() =>
+  overview.value.total ? Math.round(overview.value.delivered / overview.value.total * 100) : 0,
+)
 
-const isDesktopStaff = computed(() =>
-  !!employee.value
-  && !employee.value.mustChangePassword
-  && ['NETWORK_DISPATCHER', 'NETWORK_OPERATOR'].includes(employee.value.role),
+// 角色端分离：调度员走 PC 宽屏控制台；网点操作员与配送员一样走手机端极简作业页
+const isDispatcher = computed(() =>
+  employee.value?.role === 'NETWORK_DISPATCHER' && !employee.value.mustChangePassword,
+)
+const isOperator = computed(() =>
+  employee.value?.role === 'NETWORK_OPERATOR' && !employee.value.mustChangePassword,
 )
 const isCourier = computed(() => employee.value?.role === 'NETWORK_COURIER' && !employee.value.mustChangePassword)
+
+// 操作员手机端：今日计件 + 底部 Tab 锚点导航（单页堆叠，分拨交接保持常显以兼容连续扫码作业）
+const operatorCredits = ref(0)
+const operatorTab = ref<'scan' | 'aux' | 'handover' | 'lookup'>('scan')
+const operatorInbound = ref<InstanceType<typeof InboundBatchPanel> | null>(null)
+function operatorAssigned() {
+  operatorCredits.value++
+  void operatorInbound.value?.refresh()
+}
+function gotoOperatorTab(tab: 'scan' | 'aux' | 'handover' | 'lookup') {
+  operatorTab.value = tab
+  const target = document.getElementById(`op-${tab}`)
+  if (target instanceof HTMLDetailsElement) target.open = true
+  target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 
 onMounted(async () => {
   try {
     await loadSession()
-    if (isDesktopStaff.value) void loadOverview()
+    if (isDispatcher.value || isOperator.value) void loadOverview()
   } catch (reason) {
     if (!(reason instanceof ApiError && reason.status === 401)) displayError(reason)
   } finally {
@@ -81,11 +109,11 @@ async function loadSession() {
 }
 
 async function loadOverview() {
-  if (!isDesktopStaff.value) return
+  if (!isDispatcher.value && !isOperator.value) return
   overviewLoading.value = true
   try {
     const batches = await requestJson<BatchSummary[]>('/staff/inbound-batches')
-    const counts = { inStation: 0, outForDelivery: 0, pendingReturn: 0, delivered: 0, total: 0 }
+    const counts = { inStation: 0, outForDelivery: 0, pendingReturn: 0, delivered: 0, stale24: 0, total: 0 }
     const returnList: { waybillNo: string; label: string }[] = []
     if (batches.length) {
       const detail = await requestJson<BatchDetail>(`/staff/inbound-batches/${batches[0].id}`)
@@ -109,6 +137,9 @@ async function loadOverview() {
           })
         } else if (meta.stage === 'OUT_FOR_DELIVERY') counts.outForDelivery++
         else counts.inStation++
+        // 24h 滞留预警：未妥投且最后一个履约事件已超过 24 小时（仅统计最新批次抽样）
+        const lastAt = item.events.length ? item.events[item.events.length - 1].occurredAt : null
+        if (meta.stage !== 'DELIVERED' && lastAt && Date.now() - Date.parse(lastAt) > 24 * 3600 * 1000) counts.stale24++
       }
     }
     overview.value = counts
@@ -136,7 +167,7 @@ async function login() {
   try {
     employee.value = await postJson<EmployeeSession>('/employee-auth/login', { loginName: loginName.value, password: password.value })
     notify(`欢迎回来，${roleNames[employee.value.role]}`, 'success')
-    if (isDesktopStaff.value) void loadOverview()
+    if (isDispatcher.value || isOperator.value) void loadOverview()
   } catch (reason) {
     displayError(reason)
   } finally {
@@ -160,7 +191,7 @@ async function quickLogin(role: DemoRole) {
       password: DEMO_PASSWORD,
     })
     notify(`已一键登录：${role.name}`, 'success')
-    if (isDesktopStaff.value) void loadOverview()
+    if (isDispatcher.value || isOperator.value) void loadOverview()
   } catch (reason) {
     displayError(reason)
     notify('演示登录失败，请确认后端已启用 demo-showcase 配置', 'error')
@@ -178,7 +209,7 @@ async function changePassword() {
       newPassword: newPassword.value,
     })
     notify('密码已更新，已进入工作台', 'success')
-    if (isDesktopStaff.value) void loadOverview()
+    if (isDispatcher.value || isOperator.value) void loadOverview()
   } catch (reason) {
     if (reason instanceof ApiError && reason.status === 401) {
       try {
@@ -225,6 +256,8 @@ async function logout() {
       <button type="button" :disabled="working" @click="logout">退出</button>
     </template>
     <CourierWorkbenchPanel :key="employee.employeeId" @session-expired="sessionExpired" />
+    <BatchOpsPanel :key="`batch-${employee.employeeId}`" />
+    <OfflineSyncPanel :key="`offline-${employee.employeeId}`" />
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </PhoneShell>
 
@@ -235,6 +268,42 @@ async function logout() {
     </template>
     <TransferDriverWorkbench :key="employee.employeeId" @session-expired="sessionExpired" />
     <p v-if="error" class="error" role="alert">{{ error }}</p>
+  </PhoneShell>
+
+  <!-- 网点操作员手机作业页：顶部计件 + 大字扫码 + 交接常显 + 补分/返站/查件折叠，底部 Tab 锚点切换 -->
+  <PhoneShell v-else-if="isOperator && employee" title="网点操作员" :subtitle="`${employee.unitName} · 分拣作业`">
+    <template #actions>
+      <button type="button" :disabled="working" @click="logout">退出</button>
+    </template>
+    <SortCreditsPanel :key="`credits-${employee.employeeId}`" :revision="operatorCredits" @session-expired="sessionExpired" />
+    <div id="op-scan">
+      <InboundBatchPanel ref="operatorInbound" :key="`inbound-${employee.employeeId}`" :dispatcher="false" mobile
+                         @credited="operatorCredits++" @session-expired="sessionExpired" />
+    </div>
+    <details id="op-aux" class="panel op-details">
+      <summary>补分与返站</summary>
+      <div class="op-details-body">
+        <AreaAssignmentPanel :scanning="false" @assigned="operatorAssigned" @session-expired="sessionExpired" />
+        <StationReturnPanel :key="`ret-${employee.employeeId}`" :demo-candidates="pendingReturnCandidates"
+                            @returned="loadOverview" @session-expired="sessionExpired" />
+      </div>
+    </details>
+    <div id="op-handover">
+      <TransferHandoverPanel :key="`handover-${employee.employeeId}`" role="operator" @session-expired="sessionExpired" />
+    </div>
+    <details id="op-lookup" class="panel op-details">
+      <summary>内部查件</summary>
+      <div class="op-details-body">
+        <WaybillLookupPanel :key="`lookup-${employee.employeeId}`" @session-expired="sessionExpired" />
+      </div>
+    </details>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <template #footer>
+      <button type="button" :aria-pressed="operatorTab === 'scan'" @click="gotoOperatorTab('scan')">扫码</button>
+      <button type="button" :aria-pressed="operatorTab === 'aux'" @click="gotoOperatorTab('aux')">补分·返站</button>
+      <button type="button" :aria-pressed="operatorTab === 'handover'" @click="gotoOperatorTab('handover')">交接</button>
+      <button type="button" :aria-pressed="operatorTab === 'lookup'" @click="gotoOperatorTab('lookup')">查件</button>
+    </template>
   </PhoneShell>
 
   <template v-else>
@@ -252,13 +321,13 @@ async function logout() {
           <a v-if="employee?.role === 'NETWORK_DISPATCHER' && !employee.mustChangePassword"
              class="nav-pill primary-link" href="./planning-draft.html">配送草案</a>
           <a class="nav-pill" href="/recipient.html">收件人查件</a>
-          <a v-if="isDesktopStaff" class="nav-pill" href="#network-transfers">驿站分拨</a>
+          <a v-if="isDispatcher" class="nav-pill" href="#network-transfers">驿站分拨</a>
           <button v-if="employee" type="button" class="nav-logout" :disabled="working" @click="logout">退出登录</button>
         </nav>
       </div>
     </header>
 
-    <main :class="{ desktop: isDesktopStaff }">
+    <main :class="{ desktop: isDispatcher }">
       <p v-if="loading" class="panel" role="status">正在读取会话…</p>
 
       <section v-else-if="recipientConnected" class="panel auth">
@@ -300,7 +369,7 @@ async function logout() {
             >
               <div class="role-top">
                 <strong>{{ role.name }}</strong>
-                <span class="badge" :class="role.kind === 'recipient' || role.id === 'courier' ? 'badge--orange' : 'badge--blue'">
+                <span class="badge" :class="role.badge === '手机端' ? 'badge--orange' : 'badge--blue'">
                   {{ role.badge }}
                 </span>
               </div>
@@ -319,25 +388,35 @@ async function logout() {
         <button type="submit" :disabled="working">保存新密码</button>
       </form>
 
-      <!-- 调度员 / 操作员桌面后台 -->
-      <template v-else-if="isDesktopStaff">
-        <section class="console-hero">
-          <div>
-            <span class="badge badge--blue">{{ roleNames[employee.role] }}</span>
-            <h1>{{ employee.unitName }} · 履约控制台</h1>
-            <p class="muted">实时掌握网点在站、派送中、失败待返站与已签收履约状态</p>
-          </div>
-          <div class="hero-actions">
-            <button type="button" :disabled="overviewLoading" @click="loadOverview">
-              {{ overviewLoading ? '同步中…' : '刷新指标' }}
-            </button>
-            <a v-if="employee.role === 'NETWORK_DISPATCHER'" class="cta-btn" href="./planning-draft.html">
-              打开配送草案 →
-            </a>
-          </div>
-        </section>
-
-        <section class="metric-grid" aria-label="网点运单概览">
+      <!-- 调度员 PC 控制台：左侧模块导航 + 五大模块组（调研报告模块四） -->
+      <template v-else-if="isDispatcher">
+        <div class="console-shell">
+          <aside class="console-side">
+            <div class="side-head">
+              <span class="badge badge--blue">{{ roleNames[employee.role] }}</span>
+              <strong>{{ employee.unitName }} · 履约控制台</strong>
+            </div>
+            <nav class="side-nav" aria-label="控制台模块导航">
+              <a href="#console-overview">风控驾驶舱</a>
+              <a href="#console-ops">入站与分区</a>
+              <a href="#network-transfers">分拨交接</a>
+              <a href="#console-settlement">结算红冲</a>
+              <a href="#console-hitl">人工坐席</a>
+            </nav>
+            <div class="side-actions">
+              <button type="button" :disabled="overviewLoading" @click="loadOverview">
+                {{ overviewLoading ? '同步中…' : '刷新指标' }}
+              </button>
+              <a class="cta-btn" href="./planning-draft.html">打开配送草案 →</a>
+            </div>
+          </aside>
+          <div class="console-main">
+            <section class="console-group" id="console-overview">
+              <header class="group-head">
+                <h1>风控驾驶舱</h1>
+                <p class="muted">实时签收率、24h 滞留预警与异常工单池 · 对标圆通管理驾驶舱</p>
+              </header>
+              <section class="metric-grid" aria-label="网点运单概览">
           <div class="metric blue">
             <span class="metric-label">在站（含待派草案）</span>
             <strong class="metric-value">{{ overview.inStation }}</strong>
@@ -358,43 +437,82 @@ async function logout() {
             <strong class="metric-value">{{ overview.delivered }}</strong>
             <span class="metric-hint">已妥投交付收件人</span>
           </div>
+          <div class="metric violet">
+            <span class="metric-label">实时签收率</span>
+            <strong class="metric-value">{{ signRate }}%</strong>
+            <span class="metric-hint">最新批次抽样 {{ overview.delivered }} / {{ overview.total }} 票</span>
+          </div>
+          <div class="metric red">
+            <span class="metric-label">24h 滞留预警</span>
+            <strong class="metric-value">{{ overview.stale24 }}</strong>
+            <span class="metric-hint">超 24 小时无新履约事件</span>
+          </div>
         </section>
 
-        <div class="workspace-grid">
-          <div class="workspace-col">
-            <StationReturnPanel
-              v-if="employee.role === 'NETWORK_OPERATOR'"
-              :key="`ret-${employee.employeeId}`"
-              :demo-candidates="pendingReturnCandidates"
-              @returned="loadOverview"
-              @session-expired="sessionExpired"
-            />
-            <WaybillLookupPanel
-              :key="`lookup-${employee.employeeId}`"
-              @session-expired="sessionExpired"
-            />
-            <InboundBatchPanel
-              :key="`inbound-${employee.employeeId}`"
-              :dispatcher="employee.role === 'NETWORK_DISPATCHER'"
-              @session-expired="sessionExpired"
-            />
-          </div>
-          <div class="workspace-col">
-            <StationQueryPanel
-              :key="`station-${employee.employeeId}`"
-              :dispatcher="employee.role === 'NETWORK_DISPATCHER'"
-              @session-expired="sessionExpired"
-            />
-            <AreaRulePanel
-              v-if="employee.role === 'NETWORK_DISPATCHER'"
-              :key="`rules-${employee.employeeId}`"
-              @session-expired="sessionExpired"
-            />
+              <div class="group-grid">
+                <WaybillLookupPanel
+                  id="console-lookup"
+                  :key="`lookup-${employee.employeeId}`"
+                  @session-expired="sessionExpired"
+                />
+                <ExceptionPoolPanel :key="`pool-${employee.employeeId}`" />
+              </div>
+            </section>
+
+            <section class="console-group" id="console-ops">
+              <header class="group-head">
+                <h2>入站与分区</h2>
+                <p class="muted">批次实收、格口分区规则与当班运力</p>
+              </header>
+              <div class="group-grid group-grid--ops">
+                <div class="workspace-col">
+                  <InboundBatchPanel
+                    id="console-inbound"
+                    :key="`inbound-${employee.employeeId}`"
+                    :dispatcher="true"
+                    @session-expired="sessionExpired"
+                  />
+                  <AreaRulePanel
+                    :key="`rules-${employee.employeeId}`"
+                    @session-expired="sessionExpired"
+                  />
+                </div>
+                <StationQueryPanel
+                  id="console-areas"
+                  :key="`station-${employee.employeeId}`"
+                  :dispatcher="true"
+                  @session-expired="sessionExpired"
+                />
+              </div>
+            </section>
+
+            <section class="console-group" id="network-transfers">
+              <header class="group-head">
+                <h2>分拨交接</h2>
+                <p class="muted">驿站自取分拨发布与转运司机交接</p>
+              </header>
+              <NetworkTransferPanel :key="employee.employeeId"
+                                    :dispatcher="true"
+                                    @session-expired="sessionExpired" />
+            </section>
+
+            <section class="console-group" id="console-settlement">
+              <header class="group-head">
+                <h2>结算红冲</h2>
+                <p class="muted">不可变派费流水、扣罚申诉与红冲追溯</p>
+              </header>
+              <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" />
+            </section>
+
+            <section class="console-group" id="console-hitl">
+              <header class="group-head">
+                <h2>人工坐席</h2>
+                <p class="muted">三栏人机协同：排队会话｜对话流｜运单摘要与 AI 建议</p>
+              </header>
+              <HitlDeskPanel :key="`hitl-${employee.employeeId}`" />
+            </section>
           </div>
         </div>
-        <NetworkTransferPanel id="network-transfers" :key="employee.employeeId"
-                              :dispatcher="employee.role === 'NETWORK_DISPATCHER'"
-                              @session-expired="sessionExpired" />
       </template>
 
       <PickupStationWorkbench v-else-if="employee.role === 'PICKUP_STATION_LEADER' || employee.role === 'PICKUP_STATION_SORTER'"
@@ -408,25 +526,31 @@ async function logout() {
 
 <style scoped>
 .top {
+  position: sticky;
+  top: 0;
+  z-index: 50;
   background: var(--c-nav);
   color: #f8fafc;
+  border-bottom: 2px solid var(--c-brand);
   box-shadow: 0 2px 10px rgb(15 23 42 / 14%);
 }
 .top-inner {
-  width: min(calc(100% - 32px), 1200px);
+  width: min(calc(100% - 32px), 1280px);
   margin: 0 auto;
   min-height: 64px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 8px 0;
 }
 .brand { display: flex; align-items: center; gap: 12px; }
 .brand-mark {
   width: 36px;
   height: 36px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #14b8a6, #0f766e);
+  border-radius: 6px;
+  background: var(--c-brand);
   color: #fff;
   font-weight: 700;
   display: grid;
@@ -436,7 +560,7 @@ async function logout() {
 .top-nav { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .nav-pill {
   padding: 6px 14px;
-  border-radius: 999px;
+  border-radius: 4px;
   color: #e2e8f0;
   text-decoration: none;
   font-size: 14px;
@@ -455,11 +579,11 @@ async function logout() {
 
 main {
   width: min(calc(100% - 32px), 840px);
-  margin: 28px auto 48px;
+  margin: 24px auto 40px;
   display: grid;
-  gap: 18px;
+  gap: 14px;
 }
-main.desktop { width: min(calc(100% - 32px), 1200px); }
+main.desktop { width: min(calc(100% - 32px), 1280px); }
 
 .login-wrap { display: grid; gap: 18px; max-width: 680px; width: 100%; justify-self: center; }
 .auth { display: grid; gap: 14px; width: 100%; }
@@ -479,16 +603,16 @@ main.desktop { width: min(calc(100% - 32px), 1200px); }
   color: var(--c-text);
   background: var(--c-surface-2);
   border: 1px solid var(--c-border);
-  border-radius: 10px;
+  border-radius: var(--radius);
 }
 .role-card:hover:not(:disabled) {
   background: #fff;
   border-color: var(--c-brand);
-  box-shadow: 0 4px 14px rgb(15 118 110 / 12%);
+  box-shadow: 0 4px 14px rgb(37 99 235 / 12%);
 }
 .role-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .role-desc { font-size: 12px; color: var(--c-muted); font-weight: 400; }
-.role-account { font-size: 12px; color: var(--c-brand); font-family: ui-monospace, Consolas, monospace; }
+.role-account { font-size: 12px; color: var(--c-brand-strong); font-family: var(--font-mono); }
 
 .console-hero {
   display: flex;
@@ -509,15 +633,68 @@ main.desktop { width: min(calc(100% - 32px), 1200px); }
   text-decoration: none;
   font-weight: 600;
 }
-.cta-btn:hover, .cta-link:hover { background: var(--c-brand-strong); }
+.cta-btn:hover, .cta-link:hover { background: var(--c-brand-strong); color: #fff; }
+
+/* PC 控制台壳：左侧固定模块导航 + 右侧模块组（调研报告模块四 IA） */
+.console-shell {
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.console-side {
+  position: sticky;
+  top: 68px;
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface);
+}
+.side-head { display: grid; gap: 6px; justify-items: start; }
+.side-head strong { font-size: 14px; line-height: 1.4; }
+.side-nav { display: grid; gap: 4px; }
+.side-nav a {
+  padding: 8px 10px;
+  border-left: 3px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--c-text);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 500;
+}
+.side-nav a:hover { background: var(--c-brand-soft); color: var(--c-brand-strong); border-left-color: var(--c-brand); }
+.side-actions { display: grid; gap: 8px; }
+.console-main { display: grid; gap: 20px; min-width: 0; }
+.console-group { display: grid; gap: 12px; }
+.group-head { display: grid; gap: 2px; padding-bottom: 8px; border-bottom: 2px solid var(--c-text); }
+.group-head h1 { margin: 0; font-size: 20px; }
+.group-head h2 { margin: 0; font-size: 17px; }
+.group-head p { margin: 0; font-size: 12px; }
+.group-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.group-grid--ops { grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); }
+@media (max-width: 920px) {
+  .console-shell { grid-template-columns: minmax(0, 1fr); }
+  .console-side { position: static; }
+  .side-nav { display: flex; overflow-x: auto; scrollbar-width: thin; }
+  .side-nav a { flex: 0 0 auto; border-left: 0; border-bottom: 3px solid transparent; }
+  .side-actions { display: flex; flex-wrap: wrap; }
+  .group-grid, .group-grid--ops { grid-template-columns: minmax(0, 1fr); }
+}
 
 .workspace-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
-  gap: 18px;
+  gap: 14px;
   align-items: start;
 }
-.workspace-col { display: grid; gap: 18px; min-width: 0; }
+.workspace-col { display: grid; gap: 14px; min-width: 0; }
 @media (max-width: 920px) {
   .workspace-grid { grid-template-columns: minmax(0, 1fr); }
 }

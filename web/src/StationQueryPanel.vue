@@ -126,13 +126,13 @@ onBeforeUnmount(() => lifetime.abort())
 </template>
 
 <style scoped>
-.station, .roster { display: grid; gap: 12px; }
-.station-results { display: grid; gap: 20px; align-items: start; }
+.station, .roster { display: grid; gap: 10px; }
+.station-results { display: grid; gap: 14px; align-items: start; }
 .station-results.dispatcher { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 table { width: 100%; border-collapse: collapse; }
 caption, h3 { margin: 0 0 5px; text-align: left; font-size: 15px; font-weight: 700; }
-th, td { text-align: left; padding: 6px 8px 6px 0; border-bottom: 1px solid #d7e3dd; }
-thead th { color: #51645b; font-weight: 500; }
+th, td { text-align: left; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--c-border); }
+thead th { color: var(--c-muted); font-weight: 500; font-family: var(--font-mono); font-size: 12px; letter-spacing: .04em; border-bottom: 2px solid var(--c-text); }
 tbody th { font-weight: 500; }
 .query { display: flex; flex-wrap: wrap; gap: 6px; align-items: end; }
 .query label { display: grid; gap: 4px; min-width: 0; }

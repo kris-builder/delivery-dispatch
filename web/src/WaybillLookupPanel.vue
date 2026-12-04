@@ -155,12 +155,15 @@ form { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
 label { flex: 1 1 180px; font-size: 14px; font-weight: 500; }
 .quick-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .chip-label { font-size: 12px; color: var(--c-muted); }
-.chip { min-height: 30px; padding: 3px 10px; font-size: 12px; border-radius: 999px; }
+.chip { min-height: 30px; padding: 3px 10px; font-size: 12px; border-radius: 3px; font-family: var(--font-mono); }
 .result-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.result-head code { font-size: 16px; font-weight: 700; letter-spacing: .03em; }
 .sub-status { font-size: 12px; color: var(--c-muted); }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; font-size: 14px; }
 dt { color: var(--c-muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
+details { padding: 10px 12px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-surface-2); }
+details summary { font-size: 14px; }
 .event-list { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; }
-.event-list time { color: var(--c-muted); margin-right: 8px; }
+.event-list time { color: var(--c-muted); margin-right: 8px; font-family: var(--font-mono); font-size: 12px; }
 </style>

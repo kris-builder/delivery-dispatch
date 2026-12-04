@@ -277,3 +277,24 @@ defineExpose({ loadBatch })
     </template>
   </section>
 </template>
+
+<style scoped>
+.muted { color: var(--c-muted); font-size: 13px; }
+.transfer-list { padding-left: 0; list-style: none; }
+.transfer-list li { font-size: 13px; }
+.transfer-list li > button { width: 100%; text-align: left; font-family: var(--font-mono); font-size: 13px; }
+.transfer-list code { font-weight: 600; }
+details {
+  padding: 10px 12px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface-2);
+}
+details summary { font-size: 14px; }
+details[open] { display: grid; gap: 10px; }
+.transfer-line { gap: 8px; }
+.transfer-line label { font-size: 13px; }
+input[readonly] { font-family: var(--font-mono); }
+legend { font-size: 13px; font-weight: 600; color: var(--c-muted); padding: 0; }
+h3 { font-size: 15px; }
+</style>

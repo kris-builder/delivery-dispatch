@@ -94,10 +94,14 @@ form {
   align-items: center;
 }
 form label { font-size: 14px; font-weight: 500; }
-form input { flex: 1 1 200px; }
+form input {
+  flex: 1 1 200px;
+  font-family: var(--font-mono);
+  letter-spacing: .04em;
+}
 input,
 button {
   min-height: 44px;
 }
-.return-feedback { font-size: 14px; color: var(--c-brand-strong); font-weight: 500; }
+.return-feedback { font-size: 14px; color: var(--c-green-strong); font-weight: 500; }
 </style>
