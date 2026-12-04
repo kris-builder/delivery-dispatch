@@ -30,16 +30,20 @@ public class OperationReceipts {
     }
 
     public StoredOperation reserveOperation(long actor, String command, String key, byte[] hash) {
+        return reserveOperation(ActorType.EMPLOYEE, actor, command, key, hash);
+    }
+
+    public StoredOperation reserveOperation(ActorType actorType, long actor, String command, String key, byte[] hash) {
         jdbc.sql("""
                 INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash)
-                VALUES ('EMPLOYEE', :actor, :command, :key, :hash)
+                VALUES (:actorType, :actor, :command, :key, :hash)
                 ON DUPLICATE KEY UPDATE id = operation_receipt.id
-                """).param("actor", actor).param("command", command).param("key", key).param("hash", hash).update();
+                """).param("actorType", actorType.name()).param("actor", actor).param("command", command).param("key", key).param("hash", hash).update();
         var operation = jdbc.sql("""
                 SELECT id, request_hash, result FROM operation_receipt
-                WHERE actor_type = 'EMPLOYEE' AND actor_id = :actor AND command = :command AND operation_key = :key
+                WHERE actor_type = :actorType AND actor_id = :actor AND command = :command AND operation_key = :key
                 FOR UPDATE
-                """).param("actor", actor).param("command", command).param("key", key)
+                """).param("actorType", actorType.name()).param("actor", actor).param("command", command).param("key", key)
                 .query((row, i) -> new StoredOperation(row.getLong("id"), row.getBytes("request_hash"), row.getString("result")))
                 .single();
         if (!Arrays.equals(hash, operation.hash())) {
@@ -62,6 +66,8 @@ public class OperationReceipts {
             throw new IllegalStateException("SHA-256 unavailable", failure);
         }
     }
+
+    public enum ActorType { EMPLOYEE, WEBHOOK }
 
     public record StoredOperation(long id, byte[] hash, String result) {}
 }

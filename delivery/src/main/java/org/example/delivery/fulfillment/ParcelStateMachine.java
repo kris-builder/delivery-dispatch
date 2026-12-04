@@ -17,22 +17,39 @@ public final class ParcelStateMachine {
     }
 
     public enum Action {
-        RECEIVE, RECEIVE_EXPECTED, QUARANTINE, RELEASE_QUARANTINE, RETURN_UPSTREAM, PICK_UP, RETURN_LOAD,
+        RECEIVE, RECEIVE_EXPECTED, VOID_RECEIPT, QUARANTINE, RELEASE_QUARANTINE, RETURN_UPSTREAM, PICK_UP, RETURN_LOAD,
         DELIVER, FAIL_DELIVERY, RECEIVE_FAILED_RETURN, SEND_TO_STATION, RECEIVE_AT_STATION,
         RECEIVE_TRANSFER_RETURN, STATION_PICKUP
     }
 
     private static final Map<Action, Transition> TRANSITIONS = transitions();
 
+    private static final Set<Stage> INTERCEPTABLE = Set.of(EXPECTED, QUARANTINED, IN_STATION, OUT_FOR_DELIVERY,
+            PENDING_STATION_RETURN, STATION_RETURNED, IN_TRANSFER, AT_PICKUP_STATION);
+
     private ParcelStateMachine() {}
+
+    public static void requireInterceptable(String current) {
+        if (!allows(current, INTERCEPTABLE)) {
+            throw conflict();
+        }
+    }
 
     public static String advance(String current, Action action) {
         var transition = TRANSITIONS.get(action);
-        if (transition.sources().stream().noneMatch(stage -> stage.name().equals(current))) {
-            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT",
-                    "包裹当前状态不允许此操作，请刷新后核对。");
+        if (!allows(current, transition.sources())) {
+            throw conflict();
         }
         return transition.target().name();
+    }
+
+    private static boolean allows(String current, Set<Stage> stages) {
+        return stages.stream().anyMatch(stage -> stage.name().equals(current));
+    }
+
+    private static ApiProblems.Failure conflict() {
+        return new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT",
+                "包裹当前状态不允许此操作，请刷新后核对。");
     }
 
     // Use after validating the action against the locked row earlier in the same transaction.
@@ -44,6 +61,7 @@ public final class ParcelStateMachine {
         var transitions = new EnumMap<Action, Transition>(Action.class);
         transitions.put(Action.RECEIVE, new Transition(Set.of(EXPECTED, STATION_RETURNED, RETURNED_UPSTREAM), IN_STATION));
         transitions.put(Action.RECEIVE_EXPECTED, new Transition(Set.of(EXPECTED), IN_STATION));
+        transitions.put(Action.VOID_RECEIPT, new Transition(Set.of(IN_STATION), EXPECTED));
         transitions.put(Action.QUARANTINE, new Transition(Set.of(EXPECTED, STATION_RETURNED, RETURNED_UPSTREAM), QUARANTINED));
         transitions.put(Action.RELEASE_QUARANTINE, new Transition(Set.of(QUARANTINED), IN_STATION));
         transitions.put(Action.RETURN_UPSTREAM, new Transition(Set.of(QUARANTINED), RETURNED_UPSTREAM));

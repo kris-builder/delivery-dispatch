@@ -39,6 +39,8 @@ import static org.example.delivery.InboundBatchTests.activate;
 import static org.example.delivery.InboundBatchTests.login;
 import static org.example.delivery.InboundBatchTests.manifest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -711,6 +713,82 @@ class InboundReceiptTests {
 
     private static String lookup(String waybill) {
         return "/staff/parcels?waybillNo=" + waybill;
+    }
+
+    @Test
+    void dispatcherVoidsMistakenReceiptAndOperatorCanReceiveTheRealParcel() throws Exception {
+        String waybill = "0000000019";
+        String batch = importBatch("VOID-WRONG-ENTRY", List.of(line("0000000018", "东"), line(waybill, "东")));
+        try (var operator = login(port, "operator-xu");
+             var otherOperator = login(port, "operator-local-test");
+             var dispatcher = login(port, "dispatcher-zhou");
+             var foreign = login(port, "dispatcher-other")) {
+            String credits = "/staff/me/sort-credits?date=" + BeijingTime.now().toLocalDate();
+            var original = expect(200, operator.get(credits));
+            int originalCredits = original.path("effectiveCount").asInt();
+            String operatorId = expect(200, operator.get("/auth/session")).path("employeeId").asText();
+            String otherCredits = credits + "&employeeId=" + operatorId;
+            var otherOriginal = expect(200, otherOperator.get(otherCredits));
+            var scan = expect(201, operator.post(scan(batch), body(waybill), operator.csrf(), "void-original"));
+            String receipt = scan.path("receiptId").asText();
+            jdbc.sql("""
+                    UPDATE operation_receipt SET result = JSON_REMOVE(result, '$.result.parcelVersion')
+                    WHERE command = 'INBOUND_RECEIPT' AND operation_key = 'void-original'
+                    """).update();
+            var legacyReplay = expect(201, operator.post(scan(batch), body(waybill), operator.csrf(), "void-original"));
+            assertEquals(receipt, legacyReplay.path("receiptId").asText());
+            assertFalse(legacyReplay.has("parcelVersion"));
+            String detail = "/staff/inbound-receipts/" + receipt;
+            String path = detail + "/voids";
+            String version = expect(200, dispatcher.get(detail)).path("parcelVersion").asText();
+            var input = Map.of("reason", "误录运单号", "expectedVersion", version);
+            expect(403, operator.post(path, input, operator.csrf(), "void-wrong-role"));
+            expect(404, foreign.post(path, input, foreign.csrf(), "void-wrong-unit"));
+            expect(409, dispatcher.post(path, Map.of("reason", "误录运单号", "expectedVersion", "0"),
+                    dispatcher.csrf(), "void-stale"));
+            var before = expect(200, operator.get(BATCHES + "/" + batch));
+            assertEquals(1, before.path("receivedCount").asInt());
+            assertEquals(1, before.path("sortCreditCount").asInt());
+            assertEquals(originalCredits + 1, expect(200, operator.get(credits)).path("effectiveCount").asInt());
+
+            var result = expect(200, dispatcher.post(path, input, dispatcher.csrf(), "void-correct"));
+            assertEquals(result, expect(200, dispatcher.post(path, input, dispatcher.csrf(), "void-correct")));
+            assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, dispatcher.post(path,
+                    Map.of("reason", "另一个原因", "expectedVersion", version), dispatcher.csrf(), "void-correct")
+                    ).path("code").asText());
+            expect(409, dispatcher.post(path, input, dispatcher.csrf(), "void-twice"));
+            assertTrue(expect(200, dispatcher.get(detail)).path("voided").asBoolean());
+            var after = expect(200, operator.get(BATCHES + "/" + batch));
+            assertEquals(0, after.path("receivedCount").asInt());
+            assertEquals(0, after.path("sortCreditCount").asInt());
+            var statement = expect(200, operator.get(credits));
+            assertEquals(originalCredits, statement.path("effectiveCount").asInt());
+            assertEquals(original.path("items"), statement.path("items"));
+            assertEquals(original.path("voidedItems").size() + 1, statement.path("voidedItems").size());
+            var voided = statement.path("voidedItems").get(0);
+            assertEquals(receipt, voided.path("receiptId").asText());
+            assertEquals(waybill, voided.path("waybillNo").asText());
+            assertEquals(input.get("reason"), voided.path("reason").asText());
+            assertEquals(result.path("voidedAt"), voided.path("voidedAt"));
+            assertEquals(otherOriginal, expect(200, otherOperator.get(otherCredits)));
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM inbound_receipt r
+                    JOIN sort_credit c ON c.receipt_id = r.id AND c.void_event_id = r.void_event_id
+                    JOIN parcel_event e ON e.id = r.void_event_id
+                    JOIN employee_account a ON a.id = e.actor_employee_id
+                    WHERE r.id = :receipt AND e.event_type = 'INBOUND_VOIDED'
+                      AND r.voided_at = e.occurred_at AND a.login_name = 'dispatcher-zhou'
+                      AND e.details->>'$.reason' = '误录运单号'
+                    """).param("receipt", receipt).query(Integer.class).single());
+
+            var received = expect(201, operator.post(scan(batch), body(waybill), operator.csrf(), "void-rescan"));
+            assertNotEquals(receipt, received.path("receiptId").asText());
+            var afterRescan = expect(200, operator.get(credits));
+            assertEquals(originalCredits + 1, afterRescan.path("effectiveCount").asInt());
+            assertEquals(received.path("receiptId"), afterRescan.path("items").get(0).path("receiptId"));
+            assertEquals(statement.path("voidedItems"), afterRescan.path("voidedItems"));
+            assertEquals(1, expect(200, operator.get(BATCHES + "/" + batch)).path("sortCreditCount").asInt());
+        }
     }
 
     @Test

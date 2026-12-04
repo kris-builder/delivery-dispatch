@@ -6,6 +6,8 @@ import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.Optional;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import org.example.delivery.fulfillment.BrandWaybillAdapter.Metadata;
 import org.example.delivery.fulfillment.BrandWaybillAdapter.Waybill;
 import org.example.delivery.fulfillment.ParcelStateMachine.Action;
@@ -30,7 +32,7 @@ class InboundReceipts {
     static final String COMMAND = "INBOUND_RECEIPT";
     private static final String RECEIPTS = """
             SELECT r.id, r.batch_id, p.waybill_no, r.received_by, r.received_at, r.voided_at,
-                   p.address_area_id, p.address_area_name, p.pending_area_reason, p.stage
+                   p.address_area_id, p.address_area_name, p.pending_area_reason, p.stage, p.version
             FROM inbound_receipt r JOIN parcel p ON p.id = r.parcel_id
             """;
     private static final RowMapper<Receipt> RECEIPT_MAPPER = (row, index) -> {
@@ -41,7 +43,8 @@ class InboundReceipts {
         return new Receipt(status, row.getString("id"), row.getString("batch_id"),
                 row.getString("waybill_no"), BeijingTime.fromDatabase(row.getObject("received_at", LocalDateTime.class)),
                 row.getString("received_by"), areaId == null ? null : new ReceiptArea(areaId, row.getString("address_area_name")),
-                reason == null ? null : PendingReason.valueOf(reason), row.getObject("voided_at") != null);
+                reason == null ? null : PendingReason.valueOf(reason), row.getObject("voided_at") != null,
+                row.getString("version"));
     };
 
     private final OperationReceipts operations;
@@ -121,10 +124,10 @@ class InboundReceipts {
     }
 
     Optional<LockedParcel> lockParcel(long unit, String waybill) {
-        return jdbc.sql("SELECT id, stage, brand_code, grid_code FROM parcel WHERE network_id = :network AND waybill_no = :waybill FOR UPDATE")
+        return jdbc.sql("SELECT id, stage, brand_code, grid_code, version FROM parcel WHERE network_id = :network AND waybill_no = :waybill FOR UPDATE")
                 .param("network", unit).param("waybill", waybill)
                 .query((row, index) -> new LockedParcel(row.getLong("id"), row.getString("stage"),
-                        new Metadata(row.getString("brand_code"), row.getString("grid_code")))).optional();
+                        new Metadata(row.getString("brand_code"), row.getString("grid_code")), row.getLong("version"))).optional();
     }
 
     Optional<Receipt> activeReceipt(long parcel) {
@@ -181,7 +184,8 @@ class InboundReceipts {
         String status = damaged ? "QUARANTINED" : areaId == null ? "PENDING_AREA" : "RECEIVED";
         return new Receipt(status, Long.toString(receipt), Long.toString(batch),
                 waybill, BeijingTime.fromDatabase(now), Long.toString(employee.accountId()),
-                areaId == null ? null : new ReceiptArea(areaId.toString(), name), pending, false);
+                areaId == null ? null : new ReceiptArea(areaId.toString(), name), pending, false,
+                Long.toString(locked.version() + 1));
     }
 
     private long insertEvent(EmployeePrincipal employee, long batch, long parcel, long operation, LocalDateTime now,
@@ -198,12 +202,17 @@ class InboundReceipts {
 
     long writeEvent(EmployeePrincipal employee, long parcel, long operation, LocalDateTime now,
                     String type, JsonNode details) {
+        return writeEvent(employee.accountId(), employee.unitId(), parcel, operation, now, type, details);
+    }
+
+    long writeEvent(Long employeeId, long unit, long parcel, long operation, LocalDateTime now,
+                    String type, JsonNode details) {
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
                 INSERT INTO parcel_event (parcel_id, event_type, actor_employee_id, actor_unit_id, operation_receipt_id,
                     occurred_at, details)
                 VALUES (:parcel, :type, :actor, :unit, :operation, :now, :details)
-                """).param("parcel", parcel).param("type", type).param("actor", employee.accountId()).param("unit", employee.unitId())
+                """).param("parcel", parcel).param("type", type).param("actor", employeeId).param("unit", unit)
                 .param("operation", operation).param("now", now).param("details", json.writeValueAsString(details))
                 .update(key, "id");
         return Objects.requireNonNull(key.getKey()).longValue();
@@ -258,15 +267,16 @@ class InboundReceipts {
 
     private record ExpectedAddress(String phone, String street, String community, String address) {}
     private record BrandedScan(long batchId, Waybill waybill) {}
-    record LockedParcel(long id, String stage, Metadata metadata) {}
+    record LockedParcel(long id, String stage, Metadata metadata, long version) {}
     record Operation(int status, Receipt result) {}
     record ReceiptArea(String id, String name) {}
     record Receipt(String status, String receiptId, String batchId, String waybillNo, OffsetDateTime receivedAt,
-                   String receivedBy, ReceiptArea area, PendingReason pendingAreaReason, boolean voided) {
+                   String receivedBy, ReceiptArea area, PendingReason pendingAreaReason, boolean voided,
+                   @JsonInclude(JsonInclude.Include.NON_NULL) String parcelVersion) {
         Receipt asDuplicate() {
             if ("QUARANTINED".equals(status)) return this;
             return new Receipt("ALREADY_RECEIVED", receiptId, batchId, waybillNo, receivedAt,
-                    receivedBy, area, pendingAreaReason, voided);
+                    receivedBy, area, pendingAreaReason, voided, parcelVersion);
         }
     }
 }

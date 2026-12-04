@@ -23,10 +23,12 @@ class DraftPlanController {
     static final String PATH = "/api/v1/staff/delivery-plans";
     private final DraftPlans drafts;
     private final DraftReleases releases;
+    private final PlanRevocations revocations;
 
-    DraftPlanController(DraftPlans drafts, DraftReleases releases) {
+    DraftPlanController(DraftPlans drafts, DraftReleases releases, PlanRevocations revocations) {
         this.drafts = drafts;
         this.releases = releases;
+        this.revocations = revocations;
     }
 
     @PostMapping
@@ -46,6 +48,13 @@ class DraftPlanController {
                                 @RequestHeader(value = "Idempotency-Key", required = false) String key,
                                 @RequestBody DraftReleases.Input input) {
         return releases.publish(employee, id, input, key);
+    }
+
+    @PostMapping("/{id}/revocations")
+    PlanRevocations.Result revoke(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long id,
+                                  @RequestHeader("Idempotency-Key") String key,
+                                  @RequestBody PlanRevocations.Input input) {
+        return revocations.revoke(employee, id, input, key);
     }
 
     @PatchMapping("/{id}")

@@ -152,9 +152,9 @@ erDiagram
 | `delivery_trip` · fulfillment | `id`, `origin_unit_id`, `worker_id`, `shift_id`, `status 代码`, `opened_at`, `closed_at?`, `route_version BIGINT`, `version`, `active_worker_id?` | 首次成功领件建趟。生成列仅开放趟次取 `worker_id`，`UQ(active_worker_id)`。空趟不因查看候领清单创建。 |
 | `trip_parcel` · fulfillment | `id`, `trip_id`, `parcel_id`, `received_event_id`, `closed_event_id?`, `outcome? 代码`, `active_parcel_id?` | `UQ(received_event_id)`，生成列 `active_parcel_id` 对尚未结束的趟次明细取 `parcel_id` 并唯一。`IX(trip_id, outcome, parcel_id)`。回库关闭原明细但保留记录，下一次真正领件可新建明细。 |
 | `courier_transfer` · fulfillment | `id`, `parcel_id`, `from_worker_id`, `to_worker_id`, `approved_by`, `reason 说明`, `status 代码`, `out_event_id?`, `in_event_id?`, `version` | 出、入分别关联交接事件。接手确认前仍由原配送员保管。同票未结束转交由包裹行加锁控制。 |
-| `parcel_event` · fulfillment | `id`, `parcel_id`, `event_type 代码`, `actor_employee_id?`, `actor_unit_id?`, `operation_receipt_id?`, `device_ref? VARCHAR(64)`, `occurred_at`, `details JSON` | 只追加。`IX(parcel_id, occurred_at, id)`、`IX(operation_receipt_id)`。详情记录更正、改派的前后值和理由。业务查询条件保存在关系字段。 |
+| `parcel_event` · fulfillment | `id`, `parcel_id`, `event_type 代码`, `actor_employee_id?`, `actor_unit_id?`, `operation_receipt_id?`, `device_ref? VARCHAR(64)`, `occurred_at`, `details JSON` | 只追加。`IX(parcel_id, occurred_at, id)`、`IX(operation_receipt_id)`。V21 允许电商回调事件的员工 ID 为空，身份由关联的 Webhook 回执核对。详情记录更正、改派的前后值和理由。业务查询条件保存在关系字段。 |
 | `custody_handover` · fulfillment | `event_id`, `from_kind 代码`, `from_unit_id?`, `from_worker_id?`, `from_point_id?`, `to_kind 代码`, `to_unit_id?`, `to_worker_id?`, `to_point_id?`, `condition_code? 代码` | `PK(event_id)`，引用 `parcel_event`。保管的参与方保留原始关系，含网点、驿站、配送员、司机、外部点位、收件人及退回渠道。 |
-| `operation_receipt` · 各业务写入模块 | `id`, `actor_type 代码`, `actor_id BIGINT`, `command 代码`, `operation_key VARCHAR(64)`, `request_hash BINARY(32)`, `result JSON`, `committed_at` | `UQ(actor_type, actor_id, command, operation_key)`。保存安全可重放的业务结果。同一标识不同输入拒绝。一次批处理可关联多票履约事件。 |
+| `operation_receipt` · 各业务写入模块 | `id`, `actor_type 代码`, `actor_id BIGINT`, `command 代码`, `operation_key VARCHAR(64)`, `request_hash BINARY(32)`, `result JSON`, `committed_at` | `UQ(actor_type, actor_id, command, operation_key)`。保存安全可重放的业务结果。同一标识不同输入拒绝。一次批处理可关联多票履约事件。`actor_type='WEBHOOK'` 的 `actor_id` 为接入配置绑定的网点 ID。 |
 
 ### 分拨及实际投递
 

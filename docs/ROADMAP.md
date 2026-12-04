@@ -92,4 +92,4 @@
 
 ## 开工时可以直接给总管的任务
 
-> 从当前 `main`（已合入 Stage 4 `#01` `V20`）接续推进：可先审查并合入 `exp/ui-redesign`（`E:\delivery-dispatch-ui-exp`，纯 `web/` 翻新），同时按 `tickets/active/fulfillment/02..04` 推进 Stage 4 剩余后端切片；后续依 Stage 5–8 推进 Redis、RocketMQ/XXL-JOB、治理压测，AI 客服留作 Stage 8 收官。
+> 从已合入 Stage 4 `#01`（`V20`）和 UI 翻新（PR #24）的主干接续，按 `tickets/active/fulfillment/02..04` 顺序推进剩余切片。后续依 Stage 5–8 推进 Redis、RocketMQ/XXL-JOB、治理压测和 AI 客服。

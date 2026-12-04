@@ -10,10 +10,18 @@ interface Credit {
   source: string
 }
 
+interface VoidedCredit {
+  receiptId: string
+  waybillNo: string
+  reason: string
+  voidedAt: string
+}
+
 interface Statement {
   businessDate: string
   effectiveCount: number
   items: Credit[]
+  voidedItems?: VoidedCredit[]
 }
 
 const props = defineProps<{ revision: number }>()
@@ -76,6 +84,19 @@ onBeforeUnmount(() => request?.abort())
           </tbody>
         </table>
       </details>
+      <details v-if="statement.voidedItems?.length">
+        <summary>作废计件明细</summary>
+        <table>
+          <thead><tr><th scope="col">运单号</th><th scope="col">作废原因</th><th scope="col">作废时间</th></tr></thead>
+          <tbody>
+            <tr v-for="item in statement.voidedItems" :key="item.receiptId">
+              <td><code>{{ item.waybillNo }}</code></td>
+              <td class="void-reason">{{ item.reason }}</td>
+              <td><time :datetime="item.voidedAt">{{ stationTime.format(item.voidedAt) }}</time></td>
+            </tr>
+          </tbody>
+        </table>
+      </details>
     </template>
   </section>
 </template>
@@ -92,5 +113,6 @@ table { width: 100%; border-collapse: collapse; margin-top: 8px; }
 th, td { padding: 5px; text-align: left; border-bottom: 1px solid var(--c-border); font-size: 13px; }
 thead th { font-family: var(--font-mono); font-size: 12px; color: var(--c-muted); border-bottom: 2px solid var(--c-text); }
 td code { font-weight: 600; }
+.void-reason { overflow-wrap: anywhere; }
 td time { font-family: var(--font-mono); font-size: 12px; color: var(--c-muted); }
 </style>
