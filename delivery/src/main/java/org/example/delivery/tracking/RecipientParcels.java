@@ -36,7 +36,9 @@ class RecipientParcels {
             AND CAST(p.recipient_phone AS BINARY) IN (:phone, :localPhone)
             """;
     private static final String HAS_FULFILLMENT = """
-            EXISTS (SELECT 1 FROM parcel_event recorded WHERE recorded.parcel_id = p.id)
+            EXISTS (SELECT 1 FROM parcel_event recorded
+                    WHERE recorded.parcel_id = p.id
+                      AND CAST(recorded.event_type AS BINARY) NOT IN ('INTERCEPT_REFUND', 'REROUTE_REQUEST'))
             """;
     private static final String OWN_WITH_FULFILLMENT = OWN_PHONE + " AND " + HAS_FULFILLMENT;
 

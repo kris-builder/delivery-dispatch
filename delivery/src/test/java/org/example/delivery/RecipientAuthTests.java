@@ -1,5 +1,6 @@
 package org.example.delivery;
 
+import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -18,6 +19,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -29,7 +31,9 @@ import static org.junit.jupiter.api.Assertions.*;
 @Import(TestcontainersConfiguration.class)
 @ActiveProfiles({"recipient-demo", "identity-demo"})
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"delivery.demo.temporary-password=Demo-Temporary-001", "delivery.recipient.session-timeout=3s"})
+        properties = {"delivery.demo.temporary-password=Demo-Temporary-001", "delivery.recipient.session-timeout=3s",
+                "delivery.ecommerce-webhook.secret=Test-Webhook-Secret",
+                "delivery.ecommerce-webhook.network-code=JIANGAN-DEMO"})
 class RecipientAuthTests {
     private static final String PHONE = "+8610000000101";
     private static final String OTHER = "+8610000000102";
@@ -41,6 +45,7 @@ class RecipientAuthTests {
     @TempDir static Path inbox;
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
+    @Autowired PasswordEncoder passwords;
 
     @DynamicPropertySource
     static void demoSettings(DynamicPropertyRegistry properties) {
@@ -104,6 +109,80 @@ class RecipientAuthTests {
             assertEquals(204, browser.post("/auth/logout", Map.of(), browser.csrf()).statusCode());
             expect(401, browser.get(PARCELS));
             expect(401, browser.get(PARCELS + "/" + mine));
+        }
+    }
+
+    @Test
+    void trackingKeepsWebhookOnlyParcelHiddenUntilInboundReceipt() throws Exception {
+        String waybill = "IDENTITY02-EXPECTED";
+        String legacyWaybill = "IDENTITY02-LEGACY";
+        jdbc.sql("""
+                INSERT INTO employee_account (unit_id,login_name,password_hash,role_code,must_change_password)
+                SELECT id,'dispatcher-identity02',:password,'NETWORK_DISPATCHER',FALSE
+                FROM org_unit WHERE code='JIANGAN-DEMO'
+                UNION ALL
+                SELECT id,'operator-identity02',:password,'NETWORK_OPERATOR',FALSE
+                FROM org_unit WHERE code='JIANGAN-DEMO'
+                """).param("password", passwords.encode(EmployeeSessionTests.UPDATED)).update();
+        try (var recipient = new AuthHttpClient(port); var webhook = HttpClient.newHttpClient();
+             var dispatcher = InboundBatchTests.login(port, "dispatcher-identity02");
+             var operator = InboundBatchTests.login(port, "operator-identity02")) {
+            String batches = InboundBatchTests.BATCHES;
+            String batch = expect(201, dispatcher.post(batches, InboundBatchTests.manifest("IDENTITY02", List.of(
+                    Map.of("waybillNo", waybill, "recipientPhone", OTHER),
+                    Map.of("waybillNo", legacyWaybill, "recipientPhone", OTHER))), dispatcher.csrf())).path("id").asText();
+            long parcel = parcelId(waybill);
+            expect(200, login(recipient, OTHER, issue(recipient, OTHER), readOtp(OTHER)));
+            var before = expect(200, recipient.get(PARCELS));
+            String detailPath = PARCELS + "/" + parcel;
+            var hidden = recipient.get(detailPath);
+            expect(404, hidden);
+
+            expect(200, CourierPickupHttpTests.sendIntercept(port, webhook,
+                    """
+                    {"waybillNo":"IDENTITY02-EXPECTED","kind":"INTERCEPT_REFUND"}
+                    """, "recipient-expected-refund", true));
+            expect(200, CourierPickupHttpTests.sendIntercept(port, webhook,
+                    """
+                    {"waybillNo":"IDENTITY02-EXPECTED","kind":"REROUTE_REQUEST","newAddress":"合成改址"}
+                    """, "recipient-expected-reroute", true));
+            assertEquals(List.of("INTERCEPT_REFUND", "REROUTE_REQUEST"), jdbc.sql("""
+                    SELECT e.event_type
+                    FROM parcel p JOIN parcel_event e ON e.parcel_id=p.id
+                    JOIN operation_receipt o ON o.id=e.operation_receipt_id AND o.actor_type='WEBHOOK'
+                    JOIN exception_action a ON a.event_id=e.id AND a.action_type='WEBHOOK_RECEIVED'
+                    JOIN parcel_exception x ON x.id=a.exception_id AND x.kind=e.event_type AND x.status='OPEN'
+                    WHERE p.id=:parcel AND p.stage='EXPECTED' ORDER BY e.event_type
+                    """).param("parcel", parcel).query(String.class).list());
+            assertEquals(before, expect(200, recipient.get(PARCELS)));
+            var stillHidden = recipient.get(detailPath);
+            expect(404, stillHidden);
+            assertEquals(hidden.body(), stillHidden.body());
+
+            expect(201, operator.post(batches + "/" + batch + "/receipts", Map.of("waybillNo", waybill),
+                    operator.csrf(), "recipient-expected-inbound"));
+            assertEquals("IN_STATION", jdbc.sql("SELECT stage FROM parcel WHERE id=:parcel")
+                    .param("parcel", parcel).query(String.class).single());
+            var after = expect(200, recipient.get(PARCELS));
+            assertEquals(before.path("total").asInt() + 1, after.path("total").asInt());
+            assertEquals(waybill, after.at("/items/0/waybillNo").asText());
+            var timeline = expect(200, recipient.get(detailPath)).path("timeline");
+            assertEquals(1, timeline.size());
+            assertEquals("INBOUND_RECEIVED", timeline.get(0).path("eventType").asText());
+
+            // A pre-existing non-public fulfillment event still qualifies a parcel for tracking.
+            long legacyParcel = parcelId(legacyWaybill);
+            assertEquals(1, jdbc.sql("""
+                    INSERT INTO parcel_event (parcel_id,event_type,actor_employee_id,actor_unit_id,
+                                              operation_receipt_id,occurred_at,details)
+                    SELECT :legacy,'INTERNAL_ONLY',actor_employee_id,actor_unit_id,operation_receipt_id,occurred_at,'{}'
+                    FROM parcel_event WHERE parcel_id=:parcel AND event_type='INBOUND_RECEIVED'
+                    """).param("legacy", legacyParcel).param("parcel", parcel).update());
+            var withLegacy = expect(200, recipient.get(PARCELS));
+            assertEquals(after.path("total").asInt() + 1, withLegacy.path("total").asInt());
+            assertTrue(withLegacy.path("items").valueStream()
+                    .anyMatch(item -> legacyWaybill.equals(item.path("waybillNo").asText())));
+            assertEquals(0, expect(200, recipient.get(PARCELS + "/" + legacyParcel)).path("timeline").size());
         }
     }
 

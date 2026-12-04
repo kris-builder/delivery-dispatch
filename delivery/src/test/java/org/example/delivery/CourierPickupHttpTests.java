@@ -195,6 +195,42 @@ class CourierPickupHttpTests {
     }
 
     @Test
+    void webhookRequiresAnActiveBoundNetworkForNewRequestsAndReplays() throws Exception {
+        String waybill = "000726058601";
+        String replayWaybill = "000726058602";
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId,
+                List.of(waybill, replayWaybill).stream()
+                        .map(number -> Map.of("waybillNo", number, "street", "江岸配送街", "community", "东区直派小区"))
+                        .toList());
+        String body = interceptBody(waybill, "INTERCEPT_REFUND");
+        String replayBody = interceptBody(replayWaybill, "INTERCEPT_REFUND");
+        try (var client = HttpClient.newHttpClient()) {
+            var original = expect(200, sendIntercept(client, replayBody, "bound-network-replay", true));
+            var custody = parcelCustodySnapshot("00072605860%");
+            assertEquals(2, custody.size());
+            var tables = List.of("operation_receipt", "parcel_exception", "exception_action", "parcel_event");
+            var counts = tables.stream().map(this::count).toList();
+            try {
+                jdbc.sql("UPDATE org_unit SET active=FALSE WHERE code='JIANGAN-DEMO'").update();
+                assertEquals("FORBIDDEN", expect(403, sendIntercept(client, body, "inactive-network", true))
+                        .path("code").asText());
+                assertEquals("FORBIDDEN", expect(403, sendIntercept(client, replayBody, "bound-network-replay", true))
+                        .path("code").asText());
+
+                jdbc.sql("UPDATE org_unit SET code='JIANGAN-UNBOUND', active=TRUE WHERE code='JIANGAN-DEMO'").update();
+                assertEquals("FORBIDDEN", expect(403, sendIntercept(client, body, "unbound-network", true))
+                        .path("code").asText());
+                assertEquals(counts, tables.stream().map(this::count).toList());
+                assertEquals(custody, parcelCustodySnapshot("00072605860%"));
+            } finally {
+                jdbc.sql("UPDATE org_unit SET code='JIANGAN-DEMO', active=TRUE WHERE code IN ('JIANGAN-DEMO','JIANGAN-UNBOUND')")
+                        .update();
+            }
+            assertEquals(original, expect(200, sendIntercept(client, replayBody, "bound-network-replay", true)));
+        }
+    }
+
+    @Test
     void rerouteUsesBodyKeyAndAllowsPhysicalReturnWithoutRestoringAuthorization() throws Exception {
         String waybill = "000726059995";
         releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId,
@@ -231,6 +267,11 @@ class CourierPickupHttpTests {
     }
 
     private HttpResponse<String> sendIntercept(HttpClient client, String body, String key, boolean valid)
+            throws Exception {
+        return sendIntercept(port, client, body, key, valid);
+    }
+
+    static HttpResponse<String> sendIntercept(int port, HttpClient client, String body, String key, boolean valid)
             throws Exception {
         var mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec("Test-Webhook-Secret".getBytes(StandardCharsets.UTF_8), "HmacSHA256"));

@@ -55,6 +55,17 @@
 - **静态复核**：专用安全链精确匹配回调 POST，员工与收件人仍走原会话链。回调依次锁回执、包裹、待撤授权和异常，直派及分拨发布和回库在包裹锁内读取待办。跨键复用经包裹锁串行化。回调保持原实物持有人与地址，V21 的可空员工审计字段仍以回执关联 Webhook 身份。现有日志未覆盖回调与员工操作的交叉并发及真实合作方签名联调。
 - **复审结论**：REQUEST CHANGES。返修 R1、R2 后复核受影响差异与回归证据。UI 分支独立。
 
+### R1 / R2 返修记录
+
+- **Source Branch / Source Commit**：`codex/fulfillment-0003-02-fix`，受审基线 `d4e9644ca23b35471c6b4ee10f9179db63544b50`。返修代码和本记录同一提交。
+- **Changed Files**：`ExternalIntercepts` 在幂等占位和重放前校验当前绑定为有效网点。停用或未绑定均沿用 `403 FORBIDDEN`。`RecipientParcels` 的列表总数、列表数据和详情共享可见性条件，仅剔除 `INTERCEPT_REFUND`、`REROUTE_REQUEST` 两类内部事件作为可见性依据。新增回归位于 `CourierPickupHttpTests` 和 `RecipientAuthTests`。
+- **Tests / Test Results**（2026-12-04 北京时间，Java 21.0.13.1 / Maven 3.10.1 / Testcontainers MySQL 8.4.13，命令在 `delivery/` 执行）：
+  - 红灯执行 `mvn -o -B -ntp "-Dtest=CourierPickupHttpTests#webhookRequiresAnActiveBoundNetworkForNewRequestsAndReplays,RecipientAuthTests#trackingKeepsWebhookOnlyParcelHiddenUntilInboundReceipt" test`，退出码 1，2 项按预期失败：停用网点返回 200、仅有回调事件的应到件使列表总数由 0 变 1。完整日志 `delivery/target/dd-s4-02-fix-red.log`。
+  - 初次执行 `mvn -o -B -ntp "-Dtest=CourierPickupHttpTests,RecipientAuthTests" package`，退出码 1，22 项中 1 项失败。新增用例修改共享调度账号的密码，既有收件人会话用例随后使用临时密码登录员工时收到 401。返修测试改为独立合成员工账号。完整日志 `delivery/target/dd-s4-02-fix-package.log`。
+  - 以相同 `package` 命令重跑，退出码 0，22 项通过，0 失败、0 错误、0 跳过，后端 JAR 构建成功。R1 断言停用网点新请求及旧回执重放、未绑定网点新请求均返回 403，回执、异常、动作及事件行数和包裹保管、授权快照保持一致，恢复绑定后可重放原回执。R2 断言两类回调均落待办与审计，应到件仍不出现在列表且详情与原 404 同构，实收后可查且仅显示公开实收事件，历史非公开履约记录仍可查。其余未受影响用例沿用原验收记录。完整日志 `delivery/target/dd-s4-02-fix-final.log`。
+- **开发者自检**：核对有效网点校验在 `reserveOperation` 之前，列表和详情复用过滤条件并保留既有公开时间线映射。员工与收件人安全链、事务隔离级别和原写入锁序沿用受审基线。
+- **Unverified Items / Blockers**：独立定向复审、真实电商签名联调及合入后全量 `verify` 待执行。返修开发无阻塞。
+
 ## 交接摘要 (UTF-8)
 
 - **目标与基线**：在已合入 #01 的 `b090104` 上开发。V21 放宽的是 `parcel_event.actor_employee_id`，后续并行票使用 V22+。

@@ -36,7 +36,7 @@ public class ExternalIntercepts {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result register(Command input, String key) {
-        long network = jdbc.sql("SELECT id FROM org_unit WHERE code=:code AND kind='NETWORK'")
+        long network = jdbc.sql("SELECT id FROM org_unit WHERE code=:code AND kind='NETWORK' AND active=TRUE")
                 .param("code", networkCode).query(Long.class).optional().orElseThrow(() ->
                         new ApiProblems.Failure(HttpStatus.FORBIDDEN, "FORBIDDEN", "回调未绑定履约网点。"));
         byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(input));
