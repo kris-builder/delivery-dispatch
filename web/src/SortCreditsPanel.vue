@@ -81,8 +81,16 @@ onBeforeUnmount(() => request?.abort())
 </template>
 
 <style scoped>
-.sort-credits { display: grid; gap: 8px; border-top: 1px solid #d7e3dd; padding-top: 12px; }
+.sort-credits { display: grid; gap: 8px; border-top: 1px solid var(--c-border); padding-top: 12px; }
 .credits-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-table { width: 100%; border-collapse: collapse; }
-th, td { padding: 5px; text-align: left; border-bottom: 1px solid #e7edea; }
+.credits-heading h2 { font-size: 15px; }
+.credit-count { font-size: 13px; color: var(--c-muted); }
+.credit-count strong { font-family: var(--font-mono); font-size: 20px; color: var(--c-green-strong); }
+details { padding: 10px 12px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-surface-2); }
+details summary { font-size: 14px; }
+table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+th, td { padding: 5px; text-align: left; border-bottom: 1px solid var(--c-border); font-size: 13px; }
+thead th { font-family: var(--font-mono); font-size: 12px; color: var(--c-muted); border-bottom: 2px solid var(--c-text); }
+td code { font-weight: 600; }
+td time { font-family: var(--font-mono); font-size: 12px; color: var(--c-muted); }
 </style>

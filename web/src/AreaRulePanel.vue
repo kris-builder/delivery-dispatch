@@ -169,13 +169,25 @@ onBeforeUnmount(() => lifetime.abort())
 
 <style scoped>
 .area-rules, .rule-form, fieldset { display: grid; gap: 10px; }
-.rules { list-style: none; padding: 0; margin: 0; }
+/* 宽屏整宽面板：规则三卡横排、新增表单三字段一行，避免全宽竖排长条 */
+@media (min-width: 921px) {
+  .rules { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .rule-form fieldset { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
+  .rule-form fieldset > .actions,
+  .rule-form fieldset > .error,
+  .rule-form fieldset > button { grid-column: 1 / -1; }
+}
+.rules { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .rules li {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 8px; padding: 8px 0; border-bottom: 1px solid #d7e3dd;
+  gap: 8px; padding: 8px 12px; border: 1px solid var(--c-border); border-radius: var(--radius-sm);
+  background: var(--c-surface-2); font-size: 14px;
 }
-fieldset { border: 1px solid #d7e3dd; border-radius: 5px; margin: 0; min-width: 0; }
-label { display: grid; gap: 4px; }
+.rules li > div { display: grid; gap: 2px; }
+.rules li > div > div { font-size: 12px; color: var(--c-muted); }
+fieldset { border: 1px solid var(--c-border); border-radius: var(--radius-sm); margin: 0; min-width: 0; padding: 12px; }
+legend { font-size: 13px; font-weight: 600; color: var(--c-muted); padding: 0 4px; }
+label { display: grid; gap: 4px; font-size: 14px; font-weight: 500; }
 select { min-height: 40px; font: inherit; }
 .actions, .toggle { display: flex; align-items: center; gap: 8px; }
 .toggle input { width: auto; min-height: 0; }
