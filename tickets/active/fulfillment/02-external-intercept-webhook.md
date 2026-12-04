@@ -44,10 +44,10 @@
   - 红灯（2026-12-04 北京时间，退出码 1） `mvn -o -B -ntp "-Dtest=CourierPickupHttpTests#webhook*" test`。实现前两项预期失败，回调分别返回原会话链的 403，未达到 401 和 200。日志 `delivery/target/dd-s4-02-red-offline.log`。
   - 回归和构建（同日，Java 21、Testcontainers MySQL 8.4.13，退出码 0） `mvn -o -B -ntp "-Dtest=CourierPickupHttpTests,ParcelStateMachineTests,CourierLoadReturnHttpTests,TransferBatchHttpTests,BrandParcelMigrationTests,StationAuthorizationTests,WebhookEventMigrationTests,RecipientAuthTests,DraftPlanHttpTests" package`。58 项通过，0 失败、0 错误、0 跳过。核对了十路并发回执、换键重投、同键换参、异常与审计落库、授权撤销、后续扫码拒绝、退款与改址签名鉴权、员工会话无法替代回调签名、跨网点和终态拒绝、实领后改址与回库、V21 空库和已有员工事件升级。日志 `delivery/target/dd-s4-02-final.log`。
 - **开发者自检**：逐条对照验收，确认固定网点范围、签名链路隔离、锁序、已领件保管与退款终态冲突。检查暂存文件与 `git diff --cached --check`，通过。
-- **Unverified Items / Blockers**：真实电商调用方签名联调、独立 Review 和合入后的全量 `verify` 待执行。当前开发无阻塞。
+- **Unverified Items / Blockers**：真实电商调用方签名联调及 Stage 4 收官验证待执行。独立审查及返修复核已完成。
 
 - **Integration Branch / Integration Commit**：`codex/stage4-integration` / `5f2bf29`。
-- **Integration Tests**：协调者核对 UI 主干与 #02 来源无重叠写入，合并差异与文档目录检查通过。复用开发的 58 项定向验证和返修的 22 项定向回归。批次验收在 #03、#04 集成后执行。
+- **Integration Tests**：协调者核对 UI 主干与 #02 来源无重叠写入，合并差异与文档目录检查通过。复用开发的 58 项定向验证和返修的 22 项定向回归。与 #03 同批提交 PR 并由 CI 验证，Stage 4 收官验证在 #04 合入后执行。
 
 ## Review 发现
 
@@ -67,22 +67,22 @@
   - 初次执行 `mvn -o -B -ntp "-Dtest=CourierPickupHttpTests,RecipientAuthTests" package`，退出码 1，22 项中 1 项失败。新增用例修改共享调度账号的密码，既有收件人会话用例随后使用临时密码登录员工时收到 401。返修测试改为独立合成员工账号。完整日志 `delivery/target/dd-s4-02-fix-package.log`。
   - 以相同 `package` 命令重跑，退出码 0，22 项通过，0 失败、0 错误、0 跳过，后端 JAR 构建成功。R1 断言停用网点新请求及旧回执重放、未绑定网点新请求均返回 403，回执、异常、动作及事件行数和包裹保管、授权快照保持一致，恢复绑定后可重放原回执。R2 断言两类回调均落待办与审计，应到件仍不出现在列表且详情与原 404 同构，实收后可查且仅显示公开实收事件，历史非公开履约记录仍可查。其余未受影响用例沿用原验收记录。完整日志 `delivery/target/dd-s4-02-fix-final.log`。
 - **开发者自检**：核对有效网点校验在 `reserveOperation` 之前，列表和详情复用过滤条件并保留既有公开时间线映射。员工与收件人安全链、事务隔离级别和原写入锁序沿用受审基线。
-- **Unverified Items / Blockers**：独立定向复审、真实电商签名联调及合入后全量 `verify` 待执行。返修开发无阻塞。
+- **Unverified Items / Blockers**：真实电商签名联调及 Stage 4 收官验证待执行。返修复核已完成。
 
 ### R1 / R2 定向复审
 
 - **结论**：PASS WITH MERGE CHECKLIST。复核 `d4e9644..5745656`。R1 已关闭，有效网点检查先于幂等占位，停用及失绑定均有 403 和无写入证据，恢复后重放原回执。R2 已关闭，共用可见性条件排除两类内部回调事件，测试覆盖应到件列表和同构 404、实收后公开时间线，以及既有其他非公开事件的兼容。
 - **复用证据**：查看返修工作树红灯、首次打包和最终日志。最终 MySQL 回归 22 项通过，0 失败、0 跳过，JAR 打包成功。迁移沿用原 V21 验证证据。本次未运行 Maven。
-- [ ] 合入时同步工程规范的公开 POST 契约，包含签名原文拼接、JSON 和幂等键、响应与业务错误码。登记真实合作方签名联调，启用前用部署注入的密钥与有效网点编码验签，确认停用及缺配置拒绝。
-- [ ] 同步数据库契约和全局活记忆。V21 允许 `parcel_event.actor_employee_id` 为空，Webhook 通过关联回执的 `WEBHOOK` 与网点 ID 审计，既有员工事件保留员工 ID。核对并行迁移编号并在批次合入后执行全量 `verify`。
+- [x] 已同步公开 POST 的工程规范，覆盖签名原文拼接、JSON、幂等键、响应与业务错误码。真实合作方签名联调已登记为启用前验证项。
+- [x] 已同步数据库契约和全局活记忆。V21 允许 `parcel_event.actor_employee_id` 为空，Webhook 通过关联回执的 `WEBHOOK` 与网点 ID 审计，既有员工事件保留员工 ID。
 
 ## 交接摘要 (UTF-8)
 
 - **目标与基线**：在已合入 #01 的 `b090104` 上开发。V21 放宽的是 `parcel_event.actor_employee_id`，后续并行票使用 V22+。
 - **本轮约束**：严格遵守全局加锁序；日志中脱敏收件人完整手机号与具体门牌号；不得让 Webhook 路径削弱现有 `/api/v1/staff/**` 或 `/api/v1/recipient/**` 的 Session 边界。
-- **下一步**：合入后与 `03` 共同完成 Stage 4 收口验收。
+- **下一步**：与 `#03` 同批合入，接续 `#04` 后完成 Stage 4 收口验收。实际启用回调前与合作方验签。
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
 - **偏离原 Spec 的改动**：无。
-- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：建议合入时同步外部接口鉴权契约、Webhook 审计身份与开放拦截对授权发布及恢复的约束。
+- **已晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：外部接口鉴权契约、Webhook 审计身份，以及开放拦截对授权发布及恢复的约束。

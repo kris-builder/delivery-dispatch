@@ -4,7 +4,7 @@
 
 **状态** `ready-for-agent`
 
-**前置依赖 / Worktree** 从已集成 Stage 4 `#02`、`#03` 的 `codex/stage4-integration` 创建独立工作树 `codex/fulfillment-0003-04`。当前基线为 V21，新增 Flyway 迁移从 V22 起排号。
+**前置依赖 / Worktree** Stage 4 `#02`、`#03` 合入后，从更新的 `main` 创建独立工作树 `codex/fulfillment-0003-04`。基线为 V21，新增 Flyway 迁移从 V22 起排号。
 
 ## 必读范围（精准指针）
 
