@@ -21,6 +21,7 @@ import tools.jackson.databind.JsonNode;
 @RestController
 @RequestMapping("/api/v1")
 class InboundController {
+    private final InboundReceiptVoids receiptVoids;
     private final InboundBatches batches;
     private final InboundReceipts receipts;
     private final WaybillLookup waybills;
@@ -32,7 +33,9 @@ class InboundController {
 
     InboundController(InboundBatches batches, InboundReceipts receipts, WaybillLookup waybills,
                       AreaAssignments assignments, SortCredits sortCredits, InboundQuarantines quarantines,
-                      InboundQuarantineReviews quarantineReviews, HomeStagingCandidates homeCandidates) {
+                      InboundQuarantineReviews quarantineReviews, HomeStagingCandidates homeCandidates,
+                      InboundReceiptVoids receiptVoids) {
+        this.receiptVoids = receiptVoids;
         this.batches = batches;
         this.receipts = receipts;
         this.waybills = waybills;
@@ -81,6 +84,13 @@ class InboundController {
     @GetMapping("/staff/inbound-receipts/{receiptId}")
     InboundReceipts.Receipt receipt(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long receiptId) {
         return receipts.receipt(employee, receiptId);
+    }
+
+    @PostMapping("/staff/inbound-receipts/{receiptId}/voids")
+    InboundReceiptVoids.Result voidReceipt(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long receiptId,
+                                          @RequestBody InboundReceiptVoids.Input input,
+                                          @RequestHeader("Idempotency-Key") String key) {
+        return receiptVoids.voidReceipt(employee, receiptId, input, key);
     }
 
     @PostMapping("/staff/inbound-batches/{batchId}/quarantines")

@@ -17,7 +17,7 @@ public final class ParcelStateMachine {
     }
 
     public enum Action {
-        RECEIVE, RECEIVE_EXPECTED, QUARANTINE, RELEASE_QUARANTINE, RETURN_UPSTREAM, PICK_UP, RETURN_LOAD,
+        RECEIVE, RECEIVE_EXPECTED, VOID_RECEIPT, QUARANTINE, RELEASE_QUARANTINE, RETURN_UPSTREAM, PICK_UP, RETURN_LOAD,
         DELIVER, FAIL_DELIVERY, RECEIVE_FAILED_RETURN, SEND_TO_STATION, RECEIVE_AT_STATION,
         RECEIVE_TRANSFER_RETURN, STATION_PICKUP
     }
@@ -61,6 +61,7 @@ public final class ParcelStateMachine {
         var transitions = new EnumMap<Action, Transition>(Action.class);
         transitions.put(Action.RECEIVE, new Transition(Set.of(EXPECTED, STATION_RETURNED, RETURNED_UPSTREAM), IN_STATION));
         transitions.put(Action.RECEIVE_EXPECTED, new Transition(Set.of(EXPECTED), IN_STATION));
+        transitions.put(Action.VOID_RECEIPT, new Transition(Set.of(IN_STATION), EXPECTED));
         transitions.put(Action.QUARANTINE, new Transition(Set.of(EXPECTED, STATION_RETURNED, RETURNED_UPSTREAM), QUARANTINED));
         transitions.put(Action.RELEASE_QUARANTINE, new Transition(Set.of(QUARANTINED), IN_STATION));
         transitions.put(Action.RETURN_UPSTREAM, new Transition(Set.of(QUARANTINED), RETURNED_UPSTREAM));

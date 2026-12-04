@@ -40,16 +40,16 @@ public class HomePickupAuthorizations {
         if (intercepts.hasOpenIntercept(parcel)) {
             throw conflict(waybill, "有外部拦截待处理。");
         }
+        if (jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :parcel FOR UPDATE")
+                .param("parcel", parcel).query(String.class).optional().filter(status -> !"REVOKED".equals(status)).isPresent()) {
+            throw conflict(waybill, "已有领件授权。");
+        }
         var candidate = candidates.lockConfirmed(unit, batch, parcel)
                 .orElseThrow(() -> conflict(waybill, "已不符合本网点当前批次的上门备货条件。"));
         if (!snapshot.agreementId().equals(candidate.agreement().id())
                 || !snapshot.agreementVersion().equals(candidate.agreement().version())
                 || !snapshot.areaId().equals(candidate.area().id())) {
             throw conflict(waybill, "配送约定或片区已变化，请重新生成草案。");
-        }
-        if (jdbc.sql("SELECT parcel_id FROM parcel_authorization WHERE parcel_id = :parcel FOR UPDATE")
-                .param("parcel", parcel).query(Long.class).optional().isPresent()) {
-            throw conflict(waybill, "已有领件授权。");
         }
     }
 
@@ -59,6 +59,9 @@ public class HomePickupAuthorizations {
                 INSERT INTO parcel_authorization
                     (parcel_id, kind, status, unit_id, authorized_worker_id, shift_id, release_id, valid_until)
                 VALUES (:parcel, 'HOME_PICKUP', 'ACTIVE', :unit, :worker, :shift, :release, :until)
+                ON DUPLICATE KEY UPDATE kind = 'HOME_PICKUP', status = 'ACTIVE', unit_id = :unit,
+                    authorized_worker_id = :worker, shift_id = :shift, release_id = :release, valid_until = :until,
+                    target_unit_id = NULL, transfer_item_id = NULL, version = parcel_authorization.version + 1
                 """).param("parcel", parcel).param("unit", employee.unitId()).param("worker", worker)
                 .param("shift", shift).param("release", release).param("until", validUntil).update();
         var details = json.createObjectNode()
@@ -69,9 +72,37 @@ public class HomePickupAuthorizations {
         return events.writeEvent(employee, parcel, operation, now, "HOME_PICKUP_AUTHORIZED", details);
     }
 
+    public boolean revokeForPlan(EmployeePrincipal employee, long plan, long parcel, long operation, LocalDateTime now) {
+        var authorization = jdbc.sql("""
+                SELECT a.status, a.release_id
+                FROM parcel_authorization a
+                JOIN plan_release r ON r.id = a.release_id
+                WHERE a.parcel_id = :parcel AND a.kind = 'HOME_PICKUP' AND r.plan_id = :plan
+                FOR UPDATE OF a
+                """).param("parcel", parcel).param("plan", plan)
+                .query((row, index) -> new PlanAuthorization(row.getString(1), row.getLong(2)))
+                .optional();
+        boolean outOfStation = jdbc.sql("SELECT EXISTS (SELECT 1 FROM trip_parcel WHERE active_parcel_id = :parcel)")
+                .param("parcel", parcel).query(Boolean.class).single();
+        if (outOfStation || authorization.filter(auth -> "USED".equals(auth.status())).isPresent()) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT",
+                    "计划内已有包裹被领走，请核对实物后再处理。");
+        }
+        if (authorization.isEmpty() || !"ACTIVE".equals(authorization.get().status())) {
+            return false;
+        }
+        jdbc.sql("UPDATE parcel_authorization SET status = 'REVOKED', version = version + 1 WHERE parcel_id = :parcel")
+                .param("parcel", parcel).update();
+        var details = json.createObjectNode().put("planId", Long.toString(plan))
+                .put("releaseId", Long.toString(authorization.get().releaseId()));
+        events.writeEvent(employee, parcel, operation, now, "HOME_PICKUP_REVOKED", details);
+        return true;
+    }
+
     private static ApiProblems.Failure conflict(String waybill, String reason) {
         return new ApiProblems.Failure(HttpStatus.CONFLICT, "HOME_PICKUP_UNAVAILABLE", "运单 " + waybill + " " + reason);
     }
 
     public record Snapshot(long parcelVersion, String areaId, String agreementId, String agreementVersion) {}
+    private record PlanAuthorization(String status, long releaseId) {}
 }

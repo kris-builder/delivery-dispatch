@@ -50,12 +50,13 @@ class DraftReleases {
         long expectedVersion = DraftPlans.decimal(input.expectedVersion(), true, "草案版本");
         var selected = parseSelection(input.items());
         long unit = employee.unitId();
-        var draft = drafts.lock(unit, planId);
+        drafts.requireOwnership(unit, planId);
         byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new Request(planId, expectedVersion, selected)));
         var operation = operations.reserveOperation(employee.accountId(), COMMAND, key, hash);
         if (operation.result() != null) {
             return json.readValue(operation.result(), Release.class);
         }
+        var draft = drafts.lock(unit, planId);
         draft.requireVersion(expectedVersion);
 
         var items = new ArrayList<SelectedItem>();
