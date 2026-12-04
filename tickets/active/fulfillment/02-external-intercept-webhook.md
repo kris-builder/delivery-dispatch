@@ -46,6 +46,9 @@
 - **开发者自检**：逐条对照验收，确认固定网点范围、签名链路隔离、锁序、已领件保管与退款终态冲突。检查暂存文件与 `git diff --cached --check`，通过。
 - **Unverified Items / Blockers**：真实电商调用方签名联调、独立 Review 和合入后的全量 `verify` 待执行。当前开发无阻塞。
 
+- **Integration Branch / Integration Commit**：`codex/stage4-integration` / `5f2bf29`。
+- **Integration Tests**：协调者核对 UI 主干与 #02 来源无重叠写入，合并差异与文档目录检查通过。复用开发的 58 项定向验证和返修的 22 项定向回归。批次验收在 #03、#04 集成后执行。
+
 ## Review 发现
 
 - **审查者与基线**：独立审查 DD-S4-02-REVIEW-20261204-01，基线 b090104658c7d11bb7386ac6d9dc321834bb3dfb，源版本 f1b1449，实现 240965c。源版本相对实现只变更本票。
