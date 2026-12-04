@@ -720,10 +720,15 @@ class InboundReceiptTests {
         String waybill = "0000000019";
         String batch = importBatch("VOID-WRONG-ENTRY", List.of(line("0000000018", "东"), line(waybill, "东")));
         try (var operator = login(port, "operator-xu");
+             var otherOperator = login(port, "operator-local-test");
              var dispatcher = login(port, "dispatcher-zhou");
              var foreign = login(port, "dispatcher-other")) {
             String credits = "/staff/me/sort-credits?date=" + BeijingTime.now().toLocalDate();
-            int originalCredits = expect(200, operator.get(credits)).path("effectiveCount").asInt();
+            var original = expect(200, operator.get(credits));
+            int originalCredits = original.path("effectiveCount").asInt();
+            String operatorId = expect(200, operator.get("/auth/session")).path("employeeId").asText();
+            String otherCredits = credits + "&employeeId=" + operatorId;
+            var otherOriginal = expect(200, otherOperator.get(otherCredits));
             var scan = expect(201, operator.post(scan(batch), body(waybill), operator.csrf(), "void-original"));
             String receipt = scan.path("receiptId").asText();
             jdbc.sql("""
@@ -756,7 +761,16 @@ class InboundReceiptTests {
             var after = expect(200, operator.get(BATCHES + "/" + batch));
             assertEquals(0, after.path("receivedCount").asInt());
             assertEquals(0, after.path("sortCreditCount").asInt());
-            assertEquals(originalCredits, expect(200, operator.get(credits)).path("effectiveCount").asInt());
+            var statement = expect(200, operator.get(credits));
+            assertEquals(originalCredits, statement.path("effectiveCount").asInt());
+            assertEquals(original.path("items"), statement.path("items"));
+            assertEquals(original.path("voidedItems").size() + 1, statement.path("voidedItems").size());
+            var voided = statement.path("voidedItems").get(0);
+            assertEquals(receipt, voided.path("receiptId").asText());
+            assertEquals(waybill, voided.path("waybillNo").asText());
+            assertEquals(input.get("reason"), voided.path("reason").asText());
+            assertEquals(result.path("voidedAt"), voided.path("voidedAt"));
+            assertEquals(otherOriginal, expect(200, otherOperator.get(otherCredits)));
             assertEquals(1, jdbc.sql("""
                     SELECT COUNT(*) FROM inbound_receipt r
                     JOIN sort_credit c ON c.receipt_id = r.id AND c.void_event_id = r.void_event_id
@@ -769,6 +783,10 @@ class InboundReceiptTests {
 
             var received = expect(201, operator.post(scan(batch), body(waybill), operator.csrf(), "void-rescan"));
             assertNotEquals(receipt, received.path("receiptId").asText());
+            var afterRescan = expect(200, operator.get(credits));
+            assertEquals(originalCredits + 1, afterRescan.path("effectiveCount").asInt());
+            assertEquals(received.path("receiptId"), afterRescan.path("items").get(0).path("receiptId"));
+            assertEquals(statement.path("voidedItems"), afterRescan.path("voidedItems"));
             assertEquals(1, expect(200, operator.get(BATCHES + "/" + batch)).path("sortCreditCount").asInt());
         }
     }
