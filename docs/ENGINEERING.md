@@ -4,14 +4,14 @@
 
 ## 快速定位目录
 
-- RESTful API 接口规范：L16–L104
+- RESTful API 接口规范：L16–L109
 - 通用契约：L18–L32
 - 时间约定：L33–L38
-- 核心接口目录：L39–L80
-- 用户认证和权限设计：L105–L133
-- 异常处理和日志规范：L134–L172
-- 测试策略：L173–L209
-- 开发验证与自检：L200–L209
+- 核心接口目录：L39–L85
+- 用户认证和权限设计：L110–L138
+- 异常处理和日志规范：L139–L177
+- 测试策略：L178–L214
+- 开发验证与自检：L205–L214
 
 ## RESTful API 接口规范
 
@@ -20,12 +20,12 @@
 | 项目 | 约定 |
 | --- | --- |
 | 基础路径 | 浏览器同源访问 `/api/v1`。下表路径省略此前缀。跨进程接口仅由 Java 服务端调用，按对应 Spec 定义请求、响应和超时。 |
-| 资源与动作 | `GET` 查资源，`POST` 创建资源或提交独立业务动作，`PATCH` 修改草案及允许部分更新的资料。实际领件、签收、更正和返站各有写入入口。 [HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110.html) |
+| 资源与动作 | `GET` 查资源，`POST` 创建资源或提交独立业务动作，`PATCH` 修改草案及允许部分更新的资料。`PUT` 更新指定运单的收货偏好。实际领件、签收、更正和返站各有写入入口。 [HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110.html) |
 | 请求与响应 | 正常响应使用 JSON。详情返回对象，列表返回 `{items, page, pageSize, total}`。`page` 从 1 起，默认 20 条，上限 100 条，按业务时间及 ID 稳定排序。`total` 限当前权限和筛选条件。二进制凭证按专用上传入口提交。 |
 | 字段类型 | JSON 字段用 `lowerCamelCase`。运单号和 `BIGINT` 业务标识用字符串，版本号同样用十进制字符串。时间用带 `+08:00` 的 ISO 8601 时间，班次日期用 `YYYY-MM-DD`。金额用带小数的字符串和币种。 |
 | 成功状态 | 查询及产生结果的动作返回 `200`。创建可独立查询的资源返回 `201` 并给出 `Location`。注销和无响应体的更新返回 `204`。模拟验证码投递受理返回 `202`。各 Spec 锁定自己接口的状态码和响应字段。 |
-| 幂等与追踪 | 扫码、发布、批签、投递、返站和计件等可重试写入带 `Idempotency-Key`。超时后复用原键及请求内容。服务端为每次 HTTP 请求返回 `X-Request-Id`，用作日志关联。 |
-| 版本与竞争 | 调整草案、发布、批签、改派和状态更正提交 `expectedVersion` 或已观察的逐票版本。事务内重新核对当前版本、权限、持有人和授权。选中的多票作为一次原子提交，变更冲突返回 `409`。 |
+| 幂等与追踪 | 扫码、发布、批签、投递、返站和计件等可重试写入带 `Idempotency-Key`。配送员离线同步、批量签收和批量问题件用逐条 `clientEventId`。超时后复用原键或原 ID 及请求内容。服务端为每次 HTTP 请求返回 `X-Request-Id`，用作日志关联。 |
+| 版本与竞争 | 调整草案、发布、批签、改派和状态更正提交 `expectedVersion` 或已观察的逐票版本。事务内重新核对当前版本、权限、持有人和授权。计划发布等整批原子提交遇变更冲突返回 `409`。配送员离线同步、批量签收和批量问题件逐票提交，业务冲突写入该票失败明细。 |
 | 演进 | 已有请求字段及响应的业务含义保持兼容。会破坏现有调用的变更通过版本演进。每份 Spec 实现前锁定 DTO、字段必填条件、枚举、样例及错误码。 |
 
 重试时，先校验当前身份及访问该操作回执的权限，再按操作者、动作和幂等键读取已提交回执。相同请求重放原业务结果和状态码；改变语义的请求使用新键。键相同、内容不同时返回 `IDEMPOTENCY_KEY_REUSED`。同一请求的校验结果未知时可查回执或重试，回执尚未找到时页面继续显示「结果待确认」。 [操作回执表](DATABASE.md#计划现行授权趟次与交接)
@@ -60,8 +60,10 @@
 | 配送 | `GET /staff/me/pickup-items`、`GET /staff/me/delivery-trips/current` | 网点配送员查本人有效候领与当前实际趟次。 |
 | 配送 | `POST /staff/me/pickups`、`POST /staff/delivery-trips/{tripId}/load-returns` | 连续领件提交运单号与已见授权版本，首件成功时返回新趟次。复扫回库返回实领数和实物状态。 |
 | 配送 | `POST /staff/parcels/{parcelId}/delivery-attempts`、`POST /staff/parcels/{parcelId}/delivery-results`、`POST /staff/parcels/{parcelId}/station-returns`、`POST /staff/station-returns` | 登记实际尝试、交付结果及网点返站收回（支持按 `parcelId` 与按 `waybillNo` 扫码两种入口）。失败待返站保留原持有人。 |
+| 配送 | `POST /staff/scan-events/batch-sync` | 网点配送员提交 `{events: [{clientEventId, waybillNo, action, occurredAt, payload}]}`，按输入顺序逐条提交。返回 `200 {accepted, rejected: [{clientEventId, code, message}]}`，`accepted` 为成功的 ID 数组。 |
+| 配送 | `POST /staff/delivery-signoffs/batch`、`POST /staff/delivery-failures/batch` | 网点配送员提交 `{items: [{clientEventId, parcelId, reasonCode?}]}`。问题件必填 `reasonCode`。按 `parcelId` 数值升序逐票提交。返回 `200 {succeeded, failed: [{clientEventId, code, message}]}`，`succeeded` 为成功的 ID 数组。 |
 | 配送 | `POST /staff/courier-transfers`、`POST /staff/courier-transfers/{id}/handoffs`、`POST /staff/courier-transfers/{id}/receipts`、`POST /staff/delivery-trips/{tripId}/closures` | 调度确认转交方案，原配送员确认交出，接手人扫码接收。关趟返回未结清运单或已结清结果。 |
-| 分拨 | `GET /staff/transfer-batches`、`GET /staff/transfer-batches/candidates`、`POST /staff/transfer-batches`、`GET /staff/transfer-batches/{batchId}`、`GET /staff/transfer-batches/{id}/handover`、`POST /staff/transfer-batches/{id}/loads` | 调度查合格自取候选、按岗位/单位查交接中批次、发布分拨与网点操作员装车实发（均已交付）；详情分别展示应收、实发、实收及差异。 |
+| 分拨 | `GET /staff/transfer-batches`、`GET /staff/transfer-batches/candidates`、`POST /staff/transfer-batches`、`GET /staff/transfer-batches/{batchId}`、`GET /staff/transfer-batches/{id}/handover`、`POST /staff/transfer-batches/{id}/loads` | 调度查合格自取候选、按岗位/单位查交接中批次、发布分拨与网点操作员装车实发（均已交付）；驿站候选扫码或发布选中「必须上门」的件时返回 `409 PREFERENCE_HOME_ONLY`；详情分别展示应收、实发、实收及差异。 |
 | 分拨 | `GET /staff/transfer-driver/batches`、`GET /staff/transfer-driver/batches/{id}`、`POST /staff/transfer-driver/batches/{id}/load-confirmations`、`POST /staff/transfer-driver/batches/{id}/arrival-confirmations`、`POST /staff/transfer-driver/batches/{id}/return-confirmations`、`POST /staff/transfer-batches/{id}/receipts`、`POST /staff/transfer-batches/{id}/return-receipts` | 司机本人批次与装车/到站/带回确认、站长批签与逐票差异、原网点操作员扫码收回实退件（均已交付；`MISSING` 绝不伪造回交，所有写请求须 `Idempotency-Key`）。 |
 | 驿站 | `GET /staff/pickup-stations/{stationId}/inventory`、`POST /staff/pickup-stations/{stationId}/shelvings`、`POST /staff/pickup-stations/{stationId}/pickup-confirmations`、`POST /staff/pickup-stations/{stationId}/home-delivery-requests` | 站长/分拣员查本站实收库存并上架备货；仅站长核销自取（写 `delivery_result` 并释放授权）与登记改上门诉求（保持原自取约定与保管；均已交付，写请求须 `Idempotency-Key`）。 |
 | 异常 | `GET /staff/parcel-exceptions`、`POST /staff/parcel-exceptions`、`GET /staff/parcel-exceptions/{id}`、`POST /staff/parcel-exceptions/{id}/actions` | 按角色及异常阶段查询。登记时可用临时编号，跟进提交操作类型、当前版本和所需证明。找回和赔付分别按履约权限与异常状态校验。 |
@@ -70,7 +72,10 @@
 | 停靠与估时 | `GET /staff/parcels/{parcelId}/route-estimate` | 调度和操作员查本网点票件，配送员仅查本人开放趟次中实际持有的件。返回估时、依据或实际交付。 |
 | 在途位置 | `POST /staff/delivery-trips/{tripId}/positions` | 增强阶段上报本人趟次的采集时间、坐标系、精度和点位。 |
 | 收件人 | `GET /me/parcels`、`GET /me/parcels/{parcelId}`、`POST /me/parcel-follows`、`GET /me/notices` | 本人列表、授权详情、按运单号关注和站内消息。展示实际履约及可用预计时段。其他收件人的运单与不存在的运单对调用方返回同一结果。 |
+| 收件人 | `PUT /recipient/preferences` | 收件人提交 `{parcelId, homeOnly}`，`parcelId` 为十进制字符串，`homeOnly` 为布尔值。成功 `200` 返回同形对象，`GET /me/parcels/{parcelId}` 同步返回 `homeOnly`。不存在或越权均返回同构 `404 RESOURCE_NOT_FOUND`。 |
 | AI 客服 | `POST /me/parcels/{parcelId}/support-messages` | 咨询绑定已授权运单。后端只读工具再次核对归属，返回可核实事实、有效 ETA 或取件信息。模型不可用时仍可查件及联系人工。 |
+
+配送员的三个批量写入口使用员工会话与 CSRF，每次 1–100 条。离线 `action` 支持 `PICKUP`、`SIGNOFF`、`FAILURE`，`occurredAt` 使用带 `+08:00` 的 ISO 8601 时间。领件可在 `payload` 中传 `expectedAuthorizationVersion`，问题件须传 `reasonCode`（`RECIPIENT_UNREACHABLE` 或 `ACCESS_BLOCKED`）。在线批量问题件使用相同原因。逐票业务拒绝不影响其余条目。网络中断、超时或服务端返回 500 时，提交结果可能部分已落库，重试须沿用原 `clientEventId` 和该条原始内容。已提交的同 ID 同内容重放只返回原结果，同 ID 换参按条返回 `IDEMPOTENCY_KEY_REUSED`。
 
 站序查询返回 `routeVersion`、`stops[{stopNo, displayName, state, parcels: [{parcelId, waybillNo}]}]` 和 `unassigned[{parcelId, waybillNo}]`，只列本趟仍待送且由配送员持有的运单。确认与改序提交 `{expectedRouteVersion, stops: [{displayName, parcelIds}]}`，跳站提交 `{expectedRouteVersion, stopNo}`。运单 ID 与版本为十进制字符串，站号为正整数。写请求带 `Idempotency-Key`，过期版本返回 `409 ROUTE_VERSION_CONFLICT`，已无法跳过的站点返回 `409 STOP_STATE_CONFLICT`，不可访问趟次返回 `404 RESOURCE_NOT_FOUND`。
 
@@ -143,7 +148,7 @@
 | `401` | `SESSION_REQUIRED`、`SESSION_EXPIRED`、`INVALID_CREDENTIALS`、`INVALID_OTP` | 登录入口给统一验证失败提示。已登录页面的会话失效时，重新登录后读取业务数据。 |
 | `403` | `FORBIDDEN`、`CSRF_INVALID`、`PASSWORD_CHANGE_REQUIRED`、`PICKUP_NOT_AUTHORIZED`、`LOAD_RETURN_NOT_AUTHORIZED` | 按类型提示无权执行、会话校验或改密。CSRF 更新后由用户确认原动作，幂等写入沿用原键。 |
 | `404` | `RESOURCE_NOT_FOUND`、`WAYBILL_NOT_FOUND`、`OPERATION_NOT_FOUND`、`INBOUND_BATCH_NOT_FOUND`、`DELIVERY_PLAN_NOT_FOUND`、`AREA_RULE_NOT_FOUND` | 资源不存在和资源超出访问范围使用统一提示；**收件人查件防枚举**：不存在与越权访问返回完全同构的 `404 RESOURCE_NOT_FOUND` 响应体（`requestId` 仅放响应头 `X-Request-Id`）。 |
-| `409` | `VERSION_CONFLICT`、`PARCEL_STATE_CONFLICT`、`WAYBILL_BRAND_CONFLICT`、`IDEMPOTENCY_KEY_REUSED`、`TRIP_UNSETTLED_PARCELS`、`TRIP_ALREADY_CLOSED`、`TRIP_NOT_OPEN`、`AUTHORIZATION_VERSION_CONFLICT`、`PICKUP_AUTHORIZATION_EXPIRED`、`TRIP_LOAD_RETURNED_PARCEL_CONFLICT`、`HOME_PICKUP_UNAVAILABLE`、`DRAFT_VERSION_CONFLICT`、`DRAFT_PARCEL_CONFLICT`、`WAYBILL_QUARANTINED`、`INBOUND_BATCH_MISMATCH`、`TRANSFER_PARCEL_CONFLICT`、`TRANSFER_ROSTER_CONFLICT`、`PASSWORD_ALREADY_CHANGED` | 显示冲突票件和可重核范围。系统保留输入，等人工重新确认再发起新操作。 |
+| `409` | `VERSION_CONFLICT`、`PARCEL_STATE_CONFLICT`、`WAYBILL_BRAND_CONFLICT`、`IDEMPOTENCY_KEY_REUSED`、`TRIP_UNSETTLED_PARCELS`、`TRIP_ALREADY_CLOSED`、`TRIP_NOT_OPEN`、`AUTHORIZATION_VERSION_CONFLICT`、`PICKUP_AUTHORIZATION_EXPIRED`、`TRIP_LOAD_RETURNED_PARCEL_CONFLICT`、`HOME_PICKUP_UNAVAILABLE`、`DRAFT_VERSION_CONFLICT`、`DRAFT_PARCEL_CONFLICT`、`WAYBILL_QUARANTINED`、`INBOUND_BATCH_MISMATCH`、`TRANSFER_PARCEL_CONFLICT`、`TRANSFER_ROSTER_CONFLICT`、`PREFERENCE_HOME_ONLY`、`PASSWORD_ALREADY_CHANGED` | 显示冲突票件和可重核范围。系统保留输入，等人工重新确认再发起新操作。 |
 | `429` | `RATE_LIMITED` | 等待限流窗口，适用时读取 `Retry-After`。 |
 | `500` / `503` | `INTERNAL_ERROR`、`DEPENDENCY_UNAVAILABLE` | 显示可提供给运维的请求号。写结果未知时先查回执，无法确认再用原键重试。 |
 

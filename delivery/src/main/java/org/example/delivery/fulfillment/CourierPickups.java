@@ -200,6 +200,11 @@ public class CourierPickups {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Operation pickup(EmployeePrincipal employee, JsonNode waybillNode, JsonNode expectedAuthVersionNode,
                             String key) {
+        return pickup(employee, waybillNode, expectedAuthVersionNode, key, null);
+    }
+
+    Operation pickup(EmployeePrincipal employee, JsonNode waybillNode, JsonNode expectedAuthVersionNode,
+                     String key, BatchScan scan) {
         long workerId = requireNetworkCourier(employee);
         OperationReceipts.requireOperationKey(key);
         String waybillNo = InboundBatches.requiredText(waybillNode, 64, "运单号");
@@ -207,7 +212,8 @@ public class CourierPickups {
 
         byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(
                 new PickupFingerprint(waybillNo, expectedAuthVersion)));
-        var operation = operations.reserveOperation(employee.accountId(), COMMAND, key, hash);
+        var operation = scan == null ? operations.reserveOperation(employee.accountId(), COMMAND, key, hash)
+                : scan.reserve(operations, json, employee.accountId());
         if (operation.result() != null) {
             Operation replayed = json.readValue(operation.result(), Operation.class);
             verifyOwnership(employee, workerId, replayed.result());

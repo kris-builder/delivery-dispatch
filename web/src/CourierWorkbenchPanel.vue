@@ -454,6 +454,8 @@ async function loadAll(targetPage = page.value) {
   })
 }
 
+defineExpose({ refresh: () => loadAll() })
+
 onMounted(() => {
   void loadAll(1)
   ageTimer = setInterval(() => { nowTick.value = Date.now() }, 30000)

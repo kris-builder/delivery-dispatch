@@ -41,6 +41,10 @@ final class AuthHttpClient implements AutoCloseable {
         return write("POST", path, input, csrf, operationKey, timeout);
     }
 
+    HttpResponse<String> put(String path, Map<String, ?> input, JsonNode csrf) throws Exception {
+        return write("PUT", path, input, csrf, null, Duration.ofSeconds(10));
+    }
+
     HttpResponse<String> patch(String path, Map<String, ?> input, JsonNode csrf) throws Exception {
         return write("PATCH", path, input, csrf, null, Duration.ofSeconds(10));
     }

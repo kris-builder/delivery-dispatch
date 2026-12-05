@@ -106,6 +106,7 @@ class RecipientAuthTests {
             assertEquals("FORBIDDEN", expect(403, employee.get(PARCELS)).path("code").asText());
             assertEquals("FORBIDDEN", expect(403, employee.get(PARCELS + "/" + mine)).path("code").asText());
             assertEquals("FORBIDDEN", expect(403, browser.get("/staff/areas")).path("code").asText());
+            assertPreferenceScopesWrites(browser, employee, mine, other);
             assertEquals(204, browser.post("/auth/logout", Map.of(), browser.csrf()).statusCode());
             expect(401, browser.get(PARCELS));
             expect(401, browser.get(PARCELS + "/" + mine));
@@ -383,6 +384,27 @@ class RecipientAuthTests {
             assertFalse(issue(browser, PHONE).isBlank());
             assertTrue(Files.isRegularFile(destination));
         }
+    }
+
+    private void assertPreferenceScopesWrites(AuthHttpClient recipient, AuthHttpClient employee, long mine, long other)
+            throws Exception {
+        var path = "/recipient/preferences";
+        var own = Map.of("parcelId", Long.toString(mine), "homeOnly", true);
+        try (var anonymous = new AuthHttpClient(port)) {
+            expect(401, anonymous.put(path, own, anonymous.csrf()));
+        }
+        expect(403, employee.put(path, own, employee.csrf()));
+        expect(403, recipient.put(path, own, null));
+        var forbidden = recipient.put(path, Map.of("parcelId", Long.toString(other), "homeOnly", true), recipient.csrf());
+        var missing = recipient.put(path, Map.of("parcelId", Long.toString(Long.MAX_VALUE), "homeOnly", true), recipient.csrf());
+        expect(404, missing);
+        assertEquals("RESOURCE_NOT_FOUND", expect(404, forbidden).path("code").asText());
+        assertEquals(missing.body(), forbidden.body());
+        assertTrue(expect(200, recipient.put(path, own, recipient.csrf())).path("homeOnly").asBoolean());
+        assertTrue(expect(200, recipient.get(PARCELS + "/" + mine)).path("homeOnly").asBoolean());
+        assertFalse(expect(200, recipient.put(path, Map.of("parcelId", Long.toString(mine), "homeOnly", false),
+                recipient.csrf())).path("homeOnly").asBoolean());
+        assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM parcel WHERE preference_home_only").query(Integer.class).single());
     }
 
     private String issue(AuthHttpClient browser, String phone) throws Exception {

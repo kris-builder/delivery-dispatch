@@ -111,6 +111,17 @@ class TransferBatchHttpTests {
             assertTrue(expect(409, dispatcher.post(BATCHES, request(station, driver, first, damaged),
                     dispatcher.csrf(), "quarantined")).path("detail").asText().contains("隔离待核"));
             assertEquals("0", id("SELECT COUNT(*) FROM transfer_batch"));
+            String candidatePath = BATCHES + "/candidates?targetUnitId=" + station + "&waybillNo=V19-PICKUP1";
+            expect(200, dispatcher.get(candidatePath));
+            jdbc.sql("UPDATE parcel SET preference_home_only = TRUE WHERE id = :id").param("id", first).update();
+            assertEquals("PREFERENCE_HOME_ONLY", expect(409, dispatcher.get(candidatePath)).path("code").asText());
+            expect(404, foreign.get(candidatePath));
+            assertEquals("PREFERENCE_HOME_ONLY", expect(409, dispatcher.post(BATCHES, selected,
+                    dispatcher.csrf(), "publish")).path("code").asText());
+            assertEquals("0", id("SELECT COUNT(*) FROM parcel_authorization"));
+            assertEquals("0", id("SELECT COUNT(*) FROM transfer_batch"));
+            jdbc.sql("UPDATE parcel SET preference_home_only = FALSE WHERE id = :id").param("id", first).update();
+            expect(200, dispatcher.get(candidatePath));
             var custody = jdbc.sql("SELECT * FROM parcel ORDER BY id").query().listOfRows();
             var result = expect(201, dispatcher.post(BATCHES, selected, dispatcher.csrf(), "publish"));
             assertEquals(result, expect(201, dispatcher.post(BATCHES, selected, dispatcher.csrf(), "publish")));

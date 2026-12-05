@@ -97,9 +97,21 @@ class TransferBatches {
         return load(employee.unitId(), id);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Candidate candidate(EmployeePrincipal employee, long station, String waybillNo) {
         roster.requireDispatcher(employee);
+        long unit = employee.unitId();
+        String waybill = TransferHandovers.text(waybillNo, 64);
+        if (jdbc.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM parcel p JOIN org_unit s ON s.id = :station AND s.parent_id = :unit
+                    WHERE p.network_id = :unit AND p.waybill_no = :waybill AND p.preference_home_only
+                      AND s.kind = 'PICKUP_STATION' AND s.active
+                )
+                """).param("unit", unit).param("station", station).param("waybill", waybill)
+                .query(Boolean.class).single()) {
+            throw homeOnly();
+        }
         return jdbc.sql("""
                 SELECT p.id, p.waybill_no, p.version FROM parcel p
                 JOIN delivery_agreement a ON a.active_parcel_id=p.id AND a.method='PICKUP'
@@ -113,7 +125,7 @@ class TransferBatches {
                   AND NOT EXISTS (SELECT 1 FROM parcel_authorization pa WHERE pa.parcel_id=p.id AND pa.status <> 'REVOKED')
                   AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id=p.id)
                 """).param("unit", employee.unitId()).param("station", station)
-                .param("waybill", TransferHandovers.text(waybillNo, 64))
+                .param("waybill", waybill)
                 .query((row, index) -> new Candidate(row.getString("id"), row.getString("waybill_no"),
                         row.getString("version"))).optional().orElseThrow(TransferRoster::notFound);
     }
@@ -122,19 +134,26 @@ class TransferBatches {
 
     private String lockParcel(long unit, long parcel, long version) {
         var current = jdbc.sql("""
-                SELECT waybill_no, version, stage, holder_kind, holder_unit_id, holder_worker_id, holder_point_id
+                SELECT waybill_no, version, stage, holder_kind, holder_unit_id, holder_worker_id, holder_point_id, preference_home_only
                 FROM parcel WHERE id = :id AND network_id = :unit FOR UPDATE
                 """).param("id", parcel).param("unit", unit).query((row, index) -> new Parcel(
                 row.getString("waybill_no"), row.getLong("version"), row.getString("stage"),
                 row.getString("holder_kind"), row.getObject("holder_unit_id", Long.class),
-                row.getObject("holder_worker_id", Long.class), row.getObject("holder_point_id", Long.class)))
+                row.getObject("holder_worker_id", Long.class), row.getObject("holder_point_id", Long.class), row.getBoolean("preference_home_only")))
                 .optional().orElseThrow(TransferRoster::notFound);
+        if (current.homeOnly()) {
+            throw homeOnly();
+        }
         if (current.version() != version || !"IN_STATION".equals(current.stage())
                 || !"NETWORK".equals(current.holderKind()) || !Long.valueOf(unit).equals(current.holderUnitId())
                 || current.holderWorkerId() != null || current.holderPointId() != null) {
             throw conflict(current.waybill(), "当前版本或网点保管状态已变化。");
         }
         return current.waybill();
+    }
+
+    private static ApiProblems.Failure homeOnly() {
+        return new ApiProblems.Failure(HttpStatus.CONFLICT, "PREFERENCE_HOME_ONLY", "收件人要求上门配送，不能分入驿站。");
     }
 
     private long insertBatch(EmployeePrincipal employee, Request request, long operation, LocalDateTime now) {
@@ -225,7 +244,7 @@ class TransferBatches {
     record Selection(String parcelId, String expectedParcelVersion) {}
     private record Request(long targetUnitId, long driverId, TreeMap<Long, Long> items) {}
     private record Parcel(String waybill, long version, String stage, String holderKind, Long holderUnitId,
-                          Long holderWorkerId, Long holderPointId) {}
+                          Long holderWorkerId, Long holderPointId, boolean homeOnly) {}
     private record Header(String id, String batchNo, String targetUnitId, String driverId, String status,
                           String version, String publishedBy, String publishedAt) {}
     record Batch(String id, String batchNo, String targetUnitId, String driverId, String status,

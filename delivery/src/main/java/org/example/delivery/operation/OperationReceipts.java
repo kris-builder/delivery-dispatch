@@ -30,15 +30,26 @@ public class OperationReceipts {
     }
 
     public StoredOperation reserveOperation(long actor, String command, String key, byte[] hash) {
-        return reserveOperation(ActorType.EMPLOYEE, actor, command, key, hash);
+        return reserveOperation(actor, command, key, hash, null);
+    }
+
+    public StoredOperation reserveOperation(long actor, String command, String key, byte[] hash,
+                                            LocalDateTime clientOccurredAt) {
+        return reserveOperation(ActorType.EMPLOYEE, actor, command, key, hash, clientOccurredAt);
     }
 
     public StoredOperation reserveOperation(ActorType actorType, long actor, String command, String key, byte[] hash) {
+        return reserveOperation(actorType, actor, command, key, hash, null);
+    }
+
+    private StoredOperation reserveOperation(ActorType actorType, long actor, String command, String key, byte[] hash,
+                                             LocalDateTime clientOccurredAt) {
         jdbc.sql("""
-                INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash)
-                VALUES (:actorType, :actor, :command, :key, :hash)
+                INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash, client_occurred_at)
+                VALUES (:actorType, :actor, :command, :key, :hash, :clientOccurredAt)
                 ON DUPLICATE KEY UPDATE id = operation_receipt.id
-                """).param("actorType", actorType.name()).param("actor", actor).param("command", command).param("key", key).param("hash", hash).update();
+                """).param("actorType", actorType.name()).param("actor", actor).param("command", command).param("key", key).param("hash", hash)
+                .param("clientOccurredAt", clientOccurredAt).update();
         var operation = jdbc.sql("""
                 SELECT id, request_hash, result FROM operation_receipt
                 WHERE actor_type = :actorType AND actor_id = :actor AND command = :command AND operation_key = :key

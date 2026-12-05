@@ -988,6 +988,152 @@ class CourierTripClosureHttpTests {
         }
     }
 
+    @Test
+    void offlineSyncCommitsInQueueOrderWithAnExactReplayAndAnIllegalState() throws Exception {
+        var waybills = List.of("000726049001", "000726049002");
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, batchParcels(waybills));
+        var pickup = offline("s4-off-pick-01", waybills.get(0), "PICKUP");
+        var input = Map.of("events", List.of(pickup, pickup,
+                offline("s4-off-pick-02", waybills.get(1), "PICKUP"),
+                offline("s4-off-fail-02", waybills.get(1), "FAILURE"),
+                offline("s4-off-invalid", waybills.get(1), "SIGNOFF")));
+        var path = "/staff/scan-events/batch-sync";
+        try (var chen = login(port, "tc-chen-acc"); var operator = login(port, "operator-xu")) {
+            expect(403, operator.post(path, input, operator.csrf()));
+            expect(403, chen.post(path, input, null));
+            var response = expect(200, chen.post(path, input, chen.csrf()));
+            assertEquals(List.of("s4-off-pick-01", "s4-off-pick-02", "s4-off-fail-02"),
+                    java.util.stream.StreamSupport.stream(response.path("accepted").spliterator(), false)
+                            .map(JsonNode::asText).toList());
+            assertEquals(1, response.path("rejected").size());
+            assertEquals("s4-off-invalid", response.at("/rejected/0/clientEventId").asText());
+            assertEquals("PARCEL_STATE_CONFLICT", response.at("/rejected/0/code").asText());
+            assertEquals(response, expect(200, chen.post(path, input, chen.csrf())));
+            var reuse = expect(200, chen.post(path, Map.of("events",
+                    List.of(offline("s4-off-pick-01", waybills.get(1), "PICKUP"))), chen.csrf()));
+            assertEquals("IDEMPOTENCY_KEY_REUSED", reuse.at("/rejected/0/code").asText());
+            assertEquals(List.of("COURIER_PICKED_UP", "COURIER_PICKED_UP", "DELIVERY_FAILED"),
+                    jdbc.sql("""
+                            SELECT e.event_type FROM parcel_event e
+                            JOIN operation_receipt o ON o.id = e.operation_receipt_id
+                            WHERE o.operation_key LIKE 's4-off-%' ORDER BY e.id
+                            """).query(String.class).list());
+            assertEquals(3, jdbc.sql("""
+                    SELECT COUNT(*) FROM operation_receipt WHERE operation_key LIKE 's4-off-%'
+                        AND client_occurred_at = '2026-12-05 08:30:15.123'
+                    """).query(Integer.class).single());
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    @Test
+    void mixedBatchSignoffsSerializeConcurrentReplaysAndAllowFailureBatch() throws Exception {
+        var waybills = java.util.stream.IntStream.rangeClosed(1, 10)
+                .mapToObj(i -> "0007260491%02d".formatted(i)).toList();
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, batchParcels(waybills));
+        var signoffs = "/staff/delivery-signoffs/batch";
+        var failures = "/staff/delivery-failures/batch";
+        try (var chen = login(port, "tc-chen-acc"); var otherSession = login(port, "tc-chen-acc");
+             var liu = login(port, "tc-liu-acc"); var operator = login(port, "operator-xu");
+             var pool = Executors.newFixedThreadPool(2)) {
+            var ids = new java.util.ArrayList<String>();
+            for (String waybill : waybills) {
+                ids.add(expect(201, chen.post(PICKUPS, Map.of("waybillNo", waybill), chen.csrf(), "s4-batch-" + waybill))
+                        .path("parcelId").asText());
+            }
+            var failureBatch = Map.of("items", List.of(
+                    Map.of("clientEventId", "s4-fail-valid", "parcelId", ids.getLast(), "reasonCode", "ACCESS_BLOCKED"),
+                    Map.of("clientEventId", "s4-fail-invalid", "parcelId", ids.getFirst(), "reasonCode", "DAMAGED")));
+            expect(403, operator.post(failures, failureBatch, operator.csrf()));
+            var denied = expect(200, liu.post(failures, failureBatch, liu.csrf()));
+            assertEquals("RESOURCE_NOT_FOUND", denied.at("/failed/1/code").asText());
+            var mixedFailure = expect(200, chen.post(failures, failureBatch, chen.csrf()));
+            assertEquals("s4-fail-valid", mixedFailure.at("/succeeded/0").asText());
+            assertEquals("INVALID_REQUEST", mixedFailure.at("/failed/0/code").asText());
+            assertEquals(mixedFailure, expect(200, chen.post(failures, failureBatch, chen.csrf())));
+            var items = ids.reversed().stream()
+                    .map(id -> Map.of("clientEventId", "s4-sign-" + id, "parcelId", id)).toList();
+            var leftCsrf = chen.csrf();
+            var rightCsrf = otherSession.csrf();
+            var start = new CountDownLatch(1);
+            var left = pool.submit(() -> {
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                return expect(200, chen.post(signoffs, Map.of("items", items), leftCsrf));
+            });
+            var right = pool.submit(() -> {
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                return expect(200, otherSession.post(signoffs, Map.of("items", items.reversed()), rightCsrf));
+            });
+            start.countDown();
+            var mixed = left.get(20, TimeUnit.SECONDS);
+            assertEquals(mixed, right.get(20, TimeUnit.SECONDS));
+            assertEquals(9, mixed.path("succeeded").size());
+            assertEquals(1, mixed.path("failed").size());
+            assertEquals("PARCEL_STATE_CONFLICT", mixed.at("/failed/0/code").asText());
+            assertEquals(9, jdbc.sql("""
+                    SELECT COUNT(*) FROM delivery_result r JOIN parcel p ON p.id = r.parcel_id
+                    WHERE p.waybill_no IN (:waybills)
+                    """).param("waybills", waybills).query(Integer.class).single());
+            assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM delivery_attempt WHERE parcel_id = :id")
+                    .param("id", ids.getLast()).query(Integer.class).single());
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    @Test
+    void batchStorageErrorPreservesEarlierCommitAndRollsBackFailedItemForSameKeyRetry() throws Exception {
+        var waybills = List.of("000726049201", "000726049202");
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, batchParcels(waybills));
+        try (var chen = login(port, "tc-chen-acc")) {
+            var items = new java.util.ArrayList<Map<String, String>>();
+            for (String waybill : waybills) {
+                String id = expect(201, chen.post(PICKUPS, Map.of("waybillNo", waybill), chen.csrf(), "s4-fault-pick-" + waybill))
+                        .path("parcelId").asText();
+                items.add(Map.of("clientEventId", "s4-fault-" + waybill, "parcelId", id));
+            }
+            var input = Map.of("items", items.reversed());
+            var path = "/staff/delivery-signoffs/batch";
+            jdbc.sql("""
+                    ALTER TABLE operation_receipt ADD CONSTRAINT test_fail_s4
+                    CHECK (operation_key <> 's4-fault-000726049202' OR result IS NULL)
+                    """).update();
+            try {
+                expect(500, chen.post(path, input, chen.csrf()));
+                assertEquals(List.of("DELIVERED", "OUT_FOR_DELIVERY"), jdbc.sql("""
+                        SELECT stage FROM parcel WHERE waybill_no IN (:waybills) ORDER BY id
+                        """).param("waybills", waybills).query(String.class).list());
+                assertEquals(1, jdbc.sql("""
+                        SELECT COUNT(*) FROM operation_receipt WHERE operation_key IN
+                            ('s4-fault-000726049201', 's4-fault-000726049202')
+                        """).query(Integer.class).single());
+            } finally {
+                jdbc.sql("ALTER TABLE operation_receipt DROP CHECK test_fail_s4").update();
+            }
+            var result = expect(200, chen.post(path, input, chen.csrf()));
+            assertEquals(2, result.path("succeeded").size());
+            assertEquals(0, result.path("failed").size());
+            assertEquals(2, jdbc.sql("""
+                    SELECT COUNT(*) FROM delivery_result r JOIN parcel p ON p.id = r.parcel_id
+                    WHERE p.waybill_no IN (:waybills)
+                    """).param("waybills", waybills).query(Integer.class).single());
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    private static List<Map<String, String>> batchParcels(List<String> waybills) {
+        return waybills.stream().map(no -> Map.of("waybillNo", no, "street", "江岸关趟街", "community", "关趟东区小区")).toList();
+    }
+
+    private static Map<String, ?> offline(String key, String waybill, String action) {
+        return Map.of("clientEventId", key, "waybillNo", waybill, "action", action,
+                "occurredAt", "2026-12-05T08:30:15.123+08:00",
+                "payload", "FAILURE".equals(action) ? Map.of("reasonCode", "ACCESS_BLOCKED") : Map.of());
+    }
+
+
     private static String closurePath(String tripId) {
         return "/staff/delivery-trips/" + tripId + "/closures";
     }

@@ -1,86 +1,131 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { DEMO_WAYBILLS } from './demoData'
+import { computed, onMounted, ref, watch } from 'vue'
+import { ApiError, postJson, requestJson } from './api'
+import { failureReasons, type ScanRejection } from './batchScanApi'
 
-/**
- * 批量签收 / 批量问题件「演示骨架」。
- * 真实批量作业需要后端批量接口（一次事务多票、逐票幂等、部分失败回滚明细）。
- * 当前用本地合成待送清单演示「勾选 → 批量动作」的交互形态，不代表真实履约落库。
- */
-interface BatchItem { waybillNo: string; address: string; status: '待送' | '已签收' | '问题件'; reason?: string }
-const items = ref<BatchItem[]>(DEMO_WAYBILLS.slice(0, 4).map(w => ({ waybillNo: w.waybillNo, address: w.address, status: '待送' })))
-const selected = ref<Set<string>>(new Set())
-const problemReason = ref('RECIPIENT_UNREACHABLE')
-const reasons = [
-  { value: 'RECIPIENT_UNREACHABLE', label: '联系不上收件人' },
-  { value: 'ACCESS_BLOCKED', label: '无法进入小区/楼栋' },
-  { value: 'DAMAGED', label: '外箱破损拒收' },
-]
-const selectable = computed(() => items.value.filter(item => item.status === '待送'))
-const allChecked = computed(() => selectable.value.length > 0 && selectable.value.every(item => selected.value.has(item.waybillNo)))
-const selectedCount = computed(() => selectable.value.filter(item => selected.value.has(item.waybillNo)).length)
+const props = defineProps<{ revision: number }>()
+const emit = defineEmits<{ committed: []; sessionExpired: [] }>()
+interface Item { parcelId: string; waybillNo: string; homeAddress: string; stage: string }
+type Operation = 'signoffs' | 'failures'
+interface Submission {
+  operation: Operation
+  items: { parcelId: string; waybillNo: string; clientEventId: string; reasonCode?: string }[]
+}
 
-function toggle(no: string) {
-  const next = new Set(selected.value)
-  if (next.has(no)) next.delete(no); else next.add(no)
-  selected.value = next
+const items = ref<Item[]>([])
+const selected = ref(new Set<string>())
+const reasonCode = ref<string>(failureReasons[0].value)
+const submission = ref<Submission | null>(null)
+const busy = ref(false)
+const loading = ref(false)
+const error = ref('')
+const status = ref('')
+const failed = ref<{ waybillNo?: string; message: string }[]>([])
+const allChecked = computed(() => items.value.length > 0 && items.value.every(item => selected.value.has(item.parcelId)))
+
+async function refresh() {
+  if (loading.value) return
+  loading.value = true
+  try {
+    const { trip } = await requestJson<{ trip: { items: Item[] } | null }>('/staff/me/delivery-trips/current')
+    items.value = (trip?.items ?? []).filter(item => item.stage === 'OUT_FOR_DELIVERY').slice(0, 100)
+    selected.value = new Set(items.value.filter(item => selected.value.has(item.parcelId)).map(item => item.parcelId))
+  } catch (reason) {
+    handleError(reason)
+  } finally {
+    loading.value = false
+  }
 }
-function toggleAll() {
-  selected.value = allChecked.value ? new Set() : new Set(selectable.value.map(item => item.waybillNo))
+
+function handleError(reason: unknown) {
+  if (reason instanceof ApiError && reason.status === 401) emit('sessionExpired')
+  error.value = reason instanceof Error ? reason.message : '请求失败，请重试。'
 }
-function batchSign() {
-  for (const item of items.value) if (selected.value.has(item.waybillNo) && item.status === '待送') item.status = '已签收'
-  selected.value = new Set()
+
+async function submit(operation: Operation) {
+  if (busy.value || loading.value) return
+  if (!submission.value) {
+    const picked = items.value.filter(item => selected.value.has(item.parcelId))
+    if (!picked.length) return
+    submission.value = {
+      operation,
+      items: picked.map(item => ({ parcelId: item.parcelId, waybillNo: item.waybillNo,
+        clientEventId: crypto.randomUUID(), reasonCode: operation === 'failures' ? reasonCode.value : undefined })),
+    }
+  }
+  const current = submission.value
+  busy.value = true
+  error.value = ''
+  status.value = ''
+  try {
+    const result = await postJson<{ succeeded: string[]; failed: ScanRejection[] }>(
+      `/staff/delivery-${current.operation}/batch`, {
+        items: current.items.map(({ parcelId, clientEventId, reasonCode }) => ({ parcelId, clientEventId, reasonCode })),
+      },
+    )
+    const waybills = new Map(current.items.map(item => [item.clientEventId, item.waybillNo]))
+    failed.value = result.failed.map(item => ({ waybillNo: waybills.get(item.clientEventId), message: item.message }))
+    status.value = `成功 ${result.succeeded.length} 件，失败 ${result.failed.length} 件。`
+    selected.value = new Set()
+    submission.value = null
+    if (result.succeeded.length) emit('committed')
+    await refresh()
+  } catch (reason) {
+    handleError(reason)
+  } finally {
+    busy.value = false
+  }
 }
-function batchProblem() {
-  for (const item of items.value) if (selected.value.has(item.waybillNo) && item.status === '待送') { item.status = '问题件'; item.reason = problemReason.value }
-  selected.value = new Set()
-}
-function reset() {
-  items.value = DEMO_WAYBILLS.slice(0, 4).map(w => ({ waybillNo: w.waybillNo, address: w.address, status: '待送' }))
-  selected.value = new Set()
-}
+
+onMounted(refresh)
+watch(() => props.revision, refresh)
 </script>
 
 <template>
-  <section class="panel batch" aria-label="批量作业（演示）">
+  <section class="panel batch" aria-label="批量作业">
     <div class="batch-head">
       <strong>批量签收 / 批量问题件</strong>
-      <span class="badge badge--violet">演示 · 待后端批量接口</span>
+      <button type="button" :disabled="busy || loading || !!submission" @click="refresh">刷新待送件</button>
     </div>
     <label class="batch-all">
-      <input type="checkbox" :checked="allChecked" :disabled="!selectable.length" @change="toggleAll">
-      全选待送（{{ selectable.length }} 件）
+      <input type="checkbox" :checked="allChecked" :disabled="!items.length || busy || loading || !!submission"
+        @change="selected = allChecked ? new Set() : new Set(items.map(item => item.parcelId))">
+      全选待送（{{ items.length }} 件）
     </label>
     <ul class="batch-list">
-      <li v-for="item in items" :key="item.waybillNo">
-        <input type="checkbox" :checked="selected.has(item.waybillNo)" :disabled="item.status !== '待送'"
-               :aria-label="`选择 ${item.waybillNo}`" @change="toggle(item.waybillNo)">
+      <li v-for="item in items" :key="item.parcelId">
+        <input v-model="selected" type="checkbox" :value="item.parcelId" :disabled="busy || loading || !!submission"
+          :aria-label="`选择 ${item.waybillNo}`">
         <div class="batch-info">
           <code>{{ item.waybillNo }}</code>
-          <span class="batch-addr">{{ item.address }}</span>
+          <span class="batch-addr">{{ item.homeAddress }}</span>
         </div>
-        <span class="badge" :class="item.status === '待送' ? 'badge--blue' : item.status === '已签收' ? 'badge--green' : 'badge--red'">
-          {{ item.status }}{{ item.reason ? ' · ' + reasons.find(r => r.value === item.reason)?.label : '' }}
-        </span>
       </li>
     </ul>
     <div class="batch-problem">
       <label>问题件原因
-        <select v-model="problemReason">
-          <option v-for="r in reasons" :key="r.value" :value="r.value">{{ r.label }}</option>
+        <select v-model="reasonCode" :disabled="busy || !!submission">
+          <option v-for="choice in failureReasons" :key="choice.value" :value="choice.value">{{ choice.label }}</option>
         </select>
       </label>
     </div>
     <div class="batch-actions">
-      <button type="button" class="primary" :disabled="!selectedCount" @click="batchSign">批量签收（{{ selectedCount }}）</button>
-      <button type="button" class="danger" :disabled="!selectedCount" @click="batchProblem">批量做问题件（{{ selectedCount }}）</button>
-      <button type="button" @click="reset">重置演示</button>
+      <button v-if="submission" type="button" class="primary" :disabled="busy || loading"
+        @click="submit(submission.operation)">重试原批次</button>
+      <template v-else>
+        <button type="button" class="primary" :disabled="!selected.size || busy || loading"
+          @click="submit('signoffs')">批量签收（{{ selected.size }}）</button>
+        <button type="button" class="danger" :disabled="!selected.size || busy || loading"
+          @click="submit('failures')">批量做问题件（{{ selected.size }}）</button>
+      </template>
     </div>
-    <p class="batch-note">真实批量须一次事务多票、逐票幂等、部分失败返回明细；当前仅本地演示勾选与状态流转。</p>
+    <p v-if="status" role="status">{{ status }}</p>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <ul v-if="failed.length">
+      <li v-for="item in failed" :key="item.waybillNo">{{ item.waybillNo }} · {{ item.message }}</li>
+    </ul>
   </section>
 </template>
-
 <style scoped>
 .batch { display: grid; gap: 10px; border-top: 3px solid var(--c-brand); }
 .batch-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
@@ -96,5 +141,4 @@ function reset() {
 .batch-actions button { flex: 1 1 140px; }
 .batch-problem select { width: 100%; }
 .batch-actions .danger { color: var(--c-red-strong); border-color: var(--c-red-line); background: var(--c-red-soft); font-weight: 600; }
-.batch-note { margin: 0; font-size: 12px; color: var(--c-muted); line-height: 1.5; }
 </style>
