@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import TripStopOrderPanel from './TripStopOrderPanel.vue'
+import TripPositionReport from './TripPositionReport.vue'
 import { type ApiConflict, ApiError, postJson, requestJson } from './api'
 import { failureReasons, type FailureReason, needsDeliveryRetry, recordDelivery } from './courierDeliveryApi'
 import { createStationTime, formatShiftCode } from './stationTime'
@@ -1184,6 +1185,8 @@ function goToPage(nextPage: number) {
           aria-label="按地址或运单号筛选待送件"
         >
       </div>
+      <TripPositionReport v-if="trip" :key="'position-' + trip.tripId" :trip-id="trip.tripId"
+        @session-expired="emit('sessionExpired')" />
       <TripStopOrderPanel v-if="trip && tripGroups[0]?.items.length" :key="trip.tripId" :trip-id="trip.tripId"
         :trip-version="trip.version" @session-expired="emit('sessionExpired')" />
       <p v-if="deliveryFeedback" role="status">{{ deliveryFeedback }}</p>

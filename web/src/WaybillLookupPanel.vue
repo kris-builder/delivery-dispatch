@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import EtaPanel from './EtaPanel.vue'
+import TripPositionPanel from './TripPositionPanel.vue'
 import { ApiError, requestJson } from './api'
 import { classifyFromEventType, DEMO_WAYBILLS, DEMO_WAYBILL_MAP } from './demoData'
 import { pendingAreaReasons, type PendingAreaReason } from './inboundAreaReasons'
@@ -134,6 +135,8 @@ function formatTime(value: string) {
         </template>
       </dl>
       <EtaPanel v-if="result.parcelId" :key="result.parcelId" :parcel-id="result.parcelId"
+        @session-expired="emit('sessionExpired')" />
+      <TripPositionPanel :key="'position-' + result.parcelId" :parcel-id="result.parcelId"
         @session-expired="emit('sessionExpired')" />
       <details v-if="result.events.length" open>
         <summary>履约流水（{{ result.events.length }}）</summary>

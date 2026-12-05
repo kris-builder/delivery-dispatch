@@ -3,6 +3,10 @@ spring:
     name: delivery
   jackson:
     time-zone: Asia/Shanghai
+  data:
+    redis:
+      connect-timeout: 500ms
+      timeout: 500ms
 
 server:
   servlet:
@@ -13,6 +17,9 @@ server:
       tracking-modes: cookie
 
 management:
+  health:
+    redis:
+      enabled: false
   endpoints:
     web:
       base-path: /api/v1/system
