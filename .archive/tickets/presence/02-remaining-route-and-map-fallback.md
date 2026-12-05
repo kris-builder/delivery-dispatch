@@ -2,7 +2,7 @@
 
 **所属 Spec** [在途位置与剩余路程](../../../docs/specs/presence/0001-trip-location-and-remaining-route.md)
 
-**状态** `dev-complete`
+**状态** `merged`（PR #28 · Merge Commit `bb6ad044f3d81b502deeb2541456ad29471ce0f1`）
 
 **前置依赖 / Worktree** Stage 5 #01 随 PR #27 合入，Flyway V22。分支 `codex/presence-0001-02`。复用点位权限、MySQL 当前保管与停靠站序版本。
 
