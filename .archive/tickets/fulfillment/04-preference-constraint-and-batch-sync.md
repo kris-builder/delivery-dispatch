@@ -2,7 +2,7 @@
 
 **所属 Spec** `fulfillment/0003`（链接：`../../../docs/specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md`）
 
-**状态** `dev-complete`
+**状态** `merged`（PR #26 · Merge Commit `9f7339b6c2907ebd33d98ab34ec295ddf2800dc2`）
 
 **前置依赖 / Worktree** Stage 4 `#02`、`#03` 合入后，从更新的 `main` 创建独立工作树 `codex/fulfillment-0003-04`。基线为 V21，新增 Flyway 迁移从 V22 起排号。
 
