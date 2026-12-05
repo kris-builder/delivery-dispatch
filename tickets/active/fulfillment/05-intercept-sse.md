@@ -30,10 +30,10 @@
   - `web` 执行 `node --disable-warning=ExperimentalWarning --test tests/*.test.mjs tests/*.test.ts` 与 `npm.cmd run build`，均退出 `0`。26 项通过，构建包含 `vue-tsc --noEmit`。覆盖晚到的响应无法恢复已被新请求替代的旧提醒、连续提醒、确认无写入和卸载关闭。日志 `%TEMP%/s5-intercept-front-final.log`、`%TEMP%/s5-intercept-build-final.log`。
   - 2026-12-05 北京时间，独立 MySQL `33457`、Java `18457`、Vite `15457`，使用 T3 浏览器登录合成配送员。带签名退款回调 `200` 后，已连接的浏览器收到 `refresh` 并显示退款与返站指引。流使用 45 秒连接窗口，结束期间提交改址回调 `200`，浏览器自然重连并显示改址与核实地址指引。复测确认后弹层关闭，两类待办仍为 `OPEN`，包裹仍为 `WORKER / OUT_FOR_DELIVERY`。浏览器夹具直接设置合成保管事实，实际领件和返库由上述真实 HTTP 测试覆盖。日志 `%TEMP%/s5-intercept-browser.log`、`%TEMP%/s5-intercept-browser-mysql.log`。
 - **开发自检**　核对当前会话、角色和实持范围，事务提交前仅登记本地事件，通知发送与浏览器读取均在事务提交之后。单实例使用有界发送队列，瞬时丢信号由重连或工作台刷新重新读取 MySQL。执行 `git diff --check` 通过。
-- **Unverified Items / Blockers**　无开发阻塞。待独立审查和批次集成验证。按票面范围未跑全量 `verify`，实网代理和多实例投递未验。
+- **Unverified Items / Blockers**　无开发阻塞。待核对 PR #28 合并基线及批次集成验证。按票面范围未跑全量 `verify`，实网代理和多实例投递未验。
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**：
-- **复审结论**：
+- **审查者与基线**：T3 Sol low 只读审查 `951a917..38aaf75`。
+- **有效发现**：无代码返修项。合并清单要求补 SSE 和待办接口契约，已补履约 Spec 与接口目录。
+- **审查结论**：PASS WITH MERGE CHECKLIST。复用 14 项后端、26 项前端、构建及浏览器证据。实网代理与多实例尚未验证。
