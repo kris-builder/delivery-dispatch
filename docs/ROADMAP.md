@@ -92,4 +92,4 @@
 
 ## 开工时可以直接给总管的任务
 
-> 从 Stage 4 已合入的 V22 主干接续。Stage 5 先做 [趟次最近有效点位](../tickets/active/presence/01-latest-trip-position.md)，随后按依赖接续在途路线、GEO、缓存与 SSE。
+> 趟次最近有效点位已合入 PR #27。从 V22 主干接续 [剩余路程与地图降级](../tickets/active/presence/02-remaining-route-and-map-fallback.md)，随后按依赖接续 GEO、缓存与拦截 SSE。

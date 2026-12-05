@@ -5,7 +5,7 @@
 ## 当前进度
 
 - **里程碑**：Stage 2（V19）、Stage 3（V18）和 Stage 4（V22）已合入。PR #25 交付电商拦截、入站作废与计划撤销，PR #26 交付收货偏好、离线扫码和批量投递结果，主干 CI 通过。
-- **活跃子票**：Stage 5 从 `tickets/active/presence/01-latest-trip-position.md` 接续。Stage 4 交付记录见 `.archive/tickets/fulfillment/`，现场扫码枪、真实承运商签名验证待做。
+- **活跃子票**：Stage 5 #01 最近点位（PR #27）已合入，沿 `tickets/active/presence/02-remaining-route-and-map-fallback.md` 推进剩余路程与地图降级。Stage 4 证据见 `.archive/tickets/fulfillment/`；现场扫码枪、真实承运商签名待验。
 - **基线迁移版本**：`V22__add_delivery_preference_and_scan_time.sql`。
 
 ## 已生效的长期决策与隐性约束
