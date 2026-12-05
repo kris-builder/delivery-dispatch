@@ -4,10 +4,11 @@ import { ApiError, postJson, requestJson } from './api'
 import EtaPanel from './EtaPanel.vue'
 
 type Parcel = { parcelId: string; waybillNo: string }
-type DraftStop = { displayName: string; parcels: Parcel[] }
-type Stop = DraftStop & { stopNo: number; state: 'PENDING' | 'SKIPPED' }
+type Coordinates = { longitude: number; latitude: number }
+type DraftStop = { displayName: string; parcels: Parcel[]; longitude: number | ''; latitude: number | '' }
+type Stop = { displayName: string; parcels: Parcel[]; coordinates: Coordinates | null } & { stopNo: number; state: 'PENDING' | 'SKIPPED' }
 type Route = { routeVersion: string; stops: Stop[]; unassigned: Parcel[] }
-type OrderInput = { expectedRouteVersion: string; stops: { displayName: string; parcelIds: string[] }[] }
+type OrderInput = { expectedRouteVersion: string; stops: { displayName: string; parcelIds: string[]; coordinates?: Coordinates }[] }
 type SkipInput = { expectedRouteVersion: string; stopNo: number }
 
 const props = defineProps<{ tripId: string; tripVersion: string }>()
@@ -57,14 +58,26 @@ function begin() {
   if (!route.value) return
   draft.value = route.value.stops
     .filter(stop => stop.state === 'PENDING')
-    .map(stop => ({ displayName: stop.displayName, parcels: [...stop.parcels] }))
+    .map(stop => draftStop(stop.displayName, [...stop.parcels], stop.coordinates))
   if (route.value.routeVersion === '0') {
     route.value.unassigned.forEach(add)
   }
 }
 
+function draftStop(displayName: string, parcels: Parcel[], coordinates: Coordinates | null): DraftStop {
+  return { displayName, parcels, longitude: coordinates?.longitude ?? '', latitude: coordinates?.latitude ?? '' }
+}
+
 function add(parcel: Parcel) {
-  draft.value?.push({ displayName: `运单 ${parcel.waybillNo}`, parcels: [parcel] })
+  const skipped = route.value?.stops.find(stop => stop.state === 'SKIPPED'
+    && stop.parcels.some(item => item.parcelId === parcel.parcelId))
+  if (skipped) {
+    const assigned = new Set(draft.value?.flatMap(stop => stop.parcels.map(item => item.parcelId)))
+    draft.value?.push(draftStop(skipped.displayName,
+      skipped.parcels.filter(item => !assigned.has(item.parcelId)), skipped.coordinates))
+  } else {
+    draft.value?.push(draftStop(`运单 ${parcel.waybillNo}`, [parcel], null))
+  }
 }
 
 function move(index: number, direction: number) {
@@ -78,14 +91,24 @@ function merge(index: number) {
   const prior = draft.value[index - 1]
   const current = draft.value[index]
   if (!prior || !current) return
+  if (prior.longitude !== current.longitude || prior.latitude !== current.latitude) {
+    prior.longitude = ''
+    prior.latitude = ''
+  }
   prior.parcels.push(...current.parcels)
   draft.value.splice(index, 1)
 }
 
 function confirm() {
   if (!draft.value || !route.value || !draft.value.length) return
+  if (draft.value.some(stop => (stop.longitude === '') !== (stop.latitude === ''))) {
+    message.value = '请同时填写经度和纬度，或将两项留空。'
+    return
+  }
   const stops = draft.value.map(stop => ({
     displayName: stop.displayName.trim(), parcelIds: stop.parcels.map(parcel => parcel.parcelId),
+    coordinates: typeof stop.longitude === 'number' && typeof stop.latitude === 'number'
+      ? { longitude: stop.longitude, latitude: stop.latitude } : undefined,
   }))
   retry.value = { path, body: { expectedRouteVersion: route.value.routeVersion, stops }, key: crypto.randomUUID() }
   void submit()
@@ -171,9 +194,14 @@ onMounted(() => void refresh())
     <form v-if="draft" class="draft-form" @submit.prevent="confirm">
       <fieldset :disabled="busy || !!retry">
         <legend>调整待配送站点</legend>
+        <p class="stop-empty">站点坐标可选。使用 WGS84 坐标时可计算道路距离和耗时。</p>
         <ol class="draft-list">
           <li v-for="(stop, index) in draft" :key="stop.parcels[0]?.parcelId" class="draft-stop">
             <label>站点名称 <input v-model="stop.displayName" required maxlength="128"></label>
+            <div class="stop-coordinates">
+              <label>经度 <input v-model.number="stop.longitude" type="number" min="-180" max="180" step="any"></label>
+              <label>纬度 <input v-model.number="stop.latitude" type="number" min="-90" max="90" step="any"></label>
+            </div>
             <code class="stop-waybills">{{ stop.parcels.map(parcel => parcel.waybillNo).join('、') }}</code>
             <div class="draft-actions">
               <button type="button" :disabled="index === 0" @click="move(index, -1)">上移</button>
@@ -260,6 +288,7 @@ onMounted(() => void refresh())
   border-radius: var(--radius-sm);
 }
 .draft-stop label { display: grid; gap: 4px; font-size: 13px; font-weight: 500; }
+.stop-coordinates { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
 .draft-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .draft-actions button { min-height: 34px; padding: 4px 10px; font-size: 13px; }
 .outside-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

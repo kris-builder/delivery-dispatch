@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.example.delivery.fulfillment.CourierPickups;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
@@ -47,7 +48,7 @@ public class TripRoutes {
                 .query(String.class).optional().orElseThrow(TripRoutes::missingTrip);
 
         var items = jdbc.sql("""
-                SELECT s.stop_no, s.display_name, s.state, p.id, p.waybill_no
+                SELECT s.stop_no, s.display_name, s.state, s.longitude, s.latitude, p.id, p.waybill_no
                 FROM trip_parcel tp
                 JOIN parcel p ON p.id = tp.active_parcel_id
                 LEFT JOIN trip_stop_item i ON i.trip_id = tp.trip_id AND i.route_version = :version AND i.parcel_id = p.id
@@ -59,7 +60,9 @@ public class TripRoutes {
                 """)
                 .param("version", version).param("trip", tripId).param("unit", employee.unitId()).param("worker", worker)
                 .query((row, index) -> new RouteItem(row.getInt("stop_no"), row.getString("display_name"),
-                        row.getString("state"), new RouteParcel(row.getString("id"), row.getString("waybill_no")))).list();
+                        row.getString("state"), coordinates(row.getObject("longitude", Double.class),
+                                row.getObject("latitude", Double.class)),
+                        new RouteParcel(row.getString("id"), row.getString("waybill_no")))).list();
         var stops = new LinkedHashMap<Integer, RouteStop>();
         var unassigned = new ArrayList<RouteParcel>();
         for (var item : items) {
@@ -67,7 +70,8 @@ public class TripRoutes {
                 unassigned.add(item.parcel());
             } else {
                 stops.computeIfAbsent(item.number(), number ->
-                        new RouteStop(number, item.name(), item.state(), new ArrayList<>())).parcels().add(item.parcel());
+                        new RouteStop(number, item.name(), item.state(), item.coordinates(), new ArrayList<>()))
+                        .parcels().add(item.parcel());
             }
         }
         return new RouteView(version, List.copyOf(stops.values()), unassigned);
@@ -113,15 +117,19 @@ public class TripRoutes {
                 .param("version", version).param("trip", tripId).update();
         for (int index = 0; index < stops.size(); index++) {
             var stop = stops.get(index);
+            var coordinates = stop.coordinates();
             Long firstArea = areas.get(stop.parcelIds().getFirst());
             Long area = stop.parcelIds().stream().allMatch(parcel -> Objects.equals(areas.get(parcel), firstArea))
                     ? firstArea : null;
             jdbc.sql("""
-                    INSERT INTO trip_stop (trip_id, route_version, stop_no, display_name, confirmed_at, area_id, multi_parcel)
-                    VALUES (:trip, :version, :stop, :name, :now, :area, :multi)
+                    INSERT INTO trip_stop (trip_id, route_version, stop_no, display_name, confirmed_at, area_id, multi_parcel,
+                                           longitude, latitude)
+                    VALUES (:trip, :version, :stop, :name, :now, :area, :multi, :longitude, :latitude)
                     """).param("trip", tripId).param("version", version).param("stop", index + 1)
                     .param("name", stop.displayName()).param("now", now).param("area", area)
-                    .param("multi", stop.parcelIds().size() > 1).update();
+                    .param("multi", stop.parcelIds().size() > 1)
+                    .param("longitude", coordinates == null ? null : coordinates.longitude())
+                    .param("latitude", coordinates == null ? null : coordinates.latitude()).update();
         }
         for (var item : parcelStops.entrySet()) {
             jdbc.sql("""
@@ -200,7 +208,8 @@ public class TripRoutes {
             var stop = stops.get(index);
             if (stop == null || stop.displayName() == null || stop.displayName().isBlank()
                     || stop.displayName().codePointCount(0, stop.displayName().length()) > 128
-                    || stop.parcelIds() == null || stop.parcelIds().isEmpty()) {
+                    || stop.parcelIds() == null || stop.parcelIds().isEmpty()
+                    || (stop.coordinates() != null && !stop.coordinates().valid())) {
                 throw invalidRoute();
             }
             for (Long parcel : stop.parcelIds()) {
@@ -224,14 +233,29 @@ public class TripRoutes {
         return new ApiProblems.Failure(HttpStatus.CONFLICT, "ROUTE_PARCEL_CONFLICT", "停靠顺序包含本趟不可配送的包裹。");
     }
 
-    private record RouteItem(int number, String name, String state, RouteParcel parcel) {}
+    static Coordinates coordinates(Double longitude, Double latitude) {
+        return longitude == null || latitude == null ? null : new Coordinates(longitude, latitude);
+    }
+
+    private record RouteItem(int number, String name, String state, Coordinates coordinates, RouteParcel parcel) {}
     public record RouteView(String routeVersion, List<RouteStop> stops, List<RouteParcel> unassigned) {}
-    public record RouteStop(int stopNo, String displayName, String state, List<RouteParcel> parcels) {}
+    public record RouteStop(int stopNo, String displayName, String state, Coordinates coordinates, List<RouteParcel> parcels) {}
     public record RouteParcel(String parcelId, String waybillNo) {}
 
     private record Area(Long id) {}
     private record Confirmation(long tripId, long expectedRouteVersion, List<StopRequest> stops) {}
     private record Skip(long tripId, long expectedRouteVersion, int stopNo) {}
-    public record StopRequest(String displayName, List<Long> parcelIds) {}
+    public record StopRequest(String displayName, List<Long> parcelIds,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) Coordinates coordinates) {
+        public StopRequest(String displayName, List<Long> parcelIds) {
+            this(displayName, parcelIds, null);
+        }
+    }
+    public record Coordinates(double longitude, double latitude) {
+        public boolean valid() {
+            return Double.isFinite(longitude) && longitude >= -180 && longitude <= 180
+                    && Double.isFinite(latitude) && latitude >= -90 && latitude <= 90;
+        }
+    }
     public record RouteChange(long routeVersion) {}
 }

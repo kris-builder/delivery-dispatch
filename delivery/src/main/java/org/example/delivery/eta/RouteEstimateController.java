@@ -64,7 +64,18 @@ class RouteEstimateController {
             throw invalidRoute();
         }
         return new TripRoutes.StopRequest(input.displayName().asText(),
-                input.parcelIds().stream().map(parcelId -> decimal(parcelId, 1)).toList());
+                input.parcelIds().stream().map(parcelId -> decimal(parcelId, 1)).toList(),
+                coordinates(input.coordinates()));
+    }
+
+    private static TripRoutes.Coordinates coordinates(JsonNode input) {
+        if (input == null || input.isNull()) {
+            return null;
+        }
+        if (!input.path("longitude").isNumber() || !input.path("latitude").isNumber()) {
+            throw invalidRoute();
+        }
+        return new TripRoutes.Coordinates(input.path("longitude").asDouble(), input.path("latitude").asDouble());
     }
 
     private static long decimal(JsonNode input, long minimum) {
@@ -86,7 +97,7 @@ class RouteEstimateController {
     }
 
     record RouteOrder(JsonNode expectedRouteVersion, List<RouteStop> stops) {}
-    record RouteStop(JsonNode displayName, List<JsonNode> parcelIds) {}
+    record RouteStop(JsonNode displayName, List<JsonNode> parcelIds, JsonNode coordinates) {}
     record StopSkip(JsonNode expectedRouteVersion, JsonNode stopNo) {}
     record RouteVersion(String routeVersion) {}
 }
