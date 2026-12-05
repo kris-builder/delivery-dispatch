@@ -4,9 +4,9 @@
 
 ## 当前进度
 
-- **里程碑**：Stage 2（V19）、Stage 3（V18）和 Stage 4 #01–#03 已合入 `main`。PR #25 交付电商拦截、入站作废与直派计划撤销。当前接续 Stage 4 #04 → Stage 5 Redis/SSE → Stage 6 RocketMQ/预警/派费红冲/XXL-JOB → Stage 7 治理与压测 → Stage 8 AI 客服（Python `FastAPI + LangGraph`）。
-- **活跃子票**：从更新后的 `main` 接续 `tickets/active/fulfillment/04-preference-constraint-and-batch-sync.md`，完成后做 Stage 4 收官验收。#02 与 #03 的验收和审查证据归档于 `.archive/tickets/fulfillment/`。UI 翻新已随 PR #24 合入主干，前端 24 项测试和驿站浏览器链路通过，实验工作树已清理。
-- **基线迁移版本**：`main` 已落地至 `V21__allow_webhook_parcel_events.sql`。
+- **里程碑**：Stage 2（V19）、Stage 3（V18）和 Stage 4（V22）已合入。PR #25 交付电商拦截、入站作废与计划撤销，PR #26 交付收货偏好、离线扫码和批量投递结果，主干 CI 通过。
+- **活跃子票**：Stage 5 从 `tickets/active/presence/01-latest-trip-position.md` 接续。Stage 4 交付记录见 `.archive/tickets/fulfillment/`，现场扫码枪、真实承运商签名验证待做。
+- **基线迁移版本**：`V22__add_delivery_preference_and_scan_time.sql`。
 
 ## 已生效的长期决策与隐性约束
 
@@ -26,6 +26,6 @@
 ## 已知技术债与待决事项
 
 - **架构演进边界（ADR-047）**：保留 `JdbcClient + Flyway` 与现有锁序增量演进（禁用 MyBatis-Plus 推翻重写）；MQ 统一采用 **RocketMQ** + `outbox_event` + `mq_consume_dedup`，定时对账采用 **XXL-JOB**；AI 客服后置至 Stage 8 并严禁 Python 直连核心 MySQL。
-- **待交付能力（Stage 4–8）**：Stage 4（`#04` 收货偏好与批量扫码）、Stage 5（Redis GEO/缓存/Redisson/在途 `presence`）、Stage 6（RocketMQ 顺序/延时/DLQ + `settlement_ledger` 红冲 + XXL-JOB T+1 对账）、Stage 7（线程池隔离/Sentinel/MDC TraceID/JMeter 压测）、Stage 8（AI 客服 `tracking/0002` + 离线 Eval）。
+- **待交付能力（Stage 5–8）**：Stage 5（Redis GEO/缓存/Redisson/在途 `presence`）、Stage 6（RocketMQ 顺序/延时/DLQ + `settlement_ledger` 红冲 + XXL-JOB T+1 对账）、Stage 7（线程池隔离/Sentinel/MDC TraceID/JMeter 压测）、Stage 8（AI 客服 `tracking/0002` + 离线 Eval）。
 - **ROADMAP 待复跑项**：地址补分与发布并发、跨收件人越权与会话失效在合并前批次已测，Wave 2 未在单轮 E2E 中重复覆盖，后续整批回归按需补齐。
 - **工程工具链**：T3 Wait 脚本（`scripts/t3-wait.js`）与 `archive-batch.ps1`（注意 `.archive/` 被 `.gitignore` 忽略需 `-f`）沿用现有用法，待有空闲批次再统一优化 `archive-batch.ps1` 的 `-f` 与已删分支兼容。
