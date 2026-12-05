@@ -40,10 +40,10 @@
   - `npm ci --no-audit --no-fund`、`npm run build` 退出 0，通过类型检查和 Vite 构建（`dd-presence01-frontend-build.log`）。`node --test tests/courierWorkbench.test.mjs tests/workbenchEntries.test.mjs tests/stationTime.test.ts tests/batchScanApi.test.ts` 退出 0，23 项通过（`dd-presence01-frontend-tests.log`）。
   - T3 浏览器通过 Vite `15175`、Java `18175`、独立 MySQL `58078/presence01` 与 Redis `62823` 联调。启用 `local,identity-demo,demo-showcase`，用 `courier-chen` 及其本日班次装载一条开放趟次和带领件事件的待送运单 `000PRESENCE01`，夹具结构见 `TripPresenceHttpTests.seed`。用浏览器的合成定位回调先返回拒绝（提示授权），再返回经度 114.312345、纬度 30.623456、精度 8 米（上报 HTTP 200）。退出并用 `operator-xu` 按运单查询，页面显示陈立、同一坐标、北京时间 22:25:48、已有领件流水及 ETA 区域。服务日志为 `dd-presence01-browser-api.log` 和 `dd-presence01-browser-vite.log`。
 - **开发者自检**：核对暂存范围及 `git diff --check`。权限沿用内部查件角色与本人开放趟次语义。位置只写 Redis，收件人响应、ETA 入口和 MySQL 迁移沿用基线。
-- **Unverified Items / Blockers**：独立 Review、真实手机 HTTPS/GPS 实测及 Stage 5 批次验收待办。按票范围执行定向验证。无阻塞。
+- **Unverified Items / Blockers**：真实手机 HTTPS/GPS 实测及 Stage 5 批次验收待办。按票范围执行定向验证。无阻塞。
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**：
-- **复审结论**：
+- **审查者与基线**：T3 Sol low 独立只读审查 `620a1ef..f97e09b`，沿用 23 项后端、23 项前端、构建及浏览器的开发证据。
+- **有效发现**：无代码发现。合并清单要求登记两个公开接口、角色与资源范围、禁缓存与 Redis 降级。
+- **审查结论**：PASS WITH MERGE CHECKLIST。协调者已更新工程接口目录并核对目录行号。
