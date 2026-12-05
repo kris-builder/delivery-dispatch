@@ -2,7 +2,7 @@
 
 **所属 Spec** [在途位置与剩余路程](../../../docs/specs/presence/0001-trip-location-and-remaining-route.md)
 
-**状态** `ready-for-agent`
+**状态** `dev-complete`
 
 **前置依赖 / Worktree** Stage 5 #01 随 PR #27 合入，Flyway V22。分支 `codex/presence-0001-02`。复用点位权限、MySQL 当前保管与停靠站序版本。
 
@@ -21,17 +21,25 @@
 
 ## 验收场景
 
-- [ ] 当前点 → A → B → 目标。A 两票待送，计算两站在前。模拟路段 1、2、1 公里和 4、7、4 分钟，核对顺序、距离 4 公里、耗时 15 分钟及坐标契约。
-- [ ] 已送完、跳过、恢复、待返站和改序后结果符合 Spec。地图回包期间发生改序、点位过期或已完成交付时，旧结果不可用。
-- [ ] 按需逆地理编码成功与失败均可用点位。模拟地图超时或失败后保留实际进度；重复查询不应影响位置 TTL；上报和普通查件不访问地图。
-- [ ] 真实 HTTP/MySQL/Redis 验本人站序、越权查询和端到端读路径，地图用本地模拟。前端定向测试、构建并用合成点位做一次真实浏览器验证。
+- [x] 当前点 → A → B → 目标。A 两票待送，计算两站在前。模拟路段 1、2、1 公里和 4、7、4 分钟，核对顺序、距离 4 公里、耗时 15 分钟及坐标契约。
+- [x] 已送完、跳过、恢复、待返站和改序后结果符合 Spec。地图回包期间发生改序、点位过期或已完成交付时，旧结果不可用。
+- [x] 按需逆地理编码成功与失败均可用点位。模拟地图超时或失败后保留实际进度；重复查询不应影响位置 TTL；上报和普通查件不访问地图。
+- [x] 真实 HTTP/MySQL/Redis 验本人站序、越权查询和端到端读路径，地图用本地模拟。前端定向测试、构建并用合成点位做一次真实浏览器验证。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
-- **Changed Files**：
-- **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+- **Source Branch / Source Commit** `codex/presence-0001-02`，实现提交 `b069336270eee8e3b9c72bbfebf22581acd74962`，基线 `05ae2c7`。
+- **Changed Files** `TripPresence`、`TripPresenceController`、高德适配器 `AmapDirections`、`TripEta`、`TripRoutes`、`RouteEstimateController`、V23 迁移、`TripPositionPanel.vue`、`TripStopOrderPanel.vue` 及两份后端回归测试。
+- **接口** 原停靠确认接口的站点新增可选 `coordinates: { longitude, latitude }`，两项均为 WGS84。跳过的站重新加入时可沿用该站坐标。原位置接口默认返回待送的前置站数，显式加 `?details=true` 请求附近地址。使用 `GET /api/v1/staff/parcels/{parcelId}/remaining-route` 按需获取路线。成功的路线附计算时刻、点位采集时刻、站序版本、米数和道路耗时秒数。现阶段通过响应提供这些字段，离线比较由后续工作接入。
+- **高德契约** WGS84 先按 `coordsys=gps` 转换，每批最多 40 个点，输入坐标对用竖线分隔，结果用分号分隔，经度在前且最多六位小数。相邻路段使用 `/v5/direction/electrobike` 和 `show_fields=cost`，累计方案距离和耗时。逆地理编码使用 `/v3/geocode/regeo` 和 `extensions=base`，可根据 `addressComponent` 生成地址。[坐标转换](https://lbs.amap.com/api/webservice/guide/api/convert) · [路径规划 2.0](https://lbs.amap.com/api/webservice/guide/api/newroute) · [逆地理编码](https://lbs.amap.com/api/webservice/guide/api/georegeo)
+- **地图配置与降级** `delivery.presence.amap.key` 默认为空，配置密钥后启用地图查询。测试以 `delivery.presence.amap.base-url` 指向回环桩服务，使用合成坐标及占位密钥。单次地图请求超时上限 1 秒，一次查询的地图调用共用 5 秒预算。缺少点位、站点坐标、地图配置或有效路段时保留可用的实际进度和独立基础 ETA。
+- **Tests / Test Results**
+  - 红灯。实现前执行 `mvnw.cmd -Dtest=TripPresenceHttpTests#checksStaffAndRecipientBoundariesAndCommittedFulfillmentState test`，新增路线入口断言收到 403，预期 200，退出码 1。日志 `%TEMP%/presence-02-red.log`。
+  - 后端执行 `mvnw.cmd -Dtest=TripPresenceHttpTests,TripEtaMySqlTests,TripStopCoordinatesMigrationTests package`，13 项通过，Spring Boot 打包成功，退出码 0。HTTP/MySQL/Redis 验证覆盖本人站序和跨网点及角色访问限制、同站多票、完成与跳过恢复、回包期间改序或跳站、更新点位和过期、交付前后、返站进度、逆地理失败、路段缺耗时、缺坐标、TTL 保持和普通查件零地图调用。真实 MySQL 验证 V22 旧站序升级到 V23，并保留原站状态。日志 `%TEMP%/presence-02-final-backend.log`。
+  - 前端执行 `node --test tests/*.test.mjs tests/*.test.ts` 和 `npm run build`，25 项通过，类型检查和 Vite 构建通过，退出码均为 0。日志 `%TEMP%/presence-02-front-tests.log`、`%TEMP%/presence-02-front-build.log`。
+  - T3 真实浏览器通过 Vite 5582 访问 Spring Boot 隔离测试实例，从网点操作员登录进入查件，查看合成点位和附近地址，核对目标站前 2 站、道路距离 4 公里、行驶时间 15 分钟。使用真实 MySQL 和 Redis 以及本地高德 HTTP 桩。临时夹具执行退出码 0。日志 `%TEMP%/presence-02-browser-fixture.log`。
+- **开发自检** 核对了实现提交范围、两类地图读入口的员工会话与网点归属、无缓存响应、位置 TTL 和地图回包后的最新状态复核。暂存差异通过 `git diff --cached --check`。
+- **Unverified Items / Blockers** 无开发阻塞。独立 Review、批次验证和正式高德 Key 的联调待完成。本票按派工范围执行定向验证，未运行全量 `verify`。
 
 ## Review 发现
 
