@@ -23,49 +23,72 @@ const action = ref<Action>('PICKUP')
 const reason = ref<string>(failureReasons[0].value)
 const queue = ref<QueueItem[]>([])
 const busy = ref(false)
+const enqueuing = ref(false)
 const error = ref('')
 const pending = computed(() => queue.value.filter(item => item.status === 'pending'))
 
-function persist(next: QueueItem[]) {
-  localStorage.setItem(storageKey, JSON.stringify(next))
-  queue.value = next
+function readQueue(): QueueItem[] {
+  const stored = JSON.parse(localStorage.getItem(storageKey) ?? '[]')
+  if (!Array.isArray(stored)) throw new Error('本机扫码队列格式无效。')
+  return stored
 }
 
-function enqueue() {
-  const no = waybill.value.trim()
-  if (!no || busy.value || queue.value.length >= 100) return
+async function updateQueue(change: (latest: QueueItem[]) => QueueItem[]) {
+  // Keep the same storage key and format so pending events survive deployment.
+  // The lock only surrounds local storage operations, leaving other tabs free during HTTP sync.
+  await navigator.locks.request(storageKey, () => {
+    const next = change(readQueue())
+    localStorage.setItem(storageKey, JSON.stringify(next))
+    queue.value = next
+  })
+}
+
+async function enqueue() {
+  const input = waybill.value
+  const no = input.trim()
+  if (!no || busy.value || enqueuing.value) return
+  enqueuing.value = true
+  error.value = ''
   try {
-    persist([...queue.value, {
-      event: {
-        clientEventId: crypto.randomUUID(), waybillNo: no, action: action.value,
-        occurredAt: beijingScanTime(), payload: action.value === 'FAILURE' ? { reasonCode: reason.value } : {},
-      },
-      status: 'pending',
-    }])
-    waybill.value = ''
-    error.value = ''
+    const event: ScanEvent = {
+      clientEventId: crypto.randomUUID(), waybillNo: no, action: action.value,
+      occurredAt: beijingScanTime(), payload: action.value === 'FAILURE' ? { reasonCode: reason.value } : {},
+    }
+    let added = false
+    await updateQueue(latest => {
+      if (latest.length >= 100) return latest
+      added = true
+      return [...latest, { event, status: 'pending' }]
+    })
+    if (added && waybill.value === input) waybill.value = ''
   } catch {
     error.value = '本机无法保存扫码队列，请保留运单后重试。'
+  } finally {
+    enqueuing.value = false
   }
 }
 
 async function sync() {
-  if (!online.value || busy.value || !pending.value.length) return
+  if (!online.value || busy.value) return
   busy.value = true
   error.value = ''
   try {
+    queue.value = readQueue()
+    const events = pending.value.map(item => item.event)
+    if (!events.length) return
+    const submitted = new Set(events.map(event => event.clientEventId))
     const { accepted, rejected } = await postJson<{ accepted: string[]; rejected: ScanRejection[] }>(
-      '/staff/scan-events/batch-sync', { events: pending.value.map(item => item.event) },
+      '/staff/scan-events/batch-sync', { events },
     )
     const messages = new Map(rejected.map(item => [item.clientEventId, item.message]))
-    persist(queue.value.map((item): QueueItem => {
-      if (item.status !== 'pending') return item
+    await updateQueue(latest => latest.map((item): QueueItem => {
       const id = item.event.clientEventId
+      if (item.status !== 'pending' || !submitted.has(id)) return item
       if (accepted.includes(id)) return { ...item, status: 'accepted' }
       if (messages.has(id)) return { ...item, status: 'rejected', message: messages.get(id) }
       return item
     }))
-    if (accepted.length) emit('synced')
+    if (accepted.some(id => submitted.has(id))) emit('synced')
   } catch (reason) {
     if (reason instanceof ApiError && reason.status === 401) emit('sessionExpired')
     error.value = reason instanceof Error ? reason.message : '同步失败，请用原队列重试。'
@@ -79,24 +102,36 @@ function netChanged() {
   if (online.value) void sync()
 }
 
-function clearDone() {
+async function clearDone() {
   try {
-    persist(pending.value)
+    await updateQueue(latest => latest.filter(item => item.status === 'pending'))
   } catch {
     error.value = '本机无法更新扫码队列。'
   }
 }
 
-onMounted(() => {
+function reloadQueue() {
   try {
-    queue.value = JSON.parse(localStorage.getItem(storageKey) ?? '[]') as QueueItem[]
+    queue.value = readQueue()
   } catch {
     error.value = '本机扫码队列读取失败。'
   }
+}
+
+function storageChanged(event: StorageEvent) {
+  if (event.storageArea === localStorage && (event.key === storageKey || event.key === null)) {
+    reloadQueue()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('storage', storageChanged)
+  reloadQueue()
   window.addEventListener('online', netChanged)
   window.addEventListener('offline', netChanged)
 })
 onUnmounted(() => {
+  window.removeEventListener('storage', storageChanged)
   window.removeEventListener('online', netChanged)
   window.removeEventListener('offline', netChanged)
 })
@@ -118,7 +153,7 @@ onUnmounted(() => {
       <select v-if="action === 'FAILURE'" v-model="reason" aria-label="离线问题件原因">
         <option v-for="choice in failureReasons" :key="choice.value" :value="choice.value">{{ choice.label }}</option>
       </select>
-      <button type="submit" class="primary" :disabled="busy || queue.length >= 100">入队</button>
+      <button type="submit" class="primary" :disabled="busy || enqueuing || queue.length >= 100">入队</button>
     </form>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="queue.length >= 100">队列已满。同步后清除已处理记录即可继续入队。</p>

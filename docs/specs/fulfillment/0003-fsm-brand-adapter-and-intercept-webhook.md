@@ -13,6 +13,12 @@ Status: ready-for-agent（Stage 4 首个实施模块，前置依赖 Stage 1–3 
 3. **外部拦截 Webhook**：新增电商拦截/改址 Webhook 入口，验证共享签名/令牌并经 `operation_receipt` 做幂等占位；在 `READ_COMMITTED` 事务内校验当前状态机位置与实物保管，未终态包裹创建或更新 `parcel_exception` / `exception_action` 并发出跟进待办（同步失效未领出的 `parcel_authorization`），已交付或已退回终态则返回明确业务状态冲突且不产生伪拦截。
 4. **入站作废与计划撤销收口**：补齐 `POST /api/v1/staff/inbound-receipts/{receiptId}/voids` 与 `POST /api/v1/staff/delivery-plans/{planId}/revocations`，复用生成列 `active_parcel_id` 与 `sort_credit.void_event_id` 闭环原路回滚与审计留痕。
 
+5. **逐票收货偏好**：`PUT /api/v1/recipient/preferences` 用收件人会话和 CSRF 接收 `{parcelId, homeOnly}`，成功 `200` 返回同形对象。查件详情回传 `homeOnly`，越权与不存在均返回同构 `404 RESOURCE_NOT_FOUND`。为真时，`GET /api/v1/staff/transfer-batches/candidates` 驿站候选扫码和 `POST /api/v1/staff/transfer-batches` 发布均返回 `409 PREFERENCE_HOME_ONLY`。发布在运单行锁下复核偏好。改回允许自取后按现行约定与授权规则校验。
+6. **配送员离线扫码与批量投递**：使用员工会话与 CSRF，每批接收 1–100 条。业务冲突逐条返回，已有提交以 `clientEventId` 幂等。
+   - `POST /api/v1/staff/scan-events/batch-sync` 接收 `{events: [{clientEventId, waybillNo, action, occurredAt, payload}]}`。`action` 支持 `PICKUP`、`SIGNOFF`、`FAILURE`，领件可传 `payload.expectedAuthorizationVersion`，问题件须传 `payload.reasonCode`，`occurredAt` 使用带 `+08:00` 的 ISO 8601 时间。按入队顺序提交，返回 `200 {accepted, rejected: [{clientEventId, code, message}]}`。
+   - `POST /api/v1/staff/delivery-signoffs/batch` 与 `POST /api/v1/staff/delivery-failures/batch` 接收 `{items: [{clientEventId, parcelId, reasonCode?}]}`，按 `parcelId` 数值升序提交，返回 `200 {succeeded, failed: [{clientEventId, code, message}]}`。问题件须传 `reasonCode`（`RECIPIENT_UNREACHABLE` 或 `ACCESS_BLOCKED`），离线问题件同样适用。
+   - `accepted` 与 `succeeded` 是成功的 ID 数组。超时、断网或 500 后沿用原 `clientEventId` 和原请求内容重试。已提交项按原结果重放。浏览器按账号隔离离线队列，跨标签页更新时保留已保存记录，同步回包只更新本次提交的 ID。
+
 ## 实现决定
 
 - **严格兼容现有强一致底座**：保留 `JdbcClient + Flyway`、既有锁序（见 [STATE.md](../../../tickets/STATE.md#L16)）与 `operation_receipt` 占位校验；禁止破坏现有生成列唯一约束。
@@ -23,6 +29,8 @@ Status: ready-for-agent（Stage 4 首个实施模块，前置依赖 Stage 1–3 
 
 - **单元测试**：显式状态机全量合法/非法跃迁单测、`BrandWaybillAdapterFactory` 对多品牌报文及未知品牌报错单测。
 - **MySQL + HTTP 集成测试**：Testcontainers MySQL 8.4 验证 Flyway `V20+` 空库与存量数据升级；并发 10 次重复拦截 Webhook 只落一条异常；已交付包裹拒绝拦截；入站作废同步扣回 `sort_credit` 且允许重新入站；计划撤销在未领时全部失效授权、有件已领走时整批 `409` 拒绝。
+
+- **#04 验收**：本人偏好更新及同构 404，必须上门阻止驿站扫码和发布，撤回限制后放行。验证 5 条离线事件的重复和部分拒绝、10 件投递结果的并发重放与写入故障恢复，以及同账号在两个离线标签页扫码并重载后保留队列。
 
 ## 相关链接
 

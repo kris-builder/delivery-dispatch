@@ -39,13 +39,16 @@
   - `node --test tests/batchScanApi.test.ts tests/courierWorkbench.test.mjs tests/workbenchEntries.test.mjs` 20 项通过，`npm run build`（含 `vue-tsc`）通过，均退出码 0。日志 `%TEMP%/s4-04-web-tests.log`、`%TEMP%/s4-04-web-build.log`。
   - 真实浏览器冒烟 1 轮通过，退出码 0。Playwright + Edge，Vite `5549`、Java `8849`、独立 MySQL `33429`。收件人保存必须上门，分拨候选扫码与已选件发布均返回 `409 PREFERENCE_HOME_ONLY`，改回允许后扫码和发布通过。断网入队后恢复网络自动回传，随后完成批量签收、批量问题件，核对三个包裹状态、分拨批次数及离线时间回执。日志及本地复现夹具与脚本在 `%TEMP%/s4-04-smoke/`。T3 浏览器仍在下载，使用仓库已有 Playwright 运行。
 - **开发自检**：核对角色、CSRF、运单精确匹配、越权和不存在同构 404、重放归属、旧接口回执、逐票事务边界及 Flyway 默认值。检查暂存差异与范围，根工作树保留原有 `docs/ORCHESTRATION.md` 改动。
-- **Unverified Items / Blockers**：独立 Review、合入后的 Stage 4 全量 `verify` 与真实扫码枪验收待做。开发阻塞无。
+- **Unverified Items / Blockers**：P2 独立复核、合入后的 Stage 4 全量 `verify` 与真实扫码枪验收待做。开发阻塞无。
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**（严重度 | `file:line` | 依据与修复要求）：
-- **复审结论**：
+- **审查与基线**：#04 独立审查，`c22834f4412ad1cef4df02b9499e7907e0475fe4`。
+- **有效发现**：P2 · `web/src/OfflineSyncPanel.vue:29`。同一账号两个标签页各持有过期数组，扫入或收到回包时整数组覆盖本机存储，可能丢失未上传的扫码记录。
+- **返修**：沿用账号作用域、原 `localStorage` 键及存储格式。入队、应用回包和清除已处理记录都在同账号 Web Lock 内重读最新数据再写回，其他标签页用 `storage` 事件刷新。同步请求在锁外等待，回包只更新此批提交且仍待同步的 ID。已拒绝条目保留原因，请求失败保留原 ID 重试。
+- **定向回归**：北京时间 2026-12-05，`node web/tests/offlineQueue.e2e.mjs`（本地 Vite `5550`，Playwright + Edge，合成 API）。旧实现退出码 1，双页同时入队后持久化队列缺失 `000RIGHT`（`%TEMP%/s4-04-fix1-red.log`）。修复后退出码 0，验证已有待传记录、双页离线扫码并重新打开、500 后原 ID 重试、同步等待时另一页入队、回包忽略未提交 ID、异常明细和账号隔离（`%TEMP%/s4-04-fix1-green.log`）。
+- **其他验证**：同上三组前端测试 20 项及 `npm run build` 均通过，退出码 0（`%TEMP%/s4-04-fix1-web-tests.log`、`%TEMP%/s4-04-fix1-build.log`）。复用前一轮 MySQL 27 项和真实服务浏览器冒烟。合并清单已补充 fulfillment/0003 Spec 和 ENGINEERING 公开接口，并通过 `node scripts/sync-doc-toc.mjs --check`。
+- **复审结论**：开发返修及自检通过，待独立复核 P2。
 
 ## 交接摘要 (UTF-8)
 
@@ -53,7 +56,7 @@
 - **本轮约束**：严格按 `parcel_id` 升序锁定批量条目；`occurredAt` 与落库时间统一 `+08:00`。
 - **接口**：偏好 PUT 接收 `{parcelId, homeOnly}`，查件详情回传 `homeOnly`。离线支持 `PICKUP`、`SIGNOFF`、`FAILURE`，`payload` 可带领件授权版本或问题件原因。在线两种批量入口接收 `{items: [{clientEventId, parcelId, reasonCode?}]}`，失败登记需要原因。每批 1–100 条。成功数组为去重后的 `clientEventId`，失败明细带原标识和错误。
 - **提交语义**：离线按入队顺序执行，在线投递批量按数字 `parcel_id` 升序执行。每件独立使用 `READ_COMMITTED`，沿用原写入锁序与状态机。业务冲突只回滚当件并继续，数据库故障返回 500，已提交项可用原 ID 重放。客户端扫码时间按北京时间保存在回执，履约状态和审计事件继续使用服务端提交链路时间。
-- **下一步**：独立 Review，随 Stage 4 收官执行 1 次主线全量 `verify` 与自动复盘。
+- **下一步**：独立复核 P2，随 Stage 4 收官执行 1 次主线全量 `verify` 与自动复盘。
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
