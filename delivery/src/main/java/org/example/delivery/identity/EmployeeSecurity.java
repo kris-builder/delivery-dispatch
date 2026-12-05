@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -76,6 +77,10 @@ class EmployeeSecurity {
                 .csrf(csrf -> csrf.csrfTokenRepository(csrfTokens))
                 .addFilterBefore(new EmployeeRequestFilter(accounts, json), CsrfFilter.class)
                 .authorizeHttpRequests(auth -> auth
+                        // MVC redispatches an admitted SSE request to finish its already committed response.
+                        .requestMatchers(request -> request.getDispatcherType() == DispatcherType.ASYNC
+                                && request.getRequestURI().equals(request.getContextPath() + "/api/v1/staff/me/intercept-events")
+                                && Boolean.TRUE.equals(request.getAttribute("courierInterceptStreamAdmitted"))).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf", "/api/v1/system/health").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/employee-auth/login")
                         .access((authentication, request) -> new AuthorizationDecision(

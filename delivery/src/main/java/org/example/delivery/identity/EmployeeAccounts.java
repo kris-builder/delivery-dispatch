@@ -12,7 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-class EmployeeAccounts {
+public class EmployeeAccounts {
     private static final String ACTIVE_ACCOUNTS = """
             SELECT a.id, a.role_code, a.worker_id, a.password_hash, a.must_change_password, a.session_version,
                    u.id AS unit_id, u.name AS unit_name, u.timezone, n.id AS network_id
@@ -52,7 +52,7 @@ class EmployeeAccounts {
         return account.orElseThrow().principal();
     }
 
-    boolean isCurrent(EmployeePrincipal principal) {
+    public boolean isCurrent(EmployeePrincipal principal) {
         return findActive("a.id", principal.accountId()).map(Account::principal)
                 .filter(principal::equals).isPresent();
     }
