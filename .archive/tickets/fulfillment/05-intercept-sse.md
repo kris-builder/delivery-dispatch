@@ -2,7 +2,7 @@
 
 **所属规则** [履约拦截 Spec](../../../docs/specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md)与[Stage 5 路线图](../../../docs/ROADMAP.md#mvp-过关后怎么补)
 
-**状态** `dev-complete`
+**状态** `merged`（PR #29 · Merge Commit `97f3b98a287b2dba5d8b11399502e15f53c0d4d7`）
 
 **基线与依赖** 开发从 PR #28 通过 CI 的提交接续，推送前核对实际合并基线。复用已合入的拦截回调、异常待办、会话授权和配送员工作台。
 
@@ -37,3 +37,7 @@
 - **审查者与基线**：T3 Sol low 只读审查 `951a917..38aaf75`。
 - **有效发现**：无代码返修项。合并清单要求补 SSE 和待办接口契约，已补履约 Spec 与接口目录。
 - **审查结论**：PASS WITH MERGE CHECKLIST。复用 14 项后端、26 项前端、构建及浏览器证据。实网代理与多实例尚未验证。
+
+## 集成验收
+
+- 协调者提 PR 前在受审提交运行完整 Maven verify，167 项通过、0 失败、0 跳过。PR #29 必需前后端 CI 通过并合入 main。实网代理与多实例仍待验证。
