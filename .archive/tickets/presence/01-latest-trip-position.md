@@ -2,7 +2,7 @@
 
 **所属 Spec** [在途位置与剩余路程](../../../docs/specs/presence/0001-trip-location-and-remaining-route.md)
 
-**状态** `dev-complete`
+**状态** `merged`（PR #27 · Merge Commit `2fbdd4c997ba895803f33511d327315ce0c1295c`）
 
 **前置依赖 / Worktree** Stage 4 已合入，V22 基线。分支 `codex/presence-0001-01`。复用本人有效趟次、站内按运单查询和保管状态。
 
