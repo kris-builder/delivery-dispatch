@@ -308,16 +308,6 @@ tbody th { font-weight: 500; }
 .phone-body .op-details { padding: 0; }
 .op-details > summary { padding: 14px; font-size: 15px; }
 .op-details-body { display: grid; gap: 14px; padding: 0 14px 14px; }
-.preference-alert {
-  padding: 10px 12px;
-  border: 1px solid var(--c-violet-line);
-  border-left: 3px solid var(--c-violet);
-  border-radius: var(--radius-sm);
-  background: var(--c-violet-soft);
-  color: var(--c-violet-strong);
-  font-size: 13px;
-  font-weight: 600;
-}
 @media (max-width: 520px) {
   .phone-stage { padding: 0; }
   .phone-shell { width: 100%; height: 100vh; min-height: 100vh; border: 0; border-radius: 0; box-shadow: none; }

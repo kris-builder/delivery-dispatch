@@ -2,13 +2,12 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import EtaPanel from './EtaPanel.vue'
 import { startEtaRefresh } from './etaApi'
-import { ApiError, postJson, requestJson } from './api'
+import { ApiError, postJson, putJson, requestJson } from './api'
 import { classifyFromEventType, DEMO_WAYBILL_MAP } from './demoData'
 import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
 import AiChatPanel from './AiChatPanel.vue'
-import { readDemoPreference, writeDemoPreference, type DemoDeliveryPreference } from './demoPreferences'
 import {
   getRecipientParcel, listRecipientParcels, type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
 } from './recipientApi'
@@ -29,13 +28,29 @@ const error = ref('')
 const parcels = ref<RecipientParcelPage | null>(null)
 const detail = ref<RecipientParcelDetail | null>(null)
 const etaFailed = ref(false)
-// 收货偏好本地演示 + AI 客服演示会话（真实下发/对话接口待后端接入）
-const preference = ref<DemoDeliveryPreference>(readDemoPreference())
+const homeOnly = ref(false)
+const savingPreference = ref(false)
 const chatOpen = ref(false)
 const chatWaybill = ref('')
-function savePreference() {
-  writeDemoPreference(preference.value)
-  notify('收货偏好已保存（本地演示），操作员/分拣员扫演示运单可见强提醒', 'success')
+watch(() => detail.value?.parcelId, () => { homeOnly.value = detail.value?.homeOnly ?? false })
+
+async function savePreference() {
+  const parcelId = detail.value?.parcelId
+  if (!parcelId || savingPreference.value) return
+  savingPreference.value = true
+  try {
+    const saved = await putJson<{ parcelId: string; homeOnly: boolean }>('/recipient/preferences', {
+      parcelId, homeOnly: homeOnly.value,
+    })
+    if (detail.value?.parcelId === saved.parcelId) {
+      detail.value = { ...detail.value, homeOnly: saved.homeOnly }
+    }
+    notify('收货偏好已保存。', 'success')
+  } catch (reason) {
+    notify(reason instanceof Error ? reason.message : '保存偏好失败。', 'error')
+  } finally {
+    savingPreference.value = false
+  }
 }
 function openChat(waybillNo?: string) {
   chatWaybill.value = waybillNo ?? ''
@@ -330,6 +345,16 @@ function logout() {
           <time :datetime="pickupFact.occurredAt">{{ formatBeijingTime(pickupFact.occurredAt) }}</time>
         </section>
         <h2 class="panel-title">履约时间轴</h2>
+        <section class="panel stack preference-card" aria-label="收货偏好">
+          <strong>收货偏好</strong>
+          <label class="preference-option">本运单配送限制
+            <select v-model="homeOnly" :disabled="savingPreference">
+              <option :value="false">允许驿站或柜自取</option>
+              <option :value="true">必须送货上门</option>
+            </select>
+          </label>
+          <button type="button" class="primary" :disabled="savingPreference" @click="savePreference">保存偏好</button>
+        </section>
         <EtaPanel :estimate="detail.eta" :actual-delivery="detail.actualDelivery" :refresh-error="etaFailed"
           :refreshable="!busy" @refresh="openParcel(detail.parcelId)" />
         <p v-if="!detail.timeline.length" class="empty-state">暂无可公开的履约进度。</p>
@@ -402,23 +427,6 @@ function logout() {
           <button type="button" :disabled="busy || parcels.page * parcels.pageSize >= parcels.total"
                   @click="changePage(parcels.page + 1)">下一页</button>
         </nav>
-        <section class="panel stack preference-card" aria-label="收货偏好">
-          <div class="actions">
-            <strong>收货偏好</strong>
-            <span class="badge badge--violet">本地演示</span>
-          </div>
-          <p class="muted">设置后实时下发至片区网点分拣格口规则，分拣员/操作员扫码您的包裹时即刻强提醒。</p>
-          <div class="preference-options">
-            <label class="preference-option"><input type="checkbox" v-model="preference.mustHome"> 必须送货上门</label>
-            <label class="preference-option"><input type="checkbox" v-model="preference.station"> 放驿站自取</label>
-            <label class="preference-option"><input type="checkbox" v-model="preference.callFirst"> 派前必须电联</label>
-          </div>
-          <div class="actions">
-            <button type="button" class="primary" @click="savePreference">保存偏好（演示）</button>
-            <button type="button" @click="openChat()">AI 客服（演示）</button>
-          </div>
-          <p class="muted">偏好下发接口待后端接入；当前保存在本机浏览器，可在操作员/分拣员端扫演示运单查看联动强提醒。</p>
-        </section>
       </template>
       <button v-else-if="!busy" type="button" @click="changePage(1)">重新读取包裹</button>
     </section>

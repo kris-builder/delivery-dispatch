@@ -88,11 +88,12 @@ class RecipientParcels {
     public Optional<Detail> detail(String phone, long parcelId) {
         // Probe the recipient's phone/id index for both misses, before reading any event or agreement.
         var parcel = ownedQuery("""
-                SELECT p.id, p.waybill_no, p.stage
+                SELECT p.id, p.waybill_no, p.stage, p.preference_home_only
                 FROM parcel p FORCE INDEX (ix_parcel_recipient_phone)
                 WHERE p.id = :id AND
                 """ + OWN_PHONE, phone).param("id", parcelId)
-                .query((row, index) -> new Parcel(row.getString("id"), row.getString("waybill_no"), row.getString("stage"))).optional();
+                .query((row, index) -> new Parcel(row.getString("id"), row.getString("waybill_no"), row.getString("stage"),
+                        row.getBoolean("preference_home_only"))).optional();
         if (parcel.isEmpty()) {
             return Optional.empty();
         }
@@ -117,7 +118,30 @@ class RecipientParcels {
                 .query((row, index) -> publicEvent(row)).list();
         var owned = parcel.orElseThrow();
         return Optional.of(new Detail(owned.id(), owned.waybillNo(), agreement.orElseThrow().method(), timeline,
-                estimates.recipientEstimate(parcelId, owned.stage()), estimates.actualDelivery(parcelId, owned.stage())));
+                estimates.recipientEstimate(parcelId, owned.stage()), estimates.actualDelivery(parcelId, owned.stage()),
+                owned.homeOnly()));
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public boolean updatePreference(String phone, long parcelId, boolean homeOnly) {
+        var owned = ownedQuery("""
+                SELECT p.id FROM parcel p FORCE INDEX (ix_parcel_recipient_phone)
+                WHERE p.id = :id AND
+                """ + OWN_WITH_FULFILLMENT, phone).param("id", parcelId).query(Long.class).optional();
+        if (owned.isEmpty()) {
+            return false;
+        }
+        // Recheck under the primary row lock used by inbound writes and transfer publication.
+        var locked = ownedQuery("""
+                SELECT p.id FROM parcel p FORCE INDEX (PRIMARY) WHERE p.id = :id AND
+                """ + OWN_WITH_FULFILLMENT + " FOR UPDATE", phone).param("id", parcelId)
+                .query(Long.class).optional();
+        if (locked.isEmpty()) {
+            return false;
+        }
+        jdbc.sql("UPDATE parcel SET preference_home_only = :homeOnly WHERE id = :id")
+                .param("id", parcelId).param("homeOnly", homeOnly).update();
+        return true;
     }
 
     private JdbcClient.StatementSpec ownedQuery(String sql, String phone) {
@@ -135,12 +159,12 @@ class RecipientParcels {
                 row.getString("point_name_snapshot"), row.getString("destination_snapshot"));
     }
 
-    private record Parcel(String id, String waybillNo, String stage) {}
+    private record Parcel(String id, String waybillNo, String stage, boolean homeOnly) {}
     private record Agreement(String method) {}
     record Summary(String parcelId, String waybillNo, Event latestEvent) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Event(String eventType, String label, OffsetDateTime occurredAt, String stationName, String stationAddress) {}
     record Page(List<Summary> items, int page, int pageSize, long total) {}
     record Detail(String parcelId, String waybillNo, String agreedMethod, List<Event> timeline,
-                  RouteEstimates.EstimateView eta, RouteEstimates.ActualDelivery actualDelivery) {}
+                  RouteEstimates.EstimateView eta, RouteEstimates.ActualDelivery actualDelivery, boolean homeOnly) {}
 }

@@ -85,6 +85,10 @@ public class ApiProblems {
         private final String code;
         private final List<Conflict> conflicts;
 
+        public String code() {
+            return code;
+        }
+
         public Failure(HttpStatus status, String code, String detail) {
             this(status, code, detail, List.of());
         }

@@ -23,6 +23,7 @@ export type RecipientParcelPage = {
 }
 
 export type RecipientParcelDetail = {
+  homeOnly: boolean
   parcelId: string
   waybillNo: string
   agreedMethod: 'HOME' | 'PICKUP' | null

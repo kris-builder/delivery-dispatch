@@ -63,7 +63,11 @@ export async function patchJson<T>(path: string, data: Record<string, string | b
   return writeJson<T>('PATCH', path, data, {})
 }
 
-async function writeJson<T>(method: 'POST' | 'PATCH', path: string, data: unknown, options: WriteOptions): Promise<T> {
+export async function putJson<T>(path: string, data: unknown): Promise<T> {
+  return writeJson<T>('PUT', path, data, {})
+}
+
+async function writeJson<T>(method: 'POST' | 'PATCH' | 'PUT', path: string, data: unknown, options: WriteOptions): Promise<T> {
   const csrf = await requestJson<{ headerName: string; token: string }>('/auth/csrf', { signal: options.signal })
   const headers = new Headers({ [csrf.headerName]: csrf.token })
   if (data) headers.set('Content-Type', 'application/json')

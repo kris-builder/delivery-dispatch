@@ -41,24 +41,32 @@ public class CourierDelivery {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result deliver(EmployeePrincipal employee, long parcelId, String key) {
+        return deliver(employee, parcelId, key, null);
+    }
+
+    Result deliver(EmployeePrincipal employee, long parcelId, String key, BatchScan scan) {
         long worker = pickups.requireNetworkCourier(employee);
-        return record(employee, worker, parcelId, key, Action.DELIVERED, null);
+        return record(employee, worker, parcelId, key, Action.DELIVERED, null, scan);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result fail(EmployeePrincipal employee, long parcelId, JsonNode reasonNode, String key) {
+        return fail(employee, parcelId, reasonNode, key, null);
+    }
+
+    Result fail(EmployeePrincipal employee, long parcelId, JsonNode reasonNode, String key, BatchScan scan) {
         long worker = pickups.requireNetworkCourier(employee);
         String reason = InboundBatches.requiredText(reasonNode, 32, "失败原因");
         if (!FAILURE_REASONS.contains(reason)) {
             throw InboundBatches.invalid("请选择有效的到场投递失败原因。");
         }
-        return record(employee, worker, parcelId, key, Action.FAILED, reason);
+        return record(employee, worker, parcelId, key, Action.FAILED, reason, scan);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result receive(EmployeePrincipal employee, long parcelId, String key) {
         InboundReceipts.requireOperator(employee);
-        return record(employee, null, parcelId, key, Action.RETURNED, null);
+        return record(employee, null, parcelId, key, Action.RETURNED, null, null);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -68,18 +76,19 @@ public class CourierDelivery {
         long parcelId = jdbc.sql("SELECT id FROM parcel WHERE network_id = :unit AND waybill_no = :waybill")
                 .param("unit", employee.unitId()).param("waybill", waybill)
                 .query(Long.class).optional().orElseThrow(CourierDelivery::notFound);
-        return record(employee, null, parcelId, key, Action.RETURNED, null);
+        return record(employee, null, parcelId, key, Action.RETURNED, null, null);
     }
 
     private Result record(EmployeePrincipal employee, Long courier, long parcelId, String key,
-                          Action action, String reason) {
+                          Action action, String reason, BatchScan scan) {
         if (parcelId <= 0) {
             throw InboundBatches.invalid("包裹标识无效。");
         }
         OperationReceipts.requireOperationKey(key);
         long unit = employee.unitId();
         byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new Fingerprint(parcelId, reason)));
-        var operation = operations.reserveOperation(employee.accountId(), action.eventType, key, hash);
+        var operation = scan == null ? operations.reserveOperation(employee.accountId(), action.eventType, key, hash)
+                : scan.reserve(operations, json, employee.accountId());
         if (operation.result() != null) {
             Result replay = json.readValue(operation.result(), Result.class);
             if (!replay.originUnitId().equals(Long.toString(unit))

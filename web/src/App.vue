@@ -50,6 +50,12 @@ const roleNames = {
 }
 
 const employee = ref<EmployeeSession | null>(null)
+const courierScanRevision = ref(0)
+const courierWorkbench = ref<InstanceType<typeof CourierWorkbenchPanel> | null>(null)
+
+function refreshCourierWorkbench() {
+  void courierWorkbench.value?.refresh()
+}
 const recipientConnected = ref(false)
 const loading = ref(true)
 const working = ref(false)
@@ -255,9 +261,12 @@ async function logout() {
     <template #actions>
       <button type="button" :disabled="working" @click="logout">退出</button>
     </template>
-    <CourierWorkbenchPanel :key="employee.employeeId" @session-expired="sessionExpired" />
-    <BatchOpsPanel :key="`batch-${employee.employeeId}`" />
-    <OfflineSyncPanel :key="`offline-${employee.employeeId}`" />
+    <CourierWorkbenchPanel ref="courierWorkbench" :key="employee.employeeId" @session-expired="sessionExpired" />
+    <BatchOpsPanel :key="`batch-${employee.employeeId}`" :revision="courierScanRevision"
+      @committed="refreshCourierWorkbench" @session-expired="sessionExpired" />
+    <OfflineSyncPanel :key="`offline-${employee.employeeId}`"
+      :account-scope="`${employee.unitId}:${employee.employeeId}:${employee.workerId}`"
+      @synced="courierScanRevision++; refreshCourierWorkbench()" @session-expired="sessionExpired" />
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </PhoneShell>
 

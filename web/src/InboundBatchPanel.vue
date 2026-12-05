@@ -6,7 +6,6 @@ import AreaAssignmentPanel from './AreaAssignmentPanel.vue'
 import SortCreditsPanel from './SortCreditsPanel.vue'
 import QuarantineReviewPanel from './QuarantineReviewPanel.vue'
 import { createStationTime } from './stationTime'
-import { demoPreferenceReminder } from './demoPreferences'
 import demo from '../../fixtures/mvp.json'
 
 interface BatchSummary {
@@ -105,9 +104,6 @@ const quarantineCounts = computed(() => {
   return counts
 })
 // 最近一次扫码的运单命中演示偏好时，展示分拣强提醒（真实偏好以后端下发为准）
-const scanPreference = computed(() =>
-  history.value.length ? demoPreferenceReminder(history.value[0].waybill) : null,
-)
 
 function showError(reason: unknown) {
   if (reason instanceof ApiError && reason.status === 401) {
@@ -338,9 +334,6 @@ async function saveQuarantine() {
         <code>{{ history[0].waybill }}</code>
         <strong>{{ history[0].message }}</strong>
       </div>
-      <p v-if="mobile && scanPreference" class="preference-alert" role="note">
-        收件人偏好：{{ scanPreference }}（演示联动 · 待后端下发）
-      </p>
       <div v-if="!dispatcher" class="scan-controls">
         <button v-if="!scanning" type="button" class="scan-start" :disabled="loading" @click="startScanning">开始扫码</button>
         <form v-else class="scan-form" @submit.prevent="queueScan">

@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { nextTick, onMounted, ref } from 'vue'
 import { requestJson } from './api'
 import TransferHandoverPanel from './TransferHandoverPanel.vue'
-import { demoPreferenceReminder } from './demoPreferences'
 import { stationsPath, useStationActions, type Page } from './stationApi'
 
 const props = defineProps<{ stationId: string; leader: boolean }>()
@@ -25,7 +24,6 @@ const actionLabels = {
   'home-delivery-requests': '登记改上门诉求',
 }
 // 扫入的演示运单命中收件人偏好时，派前强提醒（真实偏好以后端下发为准）
-const scanPreference = computed(() => demoPreferenceReminder(waybill.value.trim()))
 
 async function load(page: number) {
   const query = new URLSearchParams({ page: String(page) })
@@ -99,9 +97,6 @@ async function submit() {
       <h2>驿站扫码作业</h2>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <p v-if="status" role="status">{{ status }}</p>
-      <p v-if="scanPreference" class="preference-alert" role="note">
-        收件人偏好：{{ scanPreference }}（演示联动 · 待后端下发）
-      </p>
       <form @submit.prevent="submit">
         <fieldset :disabled="busy">
           <label v-if="leader">扫码操作

@@ -87,6 +87,7 @@ class EmployeeSecurity {
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/logout")
                         .hasAnyAuthority(EMPLOYEE_AUTHORITY, RECIPIENT_AUTHORITY)
                         .requestMatchers(HttpMethod.GET, "/api/v1/recipient-auth/session").hasAuthority(RECIPIENT_AUTHORITY)
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/recipient/preferences").hasAuthority(RECIPIENT_AUTHORITY)
                         .requestMatchers(HttpMethod.GET, "/api/v1/me/**").hasAuthority(RECIPIENT_AUTHORITY)
                         .requestMatchers(HttpMethod.POST, "/api/v1/employee-auth/password-changes")
                         .hasAuthority(EMPLOYEE_AUTHORITY)
