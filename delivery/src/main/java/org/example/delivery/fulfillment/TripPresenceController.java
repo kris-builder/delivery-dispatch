@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -28,7 +29,14 @@ class TripPresenceController {
 
     @GetMapping("/parcels/{parcelId}/trip-position")
     ResponseEntity<TripPresence.View> position(@AuthenticationPrincipal EmployeePrincipal actor,
-                                               @PathVariable long parcelId) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(presence.find(actor, parcelId));
+                                               @PathVariable long parcelId,
+                                               @RequestParam(defaultValue = "false") boolean details) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(presence.find(actor, parcelId, details));
+    }
+
+    @GetMapping("/parcels/{parcelId}/remaining-route")
+    ResponseEntity<TripPresence.RouteView> route(@AuthenticationPrincipal EmployeePrincipal actor,
+                                                @PathVariable long parcelId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(presence.route(actor, parcelId));
     }
 }

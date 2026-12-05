@@ -3,9 +3,12 @@ package org.example.delivery.fulfillment;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import org.example.delivery.eta.TripEta;
+import org.example.delivery.eta.TripRoutes.Coordinates;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
@@ -39,10 +42,13 @@ class TripPresence {
     private final CourierPickups pickups;
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
+    private final TripEta eta;
+    private final AmapDirections maps;
     private final Duration ttl;
     private final String keyPrefix;
 
     TripPresence(JdbcClient jdbc, CourierPickups pickups, StringRedisTemplate redis, ObjectMapper json,
+                 TripEta eta, AmapDirections maps,
                  @Value("${delivery.presence.ttl:5m}") Duration ttl,
                  @Value("${delivery.presence.key-prefix:delivery:presence:}") String keyPrefix) {
         if (ttl.toMillis() <= 0 || keyPrefix.isBlank()) {
@@ -52,6 +58,8 @@ class TripPresence {
         this.pickups = pickups;
         this.redis = redis;
         this.json = json;
+        this.eta = eta;
+        this.maps = maps;
         this.ttl = ttl;
         this.keyPrefix = keyPrefix;
     }
@@ -97,34 +105,79 @@ class TripPresence {
         }
     }
 
-    View find(EmployeePrincipal actor, long parcelId) {
+    View find(EmployeePrincipal actor, long parcelId, boolean details) {
+        var before = snapshot(actor, parcelId);
+        if (!details || before.point() == null || !maps.configured()) {
+            return before.view(null);
+        }
+        var address = maps.address(before.point().coordinates());
+        var after = snapshot(actor, parcelId);
+        return after.view(before.samePosition(after) ? address : null);
+    }
+
+    RouteView route(EmployeePrincipal actor, long parcelId) {
+        var before = snapshot(actor, parcelId);
+        if (before.stops().isEmpty()) {
+            return new RouteView(before.view(null), RouteStatus.NO_CONFIRMED_STOP, null);
+        }
+        if (before.point() == null) {
+            return new RouteView(before.view(null), RouteStatus.NO_POSITION, null);
+        }
+        if (!maps.configured() || before.stops().stream().anyMatch(stop -> stop.coordinates() == null)) {
+            return new RouteView(before.view(null), RouteStatus.MAP_UNAVAILABLE, null);
+        }
+        var points = new ArrayList<Coordinates>();
+        points.add(before.point().coordinates());
+        before.stops().forEach(stop -> points.add(stop.coordinates()));
+        var cost = maps.route(points);
+        var calculatedAt = BeijingTime.fromDatabase(BeijingTime.now());
+        var after = snapshot(actor, parcelId);
+        if (!before.samePosition(after) || before.trip().version() != after.trip().version()
+                || !before.stops().equals(after.stops())) {
+            return new RouteView(after.view(null), RouteStatus.STALE, null);
+        }
+        if (cost == null) {
+            return new RouteView(after.view(null), RouteStatus.MAP_UNAVAILABLE, null);
+        }
+        return new RouteView(after.view(null), RouteStatus.AVAILABLE,
+                new RoadEstimate(Long.toString(after.trip().version()), calculatedAt, after.point().capturedAt(),
+                        cost.meters(), cost.seconds()));
+    }
+
+    private Snapshot snapshot(EmployeePrincipal actor, long parcelId) {
         InboundBatches.requireNetworkStaff(actor, false);
         var trip = currentTrip(actor.unitId(), parcelId);
         if (trip.id() == null) {
-            return new View(ViewStatus.NOT_IN_DELIVERY, null, null);
+            return new Snapshot(trip, null, List.of());
         }
-        Point point;
-        try {
-            var value = redis.opsForValue().get(key(trip.id()));
-            point = value == null ? null : json.readValue(value, StoredPoint.class).point();
-        } catch (DataAccessException | tools.jackson.core.JacksonException ex) {
-            log.debug("Trip position read unavailable ({})", ex.getClass().getSimpleName());
-            point = null;
-        }
-        // Fulfillment may have committed while Redis was being read.
+        var point = latestPoint(trip.id());
+        // Read committed fulfillment again after Redis and use only the current stop version.
         var current = currentTrip(actor.unitId(), parcelId);
         if (current.id() == null) {
-            return new View(ViewStatus.NOT_IN_DELIVERY, null, null);
+            return new Snapshot(current, null, List.of());
         }
-        if (!Objects.equals(trip.id(), current.id()) || point == null || !point.expiresAt().toInstant().isAfter(Instant.now())) {
-            return new View(ViewStatus.UNAVAILABLE, current.courierName(), null);
+        var stops = current.version() == 0 ? List.<TripEta.RemainingStop>of()
+                : eta.remainingStops(current.id(), current.version(), parcelId);
+        if (!Objects.equals(trip.id(), current.id()) || point == null
+                || !point.expiresAt().toInstant().isAfter(Instant.now())) {
+            point = null;
         }
-        return new View(ViewStatus.AVAILABLE, current.courierName(), point);
+        return new Snapshot(current, point, stops);
+    }
+
+    private Point latestPoint(long tripId) {
+        try {
+            var value = redis.opsForValue().get(key(tripId));
+            return value == null ? null : json.readValue(value, StoredPoint.class).point();
+        } catch (DataAccessException | tools.jackson.core.JacksonException ex) {
+            log.debug("Trip position read unavailable ({})", ex.getClass().getSimpleName());
+            return null;
+        }
     }
 
     private ActiveTrip currentTrip(long unit, long parcelId) {
         return jdbc.sql("""
-                SELECT t.id AS trip_id, w.display_name
+                SELECT t.id AS trip_id, w.display_name, t.route_version
                 FROM parcel p
                 LEFT JOIN trip_parcel tp ON tp.active_parcel_id = p.id AND p.stage = 'OUT_FOR_DELIVERY'
                 LEFT JOIN delivery_trip t ON t.id = tp.trip_id AND t.origin_unit_id = p.network_id
@@ -132,7 +185,7 @@ class TripPresence {
                 LEFT JOIN worker_profile w ON w.id = t.worker_id
                 WHERE p.id = :parcel AND p.network_id = :unit
                 """).param("parcel", parcelId).param("unit", unit)
-                .query((row, index) -> new ActiveTrip(row.getObject("trip_id", Long.class), row.getString("display_name")))
+                .query((row, index) -> new ActiveTrip(row.getObject("trip_id", Long.class), row.getString("display_name"), row.getLong("route_version")))
                 .optional().orElseThrow(() -> notFound("RESOURCE_NOT_FOUND", "本网点查不到该运单。"));
     }
 
@@ -152,9 +205,27 @@ class TripPresence {
     enum ViewStatus { AVAILABLE, UNAVAILABLE, NOT_IN_DELIVERY }
     record Sample(Double longitude, Double latitude, Double accuracyMeters, String coordinateSystem, OffsetDateTime capturedAt) {}
     record Point(double longitude, double latitude, double accuracyMeters, String coordinateSystem,
-                 OffsetDateTime capturedAt, OffsetDateTime receivedAt, OffsetDateTime expiresAt) {}
+                 OffsetDateTime capturedAt, OffsetDateTime receivedAt, OffsetDateTime expiresAt) {
+        Coordinates coordinates() { return new Coordinates(longitude, latitude); }
+    }
     record ReportResult(ReportStatus status) {}
-    record View(ViewStatus status, String courierName, Point position) {}
+    enum RouteStatus { AVAILABLE, NO_CONFIRMED_STOP, NO_POSITION, MAP_UNAVAILABLE, STALE }
+    record View(ViewStatus status, String courierName, Point position, Integer remainingStops, String nearbyAddress) {}
+    record RouteView(View progress, RouteStatus routeStatus, RoadEstimate route) {}
+    record RoadEstimate(String routeVersion, OffsetDateTime calculatedAt, OffsetDateTime capturedAt,
+                        long distanceMeters, long roadSeconds) {}
     private record StoredPoint(long captureMillis, Point point) {}
-    private record ActiveTrip(Long id, String courierName) {}
+    private record ActiveTrip(Long id, String courierName, long version) {}
+
+    private record Snapshot(ActiveTrip trip, Point point, List<TripEta.RemainingStop> stops) {
+        View view(String address) {
+            ViewStatus status = trip.id() == null ? ViewStatus.NOT_IN_DELIVERY
+                    : point == null ? ViewStatus.UNAVAILABLE : ViewStatus.AVAILABLE;
+            return new View(status, trip.courierName(), point, stops.isEmpty() ? null : stops.size() - 1, address);
+        }
+
+        boolean samePosition(Snapshot other) {
+            return Objects.equals(trip.id(), other.trip.id()) && Objects.equals(point, other.point);
+        }
+    }
 }

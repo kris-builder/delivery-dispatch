@@ -27,7 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class TripEta {
     private static final String PENDING_PARCELS = """
-            SELECT s.stop_no, s.area_id, s.multi_parcel, i.parcel_id, i.trip_id, i.route_version
+            SELECT s.stop_no, s.area_id, s.multi_parcel, i.parcel_id, i.trip_id, i.route_version, s.longitude, s.latitude
             FROM trip_stop s
             JOIN trip_stop_item i USING (trip_id, route_version, stop_no)
             JOIN trip_parcel tp ON tp.trip_id = i.trip_id AND tp.active_parcel_id = i.parcel_id
@@ -200,6 +200,22 @@ public class TripEta {
     record ReplaySnapshotWritten(long tripId, long estimateId) {}
 
     // Internal read for a caller that has already authorized the parcel. Eligibility and route version share one snapshot.
+    public List<RemainingStop> remainingStops(long tripId, long routeVersion, long parcelId) {
+        return jdbc.sql("""
+                WITH pending AS (
+                """ + PENDING_PARCELS + """
+                    AND s.trip_id = :trip AND s.route_version = :version
+                )
+                SELECT DISTINCT stop_no, longitude, latitude FROM pending
+                WHERE stop_no <= (SELECT stop_no FROM pending WHERE parcel_id = :parcel)
+                ORDER BY stop_no
+                """).param("trip", tripId).param("version", routeVersion).param("parcel", parcelId)
+                .query((row, index) -> new RemainingStop(row.getInt("stop_no"), TripRoutes.coordinates(
+                        row.getObject("longitude", Double.class), row.getObject("latitude", Double.class)))).list();
+    }
+
+    public record RemainingStop(int stopNo, TripRoutes.Coordinates coordinates) {}
+
     public Optional<Estimate> current(long tripId, long parcelId) {
         return findCurrent(parcelId, tripId);
     }
