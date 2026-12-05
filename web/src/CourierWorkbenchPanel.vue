@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import TripStopOrderPanel from './TripStopOrderPanel.vue'
 import TripPositionReport from './TripPositionReport.vue'
 import { type ApiConflict, ApiError, postJson, requestJson } from './api'
@@ -226,19 +226,103 @@ function speak(text: string) {
   } catch { /* 语音不可用时不阻塞扫码 */ }
 }
 
-// 拦截件红屏强警扩展点：后端在途拦截（Stage 4 #02）接入后，把实际错误码补进
-// 此集合即可触发“红屏 + 震动 + 语音 + 锁定连扫”的强警流程；当前为占位，不影响现有错误处理。
 const INTERCEPT_ERROR_CODES = new Set(['PARCEL_INTERCEPTED', 'INTERCEPT_ACTIVE'])
-const interceptAlert = ref<{ waybillNo: string; message: string; code: string } | null>(null)
-function raiseInterceptAlert(waybillNo: string, message: string, code: string) {
-  interceptAlert.value = { waybillNo, message, code }
-  globalThis.navigator?.vibrate?.([220, 90, 220])
-  speak('拦截件，严禁派送，请转入异常退回格口')
+const INTERCEPT_TASKS_PATH = '/staff/me/intercept-tasks'
+
+interface InterceptTask {
+  exceptionId: string
+  waybillNo: string
+  kind: 'INTERCEPT_REFUND' | 'REROUTE_REQUEST'
 }
+
+const interceptTasks = ref<InterceptTask[]>([])
+const acknowledgedIntercepts = ref(new Set<string>())
+const scanIntercept = ref<{ waybillNo: string; message: string } | null>(null)
+const interceptAlert = computed(() => {
+  if (scanIntercept.value) {
+    return {
+      ...scanIntercept.value,
+      exceptionId: null,
+      title: '拦截件 · 严禁派送',
+      guidance: '请联系网点确认后续处理。',
+    }
+  }
+  const task = interceptTasks.value.find(item => !acknowledgedIntercepts.value.has(item.exceptionId))
+  if (!task) return null
+  const rerouted = task.kind === 'REROUTE_REQUEST'
+  return {
+    ...task,
+    title: rerouted ? '上游改址 · 暂停派送' : '退款拦截 · 暂停派送',
+    message: rerouted ? '上游申请更改收货地址。' : '上游提交退款拦截。',
+    guidance: rerouted ? '请联系网点核实新地址，等待网点通知。' : '请联系网点确认返站处理安排。',
+  }
+})
+
+watch(interceptAlert, (alert, previous) => {
+  if (!alert || (alert.exceptionId && alert.exceptionId === previous?.exceptionId)) return
+  globalThis.navigator?.vibrate?.([220, 90, 220])
+  speak(alert.title)
+})
+
+function raiseInterceptAlert(waybillNo: string, message: string) {
+  scanIntercept.value = { waybillNo, message }
+}
+
 function confirmInterceptAlert() {
-  interceptAlert.value = null
-  if (scanning.value) scanInput.value?.focus()
-  void processQueue()
+  const alert = interceptAlert.value
+  if (alert?.exceptionId) {
+    acknowledgedIntercepts.value.add(alert.exceptionId)
+  } else {
+    scanIntercept.value = null
+    void processQueue()
+  }
+  if (!interceptAlert.value && scanning.value) void nextTick(() => scanInput.value?.focus())
+}
+
+let interceptEvents: EventSource | undefined
+let interceptRequest: AbortController | undefined
+let interceptReconnect: ReturnType<typeof setTimeout> | undefined
+
+async function reloadInterceptTasks() {
+  interceptRequest?.abort()
+  const controller = new AbortController()
+  interceptRequest = controller
+  const timer = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS)
+  try {
+    const tasks = await requestJson<InterceptTask[]>(INTERCEPT_TASKS_PATH, { signal: controller.signal })
+    if (!controller.signal.aborted) interceptTasks.value = tasks
+  } catch (reason) {
+    if (controller.signal.aborted) return
+    if (reason instanceof ApiError && (reason.status === 401 || reason.status === 403)) {
+      interceptTasks.value = []
+      stopInterceptEvents()
+      if (reason.status === 401) emit('sessionExpired')
+    }
+  } finally {
+    clearTimeout(timer)
+    if (interceptRequest === controller) interceptRequest = undefined
+  }
+}
+
+function startInterceptEvents() {
+  if (typeof EventSource === 'undefined') return
+  const stream = new EventSource('/api/v1/staff/me/intercept-events')
+  interceptEvents = stream
+  stream.onopen = () => void reloadInterceptTasks()
+  stream.addEventListener('refresh', () => void reloadInterceptTasks())
+  stream.onerror = () => {
+    if (stream.readyState !== EventSource.CLOSED || interceptEvents !== stream) return
+    void reloadInterceptTasks()
+    // Native EventSource retries broken connections. Recreate it after a failed HTTP handshake.
+    interceptReconnect = setTimeout(startInterceptEvents, 2000)
+  }
+}
+
+function stopInterceptEvents() {
+  clearTimeout(interceptReconnect)
+  interceptEvents?.close()
+  interceptEvents = undefined
+  interceptRequest?.abort()
 }
 
 // 有派无签考核红线：已派超 6 小时橙色预警，临近/超过 24 小时红色倒计时。
@@ -292,7 +376,7 @@ function simulateIntercept() {
   const target = simulatedScanOptions.value[0]?.waybillNo
     ?? trip.value?.items.find(item => item.stage === 'OUT_FOR_DELIVERY')?.waybillNo
     ?? '000726080002'
-  raiseInterceptAlert(target, '上游拦截指令：发件人申请退回，严禁派送，请转入异常退回格口（演示数据）', 'PARCEL_INTERCEPTED')
+  raiseInterceptAlert(target, '上游拦截指令：发件人申请退回，严禁派送，请转入异常退回格口（演示数据）')
 }
 type DeliverySubmission = { parcelId: string; waybillNo: string; reason: FailureReason | null; key: string }
 const pendingDelivery = ref<DeliverySubmission | null>(null)
@@ -421,6 +505,7 @@ async function runRefresh(targetPage: number, options: { manual: boolean; fallba
     pickupPage.value = items
     page.value = items.page
     trip.value = current.trip
+    if (interceptEvents) void reloadInterceptTasks()
     const feedback = closureFeedback.value
     if (feedback?.kind === 'blocked') {
       const activeTrip = current.trip
@@ -458,10 +543,12 @@ async function loadAll(targetPage = page.value) {
 defineExpose({ refresh: () => loadAll() })
 
 onMounted(() => {
+  startInterceptEvents()
   void loadAll(1)
   ageTimer = setInterval(() => { nowTick.value = Date.now() }, 30000)
 })
 onUnmounted(() => {
+  stopInterceptEvents()
   activeRefreshController?.abort()
   clearInterval(ageTimer)
 })
@@ -651,10 +738,10 @@ async function retryPendingClosure() {
 }
 
 async function processQueue() {
-  if (sending.value || pendingConfirmation.value || interceptAlert.value || !scanQueue.value.length) return
+  if (sending.value || pendingConfirmation.value || scanIntercept.value || !scanQueue.value.length) return
   sending.value = true
   try {
-    while (scanQueue.value.length && !pendingConfirmation.value && !interceptAlert.value) {
+    while (scanQueue.value.length && !pendingConfirmation.value && !scanIntercept.value) {
       const scan = scanQueue.value[0]
       if (scan.mode === 'load_return') {
         const targetTripId = scan.tripId ?? trip.value?.tripId ?? null
@@ -702,7 +789,7 @@ async function processQueue() {
           })
           scanQueue.value.shift()
           if (reason.code && INTERCEPT_ERROR_CODES.has(reason.code)) {
-            raiseInterceptAlert(scan.waybillNo, reason.message, reason.code)
+            raiseInterceptAlert(scan.waybillNo, reason.message)
             return
           }
           if (reason.status === 409) {
@@ -759,7 +846,7 @@ async function processQueue() {
         })
         scanQueue.value.shift()
         if (reason.code && INTERCEPT_ERROR_CODES.has(reason.code)) {
-          raiseInterceptAlert(scan.waybillNo, reason.message, reason.code)
+          raiseInterceptAlert(scan.waybillNo, reason.message)
           return
         }
         if (reason.status === 409) {
@@ -1259,11 +1346,11 @@ function goToPage(nextPage: number) {
     <!-- 拦截件红屏强警：锁定连扫，确认转入异常处理后才继续（错误码扩展点待后端接入） -->
     <div v-if="interceptAlert" class="intercept-overlay" role="alertdialog" aria-modal="true" aria-label="拦截件强警">
       <div class="intercept-card">
-        <strong class="intercept-title">拦截件 · 严禁派送</strong>
+        <strong class="intercept-title">{{ interceptAlert.title }}</strong>
         <code class="waybill intercept-waybill">{{ interceptAlert.waybillNo }}</code>
         <p class="intercept-message">{{ interceptAlert.message }}</p>
-        <p class="intercept-action">请立即转入异常退回格口，确认后继续连扫。</p>
-        <button type="button" class="primary" @click="confirmInterceptAlert">确认转入异常处理</button>
+        <p class="intercept-action">{{ interceptAlert.guidance }}</p>
+        <button type="button" class="primary" @click="confirmInterceptAlert">知道了</button>
       </div>
     </div>
 

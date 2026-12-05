@@ -7,6 +7,7 @@ import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -23,14 +24,17 @@ public class ExternalIntercepts {
     private final OperationReceipts operations;
     private final InboundReceipts events;
     private final ObjectMapper json;
+    private final ApplicationEventPublisher publisher;
     private final String networkCode;
 
     ExternalIntercepts(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events, ObjectMapper json,
+                       ApplicationEventPublisher publisher,
                        @Value("${delivery.ecommerce-webhook.network-code:}") String networkCode) {
         this.jdbc = jdbc;
         this.operations = operations;
         this.events = events;
         this.json = json;
+        this.publisher = publisher;
         this.networkCode = networkCode;
     }
 
@@ -43,11 +47,12 @@ public class ExternalIntercepts {
         var operation = operations.reserveOperation(OperationReceipts.ActorType.WEBHOOK, network, COMMAND, key, hash);
 
         var parcel = jdbc.sql("""
-                SELECT id, stage, holder_kind, holder_unit_id FROM parcel
+                SELECT id, stage, holder_kind, holder_unit_id, holder_worker_id FROM parcel
                 WHERE network_id=:network AND waybill_no=:waybill FOR UPDATE
                 """).param("network", network).param("waybill", input.waybillNo())
                 .query((row, index) -> new Parcel(row.getLong("id"), row.getString("stage"),
-                        row.getString("holder_kind"), row.getObject("holder_unit_id", Long.class)))
+                        row.getString("holder_kind"), row.getObject("holder_unit_id", Long.class),
+                        row.getObject("holder_worker_id", Long.class)))
                 .optional().orElseThrow(() ->
                         new ApiProblems.Failure(HttpStatus.NOT_FOUND, "WAYBILL_NOT_FOUND", "查不到该网点的运单。"));
         if (operation.result() != null) {
@@ -75,6 +80,9 @@ public class ExternalIntercepts {
                 recordRequest(network, parcel, input, operation.id(), exceptionId, fingerprint, revoked, now));
         var result = new Result(Long.toString(exceptionId), Long.toString(eventId), input.kind(), "OPEN");
         operations.completeOperation(operation.id(), result, now);
+        if (previous.isEmpty() && "WORKER".equals(parcel.holderKind()) && parcel.holderWorkerId() != null) {
+            publisher.publishEvent(new CourierInterceptNotifications.Changed(network, parcel.holderWorkerId(), exceptionId));
+        }
         return result;
     }
 
@@ -147,5 +155,5 @@ public class ExternalIntercepts {
 
     record Command(String waybillNo, Kind kind, String newAddress) {}
     record Result(String exceptionId, String eventId, Kind kind, String status) {}
-    private record Parcel(long id, String stage, String holderKind, Long holderUnitId) {}
+    private record Parcel(long id, String stage, String holderKind, Long holderUnitId, Long holderWorkerId) {}
 }

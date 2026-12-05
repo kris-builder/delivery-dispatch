@@ -24,6 +24,7 @@ Status: delivered（Stage 4 #01–#04 已合入主干，基线 V22。真实承�
 - **严格兼容现有强一致底座**：保留 `JdbcClient + Flyway`、既有锁序（见 [STATE.md](../../../tickets/STATE.md#L16)）与 `operation_receipt` 占位校验；禁止破坏现有生成列唯一约束。
 - **状态机单一真相**：状态迁移定义保持纯 Java 无副作用，可独立单测覆盖全量合法与非法组合；业务 Service 只通过状态机校验并推进状态。
 - **Webhook 安全与幂等**：外部 Webhook 与内部员工/收件人会话路径隔离（不混用员工 Cookie/CSRF），请求体或头部携带 `Idempotency-Key` 与签名头（或配置化测试密钥），并发重放返回首次处理结果。
+- **配送员在途拦截提醒**：`GET /api/v1/staff/me/intercept-events` 返回 `text/event-stream`。当前有效配送员会话建立流，Webhook 事务提交后向本网点当前实物保管人发送无业务字段的 `refresh`（`data: reload`）。工作台初连、重连与收信后调用 `GET /api/v1/staff/me/intercept-tasks`，按当前岗位、本网点及本人实物保管范围读取 MySQL 中开放待办。响应为数组，元素含 `exceptionId`、`waybillNo`、`kind`（`INTERCEPT_REFUND` 或 `REROUTE_REQUEST`）。单应用实例提供实时通知，断线或丢信号后按当前待办恢复。确认弹层不改变履约、待办或保管状态。
 
 ## 测试决定
 

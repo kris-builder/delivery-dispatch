@@ -1216,20 +1216,78 @@ test('返站扫码挂载时不抢焦，超时后原键重试并恢复扫码', as
   assert.match(panel.feedback.value, /已返站收回/)
 })
 
+test('拦截信号重载待办，过期响应无法恢复旧强警，确认不写业务', async () => {
+  const mounted = []
+  const unmounted = []
+  const reads = []
+  let stream
+  const original = globalThis.EventSource
+  globalThis.EventSource = class extends EventTarget {
+    constructor(url) {
+      super()
+      assert.equal(url, '/api/v1/staff/me/intercept-events')
+      stream = this
+    }
+    close() { this.closed = true }
+  }
+  try {
+    const panel = loadPanel({
+      async requestJson(path, options) {
+        if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, total: 0 }
+        if (path === '/staff/me/delivery-trips/current') return { trip: null }
+        assert.equal(path, '/staff/me/intercept-tasks')
+        const read = Promise.withResolvers()
+        reads.push({ ...read, signal: options.signal })
+        return read.promise
+      },
+      async postJson() { assert.fail('确认拦截提示不应写入业务') },
+    }, 'CourierWorkbenchPanel.vue', callback => mounted.push(callback), callback => unmounted.push(callback))
+    mounted.forEach(callback => callback())
+    await flushAsync()
+    stream.onopen()
+    stream.dispatchEvent(new Event('refresh'))
+    const current = reads.at(-1)
+    const stale = reads.at(-2)
+    assert.equal(stale.signal.aborted, true)
+    const reroute = { exceptionId: '2', waybillNo: '0002', kind: 'REROUTE_REQUEST' }
+    const refund = { exceptionId: '3', waybillNo: '0003', kind: 'INTERCEPT_REFUND' }
+    current.resolve([reroute, refund])
+    stale.resolve([{ ...refund, exceptionId: '1' }])
+    await flushAsync()
+    assert.equal(panel.interceptAlert.value.title, '上游改址 · 暂停派送')
+    panel.confirmInterceptAlert()
+    assert.equal(panel.interceptAlert.value.title, '退款拦截 · 暂停派送')
+    panel.confirmInterceptAlert()
+    assert.equal(panel.interceptAlert.value, null)
+
+    stream.onopen()
+    reads.at(-1).resolve([refund])
+    await flushAsync()
+    assert.equal(panel.interceptAlert.value, null)
+    stream.dispatchEvent(new Event('refresh'))
+    unmounted.forEach(callback => callback())
+    assert.equal(stream.closed, true)
+    assert.equal(reads.at(-1).signal.aborted, true)
+  } finally {
+    unmounted.forEach(callback => callback())
+    globalThis.EventSource = original
+  }
+})
+
 async function flushAsync() {
   for (let i = 0; i < 12; i++) {
     await new Promise(resolve => setTimeout(resolve, 0))
   }
 }
 
-function loadPanel(api, filename = 'CourierWorkbenchPanel.vue', onMounted = () => {}) {
+function loadPanel(api, filename = 'CourierWorkbenchPanel.vue', onMounted = () => {}, onUnmounted = () => {}) {
   const source = readFileSync(new URL('../src/' + filename, import.meta.url), 'utf8')
   const { descriptor, errors } = parse(source, { filename })
   assert.deepEqual(errors, [])
   const { content } = compileScript(descriptor, { id: 'courier-workbench-panel' })
   const { outputText } = ts.transpileModule(content, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
   const dependencies = {
-    vue: { ...vue, onMounted, onUnmounted: () => {} },
+    vue: { ...vue, onMounted, onUnmounted },
     './api': { ApiError: MockApiError, ...api },
     './stationTime': stationTime,
     './TripStopOrderPanel.vue': { default: {} },

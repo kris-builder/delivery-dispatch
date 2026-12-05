@@ -1,6 +1,8 @@
 package org.example.delivery;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -259,6 +261,132 @@ class CourierPickupHttpTests {
         } finally {
             closeOpenTrips();
         }
+    }
+
+    @Test
+    void courierInterceptStreamSignalsOnlyTheCurrentHolderAndReloadReadsMysql() throws Exception {
+        String waybill = "000726059996";
+        String path = "/staff/me/intercept-tasks";
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId,
+                List.of(Map.of("waybillNo", waybill, "street", "江岸配送街", "community", "东区直派小区")));
+        try (var holder = login(port, "courier-chen-acc"); var peer = login(port, "courier-liu-acc");
+             var foreign = login(port, "courier-wang-acc"); var operator = login(port, "operator-xu");
+             var anonymous = new AuthHttpClient(port); var client = HttpClient.newHttpClient();
+             var readers = Executors.newVirtualThreadPerTaskExecutor()) {
+            String trip = expect(201, holder.post(PICKUPS, Map.of("waybillNo", waybill),
+                    holder.csrf(), "sse-pickup")).path("tripId").asText();
+            expect(401, anonymous.get(path));
+            expect(403, operator.get(path));
+            expect(401, anonymous.get("/staff/me/intercept-events"));
+            expect(403, operator.get("/staff/me/intercept-events"));
+            assertTrue(expect(200, holder.get(path)).isEmpty());
+            String body = interceptBody(waybill, "INTERCEPT_REFUND");
+            try (var stream = interceptStream(client, holder); var peerStream = interceptStream(client, peer);
+                 var foreignStream = interceptStream(client, foreign)) {
+                var next = readers.submit(() -> nextStreamEvent(stream));
+                var peerNext = readers.submit(() -> nextStreamEvent(peerStream));
+                var foreignNext = readers.submit(() -> nextStreamEvent(foreignStream));
+                expect(401, sendIntercept(client, body, "sse-refund", false));
+                jdbc.sql("""
+                        ALTER TABLE operation_receipt ADD CONSTRAINT test_sse_fail_receipt
+                        CHECK (operation_key <> 'sse-rollback' OR committed_at IS NULL)
+                        """).update();
+                try {
+                    expect(500, sendIntercept(client, body, "sse-rollback", true));
+                    assertTrue(expect(200, holder.get(path)).isEmpty());
+                    assertThrows(java.util.concurrent.TimeoutException.class, () -> next.get(400, TimeUnit.MILLISECONDS));
+                } finally {
+                    jdbc.sql("ALTER TABLE operation_receipt DROP CHECK test_sse_fail_receipt").update();
+                }
+                var result = expect(200, sendIntercept(client, body, "sse-refund", true));
+                assertEquals("event:refresh", next.get(5, TimeUnit.SECONDS));
+                var task = expect(200, holder.get(path)).get(0);
+                assertEquals(waybill, task.path("waybillNo").asText());
+                assertEquals("INTERCEPT_REFUND", task.path("kind").asText());
+                assertEquals(result.path("exceptionId"), task.path("exceptionId"));
+                assertEquals(waybill, expect(200, operator.get("/staff/parcels?waybillNo=" + waybill))
+                        .path("waybillNo").asText());
+                var duplicate = readers.submit(() -> nextStreamEvent(stream));
+                assertEquals(result, expect(200, sendIntercept(client, body, "sse-refund", true)));
+                assertThrows(java.util.concurrent.TimeoutException.class, () -> duplicate.get(400, TimeUnit.MILLISECONDS));
+                assertFalse(peerNext.isDone());
+                assertFalse(foreignNext.isDone());
+            }
+            assertTrue(expect(200, peer.get(path)).isEmpty());
+            assertTrue(expect(200, foreign.get(path)).isEmpty());
+            String reroute = """
+                    {"waybillNo":"%s","kind":"REROUTE_REQUEST","newAddress":"合成改址"}
+                    """.formatted(waybill);
+            var changed = expect(200, sendIntercept(client, reroute, "sse-reroute", true));
+            try (var reconnect = interceptStream(client, holder)) {
+                assertEquals(2, expect(200, holder.get(path)).size());
+                jdbc.sql("UPDATE parcel_exception SET status='RESOLVED' WHERE id=:id")
+                        .param("id", changed.path("exceptionId").asLong()).update();
+                assertEquals(1, expect(200, holder.get(path)).size());
+                expect(200, holder.get(CURRENT_TRIP));
+
+                long worker = jdbc.sql("SELECT worker_id FROM employee_account WHERE login_name='courier-chen-acc'")
+                        .query(Long.class).single();
+                jdbc.sql("""
+                        UPDATE employee_account SET role_code='NETWORK_OPERATOR', worker_id=NULL
+                        WHERE login_name='courier-chen-acc'
+                        """).update();
+                try {
+                    var invalidated = readers.submit(() -> nextStreamEvent(reconnect));
+                    expect(200, sendIntercept(client, reroute.replace("合成改址", "合成改址二号"),
+                            "sse-after-role-change", true));
+                    assertNull(invalidated.get(5, TimeUnit.SECONDS));
+                    expect(401, holder.get(path));
+                } finally {
+                    jdbc.sql("""
+                            UPDATE employee_account SET role_code='NETWORK_COURIER', worker_id=:worker
+                            WHERE login_name='courier-chen-acc'
+                            """).param("worker", worker).update();
+                }
+            }
+            try (var loggedOut = login(port, "courier-chen-acc"); var stream = interceptStream(client, loggedOut)) {
+                expect(204, loggedOut.post("/auth/logout", null, loggedOut.csrf()));
+                var invalidated = readers.submit(() -> nextStreamEvent(stream));
+                expect(200, sendIntercept(client, reroute.replace("合成改址", "合成改址三号"), "sse-after-logout", true));
+                assertNull(invalidated.get(5, TimeUnit.SECONDS));
+                expect(401, loggedOut.get(path));
+            }
+            try (var reauthenticated = login(port, "courier-chen-acc")) {
+                expect(200, reauthenticated.post("/staff/delivery-trips/" + trip + "/load-returns",
+                        Map.of("waybillNo", waybill), reauthenticated.csrf(), "sse-load-return"));
+                try (var reconnect = interceptStream(client, reauthenticated)) {
+                    assertTrue(expect(200, reauthenticated.get(path)).isEmpty());
+                }
+            }
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    private BufferedReader interceptStream(HttpClient client, AuthHttpClient employee) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/api/v1/staff/me/intercept-events"))
+                .timeout(Duration.ofSeconds(5)).header("Accept", "text/event-stream")
+                .header("Cookie", "JSESSIONID=" + employee.sessionId()).build();
+        var response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        if (response.statusCode() != 200) {
+            try (var body = response.body()) {
+                assertEquals(200, response.statusCode(), new String(body.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+        return new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8)) {
+            @Override
+            public void close() throws IOException {
+                response.body().close();
+            }
+        };
+    }
+
+    private static String nextStreamEvent(BufferedReader stream) throws IOException {
+        for (String line; (line = stream.readLine()) != null;) {
+            if (line.startsWith("event:")) return line;
+        }
+        return null;
     }
 
     private static String interceptBody(String waybill, String kind) {

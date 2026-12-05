@@ -4,14 +4,14 @@
 
 ## 快速定位目录
 
-- RESTful API 接口规范：L16–L111
+- RESTful API 接口规范：L16–L112
 - 通用契约：L18–L32
 - 时间约定：L33–L38
-- 核心接口目录：L39–L87
-- 用户认证和权限设计：L112–L140
-- 异常处理和日志规范：L141–L179
-- 测试策略：L180–L216
-- 开发验证与自检：L207–L216
+- 核心接口目录：L39–L88
+- 用户认证和权限设计：L113–L141
+- 异常处理和日志规范：L142–L180
+- 测试策略：L181–L217
+- 开发验证与自检：L208–L217
 
 ## RESTful API 接口规范
 
@@ -68,6 +68,7 @@
 | 驿站 | `GET /staff/pickup-stations/{stationId}/inventory`、`POST /staff/pickup-stations/{stationId}/shelvings`、`POST /staff/pickup-stations/{stationId}/pickup-confirmations`、`POST /staff/pickup-stations/{stationId}/home-delivery-requests` | 站长/分拣员查本站实收库存并上架备货；仅站长核销自取（写 `delivery_result` 并释放授权）与登记改上门诉求（保持原自取约定与保管；均已交付，写请求须 `Idempotency-Key`）。 |
 | 异常 | `GET /staff/parcel-exceptions`、`POST /staff/parcel-exceptions`、`GET /staff/parcel-exceptions/{id}`、`POST /staff/parcel-exceptions/{id}/actions` | 按角色及异常阶段查询。登记时可用临时编号，跟进提交操作类型、当前版本和所需证明。找回和赔付分别按履约权限与异常状态校验。 |
 | 电商回调 | `POST /integrations/ecommerce/intercepts` | 对绑定网点的运单登记退款拦截或改址待办。返回 `exceptionId`、`eventId`、`kind` 和 `status`，并撤销未实领件的有效授权。 |
+| 配送员拦截提醒 | `GET /staff/me/intercept-events`、`GET /staff/me/intercept-tasks` | 本人实持包裹的上游待办。前者返回 SSE 刷新信号，后者返回当前开放待办裸数组。订阅权限、事件与字段见[履约拦截 Spec](specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md#实现决定)。 |
 | 停靠与估时 | `GET/POST /staff/delivery-trips/{tripId}/stop-orders`、`POST /staff/delivery-trips/{tripId}/stop-orders/skips` | 配送员读取本人开放趟次的站序，按 `expectedRouteVersion` 确认、改序或跳站。确认站序时每站可选填 WGS84 `coordinates: {longitude, latitude}`。写入返回 `routeVersion`。 |
 | 停靠与估时 | `GET /staff/parcels/{parcelId}/route-estimate` | 调度和操作员查本网点票件，配送员仅查本人开放趟次中实际持有的件。返回估时、依据或实际交付。 |
 | 在途位置 | `POST /staff/delivery-trips/{tripId}/positions` | 网点配送员为本人开放趟次上报 WGS84 坐标、精度和采集时间。Redis 不可用返回 `503 POSITION_UNAVAILABLE`。 |
