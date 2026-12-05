@@ -39,10 +39,10 @@
   - 前端执行 `node --test tests/*.test.mjs tests/*.test.ts` 和 `npm run build`，25 项通过，类型检查和 Vite 构建通过，退出码均为 0。日志 `%TEMP%/presence-02-front-tests.log`、`%TEMP%/presence-02-front-build.log`。
   - T3 真实浏览器通过 Vite 5582 访问 Spring Boot 隔离测试实例，从网点操作员登录进入查件，查看合成点位和附近地址，核对目标站前 2 站、道路距离 4 公里、行驶时间 15 分钟。使用真实 MySQL 和 Redis 以及本地高德 HTTP 桩。临时夹具执行退出码 0。日志 `%TEMP%/presence-02-browser-fixture.log`。
 - **开发自检** 核对了实现提交范围、两类地图读入口的员工会话与网点归属、无缓存响应、位置 TTL 和地图回包后的最新状态复核。暂存差异通过 `git diff --cached --check`。
-- **Unverified Items / Blockers** 无开发阻塞。独立 Review、批次验证和正式高德 Key 的联调待完成。本票按派工范围执行定向验证，未运行全量 `verify`。
+- **Unverified Items / Blockers** 无开发阻塞。批次验证及正式高德 Key 的联调待完成。本票按派工范围执行定向验证，未运行全量 `verify`。
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**：
-- **复审结论**：
+- **审查者与基线**：T3 Sol low 只读审查 `05ae2c7..f1466c7`，复用后端 13 项、前端 25 项、构建和模拟高德浏览器证据。
+- **有效发现**：无代码问题。合并清单包括接口契约与 V23 坐标文档，协调者已补齐。
+- **审查结论**：PASS WITH MERGE CHECKLIST，接口及数据库目录校验通过。地图超时预算及 40 点分批属于静态核查，正式高德联调待做。
