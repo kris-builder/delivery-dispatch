@@ -1,4 +1,14 @@
 services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      timeout: 2s
+      interval: 2s
+      retries: 5
   mysql:
     image: mysql:8.4.13
     command: ["--default-time-zone=+08:00", "--innodb-use-native-aio=OFF"]

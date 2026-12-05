@@ -1,6 +1,6 @@
 # 0001 在途位置与剩余路程
 
-Status: blocked，路线图第 5 阶段交付，沿用实际网点配送趟次与基础 ETA 的停靠版本。
+Status: ready-for-agent。Stage 5 首票为趟次最近有效点位，沿用实际配送趟次与基础 ETA 停靠版本。
 
 ## 问题陈述
 

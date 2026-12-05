@@ -2,7 +2,7 @@
 
 **所属 Spec** `fulfillment/0003`（链接：`../../../docs/specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md`）
 
-**状态** `dev-complete`
+**状态** `merged`（PR #26 · Merge Commit `9f7339b6c2907ebd33d98ab34ec295ddf2800dc2`）
 
 **前置依赖 / Worktree** Stage 4 `#02`、`#03` 合入后，从更新的 `main` 创建独立工作树 `codex/fulfillment-0003-04`。基线为 V21，新增 Flyway 迁移从 V22 起排号。
 
@@ -62,3 +62,10 @@
 
 - **实现决定**：驿站分拣使用现有带目标驿站的候选扫码入口。偏好存于 `parcel.preference_home_only`，作为新扫码与发布的准入约束。已提交的约定、授权与保管事实沿用原有履约流程。
 - **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：无
+
+## 收官验收与流程复盘
+
+- PR #26 前后端 CI 通过。合入后主干后端全量 verify 通过（2m58s），前端测试与构建通过（24s）。[主干 CI](https://github.com/kris-builder/delivery-dispatch/actions/runs/47529008615)
+- #04 共 2 个 T3 对话、4 轮执行。开发首轮约 13 分钟，返修约 5 分钟，首次审查约 80 秒，定向复核约 23 秒。有效发现 1 项 P2，无重复发现，短时轮询 0 次。时长按外层工具观察，内部步骤耗时和 token 不可观测。
+- #25 单独推送归档额外触发了全量 CI。#26 本地立即归档，随 Stage 5 首批 PR 同步文档，复用合入触发的主干 CI。P2 仅补双标签页定向回归。
+- 现场扫码枪、真实承运商签名与网络超时注入尚未验证。

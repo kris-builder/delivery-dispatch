@@ -1,6 +1,6 @@
 # 0003 显式状态机、多品牌适配、外部拦截接入与入站计划收口
 
-Status: ready-for-agent（Stage 4 首个实施模块，前置依赖 Stage 1–3 已随 V19/V18 合入 `main`）
+Status: delivered（Stage 4 #01–#04 已合入主干，基线 V22。真实承运商及现场扫码枪验证见交付票据。）
 
 ## 问题陈述
 

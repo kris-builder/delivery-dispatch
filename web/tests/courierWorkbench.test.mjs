@@ -1233,6 +1233,7 @@ function loadPanel(api, filename = 'CourierWorkbenchPanel.vue', onMounted = () =
     './api': { ApiError: MockApiError, ...api },
     './stationTime': stationTime,
     './TripStopOrderPanel.vue': { default: {} },
+    './TripPositionReport.vue': { default: {} },
   }
   const deliverySource = readFileSync(new URL('../src/courierDeliveryApi.ts', import.meta.url), 'utf8')
   const deliveryModule = ts.transpileModule(deliverySource, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
