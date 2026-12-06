@@ -11,6 +11,8 @@ import java.util.Optional;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import org.example.delivery.eta.RouteEstimates;
+import org.example.delivery.redis.ReadCache;
+import tools.jackson.core.type.TypeReference;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
@@ -49,7 +51,10 @@ class RecipientParcels {
 
     private final RouteEstimates estimates;
 
-    RecipientParcels(JdbcClient jdbc, RouteEstimates estimates) {
+    private final ReadCache cache;
+
+    RecipientParcels(JdbcClient jdbc, RouteEstimates estimates, ReadCache cache) {
+        this.cache = cache;
         this.jdbc = jdbc;
         this.estimates = estimates;
     }
@@ -88,15 +93,25 @@ class RecipientParcels {
     public Optional<Detail> detail(String phone, long parcelId) {
         // Probe the recipient's phone/id index for both misses, before reading any event or agreement.
         var parcel = ownedQuery("""
-                SELECT p.id, p.waybill_no, p.stage, p.preference_home_only
+                SELECT p.id, p.waybill_no, p.stage, p.preference_home_only, p.version
                 FROM parcel p FORCE INDEX (ix_parcel_recipient_phone)
                 WHERE p.id = :id AND
                 """ + OWN_PHONE, phone).param("id", parcelId)
                 .query((row, index) -> new Parcel(row.getString("id"), row.getString("waybill_no"), row.getString("stage"),
-                        row.getBoolean("preference_home_only"))).optional();
+                        row.getBoolean("preference_home_only"), row.getLong("version"))).optional();
         if (parcel.isEmpty()) {
             return Optional.empty();
         }
+        var owned = parcel.orElseThrow();
+        var projection = cache.read(cache.scope("parcel:" + parcelId), Long.toString(owned.version()),
+                new TypeReference<TrackingProjection>() {}, () -> loadProjection(parcelId),
+                data -> data.timeline().isEmpty());
+        return projection.map(data -> new Detail(owned.id(), owned.waybillNo(), data.method(), data.timeline(),
+                estimates.recipientEstimate(parcelId, owned.stage()), estimates.actualDelivery(parcelId, owned.stage()),
+                owned.homeOnly()));
+    }
+
+    private Optional<TrackingProjection> loadProjection(long parcelId) {
         var agreement = jdbc.sql("""
                 SELECT a.method
                 FROM parcel p
@@ -116,10 +131,7 @@ class RecipientParcels {
                 ORDER BY e.occurred_at, e.id
                 """).param("id", parcelId).param("publicTypes", PUBLIC_LABELS.keySet())
                 .query((row, index) -> publicEvent(row)).list();
-        var owned = parcel.orElseThrow();
-        return Optional.of(new Detail(owned.id(), owned.waybillNo(), agreement.orElseThrow().method(), timeline,
-                estimates.recipientEstimate(parcelId, owned.stage()), estimates.actualDelivery(parcelId, owned.stage()),
-                owned.homeOnly()));
+        return Optional.of(new TrackingProjection(agreement.orElseThrow().method(), timeline));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -159,7 +171,8 @@ class RecipientParcels {
                 row.getString("point_name_snapshot"), row.getString("destination_snapshot"));
     }
 
-    private record Parcel(String id, String waybillNo, String stage, boolean homeOnly) {}
+    private record Parcel(String id, String waybillNo, String stage, boolean homeOnly, long version) {}
+    private record TrackingProjection(String method, List<Event> timeline) {}
     private record Agreement(String method) {}
     record Summary(String parcelId, String waybillNo, Event latestEvent) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)

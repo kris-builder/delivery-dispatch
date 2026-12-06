@@ -8,6 +8,8 @@ import org.example.delivery.fulfillment.InboundAreaMatcher;
 import org.example.delivery.station.StationQueries.Page;
 import org.example.delivery.station.StationQueries.StaffContext;
 import org.example.delivery.web.ApiProblems;
+import org.example.delivery.redis.ReadCache;
+import tools.jackson.core.type.TypeReference;
 import org.springframework.context.annotation.Fallback;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
@@ -37,12 +39,21 @@ public class AreaRules implements InboundAreaMatcher {
 
     private final JdbcClient jdbc;
 
-    AreaRules(JdbcClient jdbc) {
+    private final ReadCache cache;
+
+    AreaRules(JdbcClient jdbc, ReadCache cache) {
+        this.cache = cache;
         this.jdbc = jdbc;
     }
 
     public Page<Rule> list(StaffContext staff, int page, int pageSize) {
+        String scope = staff == null ? null : cache.scope("areas:" + staff.unitId());
         StationAccess.requireNetworkStaff(jdbc, staff, true);
+        return cache.read(scope, "rules:" + page + ":" + pageSize, new TypeReference<Page<Rule>>() {},
+                () -> Optional.of(loadRules(staff, page, pageSize)), result -> result.items().isEmpty()).orElseThrow();
+    }
+
+    private Page<Rule> loadRules(StaffContext staff, int page, int pageSize) {
         long total = jdbc.sql("SELECT COUNT(*) FROM area_rule WHERE network_id = :network")
                 .param("network", staff.unitId()).query(Long.class).single();
         long offset = (page - 1L) * pageSize;
@@ -53,8 +64,10 @@ public class AreaRules implements InboundAreaMatcher {
     }
 
     public Rule get(StaffContext staff, long id) {
+        String scope = staff == null ? null : cache.scope("areas:" + staff.unitId());
         StationAccess.requireNetworkStaff(jdbc, staff, true);
-        return readRule(staff.unitId(), id);
+        return cache.read(scope, "rule:" + id, new TypeReference<Rule>() {},
+                () -> findRule(staff.unitId(), id), rule -> false).orElseThrow(AreaRules::ruleNotFound);
     }
 
     @Transactional
@@ -74,6 +87,7 @@ public class AreaRules implements InboundAreaMatcher {
         } catch (DuplicateKeyException duplicate) {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "AREA_RULE_CONFLICT", "该街道和小区已有规则，请在原规则上修改。");
         }
+        cache.invalidateAfterCommit("areas:" + staff.unitId());
         return readRule(staff.unitId(), Objects.requireNonNull(key.getKey()).longValue());
     }
 
@@ -92,6 +106,7 @@ public class AreaRules implements InboundAreaMatcher {
                 WHERE network_id = :network AND id = :id
                 """).param("area", areaId).param("active", active).param("actor", actorId)
                 .param("network", staff.unitId()).param("id", ruleId).update();
+        cache.invalidateAfterCommit("areas:" + staff.unitId());
         return readRule(staff.unitId(), ruleId);
     }
 
@@ -119,8 +134,12 @@ public class AreaRules implements InboundAreaMatcher {
     }
 
     private Rule readRule(long network, long id) {
+        return findRule(network, id).orElseThrow(AreaRules::ruleNotFound);
+    }
+
+    private Optional<Rule> findRule(long network, long id) {
         return jdbc.sql(RULES + " AND r.id = :id").param("network", network).param("id", id)
-                .query(RULE_MAPPER).optional().orElseThrow(AreaRules::ruleNotFound);
+                .query(RULE_MAPPER).optional();
     }
 
     private void requireActiveArea(long network, long areaId) {

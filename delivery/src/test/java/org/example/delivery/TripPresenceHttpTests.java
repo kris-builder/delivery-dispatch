@@ -73,6 +73,8 @@ class TripPresenceHttpTests {
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
     @Autowired PasswordEncoder passwords;
+    @Autowired org.example.delivery.redis.ReadCache cache;
+    @Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
 
     @Test
     void checksStaffAndRecipientBoundariesAndCommittedFulfillmentState() throws Exception {
@@ -110,12 +112,19 @@ class TripPresenceHttpTests {
             expect(403, owner.get(fixture.positionPath() + "?details=true"));
             expect(403, owner.get(fixture.routePath()));
             var tracking = expect(200, owner.get("/me/parcels/" + fixture.parcel()));
+            String trackingScope = cache.scope("parcel:" + fixture.parcel());
+            assertTrue(redis.hasKey(trackingScope + "0"));
+            assertEquals(tracking, expect(200, owner.get("/me/parcels/" + fixture.parcel())));
+            expect(404, owner.get("/me/parcels/" + foreign.parcel()));
             for (String field : new String[]{"position", "longitude", "latitude", "courierName", "capturedAt"}) {
                 assertTrue(tracking.findValues(field).isEmpty(), field);
             }
 
             expect(200, courier.post(fixture.parcelPath() + "/delivery-attempts",
                     Map.of("reasonCode", "ACCESS_BLOCKED"), courier.csrf(), "presence-attempt"));
+            assertFalse(trackingScope.equals(cache.scope("parcel:" + fixture.parcel())));
+            assertTrue(expect(200, owner.get("/me/parcels/" + fixture.parcel())).path("timeline")
+                    .toString().contains("DELIVERY_FAILED"));
             var afterAttempt = expect(200, staff.get(fixture.positionPath()));
             assertEquals("NOT_IN_DELIVERY", afterAttempt.path("status").asText());
             assertTrue(expect(200, staff.get(fixture.routePath())).path("route").isNull());

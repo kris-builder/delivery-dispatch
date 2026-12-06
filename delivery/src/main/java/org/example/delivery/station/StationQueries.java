@@ -8,6 +8,8 @@ import java.util.Map;
 import java.util.Optional;
 
 import org.example.delivery.time.BeijingTime;
+import org.example.delivery.redis.ReadCache;
+import tools.jackson.core.type.TypeReference;
 
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -64,12 +66,21 @@ public class StationQueries {
 
     private final JdbcClient jdbc;
 
-    public StationQueries(JdbcClient jdbc) {
+    private final ReadCache cache;
+
+    public StationQueries(JdbcClient jdbc, ReadCache cache) {
+        this.cache = cache;
         this.jdbc = jdbc;
     }
 
     public Page<Area> areas(StaffContext staff, int page, int pageSize) {
+        String scope = staff == null ? null : cache.scope("areas:" + staff.unitId());
         StationAccess.requireNetworkStaff(jdbc, staff, false);
+        return cache.read(scope, "list:" + page + ":" + pageSize, new TypeReference<Page<Area>>() {},
+                () -> Optional.of(loadAreas(staff, page, pageSize)), result -> result.items().isEmpty()).orElseThrow();
+    }
+
+    private Page<Area> loadAreas(StaffContext staff, int page, int pageSize) {
         return queryPage(
                 "SELECT a.id AS id, a.code, a.name, a.active, w.id AS worker_id, w.display_name ",
                 AREA_FILTER, Map.of("unitId", staff.unitId()), page, pageSize,

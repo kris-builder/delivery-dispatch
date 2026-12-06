@@ -2,6 +2,9 @@ package org.example.delivery.planning;
 
 import java.net.URI;
 import java.time.Instant;
+import java.time.Duration;
+
+import org.example.delivery.redis.DistributedLockService;
 
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.station.StationQueries;
@@ -24,11 +27,13 @@ class DraftPlanController {
     private final DraftPlans drafts;
     private final DraftReleases releases;
     private final PlanRevocations revocations;
+    private final DistributedLockService locks;
 
-    DraftPlanController(DraftPlans drafts, DraftReleases releases, PlanRevocations revocations) {
+    DraftPlanController(DraftPlans drafts, DraftReleases releases, PlanRevocations revocations, DistributedLockService locks) {
         this.drafts = drafts;
         this.releases = releases;
         this.revocations = revocations;
+        this.locks = locks;
     }
 
     @PostMapping
@@ -47,7 +52,8 @@ class DraftPlanController {
     DraftReleases.Release release(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long id,
                                 @RequestHeader(value = "Idempotency-Key", required = false) String key,
                                 @RequestBody DraftReleases.Input input) {
-        return releases.publish(employee, id, input, key);
+        return locks.withLock("plan-publish:" + employee.unitId() + ":" + id, Duration.ofMillis(250),
+                () -> releases.publish(employee, id, input, key));
     }
 
     @PostMapping("/{id}/revocations")
