@@ -6,6 +6,7 @@ import java.time.OffsetDateTime;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import org.example.delivery.fulfillment.CourierPickups;
+import org.example.delivery.fulfillment.TripPresence;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
@@ -15,17 +16,20 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 @Service
 public class RouteEstimates {
     private final JdbcClient jdbc;
     private final TripEta eta;
     private final CourierPickups pickups;
+    private final TripPresence presence;
 
-    RouteEstimates(JdbcClient jdbc, TripEta eta, CourierPickups pickups) {
+    RouteEstimates(JdbcClient jdbc, TripEta eta, CourierPickups pickups, TripPresence presence) {
         this.jdbc = jdbc;
         this.eta = eta;
         this.pickups = pickups;
+        this.presence = presence;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -81,6 +85,27 @@ public class RouteEstimates {
             var current = eta.currentForAuthorizedParcel(parcelId);
             if (current.isPresent()) {
                 var value = current.orElseThrow();
+                if (value.from() != null) {
+                    var road = presence.etaRoadSignal(value.networkId(), parcelId);
+                    var now = BeijingTime.fromDatabase(BeijingTime.now());
+                    var enhanced = EnhancedEta.predict(now, value.tripId(), value.routeVersion(),
+                            value.remainingStops(), value.basis().path("lowerSecondsPerLeg").asInt(),
+                            value.basis().path("upperSecondsPerLeg").asInt(), road);
+                    if (enhanced != null) {
+                        ObjectNode basis = null;
+                        if (staff) {
+                            basis = (ObjectNode) value.basis();
+                            basis.putObject("enhanced").put("source", "AMAP")
+                                    .put("positionCapturedAt", road.positionCapturedAt().toString())
+                                    .put("roadCalculatedAt", road.calculatedAt().toString())
+                                    .put("routeVersion", Long.toString(road.routeVersion()))
+                                    .put("roadDurationSeconds", road.travelDurationSeconds());
+                        }
+                        return new EstimateView(value.remainingStops(), road.calculatedAt(),
+                                Long.toString(value.routeVersion()), enhanced.from(), enhanced.until(),
+                                value.status(), value.fallbackLevel(), basis);
+                    }
+                }
                 return new EstimateView(Integer.valueOf(value.remainingStops()), value.calculatedAt(),
                         Long.toString(value.routeVersion()), value.from(), value.until(), value.status(),
                         value.fallbackLevel(), staff ? value.basis() : null);

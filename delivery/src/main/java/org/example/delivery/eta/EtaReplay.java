@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
@@ -11,6 +12,7 @@ import java.util.Map;
 import java.util.function.Function;
 
 import org.example.delivery.time.BeijingTime;
+import org.example.delivery.fulfillment.TripPresence.EtaRoadSignal;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -44,6 +46,7 @@ public class EtaReplay {
                        CAST(COALESCE(e.basis_json->>'$.replayAt', snapshot.basis_json->>'$.replayAt')
                            AS DATETIME(6)) AS replay_at,
                        COALESCE(e.basis_json->'$.replayHistory', snapshot.basis_json->'$.replayHistory') AS history,
+                       e.basis_json->'$.replayRoadSignal' AS road_signal,
                        tp.id AS membership_id, tp.outcome, closed.event_type, closed.occurred_at AS closed_at,
                        r.completed_at AS delivered_at
                 FROM delivery_trip t
@@ -69,7 +72,8 @@ public class EtaReplay {
                 .param("end", holdoutDate.plusDays(1).atStartOfDay())
                 .query((row, index) -> {
                     var replayAt = row.getObject("replay_at", LocalDateTime.class);
-                    var at = replayAt == null ? row.getObject("calculated_at", LocalDateTime.class) : replayAt;
+                    var calculatedAt = row.getObject("calculated_at", LocalDateTime.class);
+                    var at = replayAt == null ? calculatedAt : replayAt;
                     var storedHistory = row.getString("history");
                     var history = replayAt == null || storedHistory == null ? null : json.readTree(storedHistory);
                     var closedAt = row.getObject("closed_at", LocalDateTime.class);
@@ -78,15 +82,49 @@ public class EtaReplay {
                             row.getString("outcome"), row.getString("event_type"), deliveredAt);
                     return point(row.getLong("id"), row.getLong("trip_id"), row.getLong("parcel_id"),
                             row.getLong("route_version"), at, row.getInt("remaining_stops"),
-                            row.getObject("area_id", Long.class), row.getBoolean("multi_parcel"), history, bucket, deliveredAt);
+                            row.getObject("area_id", Long.class), row.getBoolean("multi_parcel"), history,
+                            roadSignal(row.getString("road_signal"), BeijingTime.fromDatabase(calculatedAt)),
+                            bucket, deliveredAt);
                 }).list();
 
         var counts = new EnumMap<Bucket, Long>(Bucket.class);
         for (var bucket : Bucket.values()) {
             counts.put(bucket, points.stream().filter(point -> point.bucket() == bucket).count());
         }
+        var dynamic = metrics(points, Point::dynamic);
+        var enhanced = metrics(points, Point::enhanced);
+        var gain = new Gain(
+                dynamic.scored() == 0 ? null : dynamic.maeSeconds() - enhanced.maeSeconds(),
+                dynamic.scored() == 0 ? null : enhanced.averageWidthSeconds() - dynamic.averageWidthSeconds(),
+                enhanced.coverageRate(), points.stream().filter(Point::roadUsed).count(),
+                points.stream().filter(point -> point.dynamic() != null && !point.roadUsed()).count());
         return new Report(networkId, holdoutDate, List.copyOf(points), Collections.unmodifiableMap(counts),
-                metrics(points, Point::baseline), metrics(points, Point::dynamic));
+                metrics(points, Point::baseline), dynamic, enhanced, gain);
+    }
+
+    // Deterministic per-estimate input. Live Redis and map responses are never read by replay.
+    private EtaRoadSignal roadSignal(String stored, OffsetDateTime cutoff) {
+        if (stored == null) {
+            return null;
+        }
+        var node = json.readTree(stored);
+        var seconds = node.path("travelDurationSeconds");
+        if (!seconds.isIntegralNumber() || !seconds.canConvertToLong()) {
+            return null;
+        }
+        try {
+            var calculatedAt = OffsetDateTime.parse(node.path("calculatedAt").asText(""));
+            if (calculatedAt.isAfter(cutoff)) {
+                return null;
+            }
+            return new EtaRoadSignal(node.path("tripId").asLong(-1), node.path("routeVersion").asLong(-1),
+                    node.path("remainingStops").asInt(-1), seconds.asLong(),
+                    OffsetDateTime.parse(node.path("positionCapturedAt").asText("")),
+                    calculatedAt,
+                    OffsetDateTime.parse(node.path("expiresAt").asText("")));
+        } catch (DateTimeParseException ex) {
+            return null;
+        }
     }
 
     private static Bucket classify(JsonNode history, Long membership, LocalDateTime at, LocalDateTime closedAt,
@@ -113,7 +151,8 @@ public class EtaReplay {
     }
 
     private Point point(long id, long trip, long parcel, long version, LocalDateTime at, int remaining,
-                        Long area, boolean multiParcel, JsonNode history, Bucket bucket, LocalDateTime deliveredAt) {
+                        Long area, boolean multiParcel, JsonNode history, EtaRoadSignal road,
+                        Bucket bucket, LocalDateTime deliveredAt) {
         var t0 = BeijingTime.fromDatabase(at);
         var actual = bucket == Bucket.DELIVERED ? BeijingTime.fromDatabase(deliveredAt) : null;
         long legs = remaining + 1L;
@@ -121,7 +160,8 @@ public class EtaReplay {
                 t0.plusSeconds(legs * (BASELINE_SECONDS + BASELINE_HALF_WIDTH)));
 
         if (history == null || !history.isArray()) {
-            return new Point(id, trip, parcel, version, t0, remaining, List.of(), 0, bucket, actual, baseline, null);
+            return new Point(id, trip, parcel, version, t0, remaining, List.of(), 0, bucket, actual,
+                    baseline, null, null, false);
         }
         var calibration = json.convertValue(history,
                 new TypeReference<List<TripEta.HistorySample>>() {});
@@ -130,8 +170,10 @@ public class EtaReplay {
         var window = EtaDistribution.estimate(at, area, multiParcel, remaining,
                 calibration.stream().map(TripEta.HistorySample::value).toList());
         var dynamic = window.from() == null ? null : new Prediction(window.from(), window.until());
+        var roadPrediction = EnhancedEta.predict(t0, trip, version, remaining,
+                window.lowerSeconds(), window.upperSeconds(), road);
         return new Point(id, trip, parcel, version, t0, remaining, trips, calibration.size(), bucket, actual,
-                baseline, dynamic);
+                baseline, dynamic, roadPrediction == null ? dynamic : roadPrediction, roadPrediction != null);
     }
 
     private static Metrics metrics(List<Point> points, Function<Point, Prediction> model) {
@@ -169,10 +211,13 @@ public class EtaReplay {
     public enum Bucket { DELIVERED, UNDELIVERED, RETURNED, MISSING_DATA }
 
     public record Report(long networkId, LocalDate holdoutDate, List<Point> points, Map<Bucket, Long> buckets,
-                         Metrics baseline, Metrics dynamic) {}
+                         Metrics baseline, Metrics dynamic, Metrics enhanced, Gain gain) {}
+    public record Gain(Double enhancedVsBasicMaeGainSeconds, Double enhancedVsBasicWidthDeltaSeconds,
+                       Double enhancedCoverage, long enhancedSampleCount, long fallbackCount) {}
     public record Point(long estimateId, long tripId, long parcelId, long routeVersion, OffsetDateTime at,
                         int remainingStops, List<CalibrationTrip> calibrationTrips, int calibrationSamples,
-                        Bucket bucket, OffsetDateTime deliveredAt, Prediction baseline, Prediction dynamic) {}
+                        Bucket bucket, OffsetDateTime deliveredAt, Prediction baseline, Prediction dynamic,
+                        Prediction enhanced, boolean roadUsed) {}
     public record CalibrationTrip(long id, LocalDate date) {}
     public record Prediction(OffsetDateTime from, OffsetDateTime until) {
         public OffsetDateTime midpoint() {

@@ -21,6 +21,8 @@ import org.example.delivery.eta.TripRoutes;
 import org.example.delivery.eta.TripRoutes.StopRequest;
 import org.example.delivery.fulfillment.CourierDelivery;
 import org.example.delivery.fulfillment.CourierPickups;
+import org.example.delivery.fulfillment.TripPresence;
+import org.example.delivery.fulfillment.TripPresence.EtaRoadSignal;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
@@ -40,6 +42,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -53,6 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doReturn;
 
 @Import(TestcontainersConfiguration.class)
 @ActiveProfiles("recipient-demo")
@@ -69,6 +73,7 @@ class TripEtaMySqlTests {
     @Autowired PlatformTransactionManager transactions;
     @Autowired CourierPickups pickups;
     @Autowired PasswordEncoder passwords;
+    @MockitoSpyBean TripPresence presence;
     @LocalServerPort int port;
     private static Path inbox;
 
@@ -286,6 +291,25 @@ class TripEtaMySqlTests {
             assertTrue(estimate.path("etaFrom").asText().endsWith("+08:00"));
             assertSharedEstimate(estimate, expect(200, owner.get(personal)).path("eta"));
 
+            var at = BeijingTime.fromDatabase(BeijingTime.now());
+            doReturn(new EtaRoadSignal(f.trip(), 1, 1, 400, at.minusSeconds(5), at, at.plusMinutes(1)))
+                    .when(presence).etaRoadSignal(f.operator().unitId(), target);
+            var enhanced = expect(200, staff.get(internal));
+            assertEquals("AMAP", enhanced.at("/basis/enhanced/source").asText());
+            assertEquals(400, enhanced.at("/basis/enhanced/roadDurationSeconds").asInt());
+            var ownerEta = expect(200, owner.get(personal)).path("eta");
+            assertEquals("AVAILABLE", ownerEta.path("availabilityStatus").asText());
+            assertFalse(ownerEta.has("basis"));
+            assertFalse(ownerEta.toString().contains("positionCapturedAt"));
+            assertFalse(ownerEta.toString().contains("longitude"));
+            doReturn(new EtaRoadSignal(f.trip(), 2, 1, 400, at.minusSeconds(5), at, at.plusMinutes(1)))
+                    .when(presence).etaRoadSignal(f.operator().unitId(), target);
+            assertEquals(estimate, expect(200, staff.get(internal)));
+            doReturn(new EtaRoadSignal(f.trip(), 1, 1, 400, at.minusMinutes(5), at, at.minusSeconds(1)))
+                    .when(presence).etaRoadSignal(f.operator().unitId(), target);
+            assertEquals(estimate, expect(200, staff.get(internal)));
+            doReturn(null).when(presence).etaRoadSignal(f.operator().unitId(), target);
+
             var beforeDenial = estimateRows(f.trip());
             assertEquals(2, beforeDenial.size());
             expect(404, foreign.get(internal));
@@ -475,6 +499,52 @@ class TripEtaMySqlTests {
         assertEquals(1.0, after.baseline().availabilityRatio());
         assertEquals(1.0, after.dynamic().availabilityRatio());
         System.out.println("ETA_REPLAY " + json.writeValueAsString(after));
+    }
+
+    @Test
+    void comparesEnhancedAndBasicAcrossStopsWithFrozenRoadInputs() {
+        var f = fixture();
+        var day = BeijingTime.now().toLocalDate();
+        seedHistory(f, f.area(), day.minusDays(1).atTime(22, 0));
+        var parcels = List.of(parcel(f), parcel(f), parcel(f), parcel(f), parcel(f));
+        routes.confirm(f.courier(), f.trip(), 0, parcels.stream().map(id -> stop(id)).toList(), "enhanced-replay");
+        var unit = f.operator().unitId();
+        var points = replay.evaluate(unit, day).points();
+        long[] actualSeconds = {120, 550, 450, 600, 750};
+        for (var point : points) {
+            int stop = point.remainingStops();
+            if (stop == 2 || stop == 4) {
+                continue;
+            }
+            var calculated = eta.current(f.trip(), point.parcelId()).orElseThrow().calculatedAt();
+            writeRoadInput(point, new EtaRoadSignal(f.trip(), 1, stop, stop == 0 ? 45 : 400,
+                    calculated.minusSeconds(10), calculated,
+                    stop == 3 ? calculated : calculated.plusMinutes(5)));
+        }
+        for (var point : points) {
+            replayOutcome(f, point.parcelId(), "DELIVERED_TO_RECIPIENT",
+                    point.at().toLocalDateTime().plusSeconds(actualSeconds[point.remainingStops()]), true);
+        }
+        var report = replay.evaluate(unit, day);
+        var future = points.stream().filter(point -> point.remainingStops() == 4).findFirst().orElseThrow();
+        writeRoadInput(future, new EtaRoadSignal(f.trip(), 1, 4, 1,
+                future.at().plusSeconds(1), future.at().plusSeconds(2), future.at().plusMinutes(5)));
+        assertEquals(report, replay.evaluate(unit, day));
+        assertEquals(5, report.enhanced().scored());
+        assertEquals(0.0, report.enhanced().maeSeconds());
+        assertEquals(1.0, report.enhanced().coverageRate());
+        assertEquals(2, report.gain().enhancedSampleCount());
+        assertEquals(3, report.gain().fallbackCount());
+        assertTrue(report.gain().enhancedVsBasicMaeGainSeconds() > 0);
+        assertTrue(report.gain().enhancedVsBasicWidthDeltaSeconds() < 0);
+        System.out.println("ETA_ENHANCED_REPLAY " + json.writeValueAsString(report));
+    }
+
+    private void writeRoadInput(EtaReplay.Point point, EtaRoadSignal road) {
+        jdbc.sql("""
+                UPDATE eta_estimate SET basis_json = JSON_SET(basis_json, '$.replayRoadSignal', CAST(:road AS JSON))
+                WHERE id = :id
+                """).param("road", json.writeValueAsString(road)).param("id", point.estimateId()).update();
     }
 
     @Test

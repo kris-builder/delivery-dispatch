@@ -21,10 +21,12 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 @Service
-class TripPresence {
+public class TripPresence {
     private static final Logger log = LoggerFactory.getLogger(TripPresence.class);
     private static final Duration FUTURE_TOLERANCE = Duration.ofSeconds(30);
     private static final DefaultRedisScript<Long> UPDATE = new DefaultRedisScript<>("""
@@ -106,17 +108,43 @@ class TripPresence {
     }
 
     View find(EmployeePrincipal actor, long parcelId, boolean details) {
-        var before = snapshot(actor, parcelId);
+        InboundBatches.requireNetworkStaff(actor, false);
+        var before = snapshot(actor.unitId(), parcelId);
         if (!details || before.point() == null || !maps.configured()) {
             return before.view(null);
         }
         var address = maps.address(before.point().coordinates());
-        var after = snapshot(actor, parcelId);
+        var after = snapshot(actor.unitId(), parcelId);
         return after.view(before.samePosition(after) ? address : null);
     }
 
     RouteView route(EmployeePrincipal actor, long parcelId) {
-        var before = snapshot(actor, parcelId);
+        InboundBatches.requireNetworkStaff(actor, false);
+        return route(actor.unitId(), parcelId);
+    }
+
+    // The caller has already authorized access. Only timing data crosses into ETA.
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public EtaRoadSignal etaRoadSignal(long networkId, long parcelId) {
+        RouteView view;
+        try {
+            view = route(networkId, parcelId);
+        } catch (ApiProblems.Failure ex) {
+            if ("RESOURCE_NOT_FOUND".equals(ex.code())) {
+                return null;
+            }
+            throw ex;
+        }
+        if (view.route() == null) {
+            return null;
+        }
+        var road = view.route();
+        return new EtaRoadSignal(road.tripId(), Long.parseLong(road.routeVersion()), view.progress().remainingStops(),
+                road.roadSeconds(), road.capturedAt(), road.calculatedAt(), view.progress().position().expiresAt());
+    }
+
+    private RouteView route(long networkId, long parcelId) {
+        var before = snapshot(networkId, parcelId);
         if (before.stops().isEmpty()) {
             return new RouteView(before.view(null), RouteStatus.NO_CONFIRMED_STOP, null);
         }
@@ -131,7 +159,7 @@ class TripPresence {
         before.stops().forEach(stop -> points.add(stop.coordinates()));
         var cost = maps.route(points);
         var calculatedAt = BeijingTime.fromDatabase(BeijingTime.now());
-        var after = snapshot(actor, parcelId);
+        var after = snapshot(networkId, parcelId);
         if (!before.samePosition(after) || before.trip().version() != after.trip().version()
                 || !before.stops().equals(after.stops())) {
             return new RouteView(after.view(null), RouteStatus.STALE, null);
@@ -140,19 +168,18 @@ class TripPresence {
             return new RouteView(after.view(null), RouteStatus.MAP_UNAVAILABLE, null);
         }
         return new RouteView(after.view(null), RouteStatus.AVAILABLE,
-                new RoadEstimate(Long.toString(after.trip().version()), calculatedAt, after.point().capturedAt(),
+                new RoadEstimate(after.trip().id(), Long.toString(after.trip().version()), calculatedAt, after.point().capturedAt(),
                         cost.meters(), cost.seconds()));
     }
 
-    private Snapshot snapshot(EmployeePrincipal actor, long parcelId) {
-        InboundBatches.requireNetworkStaff(actor, false);
-        var trip = currentTrip(actor.unitId(), parcelId);
+    private Snapshot snapshot(long networkId, long parcelId) {
+        var trip = currentTrip(networkId, parcelId);
         if (trip.id() == null) {
             return new Snapshot(trip, null, List.of());
         }
         var point = latestPoint(trip.id());
         // Read committed fulfillment again after Redis and use only the current stop version.
-        var current = currentTrip(actor.unitId(), parcelId);
+        var current = currentTrip(networkId, parcelId);
         if (current.id() == null) {
             return new Snapshot(current, null, List.of());
         }
@@ -212,8 +239,12 @@ class TripPresence {
     enum RouteStatus { AVAILABLE, NO_CONFIRMED_STOP, NO_POSITION, MAP_UNAVAILABLE, STALE }
     record View(ViewStatus status, String courierName, Point position, Integer remainingStops, String nearbyAddress) {}
     record RouteView(View progress, RouteStatus routeStatus, RoadEstimate route) {}
-    record RoadEstimate(String routeVersion, OffsetDateTime calculatedAt, OffsetDateTime capturedAt,
+    record RoadEstimate(@com.fasterxml.jackson.annotation.JsonIgnore long tripId, String routeVersion,
+                        OffsetDateTime calculatedAt, OffsetDateTime capturedAt,
                         long distanceMeters, long roadSeconds) {}
+    public record EtaRoadSignal(long tripId, long routeVersion, int remainingStops, long travelDurationSeconds,
+                                OffsetDateTime positionCapturedAt, OffsetDateTime calculatedAt,
+                                OffsetDateTime expiresAt) {}
     private record StoredPoint(long captureMillis, Point point) {}
     private record ActiveTrip(Long id, String courierName, long version) {}
 
