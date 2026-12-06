@@ -1,8 +1,8 @@
-# 02 JMeter 压测脚本、本地实压编排与 README 性能监控报告
+﻿# 02 JMeter 压测脚本、本地实压编排与 README 性能监控报告
 
 **所属 Spec** `ROADMAP Stage 7`（关联：`../../docs/ROADMAP.md`、`../../docs/ENGINEERING.md`）
 
-**状态** `batch-verified`
+**状态** `merged`（PR #32 · Merge Commit `a67237d802636b618bcf440ebfb1f10f606cf47c`）
 
 **前置依赖 / Worktree** `main` 基线（文件隔离于 `perf/jmeter/`，与 `S7-01` 零重叠；实压验收依赖 `S7-01` 提供的 `/api/v1/staff/governance/metrics` 与 Sentinel 限流配置）
 

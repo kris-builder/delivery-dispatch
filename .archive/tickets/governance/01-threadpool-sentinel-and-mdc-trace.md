@@ -1,8 +1,8 @@
-# 01 线程池隔离、Sentinel 限流熔断与 MDC TraceID 全链路透传
+﻿# 01 线程池隔离、Sentinel 限流熔断与 MDC TraceID 全链路透传
 
 **所属 Spec** `ROADMAP Stage 7`（关联：`../../docs/ROADMAP.md`、`../../docs/ARCHITECTURE.md`、`../../docs/ENGINEERING.md`）
 
-**状态** `batch-verified`
+**状态** `merged`（PR #32 · Merge Commit `a67237d802636b618bcf440ebfb1f10f606cf47c`）
 
 **前置依赖 / Worktree** `main` 基线（`V26__create_settlement_ledger_and_reconcile_diff.sql`）
 
