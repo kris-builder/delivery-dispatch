@@ -1,0 +1,201 @@
+package org.example.delivery;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.messaging.MessagingController;
+import org.example.delivery.messaging.MqDedupStore;
+import org.example.delivery.messaging.OutboxEventService;
+import org.example.delivery.messaging.OutboxMessage;
+import org.example.delivery.messaging.OutboxRelay;
+import org.example.delivery.messaging.RocketMqTransport.Result;
+import org.example.delivery.time.BeijingTime;
+import org.example.delivery.web.ApiProblems;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@SpringBootTest(properties = "delivery.rocketmq.enabled=false")
+@Import(TestcontainersConfiguration.class)
+class S6OutboxTests {
+    @Autowired JdbcClient jdbc;
+    @Autowired PlatformTransactionManager transactions;
+    @Autowired OutboxEventService outbox;
+    @Autowired OutboxRelay relay;
+    @Autowired MqDedupStore dedup;
+    @Autowired MessagingController controller;
+
+    @BeforeEach
+    void fixtures() {
+        for (String table : List.of("exception_action", "parcel_exception", "notify_record",
+                "mq_consume_dedup", "outbox_event", "parcel", "org_unit")) {
+            jdbc.sql("DELETE FROM " + table).update();
+        }
+        jdbc.sql("""
+                INSERT INTO org_unit (id, code, name, kind, timezone) VALUES
+                (1, 'S6A', 'S6 A', 'NETWORK', 'Asia/Shanghai'),
+                (2, 'S6B', 'S6 B', 'NETWORK', 'Asia/Shanghai')
+                """).update();
+        parcel(1, "IN_STATION");
+    }
+
+    @Test
+    void rollsBackWithBusinessWriteAndRelaysCommittedOutbox() {
+        var tx = new TransactionTemplate(transactions);
+        tx.executeWithoutResult(status -> {
+            stage(1, "DELIVERED");
+            outbox.append(1, 1, "000001", 1, "PARCEL_DELIVERED", 0);
+            status.setRollbackOnly();
+        });
+        assertEquals(0, count("outbox_event"));
+        assertEquals("IN_STATION", value("SELECT stage FROM parcel WHERE id = 1"));
+        append(1, "PARCEL_INBOUND_RECEIVED", 0);
+        assertEquals(1, relay.relayPending(BeijingTime.now()));
+        assertEquals("SENT", value("SELECT status FROM outbox_event"));
+        assertEquals("138****5678", value("SELECT recipient_target FROM notify_record"));
+    }
+
+    @Test
+    void tenConsumersProjectOnce() throws Exception {
+        append(1, "PARCEL_INBOUND_RECEIVED", 0);
+        long id = jdbc.sql("SELECT id FROM outbox_event").query(Long.class).single();
+        var message = new OutboxMessage(id, 1, 1, "000001", "PARCEL_INBOUND_RECEIVED", "fulfillment-events",
+                "000001", "{}");
+        var ready = new CountDownLatch(10);
+        var start = new CountDownLatch(1);
+        try (var executor = Executors.newFixedThreadPool(10)) {
+            var deliveries = new ArrayList<java.util.concurrent.Future<Result>>();
+            Callable<Result> delivery = () -> {
+                ready.countDown();
+                assertTrue(start.await(10, TimeUnit.SECONDS));
+                return dedup.consume(message);
+            };
+            for (int i = 0; i < 10; i++) {
+                deliveries.add(executor.submit(delivery));
+            }
+            try {
+                assertTrue(ready.await(10, TimeUnit.SECONDS));
+            } finally {
+                start.countDown();
+            }
+            for (var result : deliveries) {
+                assertEquals(Result.DONE, result.get(20, TimeUnit.SECONDS));
+            }
+        }
+        assertEquals(1, count("notify_record"));
+        assertEquals(1, count("mq_consume_dedup"));
+        assertEquals("DONE", value("SELECT consume_status FROM mq_consume_dedup"));
+    }
+
+    @Test
+    void suppressesStalePickupWhenParcelAlreadyDelivered() {
+        stage(1, "DELIVERED");
+        append(1, "PARCEL_PICKED_UP", 0);
+        relay.relayPending(BeijingTime.now());
+        assertEquals(0, count("notify_record"));
+        assertEquals("DELIVERED", value("SELECT stage FROM parcel WHERE id = 1"));
+        assertEquals("DONE", value("SELECT consume_status FROM mq_consume_dedup"));
+    }
+
+    @Test
+    void projectsAndFiltersDueAlertsAndSuppressesAdvancedParcels() {
+        parcel(2, "PENDING_STATION_RETURN");
+        parcel(3, "OUT_FOR_DELIVERY");
+        parcel(4, "DELIVERED");
+        append(1, "RETENTION_CHECK_6H", 21600);
+        append(1, "RETENTION_CHECK_6H", 21600);
+        append(2, "RETENTION_CHECK_24H", 86400);
+        append(3, "RETENTION_CHECK_6H", 21600);
+        append(4, "RETENTION_CHECK_24H", 86400);
+        var now = BeijingTime.now();
+        assertEquals(0, relay.relayPending(now));
+        assertEquals(3, relay.relayPending(now.plusHours(7)));
+        assertEquals(1, count("parcel_exception"));
+        assertEquals(2, relay.relayPending(now.plusHours(25)));
+        assertEquals(2, count("exception_action"));
+        assertEquals(2, count("notify_record"));
+        assertEquals(5, jdbc.sql("SELECT COUNT(*) FROM mq_consume_dedup WHERE consume_status = 'DONE'")
+                .query(Integer.class).single());
+        var employee = employee(1L, "NETWORK_OPERATOR");
+        assertEquals(1, controller.alerts(employee, "6H", "OPEN", 1, 1).total());
+        assertEquals("RETENTION_24H_UNDELIVERED", controller.alerts(employee, "24H", "OPEN", 1, 1).items().getFirst().kind());
+        assertEquals(0, controller.alerts(employee(2L, "NETWORK_DISPATCHER"), null, null, 1, 20).total());
+        assertEquals(1, controller.notifications(employee, "000002", null, 1, 1).total());
+    }
+
+    @Test
+    void retriesThreeTimesAndReplaysOnlyForOwningDispatcher() {
+        append(1, "PARCEL_INBOUND_RECEIVED", 0);
+        jdbc.sql("""
+                ALTER TABLE notify_record ADD CONSTRAINT s6_notify_failure
+                CHECK (template_code <> 'PARCEL_INBOUND_RECEIVED')
+                """).update();
+        try {
+            var now = BeijingTime.now();
+            for (int i = 0; i < 3; i++) {
+                assertEquals(1, relay.relayPending(now.plusSeconds(i * 2L + 1)));
+            }
+        } finally {
+            jdbc.sql("ALTER TABLE notify_record DROP CHECK s6_notify_failure").update();
+        }
+        var dispatcher = employee(1L, "NETWORK_DISPATCHER");
+        var letter = controller.deadLetters(dispatcher, 1, 20).items().getFirst();
+        assertEquals(3, letter.attemptCount());
+        long id = Long.parseLong(letter.id());
+        assertThrows(ApiProblems.Failure.class, () -> controller.replay(employee(1L, "NETWORK_OPERATOR"), id));
+        assertThrows(ApiProblems.Failure.class, () -> controller.replay(employee(2L, "NETWORK_DISPATCHER"), id));
+        assertEquals("DONE", controller.replay(dispatcher, id).status());
+        assertThrows(ApiProblems.Failure.class, () -> controller.replay(dispatcher, id));
+        assertEquals(1, count("notify_record"));
+        assertEquals(0, controller.deadLetters(dispatcher, 1, 20).total());
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM mq_consume_dedup WHERE consume_status = 'DONE' AND completed_at IS NOT NULL
+                """).query(Integer.class).single());
+    }
+
+    private EmployeePrincipal employee(long unit, String role) {
+        var employee = mock(EmployeePrincipal.class);
+        when(employee.unitId()).thenReturn(unit);
+        when(employee.networkId()).thenReturn(unit);
+        when(employee.role()).thenReturn(role);
+        return employee;
+    }
+
+    private void parcel(long id, String stage) {
+        jdbc.sql("""
+                INSERT INTO parcel (id, network_id, waybill_no, recipient_phone, stage, created_at, updated_at)
+                VALUES (:id, 1, :waybill, '13812345678', :stage, :now, :now)
+                """).param("id", id).param("waybill", "00000" + id).param("stage", stage)
+                .param("now", BeijingTime.now()).update();
+    }
+
+    private void stage(long id, String stage) {
+        jdbc.sql("UPDATE parcel SET stage = :stage WHERE id = :id").param("stage", stage).param("id", id).update();
+    }
+
+    private void append(long parcel, String type, int delay) {
+        new TransactionTemplate(transactions).executeWithoutResult(status ->
+                outbox.append(1, parcel, "00000" + parcel, parcel, type, delay));
+    }
+
+    private int count(String table) {
+        return jdbc.sql("SELECT COUNT(*) FROM " + table).query(Integer.class).single();
+    }
+
+    private String value(String sql) {
+        return jdbc.sql(sql).query(String.class).single();
+    }
+}
