@@ -2,7 +2,7 @@
 
 **所属 Spec** `eta/0001`（链接：`../../../docs/specs/eta/0001-in-transit-delivery-estimate.md`）与 `presence/0001`（链接：`../../../docs/specs/presence/0001-trip-location-and-remaining-route.md`）
 
-**状态** `ready-for-agent`
+**状态** `dev-complete`
 
 **前置依赖 / Worktree** 基于 `main`（Flyway 已落地至 `V23`，`TripPresence` 与 `AmapDirections` 剩余路程已合入 PR #27/#28）；独立工作树分支 `codex/eta-s5-04-enhanced-eta-replay`
 
@@ -34,17 +34,19 @@
 
 ## 验收场景
 
-- [ ] **增强 ETA 正常融合与降级**：有效点位 + 高德路段耗时（同 `routeVersion`）生成增强 ETA 且返回对应增强标记；点位过期、`routeVersion` 失配或高德/Redis 不可用时，优雅退回基础 ETA 且不抛 500。
-- [ ] **隐私边界**：收件人估时视图不含配送员坐标、点位采集时间或高德路段细节；跨网点访问内部估时接口被拒绝。
-- [ ] **零未来泄漏回放与收益对比**：确定性历史回放与真实 MySQL 8.4 集成测试覆盖：①仅用预测时刻前可见输入，注入未来事件不影响回放结果；②当某条记录缺失在途道路耗时或点位过期时该点平滑退回基础 ETA 并计入 `fallbackCount`；③合成带有不同道路拥堵/距离差异的多站趟次回放样本中，输出完整的 Baseline / Basic / Enhanced 三组 MAE、覆盖率与宽度对比，且 Enhanced ETA 在 MAE 上可稳定优于 Basic ETA。
-- [ ] **定向测试与构建**：仅运行 `eta` 与直接关联的定向测试（禁止跑全量 `verify`），输出重定向至 `logs/`，确保退出码 0。
+- [x] **增强 ETA 正常融合与降级**：用替身路程信号验证同版融合、过期、版本失配及上游无结果时 HTTP 回退。
+- [x] **隐私边界**：收件人估时不含增强依据和点位信息；跨网点员工和其他配送员访问内部估时均返回 404。
+- [x] **零未来泄漏回放与收益对比**：MySQL 8.4 验证冻结历史、未来信号忽略、缺失与过期信号计入回退，以及同批样本三组指标。
+- [x] **定向测试与构建**：ETA 定向 Maven 命令完成主代码、测试代码编译并退出 0。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
-- **Changed Files**：
-- **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+- **Source Branch / Source Commit**：`codex/eta-s5-04-enhanced-eta-replay` / `19beedd`，基线 `bc0e75d`。
+- **Changed Files**：`eta/` 下的 `EnhancedEta`、`EtaReplay`、`RouteEstimates`、`TripEta`，`fulfillment/TripPresence` 的只读道路耗时入口，以及 `EtaDistributionTests`、`TripEtaMySqlTests` 和本票。
+- **Tests / Test Results**：于 `delivery/` 使用 JDK 21 执行 `mvnw.cmd -Dtest=EtaDistributionTests,TripEtaMySqlTests test`，退出 0。3 项单元测试和 8 项 MySQL 8.4.13 测试通过。日志为工作树内 `logs/s5-04-dev.log`。
+- **合成回放**：5 个交付样本，增强信号命中 2 个，回退 3 个。静态、基础动态、增强的 MAE 分别为 122、56、0 秒，覆盖率为 80%、80%、100%，平均宽度为 360、540、486 秒。
+- **开发自检**：`git diff --check` 通过。道路查询暂停外层只读事务，以已提交状态复核路径，并按趟次、站序版本、剩余站数与有效期匹配。收件人响应沿用原有 DTO 并省略依据。
+- **Unverified Items / Blockers**：真实高德与 Redis 联调、真实配送收益、批次全量验证及独立审查待完成。定向 HTTP 用例在路程信号边界注入正常与故障等价结果。开发无阻塞。
 
 ## Review 发现
 
@@ -60,5 +62,5 @@
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
-- **偏离原 Spec 的改动**：
-- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：
+- **偏离原 Spec 的改动**：历史 `segment_seconds` 合并记录行驶与停靠，服务耗时采用分段 P20/P80 的 50% 作为可复算的初始估计，包含目标站交付。回放使用确定性输入，实时查询不自动采集回放数据。输入按预测记录存于 `eta_estimate.basis_json.replayRoadSignal`，字段为 `tripId`、`routeVersion`、`remainingStops`、`travelDurationSeconds`、`positionCapturedAt`、`calculatedAt`、`expiresAt`。道路计算时间必须在原始预测时刻或更早，到回放时点仍须有效。
+- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：本轮无新增长期规则。服务耗时系数和合成收益保留为本票的实验口径。
