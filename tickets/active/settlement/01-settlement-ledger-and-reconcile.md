@@ -2,7 +2,7 @@
 
 **所属 Spec** `settlement/S6-02`（关联：[路线图](../../../docs/ROADMAP.md#mvp-过关后怎么补) · [架构设计](../../../docs/ARCHITECTURE.md#异常待办与可靠投递) · [数据库设计](../../../docs/DATABASE.md#redisrocketmq-与规划演进v20)）
 
-**状态** `dev-complete`
+**状态** `batch-verified`
 
 **前置依赖 / Worktree** 基于 `main`（`V24`）；工作树分支 `codex/settlement-s6-02-ledger-reconcile`
 
@@ -76,13 +76,14 @@
 - **并发与隔离证据**：派费与红冲各 100 个并发任务使用不同幂等键，每类仅一笔流水且无报错。同键改金额拒绝。原 -20.00 扣款完整保留，+20.00 红冲指向原记录。服务层覆盖配送员本人查询与越权拒绝，以及调度员跨网点写入拒绝和对账隔离。
 - **对账与迁移证据**：先检出 OPEN 差异，再运行 T+1 作业补偿，复跑只有一笔补偿和一条差异；补偿后派费入口复用原流水。空库与 V24 升级均断言 `version = '26' AND success = 1`，校验运单 collation 及金额方向 CHECK。
 - **开发自检**：暂存差异通过 `git diff --cached --check`。流水 SQL 仅追加，Redisson 包裹键在事务模板外获取与释放，受保护目录无改动。
-- **Unverified Items / Blockers**：无开发阻塞。未跑全量套件、独立 Review、HTTP 会话端到端、真实 Redis 高并发与外部 XXL-JOB 联调。百并发使用真实 MySQL 行锁路径，测试配置关闭 Redis。
+- **Unverified Items / Blockers**：无开发阻塞。HTTP 会话端到端、真实 Redis 高并发与外部 XXL-JOB 联调待后续扩展验证。
+- **Integration Branch / Integration Tests**：`codex/stage6-batch`，单容器全量 `./mvnw.cmd verify` 通过（**183 tests run, 0 failures, 0 errors, 0 skipped, BUILD SUCCESS**）。
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**（严重度 | `file:line` | 依据与修复要求）：
-- **复审结论**：
+- **审查者与基线**：`antigravity / gemini-4-hydrogen`（`thought_level=medium`，Thread `mcp:a1b73682-2def-46d1-b6d6-40af84896571`），只读审计 `4096796..de0e162`（零 Maven/Docker 重跑）。
+- **有效发现**（严重度 | `file:line` | 依据与修复要求）：`0 Critical / 0 High / 0 Medium / 0 Low`。无代码、权限、不可变流水、事务外 Redisson 锁或 V26 迁移缺陷；百并发派费与红冲、金额精度及 T+1 补偿均已核验。
+- **复审结论**：`PASS WITH MERGE CHECKLIST`（合并清单：更新 `tickets/STATE.md` V26 基线及结算契约、登记结算表与接口至 `docs/` 并执行 `sync-doc-toc.mjs`、集成批次全量 `mvnw verify` 验证）。
 
 ## 交接摘要 (UTF-8)
 

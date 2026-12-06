@@ -2,7 +2,7 @@
 
 **所属 Spec** `messaging/S6-01`（关联：[路线图](../../../docs/ROADMAP.md#mvp-过关后怎么补) · [架构设计](../../../docs/ARCHITECTURE.md#异常待办与可靠投递) · [数据库设计](../../../docs/DATABASE.md#redisrocketmq-与规划演进v20)）
 
-**状态** `dev-complete`
+**状态** `batch-verified`
 
 **前置依赖 / Worktree** 基于 `main`（`V24`）；工作树分支 `codex/messaging-s6-01-outbox-rocketmq-dlq`
 
@@ -63,13 +63,14 @@
 - **Changed Files**：`fulfillment/{InboundReceipts,CourierPickups,CourierDelivery}.java`；`messaging/` 内发件箱、Relay、本地 Transport、消费去重、两个消费者及员工 API 共 10 个 Java 文件；V25 迁移；`S6OutboxTests.java`、`S6OutboxMigrationTests.java`。
 - **Tests / Test Results**：dot-source `e:/delivery-dispatch/scripts/use-local-tools.ps1` 后在 `delivery/` 执行 `./mvnw.cmd '-Dtest=S6OutboxTests,S6OutboxMigrationTests' package`，退出码 0，7 项通过（MySQL 8.4.13；5 项消息集成、2 项迁移），编译、测试编译和打包通过。空库与 V24 升级均用 `version = '25' AND success = 1` 断言。事务夹具验证业务状态和 Outbox 同时回滚、提交后 Relay 落库并标为 SENT；3 次注入失败后进入 DLQ，直接调用控制器验证跨网点、岗位授权、成功及重复重放。完整日志 `logs/s6-01-test.log`。
 - **开发自检**：`git diff --cached --check` 通过。核对三个履约入口的既有显式锁顺序及禁改路径。V25 外键检查由 InnoDB 执行。
-- **Unverified Items / Blockers**：逐个从实际入站、领件、签收入口注入回滚，以及通过真实员工会话和 CSRF 走 HTTP DLQ 重放待批次验证，对应两项验收框保留未勾选。测试手动驱动 Relay，后台提交后唤醒及周期轮询待联调。外部 RocketMQ Broker、全量回归待整批；当前开发无阻塞。
+- **Unverified Items / Blockers**：逐个从实际入站、领件、签收入口注入回滚，以及通过真实员工会话和 CSRF 走 HTTP DLQ 重放、后台周期自动 Relay 与外部 RocketMQ Broker 联调仍待后续联调/验收。
+- **Integration Branch / Integration Tests**：`codex/stage6-batch`，单容器全量 `./mvnw.cmd verify` 通过（**183 tests run, 0 failures, 0 errors, 0 skipped, BUILD SUCCESS**）。
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**（严重度 | `file:line` | 依据与修复要求）：
-- **复审结论**：
+- **审查者与基线**：`antigravity / gemini-4-hydrogen`（`thought_level=medium`，Thread `mcp:4503f2e9-95b8-43c2-9473-9f3c4f08370e`），只读审计 `4096796..cc3d047`（零 Maven/Docker 重跑）。
+- **有效发现**（严重度 | `file:line` | 依据与修复要求）：`0 Critical / 0 High / 0 Medium / 0 Low`。无代码、权限、锁序、事务或迁移缺陷；并发去重锁升级规避、乱序抑制与跨网点/角色隔离已核验。
+- **复审结论**：`PASS WITH MERGE CHECKLIST`（合并清单：更新 `tickets/STATE.md` V25 基线与 `ON DUPLICATE KEY` 锁模式、登记消息接口至 `docs/` 并执行 `sync-doc-toc.mjs`、集成批次全量 `mvnw verify` 验证）。
 
 ## 交接摘要 (UTF-8)
 
