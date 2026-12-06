@@ -1,6 +1,21 @@
 package org.example.delivery;
 
+import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import org.example.delivery.redis.DistributedLockService;
+import org.example.delivery.redis.ReadCache;
+import org.example.delivery.web.ApiProblems;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
 
 import org.example.delivery.fulfillment.InboundAreaMatcher;
 import org.example.delivery.fulfillment.InboundAreaMatcher.Area;
@@ -29,7 +44,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"delivery.demo.temporary-password=Demo-Temporary-001", "delivery.employee.session-timeout=32m"})
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Testcontainers
 class AreaRuleHttpTests {
+    @Container
+    static final GenericContainer<?> REDIS = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+            .withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void redisProperties(DynamicPropertyRegistry properties) {
+        REDIS.start();
+        properties.add("spring.data.redis.host", REDIS::getHost);
+        properties.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
+    }
+
+    @Autowired ReadCache cache;
+    @Autowired StringRedisTemplate redis;
+    @Autowired DistributedLockService locks;
     private static final String RULES = "/staff/area-rules";
 
     @LocalServerPort int port;
@@ -49,6 +79,96 @@ class AreaRuleHttpTests {
     }
 
     @Test
+    void nearestAndFenceUseNetworkScopedPickupPoints() throws Exception {
+        try (var dispatcher = new AuthHttpClient(port); var foreign = new AuthHttpClient(port)) {
+            long unit = expect(200, dispatcher.login("dispatcher-zhou", UPDATED)).path("unitId").asLong();
+            expect(200, foreign.login("dispatcher-other", UPDATED));
+            String area = areaId(dispatcher, 0);
+            long near = insertLocatedStation(unit, area, "GEO-NEAR", 114.3005);
+            long far = insertLocatedStation(unit, area, "GEO-FAR", 114.305);
+            String coordinates = "longitude=114.3&latitude=30.6";
+            String path = "/staff/pickup-points";
+            var nearest = expect(200, dispatcher.get(path + "/nearest?" + coordinates + "&radiusMeters=1000")).path("items");
+            assertEquals(Long.toString(near), nearest.get(0).path("pickupPointId").asText());
+            assertEquals(Long.toString(far), nearest.get(1).path("pickupPointId").asText());
+            assertTrue(nearest.get(0).path("distanceMeters").asDouble() < nearest.get(1).path("distanceMeters").asDouble());
+            assertTrue(expect(200, dispatcher.get(path + "/" + near + "/fence-check?" + coordinates)).path("inside").asBoolean());
+            assertEquals(false, expect(200, dispatcher.get(path + "/" + far + "/fence-check?" + coordinates)).path("inside").asBoolean());
+            expect(404, foreign.get(path + "/" + near + "/fence-check?" + coordinates));
+            String commandStats = REDIS.execInContainer("redis-cli", "INFO", "commandstats").getStdout();
+            assertTrue(commandStats.contains("cmdstat_geosearch:calls=1,"), commandStats);
+            assertTrue(commandStats.contains("cmdstat_geodist:calls=2,"), commandStats);
+            String nearestPath = path + "/nearest?" + coordinates + "&radiusMeters=1000";
+            var docker = org.testcontainers.DockerClientFactory.instance().client();
+            docker.pauseContainerCmd(REDIS.getContainerId()).exec();
+            try {
+                var degraded = expect(200, dispatcher.get(nearestPath)).path("items");
+                assertEquals(Long.toString(near), degraded.get(0).path("pickupPointId").asText());
+                assertEquals(nearest.get(0).path("distanceMeters").asDouble(),
+                        degraded.get(0).path("distanceMeters").asDouble(), 2);
+                expect(200, dispatcher.get(RULES));
+            } finally {
+                docker.unpauseContainerCmd(REDIS.getContainerId()).exec();
+            }
+        }
+    }
+
+    @Test
+    void cachesMissingOwnedRuleAndExpiresTheSentinel() throws Exception {
+        try (var dispatcher = new AuthHttpClient(port)) {
+            long unit = expect(200, dispatcher.login("dispatcher-zhou", UPDATED)).path("unitId").asLong();
+            String key = cache.scope("areas:" + unit) + "rule:9223372036854775807";
+            expect(404, dispatcher.get(RULES + "/9223372036854775807"));
+            assertEquals("", redis.opsForValue().get(key));
+            Long ttl = redis.getExpire(key, TimeUnit.SECONDS);
+            expect(404, dispatcher.get(RULES + "/9223372036854775807"));
+            assertTrue(ttl != null && ttl > 0 && ttl <= 12);
+            assertTrue(redis.getExpire(key, TimeUnit.SECONDS) <= ttl);
+        }
+    }
+
+    private long insertLocatedStation(long unit, String area, String code, double longitude) {
+        jdbc.sql("""
+                INSERT INTO org_unit (kind, code, name, timezone, parent_id)
+                VALUES ('PICKUP_STATION', :code, :code, 'Asia/Shanghai', :unit)
+                """).param("code", code).param("unit", unit).update();
+        var key = new org.springframework.jdbc.support.GeneratedKeyHolder();
+        jdbc.sql("""
+                INSERT INTO pickup_point (network_id, site_unit_id, area_id, kind, name, address, longitude, latitude)
+                VALUES (:unit, (SELECT id FROM org_unit WHERE code = :code), :area, 'PICKUP_STATION', :code, '合成地址',
+                        :longitude, 30.6)
+                """).param("unit", unit).param("area", area).param("code", code).param("longitude", longitude)
+                .update(key, "id");
+        return key.getKey().longValue();
+    }
+
+    @Test
+    void redisLockRejectsConcurrentOwnerAndCanBeAcquiredAgainAfterRelease() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var owner = executor.submit(() -> locks.withLock("test:release", Duration.ofSeconds(1), () -> {
+                entered.countDown();
+                try {
+                    assertTrue(release.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException interrupted) {
+                    throw new AssertionError(interrupted);
+                }
+                return "committed";
+            }));
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                org.junit.jupiter.api.Assertions.assertThrows(ApiProblems.Failure.class,
+                        () -> locks.withLock("test:release", Duration.ofMillis(100), () -> "unexpected"));
+            } finally {
+                release.countDown();
+            }
+            assertEquals("committed", owner.get(5, TimeUnit.SECONDS));
+            assertEquals("next", locks.withLock("test:release", Duration.ofSeconds(1), () -> "next"));
+        }
+    }
+
+    @Test
     void duplicateAddressKeepsOriginalRuleAndExplicitUpdateUsesNewArea() throws Exception {
         try (var dispatcher = new AuthHttpClient(port)) {
             var session = expect(200, dispatcher.login("dispatcher-zhou", UPDATED));
@@ -59,6 +179,10 @@ class AreaRuleHttpTests {
             String id = created.path("id").asText();
             assertEquals("东片区", created.path("areaName").asText());
             assertEquals(id, expect(200, dispatcher.get(RULES + "/" + id)).path("id").asText());
+            String scope = cache.scope("areas:" + session.path("unitId").asLong());
+            assertTrue(redis.hasKey(scope + "rule:" + id));
+            jdbc.sql("UPDATE area_rule SET active = FALSE WHERE id = :id").param("id", id).update();
+            assertTrue(expect(200, dispatcher.get(RULES + "/" + id)).path("active").asBoolean());
             assertEquals("AREA_RULE_CONFLICT", expect(409, dispatcher.post(RULES, rule("百步亭花园", west),
                     dispatcher.csrf())).path("code").asText());
             assertEquals(east, ruleArea(id));
@@ -68,6 +192,8 @@ class AreaRuleHttpTests {
             assertEquals(id, updated.path("id").asText());
             assertEquals("西片区", updated.path("areaName").asText());
             assertEquals(west, ruleArea(id));
+            assertNotEquals(scope, cache.scope("areas:" + session.path("unitId").asLong()));
+            assertEquals(west, expect(200, dispatcher.get(RULES + "/" + id)).path("areaId").asText());
             assertEquals(new Match(new Area(Long.parseLong(west), "西片区"), null),
                     matcher.match(session.path("unitId").asLong(), "后湖大道", "百步亭花园"));
             assertEquals(actor, jdbc.sql("SELECT updated_by FROM area_rule WHERE id = :id")

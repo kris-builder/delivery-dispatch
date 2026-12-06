@@ -4,14 +4,14 @@
 
 ## 快速定位目录
 
-- RESTful API 接口规范：L16–L112
+- RESTful API 接口规范：L16–L113
 - 通用契约：L18–L32
 - 时间约定：L33–L38
-- 核心接口目录：L39–L88
-- 用户认证和权限设计：L113–L141
-- 异常处理和日志规范：L142–L180
-- 测试策略：L181–L217
-- 开发验证与自检：L208–L217
+- 核心接口目录：L39–L89
+- 用户认证和权限设计：L114–L142
+- 异常处理和日志规范：L143–L181
+- 测试策略：L182–L218
+- 开发验证与自检：L209–L218
 
 ## RESTful API 接口规范
 
@@ -74,6 +74,7 @@
 | 在途位置 | `POST /staff/delivery-trips/{tripId}/positions` | 网点配送员为本人开放趟次上报 WGS84 坐标、精度和采集时间。Redis 不可用返回 `503 POSITION_UNAVAILABLE`。 |
 | 在途位置 | `GET /staff/parcels/{parcelId}/trip-position` | 网点调度与操作员查本单位票件。返回待送的前置站数和有效点位，`details=true` 按需查询附近地址。响应带 `Cache-Control: no-store`。点位过期或 Redis 不可用时返回 `UNAVAILABLE` 且保留可用进度。 |
 | 在途位置 | `GET /staff/parcels/{parcelId}/remaining-route` | 同一网点角色按需查询，响应禁缓存。`AVAILABLE` 返回计算时刻、点位采集时刻、站序版本、距离和道路耗时。`NO_CONFIRMED_STOP`、`NO_POSITION`、`MAP_UNAVAILABLE` 或 `STALE` 时保留可用进度与点位，基础 ETA 独立。 |
+| 驿站围栏 | `GET /staff/pickup-points/nearest`、`GET /staff/pickup-points/{pickupPointId}/fence-check` | 启用网点调度与操作员按 WGS84 坐标查本网点最近启用驿站列表及指定驿站电子围栏命中状态（默认半径 300m，Redis 不可用回源 Haversine 复算；跨网点或未配坐标返回 `404`）。 |
 | 收件人 | `GET /me/parcels`、`GET /me/parcels/{parcelId}`、`POST /me/parcel-follows`、`GET /me/notices` | 本人列表、授权详情、按运单号关注和站内消息。展示实际履约及可用预计时段。其他收件人的运单与不存在的运单对调用方返回同一结果。 |
 | 收件人 | `PUT /recipient/preferences` | 收件人提交 `{parcelId, homeOnly}`，`parcelId` 为十进制字符串，`homeOnly` 为布尔值。成功 `200` 返回同形对象，`GET /me/parcels/{parcelId}` 同步返回 `homeOnly`。不存在或越权均返回同构 `404 RESOURCE_NOT_FOUND`。 |
 | AI 客服 | `POST /me/parcels/{parcelId}/support-messages` | 咨询绑定已授权运单。后端只读工具再次核对归属，返回可核实事实、有效 ETA 或取件信息。模型不可用时仍可查件及联系人工。 |

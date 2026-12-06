@@ -17,7 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class TransferRoster {
-    private static final String STATIONS = """
+    static final String STATIONS = """
             FROM org_unit s JOIN pickup_point p ON p.site_unit_id = s.id
             JOIN delivery_area a ON a.id = p.area_id AND a.network_id = :unit AND a.active
             WHERE s.parent_id = :unit AND s.kind = 'PICKUP_STATION' AND s.active

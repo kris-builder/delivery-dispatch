@@ -27,7 +27,8 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class TripEta {
     private static final String PENDING_PARCELS = """
-            SELECT s.stop_no, s.area_id, s.multi_parcel, i.parcel_id, i.trip_id, i.route_version, s.longitude, s.latitude
+            SELECT s.stop_no, s.area_id, s.multi_parcel, i.parcel_id, i.trip_id, i.route_version,
+                   s.longitude, s.latitude, p.network_id
             FROM trip_stop s
             JOIN trip_stop_item i USING (trip_id, route_version, stop_no)
             JOIN trip_parcel tp ON tp.trip_id = i.trip_id AND tp.active_parcel_id = i.parcel_id
@@ -228,7 +229,9 @@ public class TripEta {
         return jdbc.sql("""
                 SELECT e.route_version, e.calculated_at, e.remaining_stops, e.eta_from, e.eta_until,
                        e.availability_status, e.fallback_level,
-                       JSON_REMOVE(e.basis_json, '$.replayHistory', '$.replaySnapshotId', '$.replayAt') AS basis_json
+                       JSON_REMOVE(e.basis_json, '$.replayHistory', '$.replaySnapshotId', '$.replayAt',
+                                   '$.replayRoadSignal') AS basis_json,
+                       e.trip_id, pending.network_id
                 FROM eta_estimate e
                 JOIN (
                 """ + PENDING_PARCELS + """
@@ -241,7 +244,7 @@ public class TripEta {
                 .query((row, i) -> new Estimate(row.getLong(1), BeijingTime.fromDatabase(row.getObject(2, LocalDateTime.class)),
                         row.getInt(3), asBeijing(row.getObject(4, LocalDateTime.class)),
                         asBeijing(row.getObject(5, LocalDateTime.class)), row.getString(6), row.getString(7),
-                        json.readTree(row.getString(8)))).optional();
+                        json.readTree(row.getString(8)), row.getLong(9), row.getLong(10))).optional();
     }
 
     private static OffsetDateTime asBeijing(LocalDateTime time) {
@@ -253,7 +256,8 @@ public class TripEta {
     record RefreshRequested(long tripId) {}
 
     public record Estimate(long routeVersion, OffsetDateTime calculatedAt, int remainingStops, OffsetDateTime from,
-                           OffsetDateTime until, String status, String fallbackLevel, JsonNode basis) {}
+                           OffsetDateTime until, String status, String fallbackLevel, JsonNode basis,
+                           long tripId, long networkId) {}
 }
 
 @Service

@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 
 import org.example.delivery.fulfillment.ParcelStateMachine.Action;
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.redis.ReadCache;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
@@ -18,8 +19,10 @@ public class TransferCustody {
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final InboundReceipts events;
+    private final ReadCache cache;
 
-    TransferCustody(JdbcClient jdbc, ObjectMapper json, InboundReceipts events) {
+    TransferCustody(JdbcClient jdbc, ObjectMapper json, InboundReceipts events, ReadCache cache) {
+        this.cache = cache;
         this.jdbc = jdbc;
         this.json = json;
         this.events = events;
@@ -53,6 +56,7 @@ public class TransferCustody {
                 """).param("parcel", checked.parcel()).param("type", type).param("actor", audit.actor())
                 .param("unit", audit.unit()).param("operation", audit.operation()).param("now", audit.now())
                 .param("details", json.writeValueAsString(details)).update(key, "id");
+        cache.invalidateAfterCommit("parcel:" + checked.parcel());
         long event = key.getKey().longValue();
         move(checked.parcel(), event, action, from, to,
                 checked.approval() == null ? "NORMAL" : "IN_PERSON_INSPECTION", audit.now());
