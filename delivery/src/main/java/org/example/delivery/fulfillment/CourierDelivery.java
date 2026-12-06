@@ -7,6 +7,7 @@ import java.util.Set;
 
 import org.example.delivery.eta.TripEta;
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.messaging.OutboxEventService;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
@@ -22,6 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 public class CourierDelivery {
     private static final Set<String> FAILURE_REASONS = Set.of("RECIPIENT_UNREACHABLE", "ACCESS_BLOCKED");
 
+    private final OutboxEventService outbox;
     private final JdbcClient jdbc;
     private final OperationReceipts operations;
     private final InboundReceipts events;
@@ -30,7 +32,8 @@ public class CourierDelivery {
     private final TripEta eta;
 
     CourierDelivery(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events,
-                    CourierPickups pickups, ObjectMapper json, TripEta eta) {
+                    CourierPickups pickups, ObjectMapper json, TripEta eta, OutboxEventService outbox) {
+        this.outbox = outbox;
         this.jdbc = jdbc;
         this.operations = operations;
         this.events = events;
@@ -187,6 +190,11 @@ public class CourierDelivery {
                 Long.toString(unit), Long.toString(worker), action.eventType, nextStage, action.holder,
                 BeijingTime.fromDatabase(now), reason);
         operations.completeOperation(operation.id(), result, now);
+        outbox.append(unit, parcelId, parcel.waybillNo(), eventId, switch (action) {
+            case DELIVERED -> "PARCEL_DELIVERED";
+            case FAILED -> "PARCEL_DELIVERY_FAILED";
+            case RETURNED -> "PARCEL_RETURNED_TO_STATION";
+        }, 0);
         return result;
     }
 

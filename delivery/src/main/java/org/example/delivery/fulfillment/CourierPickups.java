@@ -8,6 +8,7 @@ import java.util.Objects;
 
 import org.example.delivery.eta.TripEta;
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.messaging.OutboxEventService;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
@@ -64,6 +65,7 @@ public class CourierPickups {
               )
             """;
 
+    private final OutboxEventService outbox;
     private final JdbcClient jdbc;
     private final OperationReceipts operations;
     private final InboundReceipts events;
@@ -72,7 +74,8 @@ public class CourierPickups {
     private final ExternalIntercepts intercepts;
 
     CourierPickups(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events, ObjectMapper json, TripEta eta,
-                   ExternalIntercepts intercepts) {
+                   ExternalIntercepts intercepts, OutboxEventService outbox) {
+        this.outbox = outbox;
         this.jdbc = jdbc;
         this.operations = operations;
         this.events = events;
@@ -390,6 +393,9 @@ public class CourierPickups {
                 """).param("trip", trip.tripId()).param("parcel", parcel.id()).param("event", eventId)
                 .update(tripParcelKey, "id");
         long tripParcelId = Objects.requireNonNull(tripParcelKey.getKey()).longValue();
+
+        outbox.append(unitId, parcel.id(), parcel.waybillNo(), eventId, "PARCEL_PICKED_UP", 0);
+        outbox.append(unitId, parcel.id(), parcel.waybillNo(), eventId, "RETENTION_CHECK_24H", 86400);
 
         int pickedUpCount = countActiveTripParcels(trip.tripId());
         var result = new PickupResult(

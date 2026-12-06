@@ -14,6 +14,7 @@ import org.example.delivery.fulfillment.ParcelStateMachine.Action;
 import org.example.delivery.fulfillment.InboundAreaMatcher.Match;
 import org.example.delivery.fulfillment.InboundAreaMatcher.PendingReason;
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.messaging.OutboxEventService;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.redis.ReadCache;
 import org.example.delivery.time.BeijingTime;
@@ -49,6 +50,7 @@ class InboundReceipts {
     };
 
     private final OperationReceipts operations;
+    private final OutboxEventService outbox;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final ReadCache cache;
@@ -58,7 +60,8 @@ class InboundReceipts {
 
     InboundReceipts(JdbcClient jdbc, ObjectMapper json, InboundBatches batches,
                     Optional<InboundAreaMatcher> matcher, OperationReceipts operations,
-                    BrandWaybillAdapterFactory waybills, ReadCache cache) {
+                    BrandWaybillAdapterFactory waybills, ReadCache cache, OutboxEventService outbox) {
+        this.outbox = outbox;
         this.cache = cache;
         this.jdbc = jdbc;
         this.operations = operations;
@@ -183,6 +186,10 @@ class InboundReceipts {
         long receipt = Objects.requireNonNull(receiptKey.getKey()).longValue();
         if (areaId != null) {
             insertSortCredit(employee.unitId(), creditedEmployee, receipt, event, now);
+        }
+        if (!damaged) {
+            outbox.append(employee.unitId(), parcel, waybill, event, "PARCEL_INBOUND_RECEIVED", 0);
+            outbox.append(employee.unitId(), parcel, waybill, event, "RETENTION_CHECK_6H", 21600);
         }
         String status = damaged ? "QUARANTINED" : areaId == null ? "PENDING_AREA" : "RECEIVED";
         return new Receipt(status, Long.toString(receipt), Long.toString(batch),
