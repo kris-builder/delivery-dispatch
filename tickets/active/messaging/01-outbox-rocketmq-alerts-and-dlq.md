@@ -2,7 +2,7 @@
 
 **所属 Spec** `messaging/S6-01`（关联：[路线图](../../../docs/ROADMAP.md#mvp-过关后怎么补) · [架构设计](../../../docs/ARCHITECTURE.md#异常待办与可靠投递) · [数据库设计](../../../docs/DATABASE.md#redisrocketmq-与规划演进v20)）
 
-**状态** `ready-for-agent`
+**状态** `dev-complete`
 
 **前置依赖 / Worktree** 基于 `main`（`V24`）；工作树分支 `codex/messaging-s6-01-outbox-rocketmq-dlq`
 
@@ -51,18 +51,19 @@
 ## 验收场景
 
 - [ ] **Outbox 事务原子性**：核心入站/领件/签收业务异常回滚时 `outbox_event` 0 写入；提交成功则 `outbox_event` 同事务落库并可通过 Relay 投递为 `SENT`。
-- [ ] **10 并发去重**：模拟 10 个线程并发投递相同 `biz_key` 消息，`mq_consume_dedup` 与 `uq_notify_source_event` 确保仅产生 1 条 `notify_record` 且 `consume_status='DONE'`。
-- [ ] **同运单乱序抑制**：包裹已 `DELIVERED` 后迟到投递的 `PARCEL_PICKED_UP` 被消费端识别并抑制，不覆写状态且不误发「派送中」通知。
-- [ ] **6h/24h 分级滞留预警（「有派无签」清单）与自动抑制**：入站 6h 仍在站生成 `RETENTION_6H_UNASSIGNED`；领件 24h 仍未签收生成 `RETENTION_24H_UNDELIVERED`；若到期前已领件或已签收则抑制不告警；网点员工可分页按 `level` 查询且跨网点隔离。
+- [x] **10 并发去重**：模拟 10 个线程并发投递相同 `biz_key` 消息，`mq_consume_dedup` 与 `uq_notify_source_event` 确保仅产生 1 条 `notify_record` 且 `consume_status='DONE'`。
+- [x] **同运单乱序抑制**：包裹已 `DELIVERED` 后迟到投递的 `PARCEL_PICKED_UP` 被消费端识别并抑制，不覆写状态且不误发「派送中」通知。
+- [x] **6h/24h 分级滞留预警（「有派无签」清单）与自动抑制**：入站 6h 仍在站生成 `RETENTION_6H_UNASSIGNED`；领件 24h 仍未签收生成 `RETENTION_24H_UNDELIVERED`；若到期前已领件或已签收则抑制不告警；网点员工可分页按 `level` 查询且跨网点隔离。
 - [ ] **3 次重试进 DLQ 与授权重放**：模拟消费处理前 3 次抛出异常后落入 `consume_status='DLQ'`，清除故障后由本网点调度员调用 `POST /api/v1/staff/mq/dlq/{dedupId}/replay` 成功转为 `DONE` 并落库结果；非调度员/外网点调用被拒绝。
-- [ ] **V25 迁移升级测试**：空库与从 V24 升级均可成功迁移，`flyway_schema_history` 断言 `version = '25' AND success = 1`。
+- [x] **V25 迁移升级测试**：空库与从 V24 升级均可成功迁移，`flyway_schema_history` 断言 `version = '25' AND success = 1`。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
-- **Changed Files**：
-- **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+- **Source Branch / Source Commit**：`codex/messaging-s6-01-outbox-rocketmq-dlq` / `e6bf7c5e1afa4dc683a96ee9a8e71e12785b70eb`
+- **Changed Files**：`fulfillment/{InboundReceipts,CourierPickups,CourierDelivery}.java`；`messaging/` 内发件箱、Relay、本地 Transport、消费去重、两个消费者及员工 API 共 10 个 Java 文件；V25 迁移；`S6OutboxTests.java`、`S6OutboxMigrationTests.java`。
+- **Tests / Test Results**：dot-source `e:/delivery-dispatch/scripts/use-local-tools.ps1` 后在 `delivery/` 执行 `./mvnw.cmd '-Dtest=S6OutboxTests,S6OutboxMigrationTests' package`，退出码 0，7 项通过（MySQL 8.4.13；5 项消息集成、2 项迁移），编译、测试编译和打包通过。空库与 V24 升级均用 `version = '25' AND success = 1` 断言。事务夹具验证业务状态和 Outbox 同时回滚、提交后 Relay 落库并标为 SENT；3 次注入失败后进入 DLQ，直接调用控制器验证跨网点、岗位授权、成功及重复重放。完整日志 `logs/s6-01-test.log`。
+- **开发自检**：`git diff --cached --check` 通过。核对三个履约入口的既有显式锁顺序及禁改路径。V25 外键检查由 InnoDB 执行。
+- **Unverified Items / Blockers**：逐个从实际入站、领件、签收入口注入回滚，以及通过真实员工会话和 CSRF 走 HTTP DLQ 重放待批次验证，对应两项验收框保留未勾选。测试手动驱动 Relay，后台提交后唤醒及周期轮询待联调。外部 RocketMQ Broker、全量回归待整批；当前开发无阻塞。
 
 ## Review 发现
 
@@ -78,5 +79,5 @@
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
-- **偏离原 Spec 的改动**：
-- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：
+- **偏离原 Spec 的改动**：首轮 10 并发测试复现 `INSERT IGNORE` 后 `FOR UPDATE` 的锁升级死锁，改用 `INSERT ... ON DUPLICATE KEY UPDATE id = id`，在唯一键冲突时取得排他锁，复测通过。隔离入站保持原有隔离流程，常规入站事件仅在非隔离收货时写入。
+- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：建议协调者将 MySQL 消费去重占位的锁升级实证纳入并发写约束，并登记员工查询及重放 API 契约。
