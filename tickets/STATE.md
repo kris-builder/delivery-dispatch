@@ -4,9 +4,9 @@
 
 ## 当前进度
 
-- **里程碑**：Stage 2（V19）、Stage 3（V18）和 Stage 4（V22）已合入。PR #25 交付电商拦截、入站作废与计划撤销，PR #26 交付收货偏好、离线扫码和批量投递结果，主干 CI 通过。
-- **活跃子票**：Stage 5 #01 最近点位（PR #27）已合入，沿 `tickets/active/presence/02-remaining-route-and-map-fallback.md` 推进剩余路程与地图降级。Stage 4 证据见 `.archive/tickets/fulfillment/`；现场扫码枪、真实承运商签名待验。
-- **基线迁移版本**：`V22__add_delivery_preference_and_scan_time.sql`。
+- **里程碑**：Stage 2（V19）、Stage 3（V18）和 Stage 4（V22）已合入；Stage 5 已合入 PR #27（趟次最近有效点位）、PR #28（剩余路程、高德算路降级与 V23 停靠点坐标）及 PR #29（拦截 SSE 轻量推送），主干 CI 通过。
+- **活跃子票**：`tickets/active/` 已清零；待拆票补齐 Stage 5 剩余收尾项（Redis GEO 电子围栏与最近驿站、片区/查件只读缓存、Redisson 分布式锁、增强 ETA 收益对比），完成后闭环 Stage 5 并做阶段自动复盘。现场扫码枪、真实承运商签名待验。
+- **基线迁移版本**：`V23__add_trip_stop_wgs84_coordinates.sql`。
 
 ## 已生效的长期决策与隐性约束
 
