@@ -119,7 +119,7 @@ erDiagram
 | `area_duty` · station | `area_id`, `worker_id`, `updated_by`, `updated_at` | `PK(area_id)`，`worker_id → worker_profile`，限定本网点配送员。一次性临时换人写计划。 |
 | `duty_shift` · station | `id`, `unit_id`, `service_date DATE`, `code 代码`, `starts_at`, `ends_at` | `UQ(unit_id, service_date, code)`。`starts_at < ends_at`。 |
 | `shift_member` · station | `shift_id`, `worker_id`, `duty_status 代码`, `reason? 说明`, `updated_by`, `version` | `PK(shift_id, worker_id)`，网点班次和网点配送员属于同一网点。在岗或请假在此查询。 |
-| `pickup_point` · station | `id`, `network_id`, `site_unit_id?`, `area_id`, `kind 代码`, `name 名称`, `address 说明`, `business_phone? VARCHAR(32)`, `active BOOLEAN` | **V19 已落地**：`site_unit_id → org_unit` 用于本组织自取点。柜机、商铺使用点位记录。`area_id → delivery_area` 且同网点。`IX(site_unit_id, network_id, kind, active, id)`。 |
+| `pickup_point` · station | `id`, `network_id`, `site_unit_id?`, `area_id`, `kind 代码`, `name 名称`, `address 说明`, `business_phone? VARCHAR(32)`, `active BOOLEAN`, `longitude? DOUBLE`, `latitude? DOUBLE`, `fence_radius_meters? INT` | **V19/V24 已落地**：`site_unit_id → org_unit` 用于本组织自取点。`area_id → delivery_area` 且同网点。`IX(site_unit_id, network_id, kind, active, id)`。V24 增补经纬度范围与正围栏半径 `CHECK` 约束。 |
 | `employee_account` · identity | `id`, `unit_id`, `worker_id?`, `login_name VARCHAR(64)`, `password_hash VARCHAR(100)`, `role_code 代码`, `status 代码`, `must_change_password BOOLEAN`, `session_version BIGINT` | `UQ(login_name)`、`UQ(worker_id)`。网点配送员和司机按岗位绑定同网点相应档案。站长绑定所属驿站。账号状态与历史操作分开。 |
 | `recipient_account` · identity | `id`, `normalized_phone VARCHAR(20)`, `status 代码`, `verified_at?` | `UQ(normalized_phone)`。与员工账号、单位及岗位独立。 |
 | `recipient_login_challenge` · identity | `phone_key CHAR(64)`, `recipient_id?`, `challenge_id CHAR(36)`, `code_hash VARCHAR(100)`, `issued_at`, `expires_at`, `attempts INT`, `consumed_at?` | **V17 已落地**：`PK(phone_key)`（SHA-256 手机号键，支持未注册手机号同态防枚举限流）、`UQ(challenge_id)`、`IX(expires_at)`。1 分钟重发冷却、5 分钟有效、最多 5 次错误尝试、一次消费。 |
@@ -183,7 +183,7 @@ erDiagram
 
 ### Redis、RocketMQ 与规划演进（V20+）
 
-- **Stage 5 · Redis 治理与在途定位**：`delivery:trip:{tripId}:position` 保存趟次最新有效 GPS（TTL 按采集时刻计算剩余有效期，乱序/重复不延长 TTL）；同步引入 Redis GEO（网点片区/自取点电子围栏校验与最近驿站计算）、热点只读缓存与 Redisson 分布式锁（保护派费并发结算）。 [在途位置 Spec](specs/presence/0001-trip-location-and-remaining-route.md) · [估时 Spec](specs/eta/0001-in-transit-delivery-estimate.md)
+- **Stage 5 · Redis 治理与在途定位（已落地）**：`delivery:trip:{tripId}:position` 保存趟次最新有效 GPS（TTL 按采集时刻计算剩余有效期，乱序/重复不延长 TTL）；同步落地 Redis GEO 驿站电子围栏与最近查询（支持 Haversine 回源降级）、片区/查件热点只读缓存（带随机抖动 TTL、空值防穿透及 `AFTER_COMMIT` 代际轮换）与 Redisson 分布式锁（`delivery.redis.distributed-lock.enabled`，事务外层保护计划发布并发互斥）。 [在途位置 Spec](specs/presence/0001-trip-location-and-remaining-route.md) · [估时 Spec](specs/eta/0001-in-transit-delivery-estimate.md)
 - **基础 ETA**：使用计划、已确认站序、实际进度及历史耗时。在 `eta_estimate.basis_json` 中封存预测时刻、可见样本输入及提交后回放时点（不另建评估表），实际标签取 MySQL 履约交付时间。
 - **Stage 4–7 增量迁移规划（`V20+`，随对应 Spec 落地）**：
   - Stage 4：`parcel` 增补 `brand_code`（共配品牌）、`grid_code`（三段码，**V20 已落地**）；`parcel_exception` / `exception_action` 扩展外部电商 Webhook 来源与 `idempotency_key` 关联，并补齐入站作废与计划撤销审计边界；

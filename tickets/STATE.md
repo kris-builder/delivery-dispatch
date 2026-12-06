@@ -4,16 +4,17 @@
 
 ## 当前进度
 
-- **里程碑**：Stage 2（V19）、Stage 3（V18）和 Stage 4（V22）已合入；Stage 5 已合入 PR #27（趟次最近有效点位）、PR #28（剩余路程、高德算路降级与 V23 停靠点坐标）及 PR #29（拦截 SSE 轻量推送），主干 CI 通过。
-- **活跃子票**：`tickets/active/` 已清零；待拆票补齐 Stage 5 剩余收尾项（Redis GEO 电子围栏与最近驿站、片区/查件只读缓存、Redisson 分布式锁、增强 ETA 收益对比），完成后闭环 Stage 5 并做阶段自动复盘。现场扫码枪、真实承运商签名待验。
-- **基线迁移版本**：`V23__add_trip_stop_wgs84_coordinates.sql`。
+- **里程碑**：Stage 2（V19）、Stage 3（V18）、Stage 4（V22）与 Stage 5（V24）已交付。PR #27–#29 已合入，Stage 5 收官批补齐 Redis GEO 驿站围栏/最近查询、片区与查件热点只读缓存、Redisson 发布互斥锁及增强 ETA 收益对比。
+- **活跃子票**：`tickets/active/` 随本批合入归档清零；下一步按 `docs/ROADMAP.md` 推进 Stage 6（RocketMQ 顺序/延时滞留预警、模拟通知、`settlement_ledger` 派费红冲与 XXL-JOB T+1 对账）。现场扫码枪、真实承运商签名及高德实网联调待验。
+- **基线迁移版本**：`V24__add_pickup_point_coordinates_and_fence.sql`。
 
 ## 已生效的长期决策与隐性约束
 
 | 维度 | 强制约束（一票否决边界） |
 | --- | --- |
 | 派工与异构 | 派发开发/审查/返修/验收强制走 `t3 thread start` / `send`，以 `t3 thread list --json` 判活；开发用 Codex `gpt-6.2-sol` (`medium`)，审查用跨模型异构。 |
-| 锁序防死锁 | 写事务用 `READ_COMMITTED`，严格按 `operation_receipt → delivery_plan/plan_item (parcel_id 升序) → parcel → parcel_authorization → receipt/area/agreement/pickup_point (FOR SHARE) → parcel_exception (FOR UPDATE) → worker_profile → duty_shift/shift_member (FOR SHARE) → transfer_batch (FOR UPDATE) → delivery_trip → trip_parcel (id 升序) → trip_stop/trip_stop_item/eta_estimate`（锁 `parcel` 后只读 `inbound_quarantine`）；`closeTrip` 绝不在持 `worker_profile` 锁后再锁 `parcel`；`EtaRecalculation`（`refresh`/`markReplayPoint`）在 `AFTER_COMMIT` + `REQUIRES_NEW` 仅锁 `delivery_trip (FOR UPDATE) → eta_estimate`，履约写事务提交前必调 `eta.invalidate`。 |
+| 锁序防死锁 | 写事务用 `READ_COMMITTED`，严格按 `operation_receipt → delivery_plan/plan_item (parcel_id 升序) → parcel → parcel_authorization → receipt/area/agreement/pickup_point (FOR SHARE) → parcel_exception (FOR UPDATE) → worker_profile → duty_shift/shift_member (FOR SHARE) → transfer_batch (FOR UPDATE) → delivery_trip → trip_parcel (id 升序) → trip_stop/trip_stop_item/eta_estimate`（锁 `parcel` 后只读 `inbound_quarantine`）；`closeTrip` 绝不在持 `worker_profile` 锁后再锁 `parcel`；`EtaRecalculation`（`refresh`/`markReplayPoint`）在 `AFTER_COMMIT` + `REQUIRES_NEW` 仅锁 `delivery_trip (FOR UPDATE) → eta_estimate`，履约写事务提交前必调 `eta.invalidate`；Redisson 分布式锁必须在 `@Transactional` 外层获取与释放。 |
+| Redis 缓存 | 热点只读缓存（片区/查件）读前先核归属与权限（保同构 404），采用随机抖动 TTL 与短 TTL 空值哨兵；写入口须在 `@Transactional` 内注册 `AFTER_COMMIT` 轮换代际命名空间（或键含版本号），Redis 故障静默回源 MySQL。 |
 | 驿站保管 | 驿站实收保管为 `holder_kind='PICKUP_STATION'`、`holder_point_id=pickup_point.id`（`holder_unit_id`/`holder_worker_id` 为 `NULL`，归属经 `pickup_point.site_unit_id` 判定，库存直读 `parcel` 无独立台账）；`MISSING` 保持最后可信交接绝不生成回交事件，错件按实际扫码匹配或留双凭证，核销释放 `parcel_authorization`；改上门诉求只写 `parcel_exception`/`exception_action`，保持原自取约定/保管/授权不变；已批准外包装破损件以 `APPROVED_CONTINUE` + `RECIPIENT_APPROVED_CONTINUE` 驱动并写 `IN_PERSON_INSPECTION`。 |
 | 幂等占位 | 可重试写入口须先在 `operation_receipt` 做 `ON DUPLICATE KEY UPDATE` + `FOR UPDATE` 占位并校验 SHA-256 `request_hash`；重放前先校验当前单位/领件人归属。 |
 | 电商拦截 | 签名回调只受理绑定且启用的网点。开放拦截待办阻止新领件或分拨授权；已实领件可正常回库，回库不恢复授权。内部回调审计事件不单独触发收件人查件可见性。 |
@@ -26,6 +27,6 @@
 ## 已知技术债与待决事项
 
 - **架构演进边界（ADR-047）**：保留 `JdbcClient + Flyway` 与现有锁序增量演进（禁用 MyBatis-Plus 推翻重写）；MQ 统一采用 **RocketMQ** + `outbox_event` + `mq_consume_dedup`，定时对账采用 **XXL-JOB**；AI 客服后置至 Stage 8 并严禁 Python 直连核心 MySQL。
-- **待交付能力（Stage 5–8）**：Stage 5（Redis GEO/缓存/Redisson/在途 `presence`）、Stage 6（RocketMQ 顺序/延时/DLQ + `settlement_ledger` 红冲 + XXL-JOB T+1 对账）、Stage 7（线程池隔离/Sentinel/MDC TraceID/JMeter 压测）、Stage 8（AI 客服 `tracking/0002` + 离线 Eval）。
+- **待交付能力（Stage 6–8）**：Stage 6（RocketMQ 顺序/延时/DLQ + `settlement_ledger` 红冲 + XXL-JOB T+1 对账）、Stage 7（线程池隔离/Sentinel/MDC TraceID/JMeter 压测）、Stage 8（AI 客服 `tracking/0002` + 离线 Eval）。
 - **ROADMAP 待复跑项**：地址补分与发布并发、跨收件人越权与会话失效在合并前批次已测，Wave 2 未在单轮 E2E 中重复覆盖，后续整批回归按需补齐。
 - **工程工具链**：T3 Wait 脚本（`scripts/t3-wait.js`）与 `archive-batch.ps1`（注意 `.archive/` 被 `.gitignore` 忽略需 `-f`）沿用现有用法，待有空闲批次再统一优化 `archive-batch.ps1` 的 `-f` 与已删分支兼容。
