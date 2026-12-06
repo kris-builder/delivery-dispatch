@@ -8,6 +8,7 @@ import java.util.TreeMap;
 import org.example.delivery.fulfillment.ExternalIntercepts;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
+import org.example.delivery.redis.ReadCache;
 import org.example.delivery.station.TransferRoster;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
@@ -27,9 +28,11 @@ class TransferBatches {
     private final OperationReceipts operations;
     private final ObjectMapper json;
     private final ExternalIntercepts intercepts;
+    private final ReadCache cache;
 
     TransferBatches(JdbcClient jdbc, TransferRoster roster, OperationReceipts operations, ObjectMapper json,
-                    ExternalIntercepts intercepts) {
+                    ExternalIntercepts intercepts, ReadCache cache) {
+        this.cache = cache;
         this.jdbc = jdbc;
         this.roster = roster;
         this.operations = operations;
@@ -193,6 +196,7 @@ class TransferBatches {
                 VALUES (:parcel, 'STATION_TRANSFER_AUTHORIZED', :actor, :unit, :operation, :now, :details)
                 """).param("parcel", parcel).param("actor", employee.accountId()).param("unit", employee.unitId())
                 .param("operation", operation).param("now", now).param("details", details.toString()).update();
+        cache.invalidateAfterCommit("parcel:" + parcel);
     }
 
     private Batch load(long unit, long id) {

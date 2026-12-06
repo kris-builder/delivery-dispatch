@@ -15,6 +15,7 @@ import org.example.delivery.fulfillment.InboundAreaMatcher.Match;
 import org.example.delivery.fulfillment.InboundAreaMatcher.PendingReason;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
+import org.example.delivery.redis.ReadCache;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
@@ -50,13 +51,15 @@ class InboundReceipts {
     private final OperationReceipts operations;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
+    private final ReadCache cache;
     private final InboundBatches batches;
     private final BrandWaybillAdapterFactory waybills;
     private final Optional<InboundAreaMatcher> matcher;
 
     InboundReceipts(JdbcClient jdbc, ObjectMapper json, InboundBatches batches,
                     Optional<InboundAreaMatcher> matcher, OperationReceipts operations,
-                    BrandWaybillAdapterFactory waybills) {
+                    BrandWaybillAdapterFactory waybills, ReadCache cache) {
+        this.cache = cache;
         this.jdbc = jdbc;
         this.operations = operations;
         this.json = json;
@@ -215,6 +218,7 @@ class InboundReceipts {
                 """).param("parcel", parcel).param("type", type).param("actor", employeeId).param("unit", unit)
                 .param("operation", operation).param("now", now).param("details", json.writeValueAsString(details))
                 .update(key, "id");
+        cache.invalidateAfterCommit("parcel:" + parcel);
         return Objects.requireNonNull(key.getKey()).longValue();
     }
 
