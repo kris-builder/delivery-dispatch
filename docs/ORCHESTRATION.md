@@ -62,6 +62,7 @@
 
 3. **动态升降档纪律**：默认按「最低可胜任档位 + `medium`」起步，不无故上探高强度或重型模型；只有遇到 Spec 歧义、复杂并发争用或连续两轮未收敛时，才显式升一档并在任务交接中写明原因；每批交付后结合有效审查发现率与返修轮次校准各档位默认配置。
    - **Stage 5 校准实测**：清晰票面 + 精准指针下，开发档 `gpt-6.2-sol` (`reasoningEffort=low`) 52–69 步完成 S5-03/S5-04，零代码缺陷、零返修（较此前 `medium` 75–114 步明显收敛）；跨模型审查 `gemini-4-hydrogen` (`thought_level=medium`) 30–38 步一次通过两级门禁。后续规则清晰的单模块切片可优先 `low`，跨表强事务/并发/集成主干仍保持 `medium`。
+   - **Stage 6 校准实测（高精规划 + 低强度执行对照）**：由协调者预先把表结构 DDL、`CHECK` 约束、锁序/事务外 Redisson 边界与严禁触碰文件钉死进子票后，双线并行派发 `gpt-6.2-sol` (`reasoningEffort=low`) 分别仅用 **8–9 分钟**一次通过定向测试与打包（含自发将 `INSERT IGNORE` 锁升级死锁改用 `ON DUPLICATE KEY UPDATE id = id` + `FOR UPDATE`），独立审查 `gemini-4-hydrogen` (`thought_level=medium`) 分别用 **69–89 秒**零重跑一次给 `PASS WITH MERGE CHECKLIST`，合入 **0 冲突、0 返修**，全量 183 项一次通过；同步修复 `archive-batch.ps1` 在 PowerShell `Stop` 模式下因 `git worktree remove` stderr 中断归档的脚本问题。结论：**把思考强度预算集中投在前期拆票与契约锁定上，日常执行期压低思考强度（`low`）反而收敛更快、极少乱想越界**；仅未提前锁死的跨模块强一致或并发疑难排障再升 `medium`。
 
 ### 汇报分流与人话简报硬规则
 
