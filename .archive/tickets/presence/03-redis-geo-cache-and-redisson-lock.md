@@ -1,8 +1,8 @@
-# 03 Redis GEO 电子围栏、热点只读缓存与 Redisson 分布式锁
+﻿# 03 Redis GEO 电子围栏、热点只读缓存与 Redisson 分布式锁
 
 **所属 Spec** `presence/0001`（链接：`../../../docs/specs/presence/0001-trip-location-and-remaining-route.md`）与 `docs/ROADMAP.md` Stage 5
 
-**状态** `dev-complete`
+**状态** `merged`（PR #30 · Merge Commit `41ae579`）
 
 **前置依赖 / Worktree** 基于 `main`（Flyway 已落地至 `V23__add_trip_stop_wgs84_coordinates.sql`）；独立工作树分支 `codex/presence-s5-03-redis-governance`
 

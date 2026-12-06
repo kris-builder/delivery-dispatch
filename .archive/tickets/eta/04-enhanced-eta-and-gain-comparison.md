@@ -1,8 +1,8 @@
-# 04 增强 ETA（在途路程联动）与基础/增强收益对比
+﻿# 04 增强 ETA（在途路程联动）与基础/增强收益对比
 
 **所属 Spec** `eta/0001`（链接：`../../../docs/specs/eta/0001-in-transit-delivery-estimate.md`）与 `presence/0001`（链接：`../../../docs/specs/presence/0001-trip-location-and-remaining-route.md`）
 
-**状态** `dev-complete`
+**状态** `merged`（PR #30 · Merge Commit `41ae579`）
 
 **前置依赖 / Worktree** 基于 `main`（Flyway 已落地至 `V23`，`TripPresence` 与 `AmapDirections` 剩余路程已合入 PR #27/#28）；独立工作树分支 `codex/eta-s5-04-enhanced-eta-replay`
 

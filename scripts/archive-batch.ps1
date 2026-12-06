@@ -31,22 +31,33 @@ foreach ($pair in $TicketMoves) {
         $content = Get-Content -Raw -Encoding UTF8 $dst
         $updated = $content -replace '\*\*状态\*\*\s+`[^`]+`.*', "**状态** ``merged``（PR #$PrNumber · Merge Commit ``$MergeCommit``）"
         Set-Content -Path $dst -Value $updated -Encoding UTF8 -NoNewline
-        git add $dst
+        git add -f $dst
     }
 }
 
 foreach ($wt in $Worktrees) {
     if ($wt -and (Test-Path $wt)) {
-        git worktree remove --force $wt
+        git worktree remove --force $wt 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Could not remove worktree '$wt' (may be held open by an idle process); skipping."
+        }
     }
 }
 git worktree prune
 
 foreach ($br in $Branches) {
     if ($br) {
-        git branch -D $br 2>$null | Out-Null
+        git show-ref --verify --quiet "refs/heads/$br"
+        if ($LASTEXITCODE -eq 0) {
+            git branch -D $br 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Could not delete branch '$br' (still checked out in a locked worktree); skipping."
+            }
+        }
     }
 }
+
+git add -A scripts/archive-batch.ps1 2>$null | Out-Null
 
 $staged = git diff --cached --name-only
 if ($staged) {

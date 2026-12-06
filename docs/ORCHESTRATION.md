@@ -4,7 +4,7 @@
 
 ## 主协调者专用
 
-协调者按角色接任，可使用任意满足当前任务要求的模型和运行环境。交付状态以原 Ticket、Git、PR、CI 和实际验证证据为准。**派工通道强制使用 `t3` CLI**（`t3 thread start` / `t3 thread send`），禁止静默降级为 IDE 内置子代理；服务连通性以 `t3 thread list --json` 能否正常返回为准（禁止仅凭 `t3 status` 的 Service 状态判定未启动）。默认异构参数示例：开发/验收用 `--provider codex --model gpt-6.2-sol --option reasoningEffort=medium`，独立审查用 `--provider antigravity --model gemini-4-hydrogen`（不传 `--option`）。
+协调者按角色接任，可使用任意满足当前任务要求的模型和运行环境。交付状态以原 Ticket、Git、PR、CI 和实际验证证据为准。**派工通道强制使用 `t3` CLI**（`t3 thread start` / `t3 thread send`），禁止静默降级为 IDE 内置子代理；服务连通性以 `t3 thread list --json` 能否正常返回为准（禁止仅凭 `t3 status` 的 Service 状态判定未启动）。Windows `t3.cmd` 会在字面换行处截断命令行参数，多行或较长指令必须通过标准输入 `-` 传入（`$msg | t3 thread start/send ... -`）。默认异构参数示例：开发/验收用 `--provider codex --model gpt-6.2-sol --option reasoningEffort=medium`（契约清晰的单模块切片可试 `low`），独立审查用 `--provider antigravity --model gemini-4-hydrogen --option thought_level=medium`（`antigravity` 不支持 `reasoningEffort`）。
 
 1. 从当前阶段定位原票，核对状态、范围、依赖和基线。先明确网点业务结果、操作者、涉及模块及接口、输入和验收；业务假设变化时对齐项目手册、模块和 Spec。交接写明本票目标、范围、验收、原票和已有子票、工作树及分支、基线 SHA、依赖和待决事项。通用规则给现有入口，相关资料注明有效版本和章节，简述直接影响本票的业务约束。涉及时效时明确北京时间，并附一个可验证的录入、查询或回显场景。上下文实验按同一开发阶段记录同一问题的跨副本或跨文档重复查阅，以及可观测的请求数、平均和峰值 Input；缺失数据标记为不可观测。
 2. 批次记录一个业务目标、纳入范围、完成标准和集成测试。相关票默认在各自模块分支顺序实施；仅接口和文件不冲突的任务并行。并行工作树使用独立端口和测试库，Compose 使用独立项目名。协调者维护基线、Flyway 编号和合入顺序，明确共享构建、配置、依赖锁文件、路由以及账号、库存写入口和迁移文件的所有者。
@@ -61,6 +61,7 @@
 | **L4 重型兜底档** | Astra / Carbon 系列 | 按需启用 | 仅限极复杂高风险场景：跨多模块架构重构、多轮未决的数据一致性或死锁根因诊断、核心权限/保管边界的深度裁决或二次复核。 | 常规切片开发、普通返修与普通独立审查严禁默认启用。 |
 
 3. **动态升降档纪律**：默认按「最低可胜任档位 + `medium`」起步，不无故上探高强度或重型模型；只有遇到 Spec 歧义、复杂并发争用或连续两轮未收敛时，才显式升一档并在任务交接中写明原因；每批交付后结合有效审查发现率与返修轮次校准各档位默认配置。
+   - **Stage 5 校准实测**：清晰票面 + 精准指针下，开发档 `gpt-6.2-sol` (`reasoningEffort=low`) 52–69 步完成 S5-03/S5-04，零代码缺陷、零返修（较此前 `medium` 75–114 步明显收敛）；跨模型审查 `gemini-4-hydrogen` (`thought_level=medium`) 30–38 步一次通过两级门禁。后续规则清晰的单模块切片可优先 `low`，跨表强事务/并发/集成主干仍保持 `medium`。
 
 ### 汇报分流与人话简报硬规则
 

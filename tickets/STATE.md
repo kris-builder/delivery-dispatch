@@ -12,7 +12,7 @@
 
 | 维度 | 强制约束（一票否决边界） |
 | --- | --- |
-| 派工与异构 | 派发开发/审查/返修/验收强制走 `t3 thread start` / `send`，以 `t3 thread list --json` 判活；开发用 Codex `gpt-6.2-sol` (`medium`)，审查用跨模型异构。 |
+| 派工与异构 | 派发开发/审查/返修/验收强制走 `t3 thread start` / `send`（Windows 须用 stdin `-` 防换行截断），以 `t3 thread list --json` 判活；开发用 Codex `gpt-6.2-sol`（默认 `medium`，清晰单模块可 `low`），审查用 `antigravity/gemini-4-hydrogen`（`thought_level=medium`）。 |
 | 锁序防死锁 | 写事务用 `READ_COMMITTED`，严格按 `operation_receipt → delivery_plan/plan_item (parcel_id 升序) → parcel → parcel_authorization → receipt/area/agreement/pickup_point (FOR SHARE) → parcel_exception (FOR UPDATE) → worker_profile → duty_shift/shift_member (FOR SHARE) → transfer_batch (FOR UPDATE) → delivery_trip → trip_parcel (id 升序) → trip_stop/trip_stop_item/eta_estimate`（锁 `parcel` 后只读 `inbound_quarantine`）；`closeTrip` 绝不在持 `worker_profile` 锁后再锁 `parcel`；`EtaRecalculation`（`refresh`/`markReplayPoint`）在 `AFTER_COMMIT` + `REQUIRES_NEW` 仅锁 `delivery_trip (FOR UPDATE) → eta_estimate`，履约写事务提交前必调 `eta.invalidate`；Redisson 分布式锁必须在 `@Transactional` 外层获取与释放。 |
 | Redis 缓存 | 热点只读缓存（片区/查件）读前先核归属与权限（保同构 404），采用随机抖动 TTL 与短 TTL 空值哨兵；写入口须在 `@Transactional` 内注册 `AFTER_COMMIT` 轮换代际命名空间（或键含版本号），Redis 故障静默回源 MySQL。 |
 | 驿站保管 | 驿站实收保管为 `holder_kind='PICKUP_STATION'`、`holder_point_id=pickup_point.id`（`holder_unit_id`/`holder_worker_id` 为 `NULL`，归属经 `pickup_point.site_unit_id` 判定，库存直读 `parcel` 无独立台账）；`MISSING` 保持最后可信交接绝不生成回交事件，错件按实际扫码匹配或留双凭证，核销释放 `parcel_authorization`；改上门诉求只写 `parcel_exception`/`exception_action`，保持原自取约定/保管/授权不变；已批准外包装破损件以 `APPROVED_CONTINUE` + `RECIPIENT_APPROVED_CONTINUE` 驱动并写 `IN_PERSON_INSPECTION`。 |
@@ -29,4 +29,4 @@
 - **架构演进边界（ADR-047）**：保留 `JdbcClient + Flyway` 与现有锁序增量演进（禁用 MyBatis-Plus 推翻重写）；MQ 统一采用 **RocketMQ** + `outbox_event` + `mq_consume_dedup`，定时对账采用 **XXL-JOB**；AI 客服后置至 Stage 8 并严禁 Python 直连核心 MySQL。
 - **待交付能力（Stage 6–8）**：Stage 6（RocketMQ 顺序/延时/DLQ + `settlement_ledger` 红冲 + XXL-JOB T+1 对账）、Stage 7（线程池隔离/Sentinel/MDC TraceID/JMeter 压测）、Stage 8（AI 客服 `tracking/0002` + 离线 Eval）。
 - **ROADMAP 待复跑项**：地址补分与发布并发、跨收件人越权与会话失效在合并前批次已测，Wave 2 未在单轮 E2E 中重复覆盖，后续整批回归按需补齐。
-- **工程工具链**：T3 Wait 脚本（`scripts/t3-wait.js`）与 `archive-batch.ps1`（注意 `.archive/` 被 `.gitignore` 忽略需 `-f`）沿用现有用法，待有空闲批次再统一优化 `archive-batch.ps1` 的 `-f` 与已删分支兼容。
+- **工程工具链**：`archive-batch.ps1` 已修复 `.archive/` 强制暂存与已删分支/锁占用兼容；`scripts/t3-wait.js` 沿用现有用法。待接续 Stage 6 时清理剩余历史旧工作树。

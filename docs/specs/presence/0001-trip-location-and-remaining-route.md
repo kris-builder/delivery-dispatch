@@ -1,6 +1,6 @@
 # 0001 在途位置与剩余路程
 
-Status: ready-for-agent。Stage 5 首票为趟次最近有效点位，沿用实际配送趟次与基础 ETA 停靠版本。
+Status: merged。Stage 5 已随 PR #27–#30 全部合入（含趟次最近点位、剩余路程与高德降级、GEO 围栏与最近驿站、只读缓存、Redisson 锁及增强 ETA 收益对比）。
 
 ## 问题陈述
 
