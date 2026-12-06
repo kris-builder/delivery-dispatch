@@ -2,6 +2,7 @@ package org.example.delivery.messaging;
 
 import static org.example.delivery.messaging.RocketMqTransport.Result.*;
 
+import org.example.delivery.governance.TraceContext;
 import org.example.delivery.messaging.FulfillmentEventConsumer.ParcelSnapshot;
 import org.example.delivery.messaging.RocketMqTransport.Result;
 import org.example.delivery.time.BeijingTime;
@@ -33,32 +34,34 @@ public class MqDedupStore {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result consume(OutboxMessage message) {
-        var now = BeijingTime.now();
-        // A duplicate takes an exclusive lock up front, avoiding shared-to-exclusive lock upgrades.
-        jdbc.sql("""
-                INSERT INTO mq_consume_dedup (biz_key, consumer_group, topic, waybill_no,
-                    consume_status, attempt_count, payload_json, created_at, updated_at)
-                VALUES (:key, 'delivery-projections', :topic, :waybill, 'PROCESSING', 0, :payload, :now, :now)
-                ON DUPLICATE KEY UPDATE id = id
-                """).param("key", message.key()).param("topic", message.topic()).param("waybill", message.waybillNo())
-                .param("payload", message.payload()).param("now", now).update();
-        var state = lock(message.key());
-        if ("DONE".equals(state.status())) {
+        try (var trace = TraceContext.bind(message.traceId())) {
+            var now = BeijingTime.now();
+            // A duplicate takes an exclusive lock up front, avoiding shared-to-exclusive lock upgrades.
+            jdbc.sql("""
+                    INSERT INTO mq_consume_dedup (biz_key, consumer_group, topic, waybill_no,
+                        consume_status, attempt_count, payload_json, created_at, updated_at)
+                    VALUES (:key, 'delivery-projections', :topic, :waybill, 'PROCESSING', 0, :payload, :now, :now)
+                    ON DUPLICATE KEY UPDATE id = id
+                    """).param("key", message.key()).param("topic", message.topic()).param("waybill", message.waybillNo())
+                    .param("payload", message.payload()).param("now", now).update();
+            var state = lock(message.key());
+            if ("DONE".equals(state.status())) {
+                return DONE;
+            }
+            if ("DLQ".equals(state.status())) {
+                return DLQ;
+            }
+            // The row lock guards in-flight work. Only committed failures leave PROCESSING rows.
+            int attempt = state.attempts() + 1;
+            try {
+                projection.executeWithoutResult(ignored -> project(message));
+            } catch (RuntimeException failure) {
+                record(message.key(), attempt >= 3 ? "DLQ" : "PROCESSING", attempt, failure.getClass().getSimpleName());
+                return attempt >= 3 ? DLQ : RETRY;
+            }
+            record(message.key(), "DONE", attempt, null);
             return DONE;
         }
-        if ("DLQ".equals(state.status())) {
-            return DLQ;
-        }
-        // The row lock guards in-flight work. Only committed failures leave PROCESSING rows.
-        int attempt = state.attempts() + 1;
-        try {
-            projection.executeWithoutResult(ignored -> project(message));
-        } catch (RuntimeException failure) {
-            record(message.key(), attempt >= 3 ? "DLQ" : "PROCESSING", attempt, failure.getClass().getSimpleName());
-            return attempt >= 3 ? DLQ : RETRY;
-        }
-        record(message.key(), "DONE", attempt, null);
-        return DONE;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -69,12 +72,14 @@ public class MqDedupStore {
                 """).param("id", id).param("network", network).query(OutboxMessage::read).optional()
                 .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND,
                         "RESOURCE_NOT_FOUND", "未查到该消息。"));
-        var state = lock(message.key());
-        if (!"DLQ".equals(state.status())) {
-            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "MESSAGE_NOT_IN_DLQ", "仅可重放死信消息。");
+        try (var trace = TraceContext.bind(message.traceId())) {
+            var state = lock(message.key());
+            if (!"DLQ".equals(state.status())) {
+                throw new ApiProblems.Failure(HttpStatus.CONFLICT, "MESSAGE_NOT_IN_DLQ", "仅可重放死信消息。");
+            }
+            project(message);
+            record(message.key(), "DONE", state.attempts() + 1, null);
         }
-        project(message);
-        record(message.key(), "DONE", state.attempts() + 1, null);
     }
 
     private void project(OutboxMessage message) {

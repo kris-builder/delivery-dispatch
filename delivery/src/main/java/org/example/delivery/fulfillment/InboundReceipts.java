@@ -13,6 +13,7 @@ import org.example.delivery.fulfillment.BrandWaybillAdapter.Waybill;
 import org.example.delivery.fulfillment.ParcelStateMachine.Action;
 import org.example.delivery.fulfillment.InboundAreaMatcher.Match;
 import org.example.delivery.fulfillment.InboundAreaMatcher.PendingReason;
+import org.example.delivery.governance.TraceContext;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.messaging.OutboxEventService;
 import org.example.delivery.operation.OperationReceipts;
@@ -220,10 +221,11 @@ class InboundReceipts {
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
                 INSERT INTO parcel_event (parcel_id, event_type, actor_employee_id, actor_unit_id, operation_receipt_id,
-                    occurred_at, details)
-                VALUES (:parcel, :type, :actor, :unit, :operation, :now, :details)
+                    occurred_at, details, trace_id)
+                VALUES (:parcel, :type, :actor, :unit, :operation, :now, :details, :traceId)
                 """).param("parcel", parcel).param("type", type).param("actor", employeeId).param("unit", unit)
-                .param("operation", operation).param("now", now).param("details", json.writeValueAsString(details))
+                .param("operation", operation).param("now", now).param("traceId", TraceContext.current())
+                .param("details", json.writeValueAsString(details))
                 .update(key, "id");
         cache.invalidateAfterCommit("parcel:" + parcel);
         return Objects.requireNonNull(key.getKey()).longValue();

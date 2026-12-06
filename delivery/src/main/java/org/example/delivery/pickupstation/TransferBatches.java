@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.TreeMap;
 
 import org.example.delivery.fulfillment.ExternalIntercepts;
+import org.example.delivery.governance.TraceContext;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.redis.ReadCache;
@@ -192,10 +193,11 @@ class TransferBatches {
                 .put("targetUnitId", Long.toString(request.targetUnitId()));
         jdbc.sql("""
                 INSERT INTO parcel_event
-                    (parcel_id, event_type, actor_employee_id, actor_unit_id, operation_receipt_id, occurred_at, details)
-                VALUES (:parcel, 'STATION_TRANSFER_AUTHORIZED', :actor, :unit, :operation, :now, :details)
+                    (parcel_id, event_type, actor_employee_id, actor_unit_id, operation_receipt_id, occurred_at, details, trace_id)
+                VALUES (:parcel, 'STATION_TRANSFER_AUTHORIZED', :actor, :unit, :operation, :now, :details, :traceId)
                 """).param("parcel", parcel).param("actor", employee.accountId()).param("unit", employee.unitId())
-                .param("operation", operation).param("now", now).param("details", details.toString()).update();
+                .param("operation", operation).param("now", now).param("traceId", TraceContext.current())
+                .param("details", details.toString()).update();
         cache.invalidateAfterCommit("parcel:" + parcel);
     }
 

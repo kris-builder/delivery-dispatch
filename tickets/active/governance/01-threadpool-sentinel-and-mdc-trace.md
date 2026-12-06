@@ -2,7 +2,7 @@
 
 **所属 Spec** `ROADMAP Stage 7`（关联：`../../docs/ROADMAP.md`、`../../docs/ARCHITECTURE.md`、`../../docs/ENGINEERING.md`）
 
-**状态** `ready-for-agent`
+**状态** `dev-complete`
 
 **前置依赖 / Worktree** `main` 基线（`V26__create_settlement_ledger_and_reconcile_diff.sql`）
 
@@ -59,17 +59,27 @@
 
 ## 验收场景
 
-- [ ] **V27 迁移与 TraceID 透传**：`GovernanceMigrationTests` 在独立测试库验证空库建表与 `V26 -> V27` 升级，`flyway_schema_history` 存在 `version = '27' AND success = 1`；`GovernanceTests` 发送携带 `X-Trace-Id` 的入库/Outbox 请求，验证响应头 `X-Trace-Id` 原样回传、`parcel_event.trace_id` 与 `outbox_event.trace_id` 精确落库、Outbox 异步消费线程日志/上下文读取到相同 `traceId` 且任务完成后 MDC 彻底清空不污染后续任务。
-- [ ] **线程池隔离与反压/拒绝验证**：`GovernanceTests` 验证 `batchInboundExecutor` 队列饱和后触发 `CallerRunsPolicy` 在调用线程完成执行不丢单；`externalWebhookExecutor` / `crossLanguageExecutor` 队列饱和后触发 `AbortPolicy` 快速失败并准确递增 `rejectedCount`；非员工或未登录访问 `GET /api/v1/staff/governance/metrics` 被拒绝，员工登录后读取到全部 3 个线程池与 4 个 Sentinel 资源快照。
-- [ ] **Sentinel 限流（429）、熔断（503）与业务异常隔离**：`GovernanceTests` 验证超出 QPS 阈值触发 `429 RATE_LIMITED`（Problem JSON）；验证连续系统异常触发 `503 SERVICE_DEGRADED`；验证连续业务 404 / 409（如收件人查不存在运单或重复扫码冲突）**不会**触发熔断跳闸。
-- [ ] **定向测试与打包**：在独立工作树执行定向测试（`GovernanceMigrationTests,GovernanceTests,S6OutboxTests,Inbound*Tests`）及 `./mvnw.cmd package -DskipTests`，日志重定向 `logs/` 且全部通过（开发阶段禁止跑全量 `verify`）。
+- [x] **V27 迁移与 TraceID 透传**：`GovernanceMigrationTests` 在独立测试库验证空库建表与 `V26 -> V27` 升级，`flyway_schema_history` 存在 `version = '27' AND success = 1`；`GovernanceTests` 发送携带 `X-Trace-Id` 的入库/Outbox 请求，验证响应头 `X-Trace-Id` 原样回传、`parcel_event.trace_id` 与 `outbox_event.trace_id` 精确落库、Outbox 异步消费线程日志/上下文读取到相同 `traceId` 且任务完成后 MDC 彻底清空不污染后续任务。
+- [x] **线程池隔离与反压/拒绝验证**：`GovernanceTests` 验证 `batchInboundExecutor` 队列饱和后触发 `CallerRunsPolicy` 在调用线程完成执行不丢单；`externalWebhookExecutor` / `crossLanguageExecutor` 队列饱和后触发 `AbortPolicy` 快速失败并准确递增 `rejectedCount`；非员工或未登录访问 `GET /api/v1/staff/governance/metrics` 被拒绝，员工登录后读取到全部 3 个线程池与 4 个 Sentinel 资源快照。
+- [x] **Sentinel 限流（429）、熔断（503）与业务异常隔离**：`GovernanceTests` 验证超出 QPS 阈值触发 `429 RATE_LIMITED`（Problem JSON）；验证连续系统异常触发 `503 SERVICE_DEGRADED`；验证连续业务 404 / 409（如收件人查不存在运单或重复扫码冲突）**不会**触发熔断跳闸。
+- [x] **定向测试与打包**：在独立工作树执行定向测试（`GovernanceMigrationTests,GovernanceTests,S6OutboxTests,Inbound*Tests`）及 `./mvnw.cmd package -DskipTests`，日志重定向 `logs/` 且全部通过（开发阶段禁止跑全量 `verify`）。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
+- **Source Branch / Source Commit**：`codex/s7-01` / `bea90262cf6efdfb5b0eb123254a8b7076ffc282`（基线 `d968207`）
 - **Changed Files**：
+  - `delivery/pom.xml`、`application.yaml` 与 `V27__add_trace_id_to_parcel_event_and_outbox.sql`。
+  - `governance/` 中的 `TraceContext`、`TraceIdFilter`、`ExecutorConfig`、`GovernanceMetricsController`、`SentinelConfig`、`SentinelGuardInterceptor`。
+  - `InboundReceipts`、`TransferCustody`、`TransferBatches`、`CourierInterceptNotifications` 与 `OutboxEventService`、`OutboxMessage`、`OutboxRelay`、`MqDedupStore`。
+  - `GovernanceMigrationTests` 与 `GovernanceTests`。
 - **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+  - 先执行 `. e:\delivery-dispatch\scripts\use-local-tools.ps1`，再进入 `delivery/`。测试与打包合用 600 秒命令上限。
+  - `./mvnw.cmd '-Dtest=GovernanceMigrationTests,GovernanceTests,S6OutboxTests,Inbound*Tests' test`，退出码 0，37 项通过、0 失败、0 错误、0 跳过，耗时 1 分 42 秒。见 `logs/governance-test.log`。
+  - MySQL 8.4.13 验证空库与 V26 升级、已有 Outbox 行保留且 `trace_id` 为 NULL、V27 成功记录；HTTP 入库验证原样回传 `X-Trace-Id`、两个表落库、异步投递读取相同值并清理 MDC、消费提交。
+  - 三个池分别饱和，批量入库池在调用线程执行，另外两个池拒绝，快照各记 1 次。员工可读完整快照，匿名 401、收件人 403。低 QPS 阈值返回 429 Problem JSON，业务 404/409 后仍可正常入库，连续两次 MySQL 写入失败后返回 503。
+  - `./mvnw.cmd package -DskipTests`，退出码 0，耗时 7.806 秒，生成 `delivery/target/delivery-0.0.1-SNAPSHOT.jar`。见 `logs/governance-package.log`。
+  - 开发自检：`git diff --cached --check` 通过。核对四处写入、历史迁移、安全类、收件人查件、派费文件及锁序边界。
+- **Unverified Items / Blockers**：无开发阻塞。独立 Review、批次级全量验证与 S7-02 JMeter 压测待协调者安排。
 
 ## Review 发现
 
@@ -81,9 +91,10 @@
 
 - **目标与基线**：基于 `main`（`V26`）落地 Stage 7 工程治理底座（`V27` TraceID 透传 + 三类隔离线程池 + 纯 `sentinel-core` 限流熔断），全部隔离在 `governance` 新包与极小侵入点。
 - **本轮约束**：严禁引入 Spring Cloud Alibaba Sentinel 旧 starter；严格 `CallerRunsPolicy` vs `AbortPolicy` 区分；MDC `finally` 必清理；400/403/404/409 业务异常绝不触发 Sentinel 熔断；`RecipientTracking` 404 响应体零字段改动。
-- **下一步**：提交并推送 Ticket 至 `origin/main` 后通过 `t3` 派发开发与只读审查。
+- **下一步**：协调者基于 Source Commit 派发独立只读审查并安排 S7 批次验收。
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
-- **偏离原 Spec 的改动**：无（待实现后核对）
+- **偏离原 Spec 的改动**：无。现有 ETA 装配依赖 Boot 的 `applicationTaskExecutor`，新增专用池后通过 `spring.task.execution.mode=force` 保留该 Bean。治理默认阈值为收件人查件 200 QPS、其余资源 100 QPS，熔断为 10 秒内最少 10 次请求、异常率超过 50%、打开 10 秒，均可按资源覆盖。
+- **验证修正**：首次运行发现 Boot 默认执行器被新 Bean 影响，修正后恢复应用启动。第二轮发现测试库无法创建触发器，改用和既有入库回滚测试一致的临时 CHECK 约束注入写入失败，最终定向测试全部通过。
 - **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：待合入后补充 `V27` 基线、`governance` 线程池/Sentinel/MDC 约束至 `tickets/STATE.md`、`docs/DATABASE.md`、`docs/ARCHITECTURE.md`、`docs/ENGINEERING.md` 并执行 `node scripts/sync-doc-toc.mjs`。
