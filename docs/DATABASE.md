@@ -188,7 +188,7 @@ erDiagram
 - **Stage 4–7 增量迁移规划（`V20+`，随对应 Spec 落地）**：
   - Stage 4：`parcel` 增补 `brand_code`（共配品牌）、`grid_code`（三段码，**V20 已落地**）；`parcel_exception` / `exception_action` 扩展外部电商 Webhook 来源与 `idempotency_key` 关联，并补齐入站作废与计划撤销审计边界；
   - **Stage 6 · RocketMQ、通知与派费对账（V25–V26 已落地）**：V25 新增事务发件箱 `outbox_event`（与履约事件同事务提交，事务外经 `RocketMqTransport` 投递至本地兼容顺序/延时传输或 **RocketMQ**）、消费去重表 `mq_consume_dedup`（`UQ(biz_key)` + `PROCESSING`/`DONE`/`DLQ` 状态隔离，支持 3 次重试进 DLQ 与授权重放）及 `notify_record`（`UQ(source_event_key)`）；V26 新增不可变派费流水账 `settlement_ledger`（`DECIMAL(12,2)`、`CHECK` 方向约束、`UQ(waybill_no, biz_type, account_id)`，申诉通过插正数红冲流水，严禁改删）与 T+1 对账差异表 `settlement_reconcile_diff`（`UQ(network_id, business_date, waybill_no, diff_type)`）；
-  - Stage 7：`parcel_event` 等核心审计表增补 `trace_id` 透传 SLF4J MDC 链路追踪号。
+  - **Stage 7 · 工程治理追踪（V27 已落地）**：`parcel_event` 与 `outbox_event` 增补 `trace_id VARCHAR(64)` 与对应索引（`ix_parcel_event_trace_id`、`ix_outbox_event_trace_id`），贯穿 HTTP 请求、日志 MDC、`parcel_event` 及 Outbox/RocketMQ 异步消费链路。
 
 ## 落库与验收要点
 

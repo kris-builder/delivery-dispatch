@@ -4,9 +4,9 @@
 
 ## 当前进度
 
-- **里程碑**：Stage 2（V19）、Stage 3（V18）、Stage 4（V22）、Stage 5（V24）与 Stage 6（V26）已交付。PR #27–#30 已合入，Stage 6 合入 `outbox_event` + 本地兼容 RocketMQ 顺序/延时滞留预警、模拟通知与 DLQ 重放（V25），以及不可变 `settlement_ledger` 派费红冲与 XXL-JOB 兼容 T+1 对账补偿（V26）。
-- **活跃子票**：`tickets/active/` 随 Stage 6 批合入归档清零；下一步按 `docs/ROADMAP.md` 推进 Stage 7（线程池隔离、Sentinel 限流熔断、MDC TraceID 透传与 JMeter 压测验收）。现场扫码枪、真实承运商签名、高德实网、外部 RocketMQ Broker 与 XXL-JOB 管理端联调待验。
-- **基线迁移版本**：`V26__create_settlement_ledger_and_reconcile_diff.sql`。
+- **里程碑**：Stage 2（V19）、Stage 3（V18）、Stage 4（V22）、Stage 5（V24）、Stage 6（V26）与 Stage 7（V27 工程治理底座+JMeter 压测）已完成开发集成与审查。
+- **活跃子票**：`tickets/active/governance/` 下 `S7-01`、`S7-02` 待合入后随批归档；下一步推进收官 Stage 8 Python AI 客服。现场扫码枪、真实承运商签名、高德实网、外部 RocketMQ Broker 与 XXL-JOB 管理端联调待验。
+- **基线迁移版本**：`V27__add_trace_id_to_parcel_event_and_outbox.sql`。
 
 ## 已生效的长期决策与隐性约束
 
@@ -18,6 +18,7 @@
 | 驿站保管 | 驿站实收保管为 `holder_kind='PICKUP_STATION'`、`holder_point_id=pickup_point.id`（`holder_unit_id`/`holder_worker_id` 为 `NULL`，归属经 `pickup_point.site_unit_id` 判定，库存直读 `parcel` 无独立台账）；`MISSING` 保持最后可信交接绝不生成回交事件，错件按实际扫码匹配或留双凭证，核销释放 `parcel_authorization`；改上门诉求只写 `parcel_exception`/`exception_action`，保持原自取约定/保管/授权不变；已批准外包装破损件以 `APPROVED_CONTINUE` + `RECIPIENT_APPROVED_CONTINUE` 驱动并写 `IN_PERSON_INSPECTION`。 |
 | 幂等占位 | 可重试写入口须先在 `operation_receipt` 做 `ON DUPLICATE KEY UPDATE` + `FOR UPDATE` 占位并校验 SHA-256 `request_hash`；重放前先校验当前单位/领件人归属。MQ 消费去重（`mq_consume_dedup`）同理使用 `INSERT ... ON DUPLICATE KEY UPDATE id = id` + `FOR UPDATE` + `PROPAGATION_NESTED` 保护业务投影回滚，严禁用 `INSERT IGNORE` 后直接 `FOR UPDATE`（防锁升级死锁）。 |
 | 派费与对账 | `settlement_ledger` 严格只追加不改删（禁止任何 `UPDATE`/`DELETE`），申诉通过插正数 `APPEAL_REVERSAL` 引用 `ref_ledger_id`；`DistributedLockService` 分布式锁（`settlement:waybill:{waybill}`）必须在 `@Transactional` 外层获取与释放。 |
+| 治理与限流 | `TraceIdFilter` 维护 `X-Trace-Id` 与 MDC `traceId`（`finally` 必清理，严禁改动 `X-Request-Id` 与收件人 404 同构体）；三类隔离有界线程池（`batchInboundExecutor` `CallerRunsPolicy`、`externalWebhookExecutor` / `crossLanguageExecutor` `AbortPolicy`）须配置 `spring.task.execution.mode=force` 以保留 `applicationTaskExecutor`；纯 `sentinel-core` 仅将非 `ApiProblems.Failure`/`SecurityException`/4xx 的 5xx 系统异常计入熔断。 |
 | 电商拦截 | 签名回调只受理绑定且启用的网点。开放拦截待办阻止新领件或分拨授权；已实领件可正常回库，回库不恢复授权。内部回调审计事件不单独触发收件人查件可见性。 |
 | 防枚举 404 | `RecipientTrackingController` 对不存在与越权访问返回完全同构 `404 RESOURCE_NOT_FOUND`（`requestId` 仅放响应头 `X-Request-Id`）；`RecipientParcels` 用 `REPEATABLE_READ`、`FORCE INDEX (ix_parcel_recipient_phone)`、`CAST(... AS BINARY)` 兼容 `+86` 与本地号；`recipient_login_challenge` 以手机号 SHA-256 为主键，登录端点受 `.anonymous()` 约束。 |
 | 时间与运单 | 业务时间全链路锁定 `+08:00`（`BeijingTime.now()`、JDBC `connectionTimeZone=%2B08:00`、MySQL `--default-time-zone=+08:00`）；`waybill_no` 用 `utf8mb4_0900_bin` 保前导零与大小写精确匹配。 |

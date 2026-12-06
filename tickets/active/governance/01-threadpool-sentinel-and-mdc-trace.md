@@ -2,7 +2,7 @@
 
 **所属 Spec** `ROADMAP Stage 7`（关联：`../../docs/ROADMAP.md`、`../../docs/ARCHITECTURE.md`、`../../docs/ENGINEERING.md`）
 
-**状态** `dev-complete`
+**状态** `batch-verified`
 
 **前置依赖 / Worktree** `main` 基线（`V26__create_settlement_ledger_and_reconcile_diff.sql`）
 
@@ -83,9 +83,10 @@
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**（严重度 | `file:line` | 依据与修复要求）：
-- **复审结论**：
+- **审查者与基线**：`antigravity / gemini-4-hydrogen`（只读审查 `d968207..5fb4c42`，无变更文件、未运行 Maven/Docker）。
+- **有效发现**：无 Blocker / High / Medium 代码缺陷；Merge Checklist（同步 `STATE.md`/`docs/`、单容器全量 `verify` 与本地 JMeter 实压）已于集成分支完成。
+- **复审结论**：`PASS WITH MERGE CHECKLIST` → 集成验收通过（`batch-verified`）。
+- **Integration Branch / Integration Tests**：`codex/stage7-batch`；单容器 `./mvnw.cmd verify` **188 项通过（0 失败 / 0 错误 / 0 跳过，BUILD SUCCESS）**，`node scripts/sync-doc-toc.mjs --check` 通过。
 
 ## 交接摘要 (UTF-8)
 

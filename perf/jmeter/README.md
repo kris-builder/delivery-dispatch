@@ -4,7 +4,7 @@
 
 1. 安装 Apache JMeter 5.6.x 和 JMeter 所需的 Java。把 JMeter 的 `bin` 加入 PATH，或在运行时通过 `-JMeterBat` 指定 `jmeter.bat`。
 2. 在隔离的本地 MySQL 库和应用端口启动已集成 S7-01 的服务。演示场景使用 `local,identity-demo,recipient-demo,demo-showcase`。如需带业务数据的查询，先按仓库说明运行 `scripts/seed-showcase-demo.ps1`，并确认查询当天有需要的合成台账数据。
-3. 使用具备导入清单、入库和查询派费权限的合成网点调度员账号，且账号已完成首次改密。使用本地 `recipient-demo` 收件人。在启动服务时用 `--delivery.recipient.demo-inbox=<绝对目录>` 指定独立的验证码投递目录。通过此前一次演示验证码请求确定该收件人实际生成的 `<recipientId>.txt` 文件。压测申请新验证码时服务会覆盖同一文件，脚本在收到挑战响应后读取本次验证码。让此账号和投递目录在压测期间专用，避免其他登录请求覆盖验证码。
+3. 基准压测需要具备导清单与查派费权限的调度员账号（`STAFF_USER`）和具备扫码入库权限的操作员账号（`OPERATOR_USER`，口令 `OPERATOR_PASSWORD` 缺省复用 `STAFF_PASSWORD`），两者均已完成首次改密。使用本地 `recipient-demo` 收件人。在启动服务时用 `--delivery.recipient.demo-inbox=<绝对目录>` 指定独立的验证码投递目录。通过此前一次演示验证码请求确定该收件人实际生成的 `<recipientId>.txt` 文件。压测申请新验证码时服务会覆盖同一文件，脚本在收到挑战响应后读取本次验证码。让此账号和投递目录在压测期间专用，避免其他登录请求覆盖验证码。
 
 基准计划自己导入本轮清单，每次生成新批次和 `THREADS × LOOPS` 个合成运单，每次扫码消费一条运单。导入与扫码会留存真实业务记录，使用可重置的演示库。突刺计划只查询派费台账。
 
@@ -14,6 +14,7 @@
 
 ```powershell
 $env:STAFF_USER = 'dispatcher-zhou'
+$env:OPERATOR_USER = 'operator-xu'
 $env:STAFF_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host '演示账号密码' -AsSecureString)).Password
 $env:RECIPIENT_PHONE = '+8610000000101'
 $env:RECIPIENT_OTP_FILE = 'D:\delivery-perf\recipient-inbox\<recipientId>.txt'
