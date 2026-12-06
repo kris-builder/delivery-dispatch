@@ -62,9 +62,15 @@
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**（严重度 | `file:line` | 依据与修复要求）：
-- **复审结论**：
+- **审查者与基线**：Reviewer（独立只读审计，基线 `bc0e75d..e04120f`，分支 `codex/presence-s5-03-redis-governance`）。
+- **有效发现**（严重度 | `file:line` | 依据与修复要求）：无代码、安全、事务或迁移缺陷。
+  - V24 迁移（`V24__add_pickup_point_coordinates_and_fence.sql`）：3 个可空列与 `CHECK` 约束兼容存量与空库，迁移测试断言 `version = '24' AND success = 1` 及 MySQL 3819 约束拒绝。
+  - Redis GEO 与降级（`PickupPointGeoController.java`）：`StationAccess.requireNetworkStaff(..., false)` + `TransferRoster.STATIONS` 限定本网点启用驿站，跨网点/无坐标返回 `404 RESOURCE_NOT_FOUND`；临时键 `EXPIRE 10` + `DEL` 隔离并发，边界 ±2m 及超 `85.05112878` 纬度或 Redis 异常统一按同源快照 Haversine 复算/降级。
+  - 只读缓存与防枚举（`ReadCache.java`、`RecipientParcels.java`、`AreaRules.java`、`StationQueries.java`）：`RecipientParcels.detail` 先查 MySQL `FORCE INDEX (ix_parcel_recipient_phone)` 校验归属再读缓存，越权仍返回同构 404；键含 `parcel.version`，正常 TTL 45–65s、空值哨兵 8–12s；`InboundReceipts`、`TransferCustody`、`TransferBatches`、`AreaRules` 均在 `@Transactional` 内注册 `afterCommit` 轮换代际命名空间，ETA 保持实时读取。
+  - Redisson 锁与 MySQL 锁序（`DistributedLockService.java`、`DraftPlanController.java`、`DraftReleases.java`）：`DraftPlanController.release` 在 `@Transactional` 代理外层获取 `plan-publish:{unitId}:{id}` 锁，Redisson `RLock` 原子校验持有者线程且降级/异常不影响既有 MySQL `operation_receipt` 幂等与行锁顺序，未改动任何事务内锁序。
+- **复审结论**：**PASS WITH MERGE CHECKLIST**（代码零缺陷放行；合入 `main` 时由协调者同步以下文档清单）：
+  1. 更新 `tickets/STATE.md`：基线迁移版本推进至 `V24__add_pickup_point_coordinates_and_fence.sql`，更新 Stage 5 进度（已交付 Redis GEO 围栏/最近驿站、片区与查件热点只读缓存、Redisson 发布锁），并登记“热点缓存须在 `@Transactional` 内注册 `AFTER_COMMIT` 轮换代际命名空间、Redisson 锁须在 `@Transactional` 外层获取/释放”边界。
+  2. 按需在 `docs/DATABASE.md` / `docs/ENGINEERING.md` 同步 V24 `pickup_point` 坐标与围栏字段、`/api/v1/staff/pickup-points/{nearest, {id}/fence-check}` 接口及 `delivery.redis.distributed-lock.enabled` 配置说明（若改三大文档须运行 `node scripts/sync-doc-toc.mjs`）。
 
 ## 交接摘要 (UTF-8)
 
