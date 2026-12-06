@@ -3,6 +3,7 @@ package org.example.delivery.fulfillment;
 import java.time.LocalDateTime;
 
 import org.example.delivery.fulfillment.ParcelStateMachine.Action;
+import org.example.delivery.governance.TraceContext;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.redis.ReadCache;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -51,10 +52,11 @@ public class TransferCustody {
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
                 INSERT INTO parcel_event
-                    (parcel_id,event_type,actor_employee_id,actor_unit_id,operation_receipt_id,occurred_at,details)
-                VALUES (:parcel,:type,:actor,:unit,:operation,:now,:details)
+                    (parcel_id,event_type,actor_employee_id,actor_unit_id,operation_receipt_id,occurred_at,details, trace_id)
+                VALUES (:parcel,:type,:actor,:unit,:operation,:now,:details, :traceId)
                 """).param("parcel", checked.parcel()).param("type", type).param("actor", audit.actor())
                 .param("unit", audit.unit()).param("operation", audit.operation()).param("now", audit.now())
+                .param("traceId", TraceContext.current())
                 .param("details", json.writeValueAsString(details)).update(key, "id");
         cache.invalidateAfterCommit("parcel:" + checked.parcel());
         long event = key.getKey().longValue();

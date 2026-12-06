@@ -4,14 +4,14 @@
 
 ## 快速定位目录
 
-- RESTful API 接口规范：L16–L115
+- RESTful API 接口规范：L16–L116
 - 通用契约：L18–L32
 - 时间约定：L33–L38
-- 核心接口目录：L39–L91
-- 用户认证和权限设计：L116–L144
-- 异常处理和日志规范：L145–L183
-- 测试策略：L184–L220
-- 开发验证与自检：L211–L220
+- 核心接口目录：L39–L92
+- 用户认证和权限设计：L117–L145
+- 异常处理和日志规范：L146–L184
+- 测试策略：L185–L221
+- 开发验证与自检：L212–L221
 
 ## RESTful API 接口规范
 
@@ -24,7 +24,7 @@
 | 请求与响应 | 正常响应使用 JSON。详情返回对象，列表返回 `{items, page, pageSize, total}`。`page` 从 1 起，默认 20 条，上限 100 条，按业务时间及 ID 稳定排序。`total` 限当前权限和筛选条件。二进制凭证按专用上传入口提交。 |
 | 字段类型 | JSON 字段用 `lowerCamelCase`。运单号和 `BIGINT` 业务标识用字符串，版本号同样用十进制字符串。时间用带 `+08:00` 的 ISO 8601 时间，班次日期用 `YYYY-MM-DD`。金额用带小数的字符串和币种。 |
 | 成功状态 | 查询及产生结果的动作返回 `200`。创建可独立查询的资源返回 `201` 并给出 `Location`。注销和无响应体的更新返回 `204`。模拟验证码投递受理返回 `202`。各 Spec 锁定自己接口的状态码和响应字段。 |
-| 幂等与追踪 | 扫码、发布、批签、投递、返站和计件等可重试写入带 `Idempotency-Key`。配送员离线同步、批量签收和批量问题件用逐条 `clientEventId`。超时后复用原键或原 ID 及请求内容。服务端为每次 HTTP 请求返回 `X-Request-Id`，用作日志关联。 |
+| 幂等与追踪 | 扫码、发布、批签、投递、返站和计件等可重试写入带 `Idempotency-Key`。配送员离线同步、批量签收和批量问题件用逐条 `clientEventId`。超时后复用原键或原 ID 及请求内容。服务端为每次 HTTP 请求返回 `X-Request-Id` 与 `X-Trace-Id`（支持透传合法 `[A-Za-z0-9_-]{1,64}`），用于日志 MDC 及 `parcel_event`/`outbox_event` 全链路追踪。 |
 | 版本与竞争 | 调整草案、发布、批签、改派和状态更正提交 `expectedVersion` 或已观察的逐票版本。事务内重新核对当前版本、权限、持有人和授权。计划发布等整批原子提交遇变更冲突返回 `409`。配送员离线同步、批量签收和批量问题件逐票提交，业务冲突写入该票失败明细。 |
 | 演进 | 已有请求字段及响应的业务含义保持兼容。会破坏现有调用的变更通过版本演进。每份 Spec 实现前锁定 DTO、字段必填条件、枚举、样例及错误码。 |
 
@@ -77,6 +77,7 @@
 | 驿站围栏 | `GET /staff/pickup-points/nearest`、`GET /staff/pickup-points/{pickupPointId}/fence-check` | 启用网点调度与操作员按 WGS84 坐标查本网点最近启用驿站列表及指定驿站电子围栏命中状态（默认半径 300m，Redis 不可用回源 Haversine 复算；跨网点或未配坐标返回 `404`）。 |
 | 消息与预警 | `GET /staff/retention-alerts`、`GET /staff/notifications`、`GET /staff/mq/dlq`、`POST /staff/mq/dlq/{dedupId}/replay` | 本网点员工分页查 6h/24h「有派无签」分级滞留待办与脱敏模拟通知；`NETWORK_DISPATCHER` 查本网点死信并触发重放（跨网点 `404`，非法角色 `403`，非 `DLQ` 返回 `409`）。配置 `delivery.rocketmq.*`。 |
 | 派费与对账 | `POST /staff/settlement/accrue`、`POST /staff/settlement/penalties`、`POST /staff/settlement/appeals/{penaltyLedgerId}/approve`、`GET /staff/settlement/ledger`、`GET /staff/settlement/summary`、`POST /staff/settlement/reconcile/run`、`GET /staff/settlement/reconcile/diffs` | `NETWORK_DISPATCHER` 按 `Idempotency-Key` 触发单票派费入账、负数扣款、申诉红冲及手工 T+1 漏账对账补偿（跨网点 `404`）；`NETWORK_COURIER` 仅查本人流水与按北京时间统计的汇总余额（两位小数字符串 + `CNY`）。配置 `delivery.settlement.default-delivery-fee`、`delivery.xxl-job.*`。 |
+| 治理与压测 | `GET /staff/governance/metrics` | 已登录员工读取三类隔离有界线程池实时快照（核心/最大/活跃/队列容量/拒绝数）及 Sentinel 四条热点链路（`inbound:scan`、`tracking:recipient`、`webhook:intercept`、`settlement:query`）的通过/限流/熔断计数。阈值配置 `delivery.sentinel.*`。 |
 | 收件人 | `GET /me/parcels`、`GET /me/parcels/{parcelId}`、`POST /me/parcel-follows`、`GET /me/notices` | 本人列表、授权详情、按运单号关注和站内消息。展示实际履约及可用预计时段。其他收件人的运单与不存在的运单对调用方返回同一结果。 |
 | 收件人 | `PUT /recipient/preferences` | 收件人提交 `{parcelId, homeOnly}`，`parcelId` 为十进制字符串，`homeOnly` 为布尔值。成功 `200` 返回同形对象，`GET /me/parcels/{parcelId}` 同步返回 `homeOnly`。不存在或越权均返回同构 `404 RESOURCE_NOT_FOUND`。 |
 | AI 客服 | `POST /me/parcels/{parcelId}/support-messages` | 咨询绑定已授权运单。后端只读工具再次核对归属，返回可核实事实、有效 ETA 或取件信息。模型不可用时仍可查件及联系人工。 |
@@ -156,7 +157,7 @@
 | `404` | `RESOURCE_NOT_FOUND`、`WAYBILL_NOT_FOUND`、`OPERATION_NOT_FOUND`、`INBOUND_BATCH_NOT_FOUND`、`DELIVERY_PLAN_NOT_FOUND`、`AREA_RULE_NOT_FOUND` | 资源不存在和资源超出访问范围使用统一提示；**收件人查件防枚举**：不存在与越权访问返回完全同构的 `404 RESOURCE_NOT_FOUND` 响应体（`requestId` 仅放响应头 `X-Request-Id`）。 |
 | `409` | `VERSION_CONFLICT`、`PARCEL_STATE_CONFLICT`、`WAYBILL_BRAND_CONFLICT`、`IDEMPOTENCY_KEY_REUSED`、`TRIP_UNSETTLED_PARCELS`、`TRIP_ALREADY_CLOSED`、`TRIP_NOT_OPEN`、`AUTHORIZATION_VERSION_CONFLICT`、`PICKUP_AUTHORIZATION_EXPIRED`、`TRIP_LOAD_RETURNED_PARCEL_CONFLICT`、`HOME_PICKUP_UNAVAILABLE`、`DRAFT_VERSION_CONFLICT`、`DRAFT_PARCEL_CONFLICT`、`WAYBILL_QUARANTINED`、`INBOUND_BATCH_MISMATCH`、`TRANSFER_PARCEL_CONFLICT`、`TRANSFER_ROSTER_CONFLICT`、`PREFERENCE_HOME_ONLY`、`PASSWORD_ALREADY_CHANGED` | 显示冲突票件和可重核范围。系统保留输入，等人工重新确认再发起新操作。 |
 | `429` | `RATE_LIMITED` | 等待限流窗口，适用时读取 `Retry-After`。 |
-| `500` / `503` | `INTERNAL_ERROR`、`DEPENDENCY_UNAVAILABLE` | 显示可提供给运维的请求号。写结果未知时先查回执，无法确认再用原键重试。 |
+| `500` / `503` | `INTERNAL_ERROR`、`DEPENDENCY_UNAVAILABLE`、`SERVICE_DEGRADED` | 显示可提供给运维的请求号与追踪号；`SERVICE_DEGRADED` 表示 Sentinel 熔断保护中（仅由非业务 5xx 系统故障触发）。写结果未知时先查回执，无法确认再用原键重试。 |
 
 核心数据读取成功时保留页面可用性。最近位置过期、地图算路失败或估时服务超时时，查件保留已提交的进度，受影响的指标返回空值及原因。已提交的投递事实与外部消息或客服调用分别处理。重复入站、找不到片区、装不下回库及联系不上等场景使用各自业务结果或状态。只有事务成功提交后，页面才显示实际出库、交接、签收或计件成功。
 

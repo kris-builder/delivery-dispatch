@@ -3,16 +3,16 @@ package org.example.delivery.fulfillment;
 import java.io.IOException;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.RejectedExecutionException;
 
 import jakarta.servlet.http.HttpSession;
 import org.example.delivery.identity.EmployeeAccounts;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -34,14 +34,14 @@ class CourierInterceptNotifications {
 
     private final Set<Subscription> subscribers = ConcurrentHashMap.newKeySet();
     // Slow or unavailable browsers must not delay webhook responses. Reconnect always reloads MySQL.
-    private final ThreadPoolExecutor notifications = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(128), Thread.ofPlatform().daemon().name("courier-intercept").factory(),
-            (task, executor) -> LOG.warn("Courier intercept notification queue unavailable"));
+    private final ThreadPoolExecutor notifications;
     private final JdbcClient jdbc;
     private final CourierPickups pickups;
     private final EmployeeAccounts accounts;
 
-    CourierInterceptNotifications(JdbcClient jdbc, CourierPickups pickups, EmployeeAccounts accounts) {
+    CourierInterceptNotifications(JdbcClient jdbc, CourierPickups pickups, EmployeeAccounts accounts,
+            @Qualifier("externalWebhookExecutor") ThreadPoolExecutor notifications) {
+        this.notifications = notifications;
         this.jdbc = jdbc;
         this.pickups = pickups;
         this.accounts = accounts;
@@ -71,7 +71,11 @@ class CourierInterceptNotifications {
 
     @TransactionalEventListener
     void afterCommit(Changed event) {
-        notifications.execute(() -> notifyHolder(event));
+        try {
+            notifications.execute(() -> notifyHolder(event));
+        } catch (RejectedExecutionException unavailable) {
+            LOG.warn("Courier intercept notification queue unavailable");
+        }
     }
 
     private void notifyHolder(Changed event) {
@@ -130,7 +134,6 @@ class CourierInterceptNotifications {
     // Release live requests before Tomcat waits for them during graceful shutdown.
     @EventListener(ContextClosedEvent.class)
     void shutdown() {
-        notifications.shutdownNow();
         subscribers.forEach(this::close);
     }
 

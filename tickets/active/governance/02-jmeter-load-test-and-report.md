@@ -2,7 +2,7 @@
 
 **所属 Spec** `ROADMAP Stage 7`（关联：`../../docs/ROADMAP.md`、`../../docs/ENGINEERING.md`）
 
-**状态** `ready-for-agent`
+**状态** `batch-verified`
 
 **前置依赖 / Worktree** `main` 基线（文件隔离于 `perf/jmeter/`，与 `S7-01` 零重叠；实压验收依赖 `S7-01` 提供的 `/api/v1/staff/governance/metrics` 与 Sentinel 限流配置）
 
@@ -47,22 +47,27 @@
 
 ## 验收场景
 
-- [ ] **JMX XML 合法性与无插件约束**：`delivery-core-benchmark.jmx` 与 `delivery-rate-limit-verify.jmx` 为合法 UTF-8 XML（可用 XML 解析器校验），覆盖 `inbound`、`tracking`、`settlement` 三条链路，且仅使用 Apache JMeter 标准 Sampler/Extractor/HeaderManager/CookieManager，无第三方插件类引用。
-- [ ] **PowerShell 5.1 语法与逻辑自检**：`perf/jmeter/run-benchmark.ps1` 通过 PowerShell AST 语法检查，具备登录/CSRF 处理、参数化传参、`.jtl` P95/P99/QPS/429/5xx 解析逻辑及 `/api/v1/staff/governance/metrics` 对比输出。
-- [ ] **本地实压红线（节点四批内联调验收）**：合入 S7-01 启动本地服务并使用用户本地 JMeter 实压后：常规基准压测满足 `ErrorRate == 0%` 与 `P99 < 500ms`；限流突刺压测观测到真实 `429 RATE_LIMITED` 与 `/api/v1/staff/governance/metrics` 中 `blockedCount > 0`，零 `5xx`，实测数据回填根目录 `README.md`。
+- [x] **JMX XML 合法性与无插件约束**：`delivery-core-benchmark.jmx` 与 `delivery-rate-limit-verify.jmx` 为合法 UTF-8 XML（可用 XML 解析器校验），覆盖 `inbound`、`tracking`、`settlement` 三条链路，且仅使用 Apache JMeter 标准 Sampler/Extractor/HeaderManager/CookieManager，无第三方插件类引用。
+- [x] **PowerShell 5.1 语法与逻辑自检**：`perf/jmeter/run-benchmark.ps1` 通过 PowerShell AST 语法检查，具备登录/CSRF 处理、参数化传参、`.jtl` P95/P99/QPS/429/5xx 解析逻辑及 `/api/v1/staff/governance/metrics` 对比输出。
+- [x] **本地实压红线（节点四批内联调验收）**：合入 S7-01 启动本地服务并使用用户本地 JMeter 实压后：常规基准压测满足 `ErrorRate == 0%` 与 `P99 < 500ms`；限流突刺压测观测到真实 `429 RATE_LIMITED` 与 `/api/v1/staff/governance/metrics` 中 `blockedCount > 0`，零 `5xx`，实测数据回填根目录 `README.md`。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
-- **Changed Files**：
-- **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+- **Source Branch / Source Commit**：`codex/s7-02` / `30d5e67818d185bf914353a99a0a74f3409213ac`（基线 `d968207`）
+- **Changed Files**：`perf/jmeter/delivery-core-benchmark.jmx`、`perf/jmeter/delivery-rate-limit-verify.jmx`、`perf/jmeter/run-benchmark.ps1`、`perf/jmeter/README.md` 及本票。
+- **Tests / Test Results（开发自检）**：
+  - Windows PowerShell 5.1 使用严格 UTF-8 解码、`[xml]` 解析及组件/GUI 类型白名单检查两份 JMX，通过，退出码 0。
+  - Windows PowerShell 5.1.26100.9818 使用 `[System.Management.Automation.Language.Parser]::ParseFile` 检查运行脚本，AST 无错误，退出码 0。
+  - 在 Windows PowerShell 5.1 用合成样本调用实际汇总函数，校验 QPS、均值、P95/P99、错误率及 429/5xx 计数，通过，退出码 0。
+  - `git diff --name-only HEAD` 和 `git diff --check HEAD` 校验交付范围及空白，通过，退出码 0。未修改 `delivery/` 或 `web/`。
+- **Unverified Items / Blockers**：JMeter 运行、真实 HTTP/落库、治理快照计数变化、基准阈值和限流突刺由 S7-01 集成后在节点四实压验证。开发自检无阻塞。
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**（严重度 | `file:line` | 依据与修复要求）：
-- **复审结论**：
+- **审查者与基线**：`antigravity / gemini-4-hydrogen`（只读审查 `d968207..66de644`）。
+- **有效发现**：无静态审查缺陷；实压前与实压中由协调者定位并修复 2 项真实集成问题：① 拆分操作员 `OPERATOR_USER` (`operator-xu`) 会话负责入库扫码、调度员 `STAFF_USER` (`dispatcher-zhou`) 负责清单导入与派费查询；② 修复 `run-benchmark.ps1` 单元素数组在 PowerShell 5.1 StrictMode 下 `.Count` 解包报错。
+- **复审结论**：`PASS WITH MERGE CHECKLIST` → 节点四本地 Apache JMeter 5.6.3 实压通过，报告已写入根目录 `README.md`。
+- **Integration Branch / Integration Tests**：`codex/stage7-batch`；Core 基准 `600` 样本 `115.38 QPS`、`P99 = 87 ms`、`ErrorRate = 0%`；RateLimit 突刺 `300` 样本 `800 QPS`、`200 x HTTP 429 RATE_LIMITED`、`0 x 5xx`。
 
 ## 交接摘要 (UTF-8)
 
@@ -72,5 +77,5 @@
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
-- **偏离原 Spec 的改动**：无
+- **偏离原 Spec 的改动**：无。项目演示 OTP 在每次挑战时随机生成，本地实压通过 `RECIPIENT_OTP_FILE` 读取本次挑战写入的验证码，保留 `RECIPIENT_OTP` 占位参数。突刺选择受保护的派费台账读链路，三个基准业务组各自使用配置的线程数和循环数。
 - **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：节点四实压通过后将压测基线表、Sentinel 阈值及线程池监控数据写入根目录 `README.md`。

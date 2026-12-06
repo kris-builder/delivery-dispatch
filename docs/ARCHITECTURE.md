@@ -53,7 +53,7 @@
 | 在途与缓存治理 | Stage 5 启用 Redis（GEO 电子围栏与最近驿站、热点只读缓存、Redisson 分布式锁）及 `presence/0001` 趟次有效点位（TTL 保鲜）；按已确认站序调用高德算路。 [W3C 定位接口](https://www.w3.org/TR/geolocation/) · [Redis SET](https://redis.io/docs/latest/commands/set/) · [高德路径规划 2.0](https://lbs.amap.com/api/webservice/guide/api/newroute) |
 | 预计送达 | Spring Boot 内的基础 ETA 按实际进度和历史耗时返回时段。增强用有效位置、道路耗时与同一版停靠顺序校正，独立计算进程按实际需要再评估。 |
 | 消息与调度对账 | Stage 6 采用 **RocketMQ + Outbox**（按 `waybill_no` 分区顺序消息、定时/延时滞留预警、`mq_consume_dedup` 幂等去重、3 次重试进 DLQ 重放）与 **XXL-JOB**（T+1 派费红冲对账与扫描兜底）。 |
-| 治理与可观测 | Stage 7 引入独立 `ThreadPoolExecutor` 隔离、Sentinel QPS 限流与熔断降级、SLF4J + MDC 全链路 `TraceID` 透传及 JMeter 基准压测。 |
+| 治理与可观测 | Stage 7 引入独立有界且支持 MDC 拷贝清理的 `ThreadPoolExecutor` 隔离（批量入站 `CallerRunsPolicy`、外部回调与跨语言池 `AbortPolicy`；`spring.task.execution.mode=force` 保留默认异步执行器）、纯 Java `sentinel-core` QPS 限流（`429 RATE_LIMITED`）与 5xx 系统异常隔离熔断（`503 SERVICE_DEGRADED`）、SLF4J + MDC `X-Trace-Id` 全链路透传（HTTP → 线程池 → `parcel_event` → Outbox/MQ）及可复跑 JMeter 基准压测。 |
 | 异常待办 | 履约结果和待办在同一个 MySQL 事务提交，网点工作台直接读取。 |
 | 构建、迁移和验收 | Maven Wrapper 构建，Flyway 管理迁移，JUnit 和 Testcontainers 使用同一 MySQL 8.4 系列验证并发、回滚、空库迁移和已有业务数据升级。 |
 
