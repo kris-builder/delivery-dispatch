@@ -14,10 +14,10 @@ param(
     [switch]$PushMain
 )
 
-$ErrorActionPreference = 'Stop'
-
-git checkout main | Out-Null
+$ErrorActionPreference = 'Continue'
+git checkout main 2>$null | Out-Null
 git pull --ff-only origin main
+if ($LASTEXITCODE -ne 0) { throw "Failed to pull origin/main" }
 
 foreach ($pair in $TicketMoves) {
     $parts = $pair -split '=>'
@@ -28,10 +28,12 @@ foreach ($pair in $TicketMoves) {
         $dstDir = Split-Path -Parent $dst
         if ($dstDir) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
         git mv $src $dst
+        if ($LASTEXITCODE -ne 0) { throw "Failed to move $src -> $dst" }
         $content = Get-Content -Raw -Encoding UTF8 $dst
         $updated = $content -replace '\*\*状态\*\*\s+`[^`]+`.*', "**状态** ``merged``（PR #$PrNumber · Merge Commit ``$MergeCommit``）"
         Set-Content -Path $dst -Value $updated -Encoding UTF8 -NoNewline
         git add -f $dst
+        if ($LASTEXITCODE -ne 0) { throw "Failed to stage $dst" }
     }
 }
 
@@ -43,7 +45,7 @@ foreach ($wt in $Worktrees) {
         }
     }
 }
-git worktree prune
+git worktree prune 2>$null | Out-Null
 
 foreach ($br in $Branches) {
     if ($br) {
@@ -62,8 +64,10 @@ git add -A scripts/archive-batch.ps1 2>$null | Out-Null
 $staged = git diff --cached --name-only
 if ($staged) {
     git commit -m "chore(batch): archive merged tickets for PR #$PrNumber"
+    if ($LASTEXITCODE -ne 0) { throw "Failed to commit archived batch" }
     if ($PushMain) {
         git push origin main
+        if ($LASTEXITCODE -ne 0) { throw "Failed to push main" }
     }
 }
 

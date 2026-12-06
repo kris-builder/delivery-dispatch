@@ -1,8 +1,8 @@
-# S6-01 Outbox + RocketMQ 顺序/延时滞留预警、通知与 DLQ 重放
+﻿# S6-01 Outbox + RocketMQ 顺序/延时滞留预警、通知与 DLQ 重放
 
 **所属 Spec** `messaging/S6-01`（关联：[路线图](../../../docs/ROADMAP.md#mvp-过关后怎么补) · [架构设计](../../../docs/ARCHITECTURE.md#异常待办与可靠投递) · [数据库设计](../../../docs/DATABASE.md#redisrocketmq-与规划演进v20)）
 
-**状态** `batch-verified`
+**状态** `merged`（PR #31 · Merge Commit `885c92bb11a83b6bdbb3f4a0e56816d6d3b596fa`）
 
 **前置依赖 / Worktree** 基于 `main`（`V24`）；工作树分支 `codex/messaging-s6-01-outbox-rocketmq-dlq`
 
