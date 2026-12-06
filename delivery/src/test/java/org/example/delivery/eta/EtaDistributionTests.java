@@ -4,6 +4,8 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import org.example.delivery.eta.EtaDistribution.Sample;
+import org.example.delivery.fulfillment.TripPresence.EtaRoadSignal;
+import org.example.delivery.time.BeijingTime;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,5 +33,20 @@ class EtaDistributionTests {
         assertEquals("UNAVAILABLE", unavailable.level());
         assertNull(unavailable.from());
         assertNull(unavailable.until());
+    }
+
+    @Test
+    void replacesDrivingWithTheRoadSignalAndDiscardsStaleInputs() {
+        var at = BeijingTime.fromDatabase(now);
+        var road = new EtaRoadSignal(9, 2, 2, 400, at.minusSeconds(10), at, at.plusSeconds(60));
+        var prediction = EnhancedEta.predict(at, 9, 2, 2, 60, 240, road);
+        assertEquals(at.plusSeconds(490), prediction.from());
+        assertEquals(at.plusSeconds(760), prediction.until());
+        assertNull(EnhancedEta.predict(at, 9, 3, 2, 60, 240, road));
+        assertNull(EnhancedEta.predict(at, 10, 2, 2, 60, 240, road));
+        assertNull(EnhancedEta.predict(at, 9, 2, 1, 60, 240, road));
+        assertNull(EnhancedEta.predict(at.plusSeconds(60), 9, 2, 2, 60, 240, road));
+        assertNull(EnhancedEta.predict(at.minusNanos(1), 9, 2, 2, 60, 240, road));
+        assertNull(EnhancedEta.predict(at, 9, 2, 2, 60, 240, null));
     }
 }
