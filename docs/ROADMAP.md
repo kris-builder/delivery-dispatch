@@ -6,7 +6,7 @@
 
 **网点直派 MVP（Wave 1/2）、阶段 2 · 驿站轻量协作与阶段 3 · 基础动态 ETA 已全部交付并合入 `main`。** 驿站分拨发布、司机接手、20/18/1/1 到站核对批签与差异、破损拒收网点收回、驿站备货自取核销及改上门诉求已在独立 MySQL 8.4 + 前后端真实浏览器完成全链路验收（`pickup-station-0001/01..04`）；基础动态 ETA 引擎、防枚举联动、前端面板及零泄漏历史回放已随 `eta-0001/01..03` 合入主干。
 
-按 [ADR-047](ARCHITECTURE.md#决策记录)，阶段 4 履约收口与阶段 5 Redis 治理及在途位置（GEO 围栏、热点缓存、Redisson 锁、高德算路与增强 ETA 收益对比，V24）已全部交付合入。当前进入 **阶段 7 · 工程治理与压测验收**，随后交付阶段 8 Python AI 客服。
+按 [ADR-047](ARCHITECTURE.md#决策记录)，阶段 4 履约收口、阶段 5 Redis 治理及在途位置（V24）、阶段 6 Outbox/RocketMQ 与派费对账（V26）及阶段 7 工程治理与本地 JMeter 压测验收（V27，PR #32）已全部交付合入。当前进入终局 **阶段 8 · Python AI 智能客服**。
 
 ## 开工前的一轮准备
 
@@ -83,7 +83,7 @@
 | **4 · 核心状态机、多品牌、拦截与合规批量** | [状态机与拦截](specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md)收敛显式有限状态机（FSM）、`BrandWaybillAdapter`、外部电商拦截 Webhook、入站作废与计划撤销，并补齐收货偏好硬约束（`PREFERENCE_HOME_ONLY`）与离线/批量扫码幂等同步。 | `#01` 已合入；非法状态跃迁拦截；拦截 Webhook 验签+幂等；作废扣回 `sort_credit`、撤销释放授权；「必须上门」件禁入驿站格口；批量同步逐条幂等且部分失败返回明细。 |
 | **5 · Redis 治理与在途位置（已交付合入）** | 引入 Redis 与 Redisson：GEO 电子围栏校验与最近驿站计算（V24）、片区/查件只读缓存、分布式锁，落地 [在途位置](specs/presence/0001-trip-location-and-remaining-route.md)（点位+TTL，高德算路）与增强 ETA 收益对比，并接上游拦截轻量 SSE 推送。 | PR #27–#30 已合入并完成 173 项单容器全量验证：真实 Redis 验 GEO 围栏、防穿透缓存、Redisson 发布锁、位置乱序与过期；拦截 SSE 实时触达；模拟高德验改序与降级；同口径对比静态/基础/增强 ETA 收益。 |
 | **6 · RocketMQ 异步、预警、派费红冲与对账（已交付合入）** | 落地 `outbox_event` + **RocketMQ**（按 `waybill_no` 顺序消费、6h/24h 延时滞留预警支撑有派无签工作清单、模拟通知 `notify_record` 落库、`mq_consume_dedup` 去重、3 次重试进 DLQ 重放）；新增不可变 `settlement_ledger`（派费/申诉红冲）与 **XXL-JOB** T+1 对账补偿。 | PR #31 已合入并完成 183 项单容器全量验证：真实 MySQL 验 10 并发去重（`ON DUPLICATE KEY` 防锁升级死锁）、乱序抑制、6h/24h 有派无签预警与 DLQ 授权重放；百并发派费与申诉红冲分毫不差；T+1 检出漏账并幂等补平。 |
-| **7 · 工程治理与压测验收** | 拆分批量入库/外部回调/跨语言独立 `ThreadPoolExecutor`；接入 **Sentinel** 限流与熔断降级；SLF4J + **MDC TraceID** 透传至日志、`parcel_event` 与 MQ；使用 **JMeter** 压测核心入库、查件与结算。 | 压测输出完整 QPS、P95/P99、错误率与线程池监控报告写入 README；限流触发 `429 RATE_LIMITED`，TraceID 全链路可查。 |
+| **7 · 工程治理与压测验收（已交付合入）** | 拆分三类隔离有界 `ThreadPoolExecutor`（批量入站/外部回调/跨语言）；接入纯 Java **Sentinel** 限流（`429 RATE_LIMITED`）与 5xx 异常隔离熔断（`503 SERVICE_DEGRADED`）；打通 SLF4J + **MDC `X-Trace-Id`** 透传至日志、`parcel_event` 与 `outbox_event`（V27）；沉淀 **JMeter** 压测脚本与采集编排。 | PR #32 已合入并完成 188 项单容器全量验证及本地 Apache JMeter 5.6.3 实压：核心基准 600 样本 `115.38 QPS`、`P99 = 87 ms`、`0%` 错误率；突刺 300 样本 `800 QPS` 精确拦截 `200` 次 `429` 且零 `5xx`，报告已回填 README。 |
 | **8 · AI 智能客服（终局收官）** | [客服](specs/tracking/0002-recipient-ai-support.md)按 **80% Java 核心 + 20% 独立 Python（`FastAPI + LangGraph`）**架构交付：逐票鉴权只读 Java Facade API（禁直连核心库）+ SSE + 人工工单兜底，Java 侧用 `WebClient`/隔离池 + Sentinel 超时降级。 | 模拟模型验权限/脱敏/超时降级（5s 降级人工摘要/工单）；Python 离线 Eval 对 100+ 边界用例给出工具准确率、越权拦截率与 P95 耗时报告。 |
 
 装车回库、实际转交、返站后再投、遗失找回和入站更正仍按[既有履约增量](specs/fulfillment/0002-exception-ownership-and-recovery.md)及相应 Ticket 补齐。按实际依赖排批次，复用已验收的分拣计件、入站隔离等结果。
@@ -92,4 +92,4 @@
 
 ## 开工时可以直接给总管的任务
 
-> 阶段 6（V26）已合入并完成自动复盘。从 V26 主干接续阶段 7：拆分独立 `ThreadPoolExecutor`（批量入站/外部回调/后续跨语言隔离池）、接入 **Sentinel** 限流（`429 RATE_LIMITED`）与熔断降级、打通 SLF4J + **MDC TraceID**（HTTP/`parcel_event`/Outbox-MQ 全链路）并补充 **JMeter** 压测与线程池监控报告写入 README。
+> 阶段 7（V27，PR #32）已合入并完成自动复盘。从 V27 主干接续终局阶段 8（[客服 Spec](specs/tracking/0002-recipient-ai-support.md)）：按「80% Java 核心 + 20% 独立 Python（`FastAPI + LangGraph`）」落盘逐票鉴权只读 Java Facade API（严禁 Python 直连核心库）、Java `WebClient`/独立 `crossLanguageExecutor` + Sentinel 5s 超时降级与 SSE/人工工单兜底，并完成 100+ 边界用例 Python 离线 Eval 报告。

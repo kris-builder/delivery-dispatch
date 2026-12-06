@@ -4,8 +4,8 @@
 
 ## 当前进度
 
-- **里程碑**：Stage 2（V19）、Stage 3（V18）、Stage 4（V22）、Stage 5（V24）、Stage 6（V26）与 Stage 7（V27 工程治理底座+JMeter 压测）已完成开发集成与审查。
-- **活跃子票**：`tickets/active/governance/` 下 `S7-01`、`S7-02` 待合入后随批归档；下一步推进收官 Stage 8 Python AI 客服。现场扫码枪、真实承运商签名、高德实网、外部 RocketMQ Broker 与 XXL-JOB 管理端联调待验。
+- **里程碑**：Stage 2（V19）、Stage 3（V18）、Stage 4（V22）、Stage 5（V24）、Stage 6（V26）与 Stage 7（V27 工程治理底座+本地 JMeter 压测验收）已合入并归档（PR #27–#32）。
+- **活跃子票**：`tickets/active/` 随 Stage 7 批合入归档清零；下一步按 `docs/ROADMAP.md` 推进终局 Stage 8（AI 智能客服 `tracking/0002`）。现场扫码枪、真实承运商签名、高德实网、外部 RocketMQ Broker、XXL-JOB 管理端联调与真实大模型待验。
 - **基线迁移版本**：`V27__add_trace_id_to_parcel_event_and_outbox.sql`。
 
 ## 已生效的长期决策与隐性约束
