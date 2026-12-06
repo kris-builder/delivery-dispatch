@@ -2,7 +2,7 @@
 
 **所属 Spec** `settlement/S6-02`（关联：[路线图](../../../docs/ROADMAP.md#mvp-过关后怎么补) · [架构设计](../../../docs/ARCHITECTURE.md#异常待办与可靠投递) · [数据库设计](../../../docs/DATABASE.md#redisrocketmq-与规划演进v20)）
 
-**状态** `ready-for-agent`
+**状态** `dev-complete`
 
 **前置依赖 / Worktree** 基于 `main`（`V24`）；工作树分支 `codex/settlement-s6-02-ledger-reconcile`
 
@@ -62,18 +62,21 @@
 
 ## 验收场景
 
-- [ ] **百并发派费结算零差错**：100 线程并发对同一已妥投包裹调用 `accrueDeliveryFee`，`settlement_ledger` 仅生成 1 条 `DELIVERY_FEE`，金额为精确两位小数，0 死锁、净额准确。
-- [ ] **不可变扣款与百并发申诉红冲**：先落一笔 `-20.00` `PENALTY_DEDUCTION`，随后 100 线程并发调用 `approveAppealReversal`，验证原 `-20.00` 记录完全未被 `UPDATE`/`DELETE`，仅新增 1 条 `+20.00` `APPEAL_REVERSAL`（`ref_ledger_id` 指向原扣款），扣罚净影响为 `0.00`。
-- [ ] **岗位与网点/配送员隔离**：配送员不可录入扣款、审批申诉或查询他人明细（403/404）；跨网点调度员不可操作外网点流水或对账（404）。
-- [ ] **T+1 对账检出漏账并幂等补偿**：造出 `DELIVERED_TO_RECIPIENT` 但未写入 `DELIVERY_FEE` 的包裹，执行 T+1 对账（`autoCompensate=true`）检出 `MISSING_DELIVERY_FEE` 差异、自动追加 `RECONCILE_COMPENSATION` 并将差异置为 `COMPENSATED`；重复执行对账不新增重复流水或差异。
-- [ ] **V26 迁移升级测试**：空库与从 V24 升级均可成功迁移，验证正负金额 CHECK 约束拦截非法写入，`flyway_schema_history` 断言 `version = '26' AND success = 1`。
+- [x] **百并发派费结算零差错**：100 线程并发对同一已妥投包裹调用 `accrueDeliveryFee`，`settlement_ledger` 仅生成 1 条 `DELIVERY_FEE`，金额为精确两位小数，0 死锁、净额准确。
+- [x] **不可变扣款与百并发申诉红冲**：先落一笔 `-20.00` `PENALTY_DEDUCTION`，随后 100 线程并发调用 `approveAppealReversal`，验证原 `-20.00` 记录完全未被 `UPDATE`/`DELETE`，仅新增 1 条 `+20.00` `APPEAL_REVERSAL`（`ref_ledger_id` 指向原扣款），扣罚净影响为 `0.00`。
+- [x] **岗位与网点/配送员隔离**：配送员不可录入扣款、审批申诉或查询他人明细（403/404）；跨网点调度员不可操作外网点流水或对账（404）。
+- [x] **T+1 对账检出漏账并幂等补偿**：造出 `DELIVERED_TO_RECIPIENT` 但未写入 `DELIVERY_FEE` 的包裹，执行 T+1 对账（`autoCompensate=true`）检出 `MISSING_DELIVERY_FEE` 差异、自动追加 `RECONCILE_COMPENSATION` 并将差异置为 `COMPENSATED`；重复执行对账不新增重复流水或差异。
+- [x] **V26 迁移升级测试**：空库与从 V24 升级均可成功迁移，验证正负金额 CHECK 约束拦截非法写入，`flyway_schema_history` 断言 `version = '26' AND success = 1`。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
-- **Changed Files**：
-- **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+- **Source Branch / Source Commit**：`codex/settlement-s6-02-ledger-reconcile` / `cbad0d89efe7e563be74eed8a13d1bf7b18d95df`（实现与测试提交，验收记录另提交）。
+- **Changed Files**：`settlement/SettlementController.java`、`SettlementLedgerService.java`、`SettlementReconcileService.java`、`SettlementReconcileJob.java`、`V26__create_settlement_ledger_and_reconcile_diff.sql`、`SettlementMigrationTests.java`、`SettlementServiceTests.java` 及本票。
+- **Tests / Test Results**：加载 `E:\delivery-dispatch\scripts\use-local-tools.ps1`，在 `delivery/` 执行 `./mvnw.cmd -o '-Dtest=SettlementMigrationTests,SettlementServiceTests' package`，退出码 0。MySQL 8.4.13 上 3 项通过，0 失败、0 错误、0 跳过，编译、测试编译及打包成功。完整日志 `logs/s6-02-test.log`。
+- **并发与隔离证据**：派费与红冲各 100 个并发任务使用不同幂等键，每类仅一笔流水且无报错。同键改金额拒绝。原 -20.00 扣款完整保留，+20.00 红冲指向原记录。服务层覆盖配送员本人查询与越权拒绝，以及调度员跨网点写入拒绝和对账隔离。
+- **对账与迁移证据**：先检出 OPEN 差异，再运行 T+1 作业补偿，复跑只有一笔补偿和一条差异；补偿后派费入口复用原流水。空库与 V24 升级均断言 `version = '26' AND success = 1`，校验运单 collation 及金额方向 CHECK。
+- **开发自检**：暂存差异通过 `git diff --cached --check`。流水 SQL 仅追加，Redisson 包裹键在事务模板外获取与释放，受保护目录无改动。
+- **Unverified Items / Blockers**：无开发阻塞。未跑全量套件、独立 Review、HTTP 会话端到端、真实 Redis 高并发与外部 XXL-JOB 联调。百并发使用真实 MySQL 行锁路径，测试配置关闭 Redis。
 
 ## Review 发现
 
@@ -85,9 +88,9 @@
 
 - **目标与基线**：基于 `main`（`V24`）交付 `V26` 与 `org.example.delivery.settlement.*` 不可变派费账务、红冲与 T+1 对账补偿。
 - **本轮约束**：严禁修改 `delivery/pom.xml`、`fulfillment/`、`redis/`、`EmployeeSecurity.java`；Redisson 锁必须在 `@Transactional` 外层获取与释放；严禁 `UPDATE`/`DELETE` `settlement_ledger`；使用 `BeijingTime` 与 `TestcontainersConfiguration` 单例 MySQL；仅跑本票定向测试与打包构建并将全量输出重定向到 `logs/`。
-- **下一步**：Developer 在独立 worktree 实现、跑定向测试并回写验收记录，提交分支等待独立只读 Review。
+- **下一步**：协调者安排独立只读 Review。
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
-- **偏离原 Spec 的改动**：
-- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：
+- **偏离原 Spec 的改动**：采用票内授权的 Spring 定时兼容方案，默认 `delivery.xxl-job.enabled=false`，开启后按北京时间 02:00 调用 `runTPlusOne()`，可用 `delivery.xxl-job.cron` 覆盖。派费、扣款、红冲 HTTP 写入要求 `Idempotency-Key`，复用操作回执；手工对账按逐票短事务及业务唯一键重跑。
+- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：合并时由协调者登记结算接口、幂等请求头和可配置调度入口。事务外 Redisson 规则已在 STATE。
