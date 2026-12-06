@@ -50,9 +50,9 @@
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**（严重度 | `file:line` | 依据与修复要求）：
-- **复审结论**：
+- **审查者与基线**：Gemini 4 Hydrogen（独立只读审查 `bc0e75d..1d97ace`，未运行 Maven/Testcontainers）。
+- **有效发现**（严重度 | `file:line` | 依据与修复要求）：无代码、事务、并发、隐私或未来泄漏缺陷。仅合并清单待同步：`tickets/STATE.md:8` 活跃子票与 Stage 5 进度描述需在合入 `main` 时由协调者一并更新并归档本票。
+- **复审结论**：`PASS WITH MERGE CHECKLIST`（代码与测试证据符合 `eta/0001`、`presence/0001` 与 `STATE.md` 约束；仅附 `tickets/STATE.md` 合入同步清单）。
 
 ## 交接摘要 (UTF-8)
 
