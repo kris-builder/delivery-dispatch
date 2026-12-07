@@ -2,9 +2,9 @@
 
 **所属 Spec** `tracking/0002`（链接：`../../../docs/specs/tracking/0002-recipient-ai-support.md`）
 
-**状态** `ready-for-agent`
+**状态** `dev-complete`
 
-**前置依赖 / Worktree** Stage 7 `main`（`7bd27fd`）；Worktree：`.worktrees/s8-01-java-ai-support`，分支：`codex/s8-01-java-ai-support`
+**前置依赖 / Worktree** Stage 7 已合入，工作树实际基线为 `b1818ea`。Worktree：`.worktrees/s8-01-java-ai-support`，分支：`codex/s8-01-java-ai-support`
 
 ## 必读范围（精准指针）
 
@@ -57,19 +57,26 @@
 
 ## 验收场景
 
-- [ ] 正常回环工具调用：内嵌 `com.sun.net.httpserver.HttpServer` 模拟 Python 服务收到 `parcelId`、`scopeToken` 与 `X-Trace-Id`，反调 Java `GET /api/v1/internal/ai-support/parcels/{parcelId}/facts` 成功拿回脱敏事实并返回 `degraded=false` 回答及 `manualSupport`。
-- [ ] 越权与防枚举隔离：收件人 A 请求收件人 B 的 `parcelId` 或不存在的 `parcelId`，返回与 `GET /api/v1/me/parcels/{id}` 完全同构的 `404 RESOURCE_NOT_FOUND`；内部 Facade 遇到错误 `X-Internal-Service-Token` 返回 `401`，遇到跨运单/篡改/过期 `X-Parcel-Scope-Token` 返回 `404`。
-- [ ] PII 脱敏核验：内部 Facade 四个端点 JSON 响应中绝不出现收件人详细门牌地址、收件人手机号或取件码凭证。
-- [ ] 5s 超时与 Sentinel 熔断平滑降级：模拟延迟超过 `timeoutMs`（单测可覆盖为短超时加速验证）或连续 5xx 触发 `ai:support` 熔断时，收件人入口仍返回 `HTTP 200` 且 `degraded=true`、含可核验状态摘要与 `manualSupport`，且 `/api/v1/staff/governance/metrics` 可见 `ai:support` 计数。
-- [ ] SSE 流式验证：`POST /api/v1/me/parcels/{parcelId}/support-messages/stream` 返回 `text/event-stream`，包含 `meta`/`delta`/`done` 事件且不被 Spring Security `ASYNC` 拦截。
-- [ ] 本地命令（开发必须实跑）：在 worktree `delivery/` 下加载 `scripts/use-local-tools.ps1` 后执行定向测试 `./mvnw.cmd -B -ntp -Duser.timezone=Asia/Shanghai -Dtest=RecipientAiSupportIT,GovernanceTests test` 与 `./mvnw.cmd -B -ntp -DskipTests package`，全部通过。
+- [x] 正常回环工具调用：内嵌 `com.sun.net.httpserver.HttpServer` 模拟 Python 服务收到 `parcelId`、`scopeToken` 与 `X-Trace-Id`，反调 Java `GET /api/v1/internal/ai-support/parcels/{parcelId}/facts` 成功拿回脱敏事实并返回 `degraded=false` 回答及 `manualSupport`。
+- [x] 越权与防枚举隔离：收件人 A 请求收件人 B 的 `parcelId` 或不存在的 `parcelId`，返回与 `GET /api/v1/me/parcels/{id}` 完全同构的 `404 RESOURCE_NOT_FOUND`；内部 Facade 遇到错误 `X-Internal-Service-Token` 返回 `401`，遇到跨运单/篡改/过期 `X-Parcel-Scope-Token` 返回 `404`。
+- [x] PII 脱敏核验：内部 Facade 四个端点 JSON 响应中绝不出现收件人详细门牌地址、收件人手机号或取件码凭证。
+- [x] 5s 超时与 Sentinel 熔断平滑降级：模拟延迟超过 `timeoutMs`（单测可覆盖为短超时加速验证）或连续 5xx 触发 `ai:support` 熔断时，收件人入口仍返回 `HTTP 200` 且 `degraded=true`、含可核验状态摘要与 `manualSupport`，且 `/api/v1/staff/governance/metrics` 可见 `ai:support` 计数。
+- [x] SSE 流式验证：`POST /api/v1/me/parcels/{parcelId}/support-messages/stream` 返回 `text/event-stream`，包含 `meta`/`delta`/`done` 事件且不被 Spring Security `ASYNC` 拦截。
+- [x] 本地命令（开发必须实跑）：在 worktree `delivery/` 下加载 `scripts/use-local-tools.ps1` 后执行定向测试 `./mvnw.cmd -B -ntp -Duser.timezone=Asia/Shanghai -Dtest=RecipientAiSupportIT,GovernanceTests test` 与 `./mvnw.cmd -B -ntp -DskipTests package`，全部通过。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
-- **Changed Files**：
-- **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+- **Source Branch / Source Commit** `codex/s8-01-java-ai-support` / `530ae90ddec7581012ccf798ea2688086456bad9`。
+- **Changed Files**
+  - `delivery/src/main/java/org/example/delivery/tracking/` 下新增 `AiSupportProperties.java`、`ParcelScopeTokenService.java`、`AiSupportFacadeService.java`、`AiSupportInternalFacadeController.java`、`AiSupportGateway.java`、`RecipientAiSupportController.java`。
+  - `delivery/src/main/java/org/example/delivery/` 下更新 `DeliveryApplication.java`、`identity/EmployeeSecurity.java`、`governance/SentinelConfig.java`，更新 `delivery/src/main/resources/application.yaml`。
+  - `delivery/src/test/java/org/example/delivery/` 下新增 `RecipientAiSupportIT.java`，更新 `GovernanceTests.java` 的治理资源数量断言。本票在独立交接提交更新。
+- **Tests / Test Results** 2026-12-07 北京时间，在工作树 `delivery/` 下 dot-source `. ..\scripts\use-local-tools.ps1`。脚本在该工作树未找到 JDK 21，实际使用 `delivery/target/s8-toolchain/` 内的 Corretto 21。
+  - `./mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dtest=RecipientAiSupportIT,GovernanceTests' test` 退出码 0。真实 `mysql:8.4.13` Testcontainers 跑过 11 项，客服 8 项、治理 3 项，失败、错误、跳过均为 0。日志 `delivery/target/s8-targeted.log`。
+  - `./mvnw.cmd -B -ntp '-DskipTests' package` 退出码 0，生成 `delivery/target/delivery-0.0.1-SNAPSHOT.jar`，跳过测试。日志 `delivery/target/s8-package.log`。
+  - 红测 `./mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dtest=RecipientAiSupportIT' test` 退出码 1，1 项如预期在新入口接通前收到 403。日志 `delivery/target/s8-red.log`。随后首轮定向运行退出码 1，9 项中数字型 `question` 的错误处理失败，修复后按上面的 11 项回归结果验收。日志 `delivery/target/s8-targeted-attempt.log`。最初一次未给含点参数加单引号，PowerShell 拆分参数导致 Maven 退出码 1，未执行测试。
+  - 开发者自检 `git diff --cached --check` 通过。提交范围使用 `git diff --name-status b1818ea HEAD` 核对，原查件 Controller、POM 和迁移未改。
+- **Unverified Items / Blockers** 待独立审查，以及 S8-02 真实 Python 进程、真实大模型、反向代理后的 SSE、有效在途 ETA 窗口和合批全量 `verify`。无开发阻塞。
 
 ## Review 发现
 
@@ -79,11 +86,11 @@
 
 ## 交接摘要 (UTF-8)
 
-- **目标与基线**：基于 `main`（`7bd27fd`）落地 Stage 8 Java 侧 80% 核心鉴权、脱敏 Facade、隔离线程池 + Sentinel 超时熔断与 SSE 入口。
+- **目标与基线**：基于 `b1818ea` 交付 Stage 8 Java 侧逐票鉴权、脱敏 Facade、隔离线程池与 Sentinel 超时熔断，以及 SSE 入口。
 - **本轮约束**：严守 `delivery/` 单目录边界，零新依赖、零新迁移、零 PII 泄漏、保持 404 同构体。
 - **下一步**：提交分支后交独立只读审查，并与 S8-02 合批跑单容器全量 `verify` 及真实跨进程联调。
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
-- **偏离原 Spec 的改动**：
+- **偏离原 Spec 的改动**：按票使用 Java 21 `HttpClient`。Sentinel 使用 `SphU.asyncEntry`，使异步响应、超时或拒绝可以在完成线程上记录并退出同一次调用。Java 统一调用 Python `/query`，SSE 先发送 `meta`，再发送完整答复的 `delta` 和 `done`。现有表无配送员业务号码，派送中提供脱敏姓名及所属网点业务电话。默认作用域占位值触发进程内随机签名密钥，跨 Java 实例回环需配置相同的 `AI_SUPPORT_SCOPE_SECRET`，Java 与 Python 需共享 `INTERNAL_SERVICE_TOKEN`。
 - **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：
