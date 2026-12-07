@@ -20,7 +20,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import tools.jackson.databind.ObjectMapper;
 
 @Configuration(proxyBeanMethods = false)
-class SentinelConfig implements WebMvcConfigurer {
+public class SentinelConfig implements WebMvcConfigurer {
     private final Environment environment;
     private final ObjectMapper json;
     private final Map<String, Counters> resources = new LinkedHashMap<>();
@@ -34,7 +34,8 @@ class SentinelConfig implements WebMvcConfigurer {
     void rules() {
         var flows = new ArrayList<FlowRule>();
         var breakers = new ArrayList<DegradeRule>();
-        for (String resource : List.of("inbound:scan", "tracking:recipient", "webhook:intercept", "settlement:query")) {
+        for (String resource : List.of("inbound:scan", "tracking:recipient", "webhook:intercept",
+                "settlement:query", "ai:support")) {
             resources.put(resource, new Counters());
             String prefix = "delivery.sentinel." + resource.replace(':', '-') + ".";
             flows.add(new FlowRule(resource).setGrade(RuleConstant.FLOW_GRADE_QPS)
@@ -77,6 +78,18 @@ class SentinelConfig implements WebMvcConfigurer {
     List<ResourceSnapshot> snapshots() {
         return resources.entrySet().stream().map(e -> new ResourceSnapshot(e.getKey(), e.getValue().passed.sum(),
                 e.getValue().blocked.sum(), e.getValue().degraded.sum())).toList();
+    }
+
+    public void recordPassed(String resource) {
+        resources.get(resource).passed.increment();
+    }
+
+    public void recordBlocked(String resource) {
+        resources.get(resource).blocked.increment();
+    }
+
+    public void recordDegraded(String resource) {
+        resources.get(resource).degraded.increment();
     }
 
     static final class Counters {

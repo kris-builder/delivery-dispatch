@@ -94,7 +94,7 @@ class GovernanceTests {
              var http = HttpClient.newHttpClient()) {
             var metrics = expect(200, operator.get("/staff/governance/metrics"));
             assertEquals(3, metrics.path("threadPools").size());
-            assertEquals(4, metrics.path("sentinelResources").size());
+            assertEquals(5, metrics.path("sentinelResources").size());
             var limited = operator.get("/staff/settlement/ledger");
             assertEquals("RATE_LIMITED", expect(429, limited).path("code").asText());
             assertTrue(limited.headers().firstValue("Content-Type").orElseThrow().startsWith("application/problem+json"));
