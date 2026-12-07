@@ -221,3 +221,30 @@ def test_delivery_dispute_retains_facts_and_manual_link_hint():
     assert not result["degraded"]
     assert result["manualVerificationRecommended"]
     assert "11:28" in result["answer"] and "页面联系入口" in result["answer"]
+
+
+def test_java_facade_dto_shapes_aligned():
+    facade = StubFacadeClient({
+        "facts": {
+            "parcelId": "42",
+            "waybillNo": "000726050018",
+            "stage": "AT_PICKUP_STATION",
+            "pickupStatus": "STATION_PICKUP_READY",
+            "openExceptions": ["REROUTE_REQUEST"],
+        },
+        "pickup": {
+            "status": "STATION_PICKUP_READY",
+            "agreedMethod": "PICKUP_STATION",
+            "pickupPointName": "东区菜鸟驿站",
+            "rerouteRequested": True,
+        },
+    })
+    with TestClient(create_app(facade=facade)) as client:
+        facts_reply = client.post(QUERY, json={**REQUEST, "question": "包裹到哪了"}).json()
+        pickup_reply = client.post(QUERY, json={**REQUEST, "question": "取件信息如何"}).json()
+    assert not facts_reply["degraded"]
+    assert "驿站已备好待取" in facts_reply["answer"]
+    assert "改上门诉求" in facts_reply["answer"]
+    assert not pickup_reply["degraded"]
+    assert "驿站已备好待取" in pickup_reply["answer"]
+    assert "改上门诉求" in pickup_reply["answer"]

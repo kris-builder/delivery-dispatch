@@ -149,7 +149,7 @@ class AiSupportFacadeService {
         var value = detail.eta();
         var estimated = value != null && "AVAILABLE".equals(value.availabilityStatus()) && value.etaFrom() != null
                 && value.etaUntil() != null && value.etaUntil().isAfter(BeijingTime.fromDatabase(BeijingTime.now()))
-                ? new EstimatedWindow(value.etaFrom(), value.etaUntil(), value.calculatedAt()) : null;
+                ? new EstimatedWindow(value.etaFrom(), value.etaUntil(), value.calculatedAt(), "AVAILABLE") : null;
         var actual = detail.actualDelivery();
         return new AiEtaView(estimated, actual == null ? null
                 : new ActualDelivery(actual.deliveredAt(), actual.kind(), pickupPointName));
@@ -218,7 +218,8 @@ class AiSupportFacadeService {
     record AiTimelineView(List<TimelineEvent> events) {}
     record TimelineEvent(String eventId, String eventType, String label, OffsetDateTime occurredAt) {}
     record AiEtaView(EstimatedWindow eta, ActualDelivery actualDelivery) {}
-    record EstimatedWindow(OffsetDateTime etaFrom, OffsetDateTime etaUntil, OffsetDateTime calculatedAt) {}
+    record EstimatedWindow(OffsetDateTime etaFrom, OffsetDateTime etaUntil, OffsetDateTime calculatedAt,
+                           String availabilityStatus) {}
     record ActualDelivery(OffsetDateTime deliveredAt, String kind, String pickupPointName) {}
     record AiPickupView(String status, String agreedMethod, String pickupPointName, String businessPhone,
                         boolean rerouteRequested) {}

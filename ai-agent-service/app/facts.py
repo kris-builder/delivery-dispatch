@@ -91,13 +91,21 @@ def read_facts(tool: Tool, data: dict, now: datetime) -> tuple[list[str], bool]:
             return [f"最近一条可说明的交接记录（北京时间 {format_time(stamp)}）显示：{label}"], True
         return [], False
 
-    stage = data.get("stage")
+    stage = data.get("pickupStatus") or data.get("status") or data.get("stage")
     status = lookup(STAGES, stage)
     sentences = [status] if status else []
+    exceptions: set[str] = set()
     exception_value = data.get("openExceptionType")
-    if exception_value == "REROUTE_REQUEST":
+    if isinstance(exception_value, str):
+        exceptions.add(exception_value)
+    for item in data.get("openExceptions") if isinstance(data.get("openExceptions"), list) else []:
+        if isinstance(item, str):
+            exceptions.add(item)
+    if data.get("rerouteRequested") is True:
+        exceptions.add("REROUTE_REQUEST")
+    if "REROUTE_REQUEST" in exceptions:
         sentences.append("网点正在跟进改上门诉求，保留原自取约定和当前保管安排。")
-    if exception_value == "DAMAGED" or data.get("damageResolution") == "APPROVED_CONTINUE":
+    if "DAMAGED" in exceptions or data.get("damageResolution") == "APPROVED_CONTINUE":
         sentences.append("履约记录注明外包装破损，请通过页面联系网点核实。")
         if data.get("damageResolution") == "APPROVED_CONTINUE":
             sentences.append("已有同意继续履约记录，请按约定当面验视。")
