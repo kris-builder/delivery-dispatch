@@ -58,7 +58,7 @@ import static org.junit.jupiter.api.Assertions.*;
 })
 @Sql(scripts = "/recipient-tracking-fixtures.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @Timeout(30)
-class RecipientAiSupportIT {
+class RecipientAiSupportTests {
     private static final String PHONE = "+8610000000101";
     private static final String OTHER = "+8610000000102";
     private static final String TOKEN = "it-ai-internal-token";
@@ -422,7 +422,7 @@ class RecipientAiSupportIT {
     private static HttpServer startAgent() {
         try {
             var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.createContext("/api/v1/agent/support/query", RecipientAiSupportIT::agent);
+            server.createContext("/api/v1/agent/support/query", RecipientAiSupportTests::agent);
             server.setExecutor(AGENT_THREADS);
             server.start();
             return server;
