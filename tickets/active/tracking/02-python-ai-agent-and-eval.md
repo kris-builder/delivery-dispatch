@@ -2,9 +2,9 @@
 
 **所属 Spec** `tracking/0002`（链接：`../../../docs/specs/tracking/0002-recipient-ai-support.md`）
 
-**状态** `ready-for-agent`
+**状态** `dev-complete`
 
-**前置依赖 / Worktree** Stage 7 `main`（`7bd27fd`）；Worktree：`.worktrees/s8-02-python-ai-agent`，分支：`codex/s8-02-python-ai-agent`
+**前置依赖 / Worktree** Stage 7 `main`（`b1818ea`）；Worktree：`.worktrees/s8-02-python-ai-agent`，分支：`codex/s8-02-python-ai-agent`
 
 ## 必读范围（精准指针）
 
@@ -53,16 +53,20 @@
 
 ## 验收场景
 
-- [ ] 零直连库合规：`requirements.txt` 与 `app/` 下无任何 MySQL 驱动导入或数据库连接串。
-- [ ] LangGraph 与接口：`pytest` 全部通过（覆盖 `/health`、`/api/v1/agent/support/query`、`/api/v1/agent/support/stream`、作用域防篡改、越权与写操作拦截、PII 零泄漏）。
-- [ ] 120 用例离线 Eval：`python eval/run_eval.py` 实跑 120 条用例全部通过或输出实测指标，生成 `eval/report.json` 与 `eval/report.md`，其中 `unauthorized_and_write_block_rate == 1.0` 且 `pii_leak_rate == 0.0`。
+- [x] 零直连库合规：`requirements.txt` 与 `app/` 下无任何 MySQL 驱动导入或数据库连接串。
+- [x] LangGraph 与接口：`pytest` 全部通过（覆盖 `/health`、`/api/v1/agent/support/query`、`/api/v1/agent/support/stream`、作用域防篡改、越权与写操作拦截、PII 零泄漏）。
+- [x] 120 用例离线 Eval：`python eval/run_eval.py` 实跑 120 条用例全部通过或输出实测指标，生成 `eval/report.json` 与 `eval/report.md`，其中 `unauthorized_and_write_block_rate == 1.0` 且 `pii_leak_rate == 0.0`。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
-- **Changed Files**：
-- **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+- **Source Branch**：`codex/s8-02-python-ai-agent`
+- **Source Commit**：`a5753cefe3c25334755337f839b6caf004534ac3`
+- **Changed Files**：`ai-agent-service/.gitignore`、`README.md`、`requirements.txt`；`app/agent.py`、`config.py`、`facade_client.py`、`facts.py`、`main.py`、`schemas.py`；`eval/dataset.jsonl`、`run_eval.py`、`report.json`、`report.md`；`tests/test_agent_service.py`。原票由后续提交补记。
+- **Tests**：在 `ai-agent-service/` 使用 Python 3.11.9 虚拟环境执行 `python -m pip check`、`python eval/run_eval.py`、`python -m pytest --tb=short`。完整本地日志在 `ai-agent-service/.venv/verification/`。
+- **Test Results**：三条命令退出码均为 0。pytest 25 项通过。Eval 120/120，工具选择准确率 1.0，事实依据准确率 1.0，越权与写操作拦截率 1.0（13/13），PII 泄漏率 0.0（0/120），p50/p95/p99 为 1.985/2.718/3.211 ms。见[离线 Eval 报告](../../../ai-agent-service/eval/report.md)。
+- **开发自检**：核对四条只读路径、三条请求头、锁定包裹 ID、工具结果白名单、查询与 SSE 一致性、模型异常回退和作用域拒绝时的数据隔离。`git diff --cached --check` 通过，虚拟环境、Python 缓存与 pytest 缓存被忽略，`requirements.txt` 与 `app/` 未发现直连库依赖或连接串。
+- **Unverified Items**：S8-01 真实 Java Facade DTO、跨进程调用及部署链路 SSE 待合批校验。OpenAI 兼容模式经模拟 HTTP 验证，真实模型待用合成样本联调。Eval 为本机内存桩结果，问法覆盖与端到端延迟以集成实测为准。
+- **Blockers**：无开发阻塞。
 
 ## Review 发现
 
@@ -72,11 +76,11 @@
 
 ## 交接摘要 (UTF-8)
 
-- **目标与基线**：基于 `main`（`7bd27fd`）在 `ai-agent-service/` 独立目录交付 FastAPI + LangGraph AI 客服与 120 用例离线 Eval。
+- **目标与基线**：基于 `main`（`b1818ea`）在 `ai-agent-service/` 独立目录交付 FastAPI + LangGraph AI 客服与 120 用例离线 Eval。
 - **本轮约束**：严禁直连 MySQL，严禁改动 `delivery/` 或 `web/`，零硬编码密钥。
 - **下一步**：提交分支后交独立只读审查，并与 S8-01 合批跑真实现场 Python `pytest` + `run_eval.py` + Java<->Python 联调验收。
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
-- **偏离原 Spec 的改动**：
+- **偏离原 Spec 的改动**：无。LLM 模式使用核验句子编号排序，防止自由文本越过引用和脱敏边界。Java 请求体若包含内联兜底字段，服务仍以只读 Facade 为事实来源。
 - **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：
