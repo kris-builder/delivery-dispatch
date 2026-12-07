@@ -97,6 +97,12 @@ function gotoOperatorTab(tab: 'scan' | 'aux' | 'handover' | 'lookup') {
   target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
+const courierTab = ref<'work' | 'batch' | 'offline'>('work')
+function gotoCourierTab(tab: 'work' | 'batch' | 'offline') {
+  courierTab.value = tab
+  document.getElementById(`cu-${tab}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
 onMounted(async () => {
   try {
     await loadSession()
@@ -251,6 +257,7 @@ async function logout() {
 
 <template>
   <ToastHost />
+  <a class="skip-link" href="#app-main">跳到主要内容</a>
 
   <!-- 配送员手机仿真壳 -->
   <PhoneShell
@@ -261,13 +268,24 @@ async function logout() {
     <template #actions>
       <button type="button" :disabled="working" @click="logout">退出</button>
     </template>
-    <CourierWorkbenchPanel ref="courierWorkbench" :key="employee.employeeId" @session-expired="sessionExpired" />
-    <BatchOpsPanel :key="`batch-${employee.employeeId}`" :revision="courierScanRevision"
-      @committed="refreshCourierWorkbench" @session-expired="sessionExpired" />
-    <OfflineSyncPanel :key="`offline-${employee.employeeId}`"
-      :account-scope="`${employee.unitId}:${employee.employeeId}:${employee.workerId}`"
-      @synced="courierScanRevision++; refreshCourierWorkbench()" @session-expired="sessionExpired" />
+    <div id="cu-work">
+      <CourierWorkbenchPanel ref="courierWorkbench" :key="employee.employeeId" @session-expired="sessionExpired" />
+    </div>
+    <div id="cu-batch">
+      <BatchOpsPanel :key="`batch-${employee.employeeId}`" :revision="courierScanRevision"
+        @committed="refreshCourierWorkbench" @session-expired="sessionExpired" />
+    </div>
+    <div id="cu-offline">
+      <OfflineSyncPanel :key="`offline-${employee.employeeId}`"
+        :account-scope="`${employee.unitId}:${employee.employeeId}:${employee.workerId}`"
+        @synced="courierScanRevision++; refreshCourierWorkbench()" @session-expired="sessionExpired" />
+    </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <template #footer>
+      <button type="button" :aria-pressed="courierTab === 'work'" @click="gotoCourierTab('work')">作业</button>
+      <button type="button" :aria-pressed="courierTab === 'batch'" @click="gotoCourierTab('batch')">批量</button>
+      <button type="button" :aria-pressed="courierTab === 'offline'" @click="gotoCourierTab('offline')">离线</button>
+    </template>
   </PhoneShell>
 
   <PhoneShell v-else-if="employee?.role === 'NETWORK_TRANSFER_DRIVER' && !employee.mustChangePassword"
@@ -341,7 +359,7 @@ async function logout() {
       </div>
     </header>
 
-    <main :class="{ desktop: isDispatcher }">
+    <main id="app-main" :class="{ desktop: isDispatcher }">
       <p v-if="loading" class="panel" role="status">正在读取会话…</p>
 
       <section v-else-if="recipientConnected" class="panel auth">
@@ -358,8 +376,8 @@ async function logout() {
             <h1>员工登录</h1>
             <p class="muted">输入网点员工账号，或直接点选下方演示角色一键体验。</p>
           </div>
-          <label>登录名 <input v-model="loginName" required maxlength="64" autocomplete="username" placeholder="例如 dispatcher-zhou"></label>
-          <label>密码 <input v-model="password" required type="password" autocomplete="current-password" placeholder="请输入登录密码"></label>
+          <label>登录名 <input v-model="loginName" required maxlength="64" autocomplete="username" placeholder="例如 dispatcher-zhou…"></label>
+          <label>密码 <input v-model="password" required type="password" autocomplete="current-password" placeholder="请输入登录密码…"></label>
           <button type="submit" :disabled="working">{{ working ? '登录中…' : '登录' }}</button>
           <a class="sub-link" href="/recipient.html">收件人登录 →</a>
         </form>
@@ -388,7 +406,7 @@ async function logout() {
                 </span>
               </div>
               <p class="role-desc">{{ role.desc }}</p>
-              <span class="role-account">{{ role.loginName ?? role.maskedPhone }}</span>
+              <span class="role-account">{{ role.maskedPhone ?? '免密一键进入' }}</span>
             </button>
           </div>
         </section>

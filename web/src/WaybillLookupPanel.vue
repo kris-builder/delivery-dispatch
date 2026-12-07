@@ -82,7 +82,7 @@ function formatTime(value: string) {
     <form @submit.prevent="lookup">
       <label>
         完整运单号
-        <input v-model="waybillNo" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="输入或点选下方演示单号">
+        <input v-model="waybillNo" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="输入或点选下方演示单号…">
       </label>
       <button type="submit" :disabled="loading">{{ loading ? '查询中…' : '查询运单' }}</button>
     </form>

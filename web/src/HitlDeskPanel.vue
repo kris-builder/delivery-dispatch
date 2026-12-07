@@ -91,7 +91,7 @@ function send() {
         </div>
         <p v-if="takenOver" class="taken" role="status">人工已接管：AI 停止自动回复，仅保留建议卡片。</p>
         <form class="talk-input" @submit.prevent="send">
-          <input v-model="draft" placeholder="坐席回复（演示本地追加）" aria-label="坐席回复">
+          <input v-model="draft" placeholder="坐席回复（演示本地追加）…" aria-label="坐席回复">
           <button type="button" @click="takenOver = true">转人工接管</button>
           <button type="submit">发送</button>
         </form>

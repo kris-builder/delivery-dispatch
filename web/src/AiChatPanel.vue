@@ -1,48 +1,46 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, reactive, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ApiError } from './api'
+import { askSupport, streamSupport, type ManualSupport, type SupportReply } from './recipientSupportApi'
+import { fallbackReasonText, holderText } from './supportStream'
+import { notify } from './toast'
 
-/**
- * 收件人端「智能客服」演示会话。
- * 真实对话接口（SSE 流式）与转人工工单系统待后端 Stage 8 接入；
- * 当前用本地预设话术 + 逐字流式动画演示交互形态，不代表真实客服应答。
- * 话术依据国内快递真实规则：在途拦截须发件人发起、收件人可拒收；改址跨片区需重新分拣。
- */
-const props = defineProps<{ waybillNo?: string }>()
+/** 收件人 AI 智能客服抽屉：对接 Stage 8 真实接口（SSE meta/delta/done），
+ *  降级时平滑提示原因并突出人工核实（联系人/电话/一键复制核实摘要）。 */
+const props = defineProps<{ parcelId: string; waybillNo?: string }>()
 const emit = defineEmits<{ close: [] }>()
 
-interface ChatMessage { id: number; role: 'user' | 'assistant' | 'ticket'; text: string; streaming?: boolean; ticket?: { no: string; type: string; priority: string; sla: string } }
+interface ChatMessage {
+  id: number
+  role: 'user' | 'assistant' | 'system'
+  text: string
+  streaming?: boolean
+  cancelled?: boolean
+  failed?: boolean
+  reply?: SupportReply
+  traceId?: string
+}
+
+const PRESETS = ['还要多久送到', '现在谁在保管', '为什么显示未妥投', '可以改地址吗', '拦截包裹的规则']
+
 const messages = ref<ChatMessage[]>([])
 const input = ref('')
+const busy = ref(false)
+const fatal = ref('')
+const pinnedManual = ref<ManualSupport | null>(null)
 const listRef = ref<HTMLElement | null>(null)
+const rootRef = ref<HTMLElement | null>(null)
 let seq = 0
-let timer: ReturnType<typeof setInterval> | null = null
+let controller: AbortController | null = null
 
-const intents = [
-  { key: 'urge', label: '催件' },
-  { key: 'address', label: '修改地址' },
-  { key: 'intercept', label: '拦截包裹' },
-  { key: 'complaint', label: '投诉建议' },
-]
+const timeFmt = new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  timeZone: 'Asia/Shanghai', hourCycle: 'h23',
+})
 
-function waybillText() {
-  return props.waybillNo ? `【${props.waybillNo}】` : '您的包裹'
-}
-
-function replyFor(key: string): string {
-  switch (key) {
-    case 'urge':
-      return `已为您登记催件。${waybillText()}当前由网点安排派送，预计今日 18:00 前送达；若超时仍未收到，可再次催件或转人工跟进，我们会督促配送员优先派送。（演示回复）`
-    case 'address':
-      return `派送中可尝试联系配送员协商改址；若新地址跨片区，包裹需退回网点重新分拣，时效会顺延。已为您生成改址申请，待配送员确认后生效。（演示回复）`
-    case 'intercept':
-      return `按行业规则，在途拦截须由【发件人】向发件网点发起并核验身份，收件人无法直接拦截。您可在包裹送达时当面拒收，由网点安排退回发件人。已为您生成「联系发件人发起拦截」指引，建议先与商家沟通。（演示回复）`
-    default:
-      return `已收到您的反馈。${waybillText()}的履约进度可在「运单详情」查看；如需人工介入，点右上角「转人工」生成工单，客服将在 30 分钟内响应。（演示回复）`
-  }
-}
-
-function stopStream() {
-  if (timer) { clearInterval(timer); timer = null }
+function fmt(iso: string | null | undefined) {
+  if (!iso) return ''
+  return `${timeFmt.format(new Date(iso))}（北京时间）`
 }
 
 async function scrollBottom() {
@@ -50,131 +48,241 @@ async function scrollBottom() {
   if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight
 }
 
-function streamReply(full: string) {
-  stopStream()
-  const msg = reactive<ChatMessage>({ id: ++seq, role: 'assistant', text: '', streaming: true })
-  messages.value.push(msg)
-  let i = 0
-  timer = setInterval(() => {
-    i += 2
-    msg.text = full.slice(0, i)
-    if (i >= full.length) { msg.streaming = false; stopStream() }
-    void scrollBottom()
-  }, 24)
-  void scrollBottom()
+function lastManual(): ManualSupport | null {
+  for (let i = messages.value.length - 1; i >= 0; i--) {
+    const manual = messages.value[i].reply?.manualSupport
+    if (manual) return manual
+  }
+  return null
 }
 
-function pushUser(text: string) {
-  messages.value.push({ id: ++seq, role: 'user', text })
+async function copySummary(manual: ManualSupport) {
+  const text = `${manual.verificationSummary}\n人工客服：${manual.contactName} ${manual.contactPhone}`
+  if (!navigator.clipboard) {
+    notify('当前环境不支持自动复制，请手动记录核实摘要', 'warning')
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(text)
+    notify('核实摘要已复制，可直接发给人工客服', 'success')
+  } catch {
+    notify('复制失败，请手动记录核实摘要', 'warning')
+  }
 }
 
-function sendIntent(key: string, label: string) {
-  pushUser(label)
-  if (key === 'complaint') { createTicket('投诉建议'); return }
-  streamReply(replyFor(key))
+function toHumanError(reason: unknown): string {
+  if (reason instanceof ApiError && reason.status === 404) return '该包裹不在当前登录账号下，请返回包裹列表重新选择。'
+  if (reason instanceof ApiError && reason.status === 401) return '登录已失效，请重新登录后再咨询。'
+  if (reason instanceof ApiError && reason.status === 400) return reason.message
+  return '客服服务暂不可用，请稍后重试或直接联系人工。'
 }
 
-function sendFree() {
-  const text = input.value.trim()
-  if (!text) return
+async function send(question: string) {
+  const text = question.trim()
+  if (!text || busy.value || fatal.value) return
   input.value = ''
-  pushUser(text)
-  if (/拦截|退回|拒收/.test(text)) streamReply(replyFor('intercept'))
-  else if (/地址|改址|改送/.test(text)) streamReply(replyFor('address'))
-  else if (/催|快点|多久|什么时候/.test(text)) streamReply(replyFor('urge'))
-  else if (/投诉|态度|破损|丢/.test(text)) createTicket('投诉建议')
-  else streamReply(replyFor('default'))
-}
-
-function createTicket(type: string) {
-  stopStream()
-  const no = `CS-DEMO-${String(Math.floor(1000 + Math.random() * 9000))}`
-  messages.value.push({
-    id: ++seq, role: 'ticket', text: '',
-    ticket: { no, type, priority: type === '投诉建议' ? '高' : '普通', sla: '30 分钟内响应' },
-  })
+  messages.value.push({ id: ++seq, role: 'user', text })
+  const msg: ChatMessage = { id: ++seq, role: 'assistant', text: '', streaming: true }
+  messages.value.push(msg)
+  busy.value = true
+  controller = new AbortController()
+  const signal = controller.signal
   void scrollBottom()
+  try {
+    let done = false
+    await streamSupport(props.parcelId, text, {
+      onMeta: meta => { msg.traceId = meta.traceId },
+      onDelta: delta => { msg.text += delta; void scrollBottom() },
+      onDone: reply => { msg.reply = reply; msg.text = reply.answer; done = true },
+    }, signal)
+    if (!done) throw new Error('STREAM_INCOMPLETE')
+    msg.streaming = false
+    if (msg.reply?.degraded) pinnedManual.value = msg.reply.manualSupport
+  } catch (reason) {
+    if (signal.aborted) {
+      msg.streaming = false
+      msg.cancelled = true
+      msg.text = msg.text || '（已取消本次回答）'
+    } else if (reason instanceof ApiError && (reason.status === 404 || reason.status === 401)) {
+      messages.value.pop()
+      fatal.value = toHumanError(reason)
+    } else {
+      // 流式失败回退非流式，保证有答可用
+      try {
+        const reply = await askSupport(props.parcelId, text, signal)
+        msg.reply = reply
+        msg.text = reply.answer
+        msg.streaming = false
+        if (reply.degraded) pinnedManual.value = reply.manualSupport
+      } catch (fallbackReason) {
+        if (signal.aborted) {
+          msg.streaming = false
+          msg.cancelled = true
+        } else if (fallbackReason instanceof ApiError && (fallbackReason.status === 404 || fallbackReason.status === 401)) {
+          messages.value.pop()
+          fatal.value = toHumanError(fallbackReason)
+        } else {
+          msg.streaming = false
+          msg.failed = true
+          msg.text = toHumanError(fallbackReason)
+        }
+      }
+    }
+  } finally {
+    busy.value = false
+    controller = null
+    void scrollBottom()
+  }
 }
 
-onBeforeUnmount(stopStream)
+function cancel() {
+  controller?.abort()
+}
+
+function retry(msg: ChatMessage) {
+  messages.value = messages.value.filter(item => item.id !== msg.id)
+  const lastUser = [...messages.value].reverse().find(item => item.role === 'user')
+  if (lastUser) void send(lastUser.text)
+}
+
+function toHuman() {
+  const manual = lastManual()
+  if (manual) {
+    pinnedManual.value = manual
+    notify('已展开人工核实信息', 'info')
+    void scrollBottom()
+  } else {
+    notify('先提一个问题，AI 回复会附上人工核实联系方式', 'info')
+  }
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') emit('close')
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  rootRef.value?.focus()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  controller?.abort()
+})
 </script>
 
 <template>
-  <section class="panel ai-chat" aria-label="智能客服（演示）">
+  <section ref="rootRef" class="ai-chat drawer-panel" role="dialog" aria-modal="true" aria-label="AI 智能客服" tabindex="-1">
     <div class="ai-head">
       <div class="ai-title">
-        <strong>智能客服</strong>
-        <span class="badge badge--violet">演示 · 待后端 SSE 接入</span>
+        <strong>AI 智能客服</strong>
+        <code v-if="waybillNo" class="mono ai-waybill" translate="no">{{ waybillNo }}</code>
       </div>
       <div class="ai-head-actions">
-        <button type="button" class="human-btn" @click="createTicket('人工跟进')">转人工</button>
+        <button type="button" class="human-btn" @click="toHuman">转人工</button>
         <button type="button" class="close-btn" aria-label="关闭客服" @click="emit('close')">✕</button>
       </div>
     </div>
 
     <div ref="listRef" class="ai-list" aria-live="polite">
       <div class="ai-msg assistant">
-        <p>您好，我是末端配送智能助手（演示）。可帮您催件、改址、了解拦截规则或登记投诉，复杂问题随时「转人工」。</p>
+        <p>您好，我是末端配送智能助手。可以问时效、保管方、未妥投原因、改址与拦截规则；回复均附履约依据，复杂问题随时「转人工」。</p>
       </div>
+
+      <div v-if="pinnedManual" class="manual-card pinned">
+        <strong>人工核实</strong>
+        <p class="manual-line">{{ pinnedManual.contactName }} · <a :href="`tel:${pinnedManual.contactPhone}`">{{ pinnedManual.contactPhone }}</a></p>
+        <p class="manual-summary">{{ pinnedManual.verificationSummary }}</p>
+        <button type="button" class="copy-btn" @click="copySummary(pinnedManual)">复制核实摘要</button>
+      </div>
+
       <template v-for="msg in messages" :key="msg.id">
         <div v-if="msg.role === 'user'" class="ai-msg user"><p>{{ msg.text }}</p></div>
-        <div v-else-if="msg.role === 'assistant'" class="ai-msg assistant">
-          <p>{{ msg.text }}<span v-if="msg.streaming" class="cursor">▌</span></p>
-        </div>
-        <div v-else class="ai-ticket">
-          <div class="ticket-head">
-            <strong>人工工单已生成</strong>
-            <span class="badge badge--blue">演示工单</span>
-          </div>
-          <dl>
-            <div><dt>工单号</dt><dd class="mono">{{ msg.ticket?.no }}</dd></div>
-            <div><dt>类型</dt><dd>{{ msg.ticket?.type }}</dd></div>
-            <div><dt>优先级</dt><dd>{{ msg.ticket?.priority }}</dd></div>
-            <div><dt>预计响应</dt><dd>{{ msg.ticket?.sla }}</dd></div>
-          </dl>
-          <p class="ticket-note">后端工单系统接入后将真实流转并回访，当前为演示态。</p>
+        <div v-else-if="msg.role === 'system'" class="ai-msg system"><p>{{ msg.text }}</p></div>
+        <div v-else class="ai-msg assistant" :class="{ failed: msg.failed }">
+          <p>{{ msg.text }}<span v-if="msg.streaming" class="cursor" aria-hidden="true">▌</span></p>
+          <p v-if="msg.cancelled" class="msg-note">已取消。</p>
+          <button v-if="msg.failed" type="button" class="retry-btn" @click="retry(msg)">重试</button>
+
+          <template v-if="msg.reply">
+            <div v-if="msg.reply.degraded" class="degraded-banner" role="status">
+              {{ fallbackReasonText(msg.reply.fallbackReason) }}
+            </div>
+            <div v-if="msg.reply.degraded && msg.reply.manualSupport" class="manual-card">
+              <strong>人工核实</strong>
+              <p class="manual-line">{{ msg.reply.manualSupport.contactName }} · <a :href="`tel:${msg.reply.manualSupport.contactPhone}`">{{ msg.reply.manualSupport.contactPhone }}</a></p>
+              <p class="manual-summary">{{ msg.reply.manualSupport.verificationSummary }}</p>
+              <button type="button" class="copy-btn" @click="copySummary(msg.reply.manualSupport)">复制核实摘要</button>
+            </div>
+            <details class="tech-details basis">
+              <summary>回复依据 · 履约事实</summary>
+              <div class="tech-details-body basis-body">
+                <span>{{ msg.reply.facts.statusSummary }}</span>
+                <span>当前保管：{{ holderText(msg.reply.facts.holderKind) }}</span>
+                <span v-if="msg.reply.facts.latestEvent">最新节点：{{ msg.reply.facts.latestEvent.label }} · {{ fmt(msg.reply.facts.latestEvent.occurredAt) }}</span>
+                <span v-if="msg.reply.facts.eta">预计送达：{{ fmt(msg.reply.facts.eta.etaFrom) }} – {{ fmt(msg.reply.facts.eta.etaUntil) }}</span>
+                <span v-if="msg.reply.facts.actualDelivery">实际妥投：{{ fmt(msg.reply.facts.actualDelivery.deliveredAt) }}</span>
+                <span v-if="msg.reply.facts.openExceptions.length">未结异常：{{ msg.reply.facts.openExceptions.length }} 项</span>
+                <span v-if="msg.traceId" translate="no">TraceID：{{ msg.traceId }}</span>
+              </div>
+            </details>
+          </template>
         </div>
       </template>
+
+      <p v-if="fatal" class="ai-fatal" role="alert">{{ fatal }}</p>
     </div>
 
-    <div class="ai-intents">
-      <button v-for="intent in intents" :key="intent.key" type="button" class="intent-chip" @click="sendIntent(intent.key, intent.label)">
-        {{ intent.label }}
+    <div class="ai-intents" aria-label="快捷问题">
+      <button v-for="preset in PRESETS" :key="preset" type="button" class="intent-chip" :disabled="busy || !!fatal" @click="send(preset)">
+        {{ preset }}
       </button>
     </div>
-    <form class="ai-input" @submit.prevent="sendFree">
-      <input v-model="input" maxlength="200" placeholder="输入您的问题…" aria-label="客服输入框">
-      <button type="submit" class="primary">发送</button>
+    <form class="ai-input" @submit.prevent="send(input)">
+      <input v-model="input" maxlength="500" placeholder="输入您的问题…" aria-label="客服输入框" autocomplete="off" :disabled="!!fatal">
+      <span class="char-count mono" aria-hidden="true">{{ input.length }}/500</span>
+      <button v-if="busy" type="button" class="cancel-btn" @click="cancel">取消</button>
+      <button v-else type="submit" class="primary" :disabled="!input.trim() || !!fatal">发送</button>
     </form>
   </section>
 </template>
 
 <style scoped>
-.ai-chat { display: grid; gap: 10px; border-top: 3px solid var(--c-violet); }
+.ai-chat { gap: 10px; padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px)); border-top: 3px solid var(--c-violet); outline: none; }
+.ai-chat:focus-visible { outline: 2px solid var(--c-violet); outline-offset: -2px; }
 .ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.ai-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.ai-waybill { font-size: 12px; color: var(--c-muted); }
 .ai-head-actions { display: flex; gap: 6px; }
 .human-btn { min-height: 34px; padding: 4px 12px; color: var(--c-violet-strong); border-color: var(--c-violet-line); background: var(--c-violet-soft); font-weight: 600; }
 .close-btn { min-height: 34px; width: 34px; padding: 0; }
-.ai-list { display: grid; gap: 8px; max-height: 320px; overflow-y: auto; padding: 4px; scrollbar-width: thin; }
-.ai-msg { max-width: 88%; padding: 8px 12px; border-radius: 10px; font-size: 13px; line-height: 1.6; }
-.ai-msg p { margin: 0; }
+.ai-list { flex: 1; min-height: 0; display: grid; gap: 8px; align-content: start; overflow-y: auto; overscroll-behavior: contain; padding: 4px; scrollbar-width: thin; }
+.ai-msg { max-width: 92%; padding: 8px 12px; border-radius: 10px; font-size: 13px; line-height: 1.6; display: grid; gap: 6px; }
+.ai-msg p { margin: 0; overflow-wrap: anywhere; }
 .ai-msg.assistant { justify-self: start; background: var(--c-surface-2); border: 1px solid var(--c-border); border-bottom-left-radius: 2px; }
+.ai-msg.assistant.failed { border-color: var(--c-red-line); background: var(--c-red-soft); }
 .ai-msg.user { justify-self: end; background: var(--c-brand-soft); border: 1px solid var(--c-blue-line); color: var(--c-brand-strong); border-bottom-right-radius: 2px; }
+.ai-msg.system { justify-self: stretch; background: var(--c-orange-soft); border: 1px solid var(--c-orange-line); color: var(--c-orange); }
+.msg-note { font-size: 12px; color: var(--c-muted); }
 .cursor { animation: blink 1s steps(2) infinite; color: var(--c-violet); }
 @keyframes blink { 50% { opacity: 0; } }
-.ai-ticket { justify-self: stretch; display: grid; gap: 8px; padding: 12px; border: 1px solid var(--c-blue-line); border-left: 3px solid var(--c-brand); border-radius: var(--radius-sm); background: var(--c-brand-soft); }
-.ticket-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.ai-ticket dl { display: grid; gap: 4px; margin: 0; }
-.ai-ticket dl div { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
-.ai-ticket dt { color: var(--c-muted); }
-.ai-ticket dd { margin: 0; font-weight: 600; }
-.mono { font-family: var(--font-mono); }
-.ticket-note { margin: 0; font-size: 12px; color: var(--c-muted); }
+.retry-btn { justify-self: start; min-height: 32px; padding: 2px 12px; font-size: 12px; }
+.degraded-banner { padding: 6px 10px; border-radius: var(--radius-xs); background: var(--c-orange-soft); border: 1px solid var(--c-orange-line); color: var(--c-orange); font-size: 12px; font-weight: 600; }
+.manual-card { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--c-blue-line); border-left: 3px solid var(--c-brand); border-radius: var(--radius-sm); background: var(--c-brand-soft); }
+.manual-card.pinned { border-left-color: var(--c-violet); background: var(--c-violet-soft); border-color: var(--c-violet-line); }
+.manual-card strong { font-size: 13px; }
+.manual-line { margin: 0; font-size: 13px; font-weight: 600; }
+.manual-summary { margin: 0; font-size: 12px; color: var(--c-muted); overflow-wrap: anywhere; }
+.copy-btn { justify-self: start; min-height: 32px; padding: 2px 12px; font-size: 12px; color: var(--c-brand-strong); border-color: var(--c-blue-line); background: #fff; }
+.basis { background: var(--c-surface); }
+.basis-body { font-family: inherit; font-size: 12px; }
+.ai-fatal { margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--c-red-soft); border: 1px solid var(--c-red-line); color: var(--c-red-strong); font-size: 13px; }
 .ai-intents { display: flex; gap: 6px; flex-wrap: wrap; }
 .intent-chip { min-height: 34px; padding: 4px 12px; border-radius: 999px; font-size: 13px; color: var(--c-violet-strong); border-color: var(--c-violet-line); background: var(--c-violet-soft); }
-.intent-chip:hover { border-color: var(--c-violet); }
-.ai-input { display: flex; gap: 8px; }
-.ai-input input { flex: 1; min-height: 42px; }
+.intent-chip:hover:not(:disabled) { border-color: var(--c-violet); }
+.ai-input { display: flex; gap: 8px; align-items: center; }
+.ai-input input { flex: 1; min-height: 42px; min-width: 0; }
+.char-count { font-size: 11px; color: var(--c-muted); }
+.cancel-btn { min-height: 42px; }
 .ai-input .primary { min-height: 42px; }
+.mono { font-family: var(--font-mono); }
 </style>

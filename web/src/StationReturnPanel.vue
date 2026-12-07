@@ -76,7 +76,7 @@ async function receive() {
     <form @submit.prevent="receive">
       <label for="station-return-waybill">待返站运单号</label>
       <input id="station-return-waybill" ref="input" v-model="waybill" type="text" maxlength="64"
-        placeholder="扫描或输入待返站运单号" autocomplete="off" :readonly="busy || !!pending" required />
+        placeholder="扫描或输入待返站运单号…" autocomplete="off" :readonly="busy || !!pending" required />
       <button type="submit" :disabled="busy || !waybill.trim()">
         {{ pending ? '重试本次返站' : '确认实物收回' }}
       </button>

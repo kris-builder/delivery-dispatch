@@ -1142,7 +1142,7 @@ function goToPage(nextPage: number) {
               maxlength="64"
               autocomplete="off"
               spellcheck="false"
-              :placeholder="scanMode === 'load_return' ? '请复扫需装车回库的运单号' : '请扫描或输入运单号'"
+              :placeholder="scanMode === 'load_return' ? '请复扫需装车回库的运单号…' : '请扫描或输入运单号…'"
             >
           </label>
           <button type="submit" data-testid="pickup-scan-submit">
@@ -1268,7 +1268,7 @@ function goToPage(nextPage: number) {
           class="delivery-filter"
           type="search"
           maxlength="64"
-          placeholder="按楼栋/小区/运单号筛单"
+          placeholder="按楼栋/小区/运单号筛单…"
           aria-label="按地址或运单号筛选待送件"
         >
       </div>

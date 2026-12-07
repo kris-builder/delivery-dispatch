@@ -26,9 +26,12 @@ onUnmounted(() => window.removeEventListener(TOAST_EVENT, onToast))
 
 <template>
   <div class="toast-host" aria-live="polite">
-    <div v-for="toast in toasts" :key="toast.id" class="toast" :class="toast.kind" @click="dismiss(toast.id)">
-      <span class="toast-icon" aria-hidden="true">{{ icons[toast.kind] }}</span>
-      <span>{{ toast.message }}</span>
-    </div>
+    <TransitionGroup name="toast">
+      <div v-for="toast in toasts" :key="toast.id" class="toast" :class="toast.kind">
+        <span class="toast-icon" aria-hidden="true">{{ icons[toast.kind] }}</span>
+        <span class="toast-msg">{{ toast.message }}</span>
+        <button type="button" class="toast-close" aria-label="关闭提示" @click="dismiss(toast.id)">✕</button>
+      </div>
+    </TransitionGroup>
   </div>
 </template>

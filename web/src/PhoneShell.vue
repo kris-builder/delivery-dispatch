@@ -13,6 +13,7 @@ onUnmounted(() => clearInterval(timer))
 
 <template>
   <div class="phone-stage">
+    <a class="skip-link" href="#phone-main">跳到主要内容</a>
     <div class="phone-shell">
       <div class="phone-statusbar" aria-hidden="true">
         <span>{{ now }}</span>
@@ -25,7 +26,7 @@ onUnmounted(() => clearInterval(timer))
         </div>
         <slot name="actions" />
       </div>
-      <div class="phone-body">
+      <div id="phone-main" class="phone-body">
         <slot />
       </div>
       <div v-if="$slots.footer" class="phone-tabbar">

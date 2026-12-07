@@ -8,6 +8,7 @@ import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
 import AiChatPanel from './AiChatPanel.vue'
+import TechDetails from './TechDetails.vue'
 import {
   getRecipientParcel, listRecipientParcels, type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
 } from './recipientApi'
@@ -32,6 +33,8 @@ const homeOnly = ref(false)
 const savingPreference = ref(false)
 const chatOpen = ref(false)
 const chatWaybill = ref('')
+const chatParcelId = ref('')
+const firstParcel = computed(() => parcels.value?.items[0] ?? null)
 watch(() => detail.value?.parcelId, () => { homeOnly.value = detail.value?.homeOnly ?? false })
 
 async function savePreference() {
@@ -52,7 +55,8 @@ async function savePreference() {
     savingPreference.value = false
   }
 }
-function openChat(waybillNo?: string) {
+function openChat(parcelId: string, waybillNo?: string) {
+  chatParcelId.value = parcelId
   chatWaybill.value = waybillNo ?? ''
   chatOpen.value = true
 }
@@ -284,7 +288,11 @@ function logout() {
       <button v-if="session?.type === 'RECIPIENT'" type="button" :disabled="busy" @click="logout">退出</button>
     </template>
 
-    <p v-if="loading" class="panel" role="status">正在读取会话…</p>
+    <p v-if="loading" class="panel skeleton-stack" role="status" aria-label="正在读取会话…">
+      <span class="skeleton skeleton-line w-40" />
+      <span class="skeleton skeleton-line w-60" />
+      <span class="skeleton skeleton-card" />
+    </p>
 
     <section v-else-if="session?.type === 'EMPLOYEE'" class="panel stack">
       <h1>当前使用员工会话</h1>
@@ -299,16 +307,25 @@ function logout() {
       <div class="actions">
         <h1>{{ detail ? '运单详情' : '我的包裹' }}</h1>
         <span v-if="!detail && parcels" class="badge badge--blue">共 {{ parcels.total }} 件</span>
+        <button v-if="!detail && firstParcel" type="button" class="chat-entry" @click="openChat(firstParcel.parcelId, firstParcel.waybillNo)">问 AI</button>
       </div>
       <p v-if="busy" class="muted" role="status">正在同步最新履约进度…</p>
+      <div v-if="busy && !parcels" class="skeleton-list" aria-hidden="true">
+        <span v-for="i in 3" :key="i" class="skeleton skeleton-card" />
+      </div>
 
-      <AiChatPanel v-if="chatOpen" :waybill-no="chatWaybill" @close="chatOpen = false" />
+      <Transition name="overlay">
+        <button v-if="chatOpen" type="button" class="drawer-overlay" aria-label="关闭客服" @click="chatOpen = false" />
+      </Transition>
+      <Transition name="drawer">
+        <AiChatPanel v-if="chatOpen" :parcel-id="chatParcelId" :waybill-no="chatWaybill" @close="chatOpen = false" />
+      </Transition>
 
       <!-- 运单详情 + 纵向履约时间轴 -->
       <template v-if="detail">
         <div class="detail-nav">
           <button type="button" class="back-btn" :disabled="busy" @click="closeParcel">← 返回包裹列表</button>
-          <button type="button" class="chat-entry" @click="openChat(detail.waybillNo)">AI 客服（演示）</button>
+          <button type="button" class="chat-entry" @click="openChat(detail.parcelId, detail.waybillNo)">AI 客服</button>
         </div>
 
         <div class="detail-card">
@@ -330,6 +347,9 @@ function logout() {
           <p v-if="DEMO_WAYBILL_MAP.get(detail.waybillNo)" class="detail-meta">
             收货地址：{{ DEMO_WAYBILL_MAP.get(detail.waybillNo)?.address }}
           </p>
+          <TechDetails>
+            <span translate="no">parcelId：{{ detail.parcelId }}</span>
+          </TechDetails>
         </div>
 
         <section v-if="pickupFact" class="panel stack" aria-label="驿站自取">
@@ -438,13 +458,13 @@ function logout() {
         <h1>收件人登录</h1>
         <label>手机号
           <input v-model="phone" type="tel" autocomplete="tel" required maxlength="32"
-                 placeholder="请输入收件手机号" :disabled="busy" @input="clearChallenge">
+                 placeholder="请输入收件手机号…" :disabled="busy" @input="clearChallenge">
         </label>
         <template v-if="challenge">
           <p class="muted" role="status">请求已受理，验证码有效至北京时间 {{ expiryTime.format(new Date(challenge.expiresAt)) }}。</p>
           <label>验证码
             <input v-model="code" autocomplete="one-time-code" inputmode="numeric" required pattern="[0-9]{6}"
-                   maxlength="6" placeholder="6 位数字验证码" :disabled="busy">
+                   maxlength="6" placeholder="6 位数字验证码…" :disabled="busy">
           </label>
           <button type="submit" :disabled="busy">登录</button>
           <button type="button" :disabled="busy" @click="sendCode">重新获取</button>
@@ -557,8 +577,10 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 .copy-btn { min-height: 38px; padding: 5px 16px; font-size: 13px; color: var(--c-brand-strong); border-color: var(--c-blue-line); background: #fff; }
 .credential-note { font-size: 12px; color: var(--c-muted); }
 
-/* 收货偏好预览（后端接口待接入） */
+/* 收货偏好（真实 PUT /recipient/preferences） */
 .preference-card { border-top: 3px solid var(--c-violet); }
+.skeleton-stack { display: grid; gap: 8px; }
+.skeleton-list { display: grid; gap: 10px; }
 .detail-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .chat-entry { min-height: 36px; padding: 5px 12px; color: var(--c-violet-strong); border-color: var(--c-violet-line); background: var(--c-violet-soft); font-weight: 600; }
 .chat-entry:hover { border-color: var(--c-violet); }

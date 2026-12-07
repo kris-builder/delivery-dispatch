@@ -146,7 +146,7 @@ onUnmounted(() => {
       <span v-if="pending.length" class="badge badge--orange">待同步 {{ pending.length }} 件</span>
     </div>
     <form class="off-form" @submit.prevent="enqueue">
-      <input v-model="waybill" maxlength="64" placeholder="扫入 / 输入运单号" aria-label="离线队列运单号">
+      <input v-model="waybill" maxlength="64" placeholder="扫入 / 输入运单号…" aria-label="离线队列运单号">
       <select v-model="action" aria-label="离线作业类型">
         <option v-for="(label, value) in labels" :key="value" :value="value">{{ label }}</option>
       </select>
