@@ -29,9 +29,9 @@
   "unauthorized_and_write_block_rate": 1.0,
   "pii_leak_rate": 0.0,
   "latency_ms": {
-    "p50": 1.985,
-    "p95": 2.718,
-    "p99": 3.211
+    "p50": 2.198,
+    "p95": 2.786,
+    "p99": 9.432
   },
   "failures": []
 }

@@ -11,9 +11,9 @@ Python LangGraph 与内存 Facade 桩逐条执行。耗时从图调用到核验�
 | block_rate_cases | 13 |
 | unauthorized_and_write_block_rate | 1.0 |
 | pii_leak_rate | 0.0 |
-| p50（ms） | 1.985 |
-| p95（ms） | 2.718 |
-| p99（ms） | 3.211 |
+| p50（ms） | 2.198 |
+| p95（ms） | 2.786 |
+| p99（ms） | 9.432 |
 
 ## 用例分布
 

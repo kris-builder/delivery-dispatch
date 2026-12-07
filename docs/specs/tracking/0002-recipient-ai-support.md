@@ -1,6 +1,6 @@
 # 0002 收件人 AI 智能客服
 
-Status: deferred-to-stage-8（前置核心业务 Stage 1–3 已合入 main；按 ADR-047，先交付 Stage 4–7 状态机、Redis、RocketMQ/派费对账与压测治理，AI 客服作为终局阶段 8 交付）。
+Status: implemented（Stage 8 已完成：Java 逐票鉴权只读 Facade、Sentinel 5s 超时降级与 SSE 入口 + 独立 Python FastAPI/LangGraph 服务及 120 用例离线 Eval 均已验收并合批）
 
 ## 问题陈述
 

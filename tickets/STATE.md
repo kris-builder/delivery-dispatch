@@ -4,8 +4,8 @@
 
 ## 当前进度
 
-- **里程碑**：Stage 2（V19）、Stage 3（V18）、Stage 4（V22）、Stage 5（V24）、Stage 6（V26）与 Stage 7（V27 工程治理底座+本地 JMeter 压测验收）已合入并归档（PR #27–#32）。
-- **活跃子票**：`tickets/active/` 随 Stage 7 批合入归档清零；下一步按 `docs/ROADMAP.md` 推进终局 Stage 8（AI 智能客服 `tracking/0002`）。现场扫码枪、真实承运商签名、高德实网、外部 RocketMQ Broker、XXL-JOB 管理端联调与真实大模型待验。
+- **里程碑**：Stage 2（V19）、Stage 3（V18）、Stage 4（V22）、Stage 5（V24）、Stage 6（V26）、Stage 7（V27 工程治理底座+本地 JMeter 压测验收）与终局 Stage 8（AI 智能客服 `tracking/0002` + 120 用例离线 Eval）已交付（PR #27–#32 及 Stage 8 收官批次）。
+- **活跃子票**：Stage 8 两张票（`01`/`02`）已合批待归档；全路线图 MVP–Stage 8 已收官。现场扫码枪、真实承运商签名、高德实网、外部 RocketMQ Broker、XXL-JOB 管理端联调与真实大模型 API Key 待接入外部环境后验证。
 - **基线迁移版本**：`V27__add_trace_id_to_parcel_event_and_outbox.sql`。
 
 ## 已生效的长期决策与隐性约束
@@ -19,16 +19,17 @@
 | 幂等占位 | 可重试写入口须先在 `operation_receipt` 做 `ON DUPLICATE KEY UPDATE` + `FOR UPDATE` 占位并校验 SHA-256 `request_hash`；重放前先校验当前单位/领件人归属。MQ 消费去重（`mq_consume_dedup`）同理使用 `INSERT ... ON DUPLICATE KEY UPDATE id = id` + `FOR UPDATE` + `PROPAGATION_NESTED` 保护业务投影回滚，严禁用 `INSERT IGNORE` 后直接 `FOR UPDATE`（防锁升级死锁）。 |
 | 派费与对账 | `settlement_ledger` 严格只追加不改删（禁止任何 `UPDATE`/`DELETE`），申诉通过插正数 `APPEAL_REVERSAL` 引用 `ref_ledger_id`；`DistributedLockService` 分布式锁（`settlement:waybill:{waybill}`）必须在 `@Transactional` 外层获取与释放。 |
 | 治理与限流 | `TraceIdFilter` 维护 `X-Trace-Id` 与 MDC `traceId`（`finally` 必清理，严禁改动 `X-Request-Id` 与收件人 404 同构体）；三类隔离有界线程池（`batchInboundExecutor` `CallerRunsPolicy`、`externalWebhookExecutor` / `crossLanguageExecutor` `AbortPolicy`）须配置 `spring.task.execution.mode=force` 以保留 `applicationTaskExecutor`；纯 `sentinel-core` 仅将非 `ApiProblems.Failure`/`SecurityException`/4xx 的 5xx 系统异常计入熔断。 |
+| AI 客服护栏 | Stage 8 `ai-agent-service/` 严禁引入 MySQL 驱动或直连核心库，仅通过 Java 只读 Facade（校验 `X-Internal-Service-Token` + HMAC `X-Parcel-Scope-Token`，严格脱敏门牌/手机号/取件码/凭证 URL）取数；`AiSupportGateway` 在 `crossLanguageExecutor` 上执行 5s 超时与 Sentinel `ai:support` 熔断，超时/异常平滑降级为 `HTTP 200` + 服务端确定性 `manualSupport`（`POST /support-messages/stream` 经 `recipientAiSupportStreamAdmitted` 放行 `ASYNC` 分发）。 |
 | 电商拦截 | 签名回调只受理绑定且启用的网点。开放拦截待办阻止新领件或分拨授权；已实领件可正常回库，回库不恢复授权。内部回调审计事件不单独触发收件人查件可见性。 |
 | 防枚举 404 | `RecipientTrackingController` 对不存在与越权访问返回完全同构 `404 RESOURCE_NOT_FOUND`（`requestId` 仅放响应头 `X-Request-Id`）；`RecipientParcels` 用 `REPEATABLE_READ`、`FORCE INDEX (ix_parcel_recipient_phone)`、`CAST(... AS BINARY)` 兼容 `+86` 与本地号；`recipient_login_challenge` 以手机号 SHA-256 为主键，登录端点受 `.anonymous()` 约束。 |
 | 时间与运单 | 业务时间全链路锁定 `+08:00`（`BeijingTime.now()`、JDBC `connectionTimeZone=%2B08:00`、MySQL `--default-time-zone=+08:00`）；`waybill_no` 用 `utf8mb4_0900_bin` 保前导零与大小写精确匹配。 |
 | 容器与环境 | Docker / Testcontainers `mysql:8.4.13` 必须带 `--innodb-use-native-aio=OFF`；`TestcontainersConfiguration` 使用 JVM 单例容器 + 每上下文独立库（`test_N`），避免全量 `verify` 启停 26 个容器；所有有限命令必设超时。 |
-| 迁移测试 | Flyway 升级测试断言目标 `version = '<target>' AND success = 1`，严禁硬编码 `ORDER BY installed_rank DESC LIMIT 1` 为最新版本号（防并行迁移合入语义冲突）。 |
+| 迁移与单测 | Flyway 升级测试断言目标 `version = '<target>' AND success = 1`，严禁硬编码 `ORDER BY installed_rank DESC LIMIT 1` 为最新版本号（防并行迁移合入语义冲突）；`delivery/pom.xml` 仅配 `maven-surefire-plugin`，新集成测试须以 `*Tests.java` 命名（禁 `*IT.java`，否则 `verify` 与 CI 跳过）。 |
 | 文档与审查 | 常规避坑优先写本页；开发仅跑定向测试+构建，**Reviewer 只读禁止跑 Maven/Testcontainers**，仅协调者合入 `main` 后跑 1 次全量；知识晋升仅收外部契约/跨模块隐性坑/里程碑，纯文档缺失给 `PASS WITH MERGE CHECKLIST`；每阶段收官协调者**自动流程复盘**；改三大文档须跑 `node scripts/sync-doc-toc.mjs`。 |
 
 ## 已知技术债与待决事项
 
 - **架构演进边界（ADR-047）**：保留 `JdbcClient + Flyway` 与现有锁序增量演进（禁用 MyBatis-Plus 推翻重写）；MQ 统一采用 **RocketMQ** + `outbox_event` + `mq_consume_dedup`，定时对账采用 **XXL-JOB**；AI 客服后置至 Stage 8 并严禁 Python 直连核心 MySQL。
-- **待交付能力（Stage 7–8）**：Stage 7（线程池隔离/Sentinel/MDC TraceID/JMeter 压测）、Stage 8（AI 客服 `tracking/0002` + 离线 Eval）。
+- **待交付能力（Stage 7–8）**：Stage 7 与 Stage 8 均已交付验收；真实大模型 API Key 实网评测按环境变量开启。
 - **ROADMAP 待复跑项**：地址补分与发布并发、跨收件人越权与会话失效在合并前批次已测，Wave 2 未在单轮 E2E 中重复覆盖，后续整批回归按需补齐。
 - **工程工具链**：`archive-batch.ps1` 已修复 `.archive/` 强制暂存与已删分支/锁占用兼容；`scripts/t3-wait.js` 沿用现有用法。待接续 Stage 6 时清理剩余历史旧工作树。
