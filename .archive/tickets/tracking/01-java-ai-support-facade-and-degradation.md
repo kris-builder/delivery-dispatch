@@ -1,8 +1,8 @@
-# S8-01 Java AI 客服逐票鉴权只读 Facade、超时降级与 SSE 入口
+﻿# S8-01 Java AI 客服逐票鉴权只读 Facade、超时降级与 SSE 入口
 
 **所属 Spec** `tracking/0002`（链接：`../../../docs/specs/tracking/0002-recipient-ai-support.md`）
 
-**状态** `dev-complete`
+**状态** `merged`（PR #33 · Merge Commit `41f6e6f`）
 
 **前置依赖 / Worktree** Stage 7 已合入，工作树实际基线为 `b1818ea`。Worktree：`.worktrees/s8-01-java-ai-support`，分支：`codex/s8-01-java-ai-support`
 

@@ -1,8 +1,8 @@
-# S8-02 独立 Python AI 客服服务（FastAPI + LangGraph）与 120 用例离线 Eval
+﻿# S8-02 独立 Python AI 客服服务（FastAPI + LangGraph）与 120 用例离线 Eval
 
 **所属 Spec** `tracking/0002`（链接：`../../../docs/specs/tracking/0002-recipient-ai-support.md`）
 
-**状态** `dev-complete`
+**状态** `merged`（PR #33 · Merge Commit `41f6e6f`）
 
 **前置依赖 / Worktree** Stage 7 `main`（`b1818ea`）；Worktree：`.worktrees/s8-02-python-ai-agent`，分支：`codex/s8-02-python-ai-agent`
 
