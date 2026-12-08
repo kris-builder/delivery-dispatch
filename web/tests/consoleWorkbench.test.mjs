@@ -57,7 +57,8 @@ test('运单视图为状态桶 + 主表 + 侧滑详情结构', () => {
   assert.match(template, /class="board-table"/)
   assert.match(template, /role="dialog"/)
   assert.match(template, /aria-label="关闭详情"/)
-  assert.match(template, /<Transition name="drawer">/)
+  assert.match(template, /class="drawer-overlay"/)
+  assert.match(template, /class="board-drawer"/)
   assert.match(template, /skeleton-stack/)
 })
 

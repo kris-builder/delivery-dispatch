@@ -172,8 +172,7 @@ onMounted(load)
       </div>
     </div>
 
-    <Transition name="drawer">
-      <div v-if="detail || detailLoading" class="drawer-overlay" @click.self="closeDetail">
+    <div v-if="detail || detailLoading" class="drawer-overlay" @click.self="closeDetail">
         <aside class="board-drawer" role="dialog" aria-label="运单详情" aria-modal="true">
           <header class="drawer-head">
             <strong translate="no">{{ detail?.waybillNo ?? '读取中…' }}</strong>
@@ -203,12 +202,19 @@ onMounted(load)
             <p class="tz-note">所有节点均按北京时间（UTC+08:00）展示。</p>
           </template>
         </aside>
-      </div>
-    </Transition>
+    </div>
   </section>
 </template>
 
 <style scoped>
+/* 入场用 CSS animation：不依赖 rAF，后台标签恢复时也不会卡在 enter-from */
+.drawer-overlay { animation: board-fade var(--dur-enter, 240ms) var(--ease-out, ease-out); }
+.board-drawer { animation: board-slide var(--dur-enter, 240ms) var(--ease-out, ease-out); }
+@keyframes board-fade { from { opacity: 0; } }
+@keyframes board-slide { from { transform: translateY(24px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .drawer-overlay, .board-drawer { animation: none; }
+}
 .skeleton-stack { display: grid; gap: 6px; padding: 8px 0; }
 .v-timeline { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 12px; }
 .v-node { display: grid; grid-template-columns: 14px 1fr; gap: 10px; }
