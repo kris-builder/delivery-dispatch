@@ -20,6 +20,7 @@ import TransferHandoverPanel from './TransferHandoverPanel.vue'
 import AreaAssignmentPanel from './AreaAssignmentPanel.vue'
 import SortCreditsPanel from './SortCreditsPanel.vue'
 import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
+import ParcelBoardPanel from './ParcelBoardPanel.vue'
 import OfflineSyncPanel from './OfflineSyncPanel.vue'
 import BatchOpsPanel from './BatchOpsPanel.vue'
 import TransferDriverWorkbench from './TransferDriverWorkbench.vue'
@@ -68,6 +69,13 @@ const newPassword = ref('')
 // 桌面后台概览指标 + 操作员待返站模拟扫码候选
 const overviewLoading = ref(false)
 const demoBannerDismissed = ref(false)
+// PC 控制台对象式视图：一屏只处理一个业务对象（对标 ShipStation/AfterShip）
+const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'transfers' | 'settlement' | 'tickets'>('overview')
+const boardBucket = ref<'all' | 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'PENDING_STATION_RETURN' | 'DELIVERED' | 'EXCEPTION'>('all')
+function gotoConsole(view: typeof consoleView.value, bucket: typeof boardBucket.value = 'all') {
+  boardBucket.value = bucket
+  consoleView.value = view
+}
 const overview = ref({ inStation: 0, outForDelivery: 0, pendingReturn: 0, delivered: 0, stale24: 0, total: 0 })
 const pendingReturnCandidates = ref<{ waybillNo: string; label: string }[]>([])
 const signRate = computed(() =>
@@ -354,7 +362,7 @@ async function logout() {
           <a v-if="employee?.role === 'NETWORK_DISPATCHER' && !employee.mustChangePassword"
              class="nav-pill primary-link" href="./planning-draft.html">配送草案</a>
           <a class="nav-pill" href="/recipient.html">收件人查件</a>
-          <a v-if="isDispatcher" class="nav-pill" href="#network-transfers">驿站分拨</a>
+          <button v-if="isDispatcher" type="button" class="nav-pill" @click="gotoConsole('transfers')">驿站分拨</button>
           <button v-if="employee" type="button" class="nav-logout" :disabled="working" @click="logout">退出登录</button>
         </nav>
       </div>
@@ -430,11 +438,12 @@ async function logout() {
               <strong>{{ employee.unitName }} · 运营工作台</strong>
             </div>
             <nav class="side-nav" aria-label="控制台模块导航">
-              <a href="#console-overview">今日概览</a>
-              <a href="#console-ops">入站批次</a>
-              <a href="#network-transfers">驿站交接</a>
-              <a href="#console-settlement">结算与冲正</a>
-              <a href="#console-hitl">客服工单</a>
+              <button type="button" :aria-current="consoleView === 'overview' ? 'page' : undefined" @click="gotoConsole('overview')">今日概览</button>
+              <button type="button" :aria-current="consoleView === 'parcels' ? 'page' : undefined" @click="gotoConsole('parcels')">运单</button>
+              <button type="button" :aria-current="consoleView === 'inbound' ? 'page' : undefined" @click="gotoConsole('inbound')">入站批次</button>
+              <button type="button" :aria-current="consoleView === 'transfers' ? 'page' : undefined" @click="gotoConsole('transfers')">驿站交接</button>
+              <button type="button" :aria-current="consoleView === 'settlement' ? 'page' : undefined" @click="gotoConsole('settlement')">结算与冲正</button>
+              <button type="button" :aria-current="consoleView === 'tickets' ? 'page' : undefined" @click="gotoConsole('tickets')">客服工单</button>
             </nav>
             <div class="side-actions">
               <button type="button" :disabled="overviewLoading" @click="loadOverview">
@@ -448,43 +457,43 @@ async function logout() {
               演示模式：异常工单、客服工单与结算台账为演示数据；入站、派送、驿站与收件人查件连接真实本地服务。
               <button type="button" @click="demoBannerDismissed = true">知道了</button>
             </p>
-            <section class="console-group" id="console-overview">
+            <section v-if="consoleView === 'overview'" class="console-group" id="console-overview">
               <header class="group-head">
                 <h1>今日概览</h1>
-                <p class="muted">实时签收率、超 24h 未更新预警与异常工单</p>
+                <p class="muted">点指标卡直达对应运单状态桶处理</p>
               </header>
               <section class="metric-grid" aria-label="网点运单概览">
-          <div class="metric blue">
-            <span class="metric-label">待派送（在站）</span>
-            <strong class="metric-value">{{ overview.inStation }}</strong>
-            <span class="metric-hint">最新批次共 {{ overview.total }} 票</span>
-          </div>
-          <div class="metric orange">
-            <span class="metric-label">派送中</span>
-            <strong class="metric-value">{{ overview.outForDelivery }}</strong>
-            <span class="metric-hint">配送员上门派送中</span>
-          </div>
-          <div class="metric red">
-            <span class="metric-label">待返站</span>
-            <strong class="metric-value">{{ overview.pendingReturn }}</strong>
-            <span class="metric-hint">待操作员扫码实物收回</span>
-          </div>
-          <div class="metric green">
-            <span class="metric-label">已签收</span>
-            <strong class="metric-value">{{ overview.delivered }}</strong>
-            <span class="metric-hint">已妥投交付收件人</span>
-          </div>
-          <div class="metric violet">
-            <span class="metric-label">今日签收率</span>
-            <strong class="metric-value">{{ signRate }}%</strong>
-            <span class="metric-hint">最新批次抽样 {{ overview.delivered }} / {{ overview.total }} 票</span>
-          </div>
-          <div class="metric red">
-            <span class="metric-label">超 24h 未更新</span>
-            <strong class="metric-value">{{ overview.stale24 }}</strong>
-            <span class="metric-hint">超 24 小时无新履约事件</span>
-          </div>
-        </section>
+                <button type="button" class="metric blue" @click="gotoConsole('parcels', 'IN_STATION')">
+                  <span class="metric-label">待派送（在站）</span>
+                  <strong class="metric-value">{{ overview.inStation }}</strong>
+                  <span class="metric-hint">最新批次共 {{ overview.total }} 票</span>
+                </button>
+                <button type="button" class="metric orange" @click="gotoConsole('parcels', 'OUT_FOR_DELIVERY')">
+                  <span class="metric-label">派送中</span>
+                  <strong class="metric-value">{{ overview.outForDelivery }}</strong>
+                  <span class="metric-hint">配送员上门派送中</span>
+                </button>
+                <button type="button" class="metric red" @click="gotoConsole('parcels', 'PENDING_STATION_RETURN')">
+                  <span class="metric-label">待返站</span>
+                  <strong class="metric-value">{{ overview.pendingReturn }}</strong>
+                  <span class="metric-hint">待操作员扫码实物收回</span>
+                </button>
+                <button type="button" class="metric green" @click="gotoConsole('parcels', 'DELIVERED')">
+                  <span class="metric-label">已签收</span>
+                  <strong class="metric-value">{{ overview.delivered }}</strong>
+                  <span class="metric-hint">已妥投交付收件人</span>
+                </button>
+                <div class="metric violet">
+                  <span class="metric-label">今日签收率</span>
+                  <strong class="metric-value">{{ signRate }}%</strong>
+                  <span class="metric-hint">最新批次抽样 {{ overview.delivered }} / {{ overview.total }} 票</span>
+                </div>
+                <div class="metric red">
+                  <span class="metric-label">超 24h 未更新</span>
+                  <strong class="metric-value">{{ overview.stale24 }}</strong>
+                  <span class="metric-hint">超 24 小时无新履约事件</span>
+                </div>
+              </section>
 
               <div class="group-grid">
                 <WaybillLookupPanel
@@ -492,11 +501,18 @@ async function logout() {
                   :key="`lookup-${employee.employeeId}`"
                   @session-expired="sessionExpired"
                 />
-                <ExceptionPoolPanel :key="`pool-${employee.employeeId}`" />
               </div>
             </section>
 
-            <section class="console-group" id="console-ops">
+            <section v-else-if="consoleView === 'parcels'" class="console-group" id="console-parcels">
+              <ParcelBoardPanel
+                :key="`board-${employee.employeeId}`"
+                :initial-bucket="boardBucket"
+                @session-expired="sessionExpired"
+              />
+            </section>
+
+            <section v-else-if="consoleView === 'inbound'" class="console-group" id="console-ops">
               <header class="group-head">
                 <h2>入站批次</h2>
                 <p class="muted">批次实收、格口分区规则与当班运力</p>
@@ -523,7 +539,7 @@ async function logout() {
               </div>
             </section>
 
-            <section class="console-group" id="network-transfers">
+            <section v-else-if="consoleView === 'transfers'" class="console-group" id="network-transfers">
               <header class="group-head">
                 <h2>驿站交接</h2>
                 <p class="muted">驿站自取分拨发布与转运司机交接</p>
@@ -533,7 +549,7 @@ async function logout() {
                                     @session-expired="sessionExpired" />
             </section>
 
-            <section class="console-group" id="console-settlement">
+            <section v-else-if="consoleView === 'settlement'" class="console-group" id="console-settlement">
               <header class="group-head">
                 <h2>结算与冲正</h2>
                 <p class="muted">不可变派费流水、扣罚申诉与冲正追溯</p>
@@ -541,12 +557,15 @@ async function logout() {
               <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" />
             </section>
 
-            <section class="console-group" id="console-hitl">
+            <section v-else class="console-group" id="console-hitl">
               <header class="group-head">
                 <h2>客服工单</h2>
-                <p class="muted">三栏人机协同：排队会话｜对话流｜运单摘要与 AI 建议</p>
+                <p class="muted">异常工单池 + 三栏人机协同坐席</p>
               </header>
-              <HitlDeskPanel :key="`hitl-${employee.employeeId}`" />
+              <div class="group-grid">
+                <ExceptionPoolPanel :key="`pool-${employee.employeeId}`" />
+                <HitlDeskPanel :key="`hitl-${employee.employeeId}`" />
+              </div>
             </section>
           </div>
         </div>
@@ -604,6 +623,8 @@ async function logout() {
   border: 1px solid rgb(255 255 255 / 16%);
 }
 .nav-pill:hover { background: rgb(255 255 255 / 10%); }
+button.nav-pill { background: transparent; font: inherit; cursor: pointer; }
+button.nav-pill:hover { background: rgb(255 255 255 / 10%); }
 .nav-pill.primary-link { background: var(--c-brand); border-color: var(--c-brand); color: #fff; font-weight: 600; }
 .nav-logout {
   min-height: 34px;
@@ -692,16 +713,21 @@ main.desktop { width: min(calc(100% - 32px), 1280px); }
 .side-head { display: grid; gap: 6px; justify-items: start; }
 .side-head strong { font-size: 14px; line-height: 1.4; }
 .side-nav { display: grid; gap: 4px; }
-.side-nav a {
+.side-nav a, .side-nav button {
   padding: 8px 10px;
+  border: 0;
   border-left: 3px solid transparent;
   border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--c-text);
   text-decoration: none;
+  text-align: left;
   font-size: 13px;
   font-weight: 500;
+  cursor: pointer;
 }
-.side-nav a:hover { background: var(--c-brand-soft); color: var(--c-brand-strong); border-left-color: var(--c-brand); }
+.side-nav a:hover, .side-nav button:hover { background: var(--c-brand-soft); color: var(--c-brand-strong); border-left-color: var(--c-brand); }
+.side-nav button[aria-current="page"] { background: var(--c-brand-soft); color: var(--c-brand-strong); border-left-color: var(--c-brand); font-weight: 600; }
 .side-actions { display: grid; gap: 8px; }
 .console-main { display: grid; gap: 20px; min-width: 0; }
 .console-group { display: grid; gap: 12px; }
@@ -720,7 +746,8 @@ main.desktop { width: min(calc(100% - 32px), 1280px); }
   .console-shell { grid-template-columns: minmax(0, 1fr); }
   .console-side { position: static; }
   .side-nav { display: flex; overflow-x: auto; scrollbar-width: thin; }
-  .side-nav a { flex: 0 0 auto; border-left: 0; border-bottom: 3px solid transparent; }
+  .side-nav a, .side-nav button { flex: 0 0 auto; border-left: 0; border-bottom: 3px solid transparent; }
+  .side-nav button[aria-current="page"] { border-bottom-color: var(--c-brand); }
   .side-actions { display: flex; flex-wrap: wrap; }
   .group-grid, .group-grid--ops { grid-template-columns: minmax(0, 1fr); }
 }

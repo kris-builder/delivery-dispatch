@@ -73,6 +73,7 @@ try {
   }
 
   const dispatcher = await staff('dispatcher-zhou', true)
+  await button(dispatcher, '驿站交接').click()
   await dispatcher.getByText(/^下属驿站（/).click()
   await field(dispatcher, '关联已有驿站').check()
   await field(dispatcher, '已有驿站 ID').fill(stationId)

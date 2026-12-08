@@ -213,6 +213,8 @@ tbody th { font-weight: 500; }
 
 /* 概览指标卡：等宽大数字 + 左侧色条 */
 .metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+button.metric { font: inherit; text-align: left; cursor: pointer; }
+button.metric:hover { border-color: var(--c-brand); box-shadow: var(--shadow-2); }
 .metric {
   position: relative;
   display: grid;
