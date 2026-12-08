@@ -111,12 +111,18 @@ watch(() => props.revision, refresh)
     </div>
     <div class="batch-actions">
       <button v-if="submission" type="button" class="primary" :disabled="busy || loading"
-        @click="submit(submission.operation)">重试原批次</button>
+        @click="submit(submission.operation)">
+重试原批次
+</button>
       <template v-else>
         <button type="button" class="primary" :disabled="!selected.size || busy || loading"
-          @click="submit('signoffs')">批量签收（{{ selected.size }}）</button>
+          @click="submit('signoffs')">
+批量签收（{{ selected.size }}）
+</button>
         <button type="button" class="danger" :disabled="!selected.size || busy || loading"
-          @click="submit('failures')">批量做问题件（{{ selected.size }}）</button>
+          @click="submit('failures')">
+批量做问题件（{{ selected.size }}）
+</button>
       </template>
     </div>
     <p v-if="status" role="status">{{ status }}</p>

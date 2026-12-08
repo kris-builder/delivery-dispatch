@@ -34,6 +34,8 @@ export function batchStaffEstimates(parcelIds: string[], signal?: AbortSignal) {
 export function deliveryProofLink(proofUrl?: string | null) {
   const value = proofUrl?.trim()
   if (!value) return null
+  // 故意匹配控制字符以拒绝注入型凭证键，非笔误。
+  // eslint-disable-next-line no-control-regex
   if (/[\\\u0000-\u0020\u007f]/.test(value)) return null
   if (value.startsWith('/') && !value.startsWith('//')) return value
   if (!/^https?:\/\//i.test(value)) return null

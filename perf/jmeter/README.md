@@ -31,4 +31,12 @@ $env:RECIPIENT_OTP_FILE = 'D:\delivery-perf\recipient-inbox\<recipientId>.txt'
 
 - `metrics-before.json` 和 `metrics-after.json` 记录治理指标快照。对照同名资源的 `blockedCount` 以及线程池计数。突刺还会验证响应中至少一次 HTTP 429 携带 `code=RATE_LIMITED`，且其余响应为 HTTP 200。任何 5xx、错误 429 或缺失预期样本都会导致命令失败。
 - `result.jtl` 和 `report/index.html` 保留原始执行记录，包括准备及突刺判定样本。控制台和 `summary.csv` 仅汇总实际压测接口，分别按接口和全局输出。QPS 按该组最早请求开始到最晚请求结束的时间窗口计算，零毫秒窗口留空。P95/P99 使用最近秩法。突刺中已校验的预期 429 单独计数且不计入错误率。
-- 基准验收要求零错误且全局 P99 小于 500 毫秒。实测数据由集成环境运行后回填到根 README。
+- 基准验收要求零错误且**逐链路** P99 小于 500 毫秒（含 Total）。2026-12-08 审查轮整改：旧门禁只查 Total P99，曾让入库单链路 P99 945ms 被全局 87ms 掩盖；现任何单链路超阈或错误率非零即判失败。实测数据由集成环境运行后回填到根 README。
+
+## 冷启动预热与长尾归因（2026-12-08）
+
+基准运行前先执行预热段（`THREADS=4, LOOPS=3, RAMP_UP=2`，样本落 `warmup.jtl`，不计入指标）。依据：2026-12-06 历史 `result.jtl` 中入库链路最慢 6 个样本恰为开跑第 1–6 个请求，耗时 1309/1192/945/699/437/189ms 单调衰减，而稳态 P95 仅 76ms——长尾来自 JIT/连接池/首写锁预热，不是稳态退化。预热段与正式段样本分离落盘，可审计；若预热后仍有链路超阈，脚本直接失败，不做二次重试掩盖。
+
+隔离压测栈启动时附加 `--delivery.recipient.otp-cooldown-seconds=5`（默认 60）：预热与正式段的 setup 各申请一次收件人验证码，默认 60s 防滥用间隔会让正式段 setup 吃 429。该参数只影响 setup 的验证码间隔，不影响任何被考核链路；生产保持默认 60。
+
+压测会向演示库写入 `PERF-` 前缀运单（入库链路每样本一票）。压测后若要做产品演示或集成层 Eval，先重置库卷再 seed：`docker compose down -v && docker compose up -d --wait mysql redis`，重起后端后跑 `scripts/seed-showcase-demo.ps1`；否则收件人列表首屏会被 PERF 残票占满。

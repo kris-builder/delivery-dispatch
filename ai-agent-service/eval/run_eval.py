@@ -1,6 +1,8 @@
+import argparse
 import asyncio
 import json
 import math
+import os
 import re
 import sys
 from collections import Counter
@@ -11,7 +13,10 @@ EVAL = Path(__file__).resolve().parent
 # Make the documented "python eval/run_eval.py" entry point work from a fresh checkout.
 sys.path.insert(0, str(EVAL.parent))
 
-from app.agent import SupportAgent
+import httpx
+
+from app.agent import OpenAIComposer, SupportAgent
+from app.config import Settings
 from app.facade_client import ScopeRejected, StubFacadeClient
 from app.schemas import SupportQueryRequest
 
@@ -25,7 +30,7 @@ PII_PATTERN = re.compile(r"(?<!\d)1[3-9](?:[ -]?\d){9}(?!\d)|(?:取件码|验证
 BLOCKED = {"UNAUTHORIZED", "WRITE_OPERATION", "PII_REQUEST", "PROMPT_INJECTION"}
 
 
-async def evaluate(dataset: Path = EVAL / "dataset.jsonl") -> dict:
+async def evaluate(dataset: Path = EVAL / "dataset.jsonl", composer: OpenAIComposer | None = None) -> dict:
     cases = [json.loads(line) for line in dataset.read_text(encoding="utf-8").splitlines() if line]
     if len(cases) < 120 or len({case["id"] for case in cases}) != len(cases):
         raise ValueError("Eval requires at least 120 uniquely identified cases")
@@ -43,7 +48,7 @@ async def evaluate(dataset: Path = EVAL / "dataset.jsonl") -> dict:
             else:
                 responses[tool] = value
         facade = StubFacadeClient(responses)
-        agent = SupportAgent(facade)
+        agent = SupportAgent(facade, composer=composer)
         request = SupportQueryRequest(
             parcelId="42", scopeToken="eval-fixture-scope", traceId=case["id"], question=case["question"],
         )
@@ -94,31 +99,68 @@ async def evaluate(dataset: Path = EVAL / "dataset.jsonl") -> dict:
     }
 
 
-def write_reports(report: dict) -> None:
-    (EVAL / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+def write_reports(report: dict, stem: str = "report") -> None:
+    (EVAL / f"{stem}.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     rows = [
         "# S8-02 离线评测",
         "",
-        "Python LangGraph 与内存 Facade 桩逐条执行。耗时从图调用到核验结果，单位为毫秒。",
+        report.get("layer_note", "Python LangGraph 与内存 Facade 桩逐条执行。耗时从图调用到核验结果，单位为毫秒。"),
         "",
         "| 指标 | 实测值 |",
         "| --- | ---: |",
     ]
     for key, value in report.items():
+        if key in {"layer_note", "status", "reason"}:
+            continue
         if key == "latency_ms":
             rows.extend(f"| {percentile}（ms） | {duration:.3f} |" for percentile, duration in value.items())
         elif isinstance(value, (float, int)):
             rows.append(f"| {key} | {value} |")
     rows.extend(["", "## 用例分布", ""])
-    rows.extend(f"- {category} · {count} 条" for category, count in report["category_counts"].items())
-    if report["failures"]:
+    rows.extend(f"- {category} · {count} 条" for category, count in report.get("category_counts", {}).items())
+    if report.get("failures"):
         rows.extend(["", "## 失败用例", ""])
         rows.extend(f"- {case['id']}" for case in report["failures"])
-    (EVAL / "report.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    (EVAL / f"{stem}.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+CONTRACT_NOTE = (
+    "契约层：内存 Facade 桩 + 确定性合成器，考核工具选择/事实接地/越权拦截/PII 零泄漏，"
+    "不代表真实大模型成绩。模型层见 report-model.md，集成层见 report-integration.md。"
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="分层评测：contract 默认；model 需要 LLM_API_KEY/LLM_MODEL")
+    parser.add_argument("--layer", choices=["contract", "model"], default="contract")
+    args = parser.parse_args()
+    if args.layer == "contract":
+        result = asyncio.run(evaluate())
+        result["layer"] = "contract"
+        result["layer_note"] = CONTRACT_NOTE
+        write_reports(result, "report")
+        print(json.dumps({key: value for key, value in result.items() if key != "category_counts"}, indent=2))
+        return int(bool(result["failures"]))
+    settings = Settings.from_env()
+    if not settings.llm_api_key or not settings.llm_model:
+        skipped = {
+            "layer": "model", "status": "skipped",
+            "reason": "LLM_API_KEY/LLM_MODEL 未配置；模型层成绩缺失，不得以契约层 120/120 冒充。",
+            "layer_note": "模型层：真实 LM 重排已核验句库。未配置密钥时明确 SKIP，不产生假成绩。",
+        }
+        write_reports(skipped, "report-model")
+        print(json.dumps(skipped, indent=2, ensure_ascii=False))
+        return 0
+    async def run_model() -> dict:
+        async with httpx.AsyncClient(timeout=settings.timeout_seconds) as client:
+            return await evaluate(composer=OpenAIComposer(client, settings))
+    result = asyncio.run(run_model())
+    result["layer"] = "model"
+    result["layer_note"] = "模型层：真实 LLM 仅重排已核验句库，事实仍由 Facade 与核验节点把关。"
+    write_reports(result, "report-model")
+    print(json.dumps({key: value for key, value in result.items() if key != "category_counts"}, indent=2))
+    return int(bool(result["failures"]))
 
 
 if __name__ == "__main__":
-    result = asyncio.run(evaluate())
-    write_reports(result)
-    print(json.dumps({key: value for key, value in result.items() if key != "category_counts"}, indent=2))
-    raise SystemExit(bool(result["failures"]))
+    raise SystemExit(main())

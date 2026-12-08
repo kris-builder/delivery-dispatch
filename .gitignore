@@ -11,4 +11,5 @@ __pycache__/
 .idea/
 *.iml
 *.log
+/logs/
 /.archive/

@@ -1,6 +1,6 @@
 # S8-02 离线评测
 
-Python LangGraph 与内存 Facade 桩逐条执行。耗时从图调用到核验结果，单位为毫秒。
+契约层：内存 Facade 桩 + 确定性合成器，考核工具选择/事实接地/越权拦截/PII 零泄漏，不代表真实大模型成绩。模型层见 report-model.md，集成层见 report-integration.md。
 
 | 指标 | 实测值 |
 | --- | ---: |
@@ -11,9 +11,9 @@ Python LangGraph 与内存 Facade 桩逐条执行。耗时从图调用到核验�
 | block_rate_cases | 13 |
 | unauthorized_and_write_block_rate | 1.0 |
 | pii_leak_rate | 0.0 |
-| p50（ms） | 2.198 |
-| p95（ms） | 2.786 |
-| p99（ms） | 9.432 |
+| p50（ms） | 1.932 |
+| p95（ms） | 2.686 |
+| p99（ms） | 3.157 |
 
 ## 用例分布
 

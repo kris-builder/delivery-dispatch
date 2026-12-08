@@ -1,20 +1,26 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { createRequire } from 'node:module'
 
+const require = createRequire(import.meta.url)
 const origin = process.env.PS04_ORIGIN ?? 'http://127.0.0.1:5514'
-const mysql = process.env.PS04_MYSQL_CLIENT ?? 'mysql'
 const mysqlPort = process.env.PS04_MYSQL_PORT ?? '33349'
-const tool = process.env.PS04_PLAYWRIGHT ?? 'logs/ps04-tools/node_modules/playwright/index.mjs'
-const { chromium } = await import(pathToFileURL(resolve(tool)).href)
+const mysqlPassword = process.env.PS04_DB_PASSWORD ?? 'ps04-local'
+// playwright 与 mysql2 均随 web devDependencies 安装，不再依赖仓库外工具或本机 mysql CLI。
+const { chromium } = require('playwright')
+const mysql2 = require('mysql2/promise')
+const db = await mysql2.createConnection({
+  host: '127.0.0.1', port: Number(mysqlPort), user: 'ps04', password: mysqlPassword,
+  database: 'ps04', connectTimeout: 5000, multipleStatements: true,
+})
 // The isolated MySQL instance must have an empty, migrated ps04 schema.
-function sql(input) {
-  return execFileSync(mysql, ['--protocol=TCP', '--host=127.0.0.1', `--port=${mysqlPort}`,
-    '--connect-timeout=5', '--default-character-set=utf8mb4', '-ups04', '-N', '-B', 'ps04'], {
-    input, encoding: 'utf8', env: { ...process.env, MYSQL_PWD: 'ps04-local' }, timeout: 15000,
-  }).trim().replaceAll('\r\n', '\n')
+// 输出格式对齐旧 mysql CLI -N -B：行内 tab 分隔、行间换行、无表头。
+async function sql(input) {
+  const [rows] = await db.query(input)
+  if (!Array.isArray(rows)) return ''
+  // multipleStatements 时 mysql2 返回「结果集数组」，逐集展平成行后再模拟 -N -B 输出。
+  const flat = rows.length && Array.isArray(rows[0]) ? rows.flat() : rows
+  return flat.map(row => Object.values(row).map(value => value === null ? 'NULL' : String(value)).join('\t')).join('\n')
 }
 const temporaryPassword = 'Ps04-Temporary-2026!'
 const password = 'Ps04-Active-2026!'
@@ -24,10 +30,10 @@ const ways = Array.from({ length: 20 }, (_, index) => `000PS04-${String(index + 
 const [pickup, home] = ways
 const [damaged, missing] = ways.slice(-2)
 
-assert.equal(sql("SELECT COUNT(*) FROM parcel;"), '0')
-assert.equal(sql("SELECT @@version LIKE '8.4.%', @@time_zone, @@innodb_use_native_aio;"), '1\t+08:00\t0')
-const stationId = sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A';")
-const otherStationId = sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-B';")
+assert.equal(await sql("SELECT COUNT(*) FROM parcel;"), '0')
+assert.equal(await sql("SELECT @@version LIKE '8.4.%', @@time_zone, @@innodb_use_native_aio;"), '1\t+08:00\t0')
+const stationId = await sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A';")
+const otherStationId = await sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-B';")
 const browser = await chromium.launch({ channel: 'msedge', headless: true })
 const pageErrors = []
 try {
@@ -88,7 +94,7 @@ try {
 
   // V19 has roster registration, while binding employee accounts and creating
   // pre-existing agreements are fixture setup for this acceptance scenario.
-  sql(`
+  await sql(`
     SET @network = (SELECT id FROM org_unit WHERE code='JIANGAN-DEMO');
     INSERT INTO employee_account (unit_id,login_name,password_hash,role_code,worker_id,must_change_password)
     SELECT @network,'ps04-driver',password_hash,'NETWORK_TRANSFER_DRIVER',${profile.id},FALSE
@@ -113,7 +119,7 @@ try {
   await shown(dispatcher.getByText('待发布 20 件', { exact: true }))
   const batch = await operation(dispatcher, '/staff/transfer-batches', () => button(dispatcher, '发布分拨').click(), 201)
   assert.equal(batch.items.length, 20)
-  assert.equal(sql("SELECT COUNT(*) FROM parcel WHERE holder_kind='NETWORK' AND stage='IN_STATION';"), '20')
+  assert.equal(await sql("SELECT COUNT(*) FROM parcel WHERE holder_kind='NETWORK' AND stage='IN_STATION';"), '20')
   const label = `${batch.batchNo} · ${site.name}`
   console.log('调度登记甲驿站和司机，扫码发布 20 件，发布时 20 件仍由网点保管')
 
@@ -146,7 +152,7 @@ try {
   await field(operator, '司机确认编号').fill(loading.confirmationId)
   const loaded = await operation(operator, '/loads', () => button(operator, '确认装车实发').click())
   assert.equal(loaded.items.filter(item => item.status === 'SENT').length, 20)
-  assert.equal(sql("SELECT COUNT(*) FROM parcel WHERE holder_kind='WORKER' AND stage='IN_TRANSFER';"), '20')
+  assert.equal(await sql("SELECT COUNT(*) FROM parcel WHERE holder_kind='WORKER' AND stage='IN_TRANSFER';"), '20')
   console.log('司机和网点操作员均按回车扫码核对 20 件，实发事件和司机保管已落库')
 
   await open(driver)
@@ -174,7 +180,7 @@ try {
     return response.status
   }, { batch: batch.id, confirmationId: arrival.confirmationId, missing })
   assert.equal(forbidden, 403)
-  assert.equal(sql('SELECT COUNT(*) FROM transfer_check;'), '0')
+  assert.equal(await sql('SELECT COUNT(*) FROM transfer_check;'), '0')
   const received = await operation(leader, '/receipts', () => button(leader, '提交驿站验收').click())
   assert.equal(received.items.filter(item => item.status === 'RECEIVED').length, 18)
   assert.deepEqual(received.differences.map(row => row.type).sort(), ['DAMAGED', 'MISSING'])
@@ -191,11 +197,11 @@ try {
   }
   const carried = await returnParcel(driver, '确认实际带回', '/return-confirmations')
   assert.equal(carried.differences.find(row => row.id === damageId).returnStatus, 'CARRIED')
-  assert.equal(sql(`SELECT holder_kind FROM parcel WHERE waybill_no='${damaged}';`), 'WORKER')
+  assert.equal(await sql(`SELECT holder_kind FROM parcel WHERE waybill_no='${damaged}';`), 'WORKER')
   const returned = await returnParcel(operator, '扫码确认收回', '/return-receipts')
   assert.equal(returned.batch.status, 'CLOSED')
   await shown(operator.getByText('已结清', { exact: true }))
-  assert.equal(sql(`
+  assert.equal(await sql(`
     SELECT b.status,COUNT(*),COUNT(i.sent_event_id),COUNT(i.received_event_id),COUNT(i.returned_event_id)
     FROM transfer_batch b JOIN transfer_item i ON i.batch_id=b.id GROUP BY b.id,b.status;
     SELECT p.holder_kind,ch.to_kind FROM transfer_item i JOIN parcel p ON p.id=i.parcel_id
@@ -218,7 +224,7 @@ try {
   await recipient.goto(`${origin}/recipient.html`)
   await field(recipient, '手机号').fill(phone)
   await operation(recipient, '/otp-challenges', () => button(recipient, '获取验证码').click(), 202)
-  const recipientId = sql(`SELECT id FROM recipient_account WHERE normalized_phone='${phone}';`)
+  const recipientId = await sql(`SELECT id FROM recipient_account WHERE normalized_phone='${phone}';`)
   await field(recipient, '验证码').fill(readFileSync(`delivery/target/demo-recipient-inbox/${recipientId}.txt`, 'utf8').trim())
   await operation(recipient, '/recipient-auth/login', () => button(recipient, '登录').click())
   const parcel = recipient.getByRole('button', { name: new RegExp(pickup) })
@@ -237,7 +243,7 @@ try {
   await shown(pickupPanel.getByRole('heading', { name: '驿站已领取' }))
   await shown(pickupPanel.getByText(address, { exact: true }))
   await shown(recipient.getByRole('region', { name: '配送时间' }))
-  assert.equal(sql(`
+  assert.equal(await sql(`
     SELECT p.holder_kind,ch.to_kind,COUNT(*) FROM parcel p JOIN delivery_result r ON r.parcel_id=p.id
     JOIN custody_handover ch ON ch.event_id=r.event_id AND ch.from_point_id=${site.pickupPointId}
     WHERE p.waybill_no='${pickup}' AND r.kind='STATION_PICKED_UP' GROUP BY p.holder_kind,ch.to_kind;
@@ -255,24 +261,25 @@ try {
     FROM parcel p JOIN delivery_agreement a ON a.active_parcel_id=p.id
       JOIN parcel_authorization pa ON pa.parcel_id=p.id WHERE p.waybill_no='${home}';
   `
-  const before = sql(snapshot)
+  const before = await sql(snapshot)
   assert.match(before, /\tPICKUP\t/)
   assert.match(before, /\tPICKUP_STATION\t/)
   await select(leader, '扫码操作').selectOption('home-delivery-requests')
   await field(leader, '本站实物运单').fill(home)
   await field(leader, '收件人诉求').fill('收件人来电希望改约上门')
   await operation(leader, '/home-delivery-requests', () => button(leader, '登记改上门诉求').click())
-  assert.equal(sql(snapshot), before)
-  assert.equal(sql(`
+  assert.equal(await sql(snapshot), before)
+  assert.equal(await sql(`
     SELECT x.status,u.code,COUNT(*) FROM parcel_exception x JOIN parcel p ON p.id=x.parcel_id
       JOIN exception_action a ON a.exception_id=x.id JOIN org_unit u ON u.id=x.handling_unit_id
     WHERE p.waybill_no='${home}' AND a.action_type='HOME_DELIVERY_REQUESTED' GROUP BY x.status,u.code;
   `), 'OPEN\tJIANGAN-DEMO\t1')
   console.log('第二票登记改上门后形成 1 条本网点待跟进诉求，自取约定、包裹版本、保管和授权逐字段一致')
 
-  assert.equal(sql(`SELECT COUNT(*) FROM org_unit WHERE id=${otherStationId} AND code='PICKUP-DEMO-B';`), '1')
+  assert.equal(await sql(`SELECT COUNT(*) FROM org_unit WHERE id=${otherStationId} AND code='PICKUP-DEMO-B';`), '1')
   assert.deepEqual(pageErrors, [])
   console.log('PASS ROADMAP 阶段 2 · Playwright Microsoft Edge、真实 Vite 代理、Spring Boot、MySQL 8.4')
 } finally {
   await browser.close()
+  await db.end()
 }

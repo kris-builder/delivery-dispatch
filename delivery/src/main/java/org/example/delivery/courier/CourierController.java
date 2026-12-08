@@ -71,9 +71,13 @@ class CourierController {
 
     @PostMapping("/staff/parcels/{parcelId}/delivery-results")
     CourierDelivery.Result deliver(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long parcelId,
+                                   @RequestBody(required = false) ProofInput input,
                                    @RequestHeader("Idempotency-Key") String key) {
-        return delivery.deliver(employee, parcelId, key);
+        return delivery.deliver(employee, parcelId, key, input == null ? null : input.proofUrl());
     }
+
+    /** 妥投凭证对象键（可选）。上传通道与展示见 ADR-052；本期仅接受对象键落库。 */
+    record ProofInput(String proofUrl) {}
 
     @PostMapping("/staff/parcels/{parcelId}/delivery-attempts")
     CourierDelivery.Result fail(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long parcelId,

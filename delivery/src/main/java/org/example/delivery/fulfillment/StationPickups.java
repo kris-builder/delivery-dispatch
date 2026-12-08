@@ -42,9 +42,10 @@ public class StationPickups {
     private final TransferCustody custody;
     private final ObjectMapper json;
     private final StationPickupCodes codes;
+    private final PickupCodeAttempts attempts;
 
     StationPickups(JdbcClient jdbc, TransferRoster roster, OperationReceipts operations, InboundReceipts events,
-                   TransferCustody custody, ObjectMapper json, StationPickupCodes codes) {
+                   TransferCustody custody, ObjectMapper json, StationPickupCodes codes, PickupCodeAttempts attempts) {
         this.jdbc = jdbc;
         this.roster = roster;
         this.operations = operations;
@@ -52,6 +53,7 @@ public class StationPickups {
         this.custody = custody;
         this.json = json;
         this.codes = codes;
+        this.attempts = attempts;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -89,6 +91,9 @@ public class StationPickups {
     public Result record(EmployeePrincipal actor, long station, JsonNode scannedWaybill, String note,
                          String key, Action action, String pickupCode) {
         requireStation(actor, station, action == Action.SHELVE);
+        if (action == Action.PICKUP && pickupCode != null) {
+            attempts.requireNotLocked(actor.networkId(), station, actor.accountId());
+        }
         boolean hasWaybill = scannedWaybill != null && !scannedWaybill.isNull();
         if ((hasWaybill && !scannedWaybill.isTextual()) || (!hasWaybill && pickupCode == null)) throw invalid();
         String requestedWaybill = hasWaybill ? text(scannedWaybill.asText(), 64) : null;
@@ -104,7 +109,8 @@ public class StationPickups {
             return prior;
         }
         String waybill = requestedWaybill == null
-                ? codes.waybillForCode(actor.networkId(), station, pickupCode).orElseThrow(StationPickups::codeMismatch)
+                ? codes.waybillForCode(actor.networkId(), station, pickupCode)
+                        .orElseThrow(() -> codeFail(actor, station))
                 : requestedWaybill;
         var parcel = jdbc.sql("""
                 SELECT id, holder_point_id, stage, holder_kind FROM parcel
@@ -113,7 +119,7 @@ public class StationPickups {
                 .query((row, index) -> new Parcel(row.getLong("id"), row.getObject("holder_point_id", Long.class),
                         row.getString("stage"), row.getString("holder_kind"))).optional()
                 .filter(p -> "PICKUP_STATION".equals(p.holder()) && p.point() != null)
-                .orElseThrow(() -> requestedWaybill == null ? codeMismatch() : TransferRoster.notFound());
+                .orElseThrow(() -> requestedWaybill == null ? codeFail(actor, station) : TransferRoster.notFound());
         var authorization = jdbc.sql("""
                 SELECT status, kind, unit_id, target_unit_id, transfer_item_id
                 FROM parcel_authorization WHERE parcel_id=:parcel FOR UPDATE
@@ -151,7 +157,10 @@ public class StationPickups {
                 """).param("parcel", parcel.id()).param("ready", READY).param("point", parcel.point())
                 .param("received", receipt.event()).query((row, index) -> new Ready(row.getString("pickup_code"))).optional();
         if (pickupCode != null && ready.filter(r -> pickupCode.equals(r.code())).isEmpty()) {
-            throw codeMismatch();
+            throw codeFail(actor, station);
+        }
+        if (action == Action.PICKUP && pickupCode != null) {
+            attempts.reset(actor.networkId(), station, actor.accountId());
         }
         if ((action == Action.SHELVE) == ready.isPresent()) throw conflict();
 
@@ -221,6 +230,11 @@ public class StationPickups {
 
     private static ApiProblems.Failure invalid() {
         return new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请检查扫码内容或查询参数。");
+    }
+
+    private ApiProblems.Failure codeFail(EmployeePrincipal actor, long station) {
+        attempts.recordFailure(actor.networkId(), station, actor.accountId());
+        return codeMismatch();
     }
 
     private static ApiProblems.Failure codeMismatch() {

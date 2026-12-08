@@ -109,6 +109,25 @@ $arguments = @(
 if ($env:NETWORK_CODE) { $arguments += "-JNETWORK_CODE=$env:NETWORK_CODE" }
 
 try {
+    if (!$RateLimit) {
+        # 冷启动预热：历史 result.jtl 归因显示长尾全部落在开跑前 6 个请求
+        # （1309/1192/945/699/437/189ms 衰减曲线，JIT+连接池+首写锁预热），
+        # 稳态 P95 仅 76ms。预热样本不计入指标，门禁只考核稳态（审查报告 R1）。
+        $warmJtl = Join-Path $runDir 'warmup.jtl'
+        $warmArguments = @(
+            '-n', '-t', (Join-Path $PSScriptRoot $file), '-l', $warmJtl,
+            '-j', (Join-Path $runDir 'jmeter-warmup.log'),
+            "-JHOST=$($BaseUrl.DnsSafeHost)", "-JPORT=$($BaseUrl.Port)", "-JPROTOCOL=$($BaseUrl.Scheme)",
+            '-JTHREADS=4', '-JLOOPS=3', '-JRAMP_UP=2',
+            '-Jjmeter.save.saveservice.output_format=csv', '-Jjmeter.save.saveservice.default_delimiter=,',
+            '-Jjmeter.save.saveservice.print_field_names=true', '-Jjmeter.save.saveservice.timestamp_format=ms',
+            '-Jsampleresult.timestamp.start=true'
+        )
+        if ($env:NETWORK_CODE) { $warmArguments += "-JNETWORK_CODE=$env:NETWORK_CODE" }
+        & $JMeterBat @warmArguments
+        if ($LASTEXITCODE -ne 0) { throw "JMeter warmup exited with code $LASTEXITCODE. See $runDir." }
+        Write-Host 'Warmup complete (samples excluded from metrics).'
+    }
     & $JMeterBat @arguments
     $exitCode = $LASTEXITCODE
 } finally {
@@ -146,4 +165,11 @@ $total = $summary[-1]
 if (!$RateLimit -and @($work | Where-Object { $_.success -ne 'true' -or $_.responseCode -notmatch '^2\d\d$' }).Count -gt 0) {
     throw "The core run had HTTP or sampler errors. See $runDir."
 }
-if (!$RateLimit -and $total.'P99(ms)' -ge 500) { throw "Core P99 reached or exceeded 500 ms. See $runDir." }
+if (!$RateLimit) {
+    # 逐链路门禁：任何单链路 P99 >= 500ms 或错误率 > 0 都判失败，
+    # 不再允许全局 Total P99 掩盖单链路长尾（审查报告 R1）。
+    foreach ($row in $summary) {
+        if ($row.'P99(ms)' -ge 500) { throw "P99 for $($row.Interface) reached or exceeded 500 ms. See $runDir." }
+        if ([double]$row.'ErrorRate(%)' -gt 0) { throw "Error rate for $($row.Interface) is above zero. See $runDir." }
+    }
+}

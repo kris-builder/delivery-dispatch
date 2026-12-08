@@ -230,7 +230,8 @@ test('包裹详情渲染已授权的真实信息、取件码及人工核验分�
   }
   const Shell = { inheritAttrs: false, render() { return this.$slots.default() } }
   const Empty = { render: () => null }
-  const components = { PhoneShell: Shell, EtaPanel: Empty, ToastHost: Empty, TechDetails: Shell, AiChatPanel: Empty }
+  const components = { PhoneShell: Shell, EtaPanel: Empty, ToastHost: Empty, TechDetails: Shell, AiChatPanel: Empty,
+    RecipientParcelGroups: Empty }
   const readyHtml = await renderTemplate('RecipientPage.vue', state, components)
   for (const expected of ['000031', '复制取件码', '测试收件人', '100****0037', '测试路 12 号', '驿站分拣员 徐**']) {
     assert.ok(readyHtml.includes(expected), expected)
@@ -253,6 +254,7 @@ test('收件页按履约状态加载取件码并用服务端保存结果回显�
     './etaApi': { startEtaRefresh: () => () => {} }, './demoData': {}, './toast': { notify() {} },
     './EtaPanel.vue': {}, './ToastHost.vue': {}, './PhoneShell.vue': {}, './AiChatPanel.vue': {},
     './TechDetails.vue': {}, './recipientApi': recipientApi,
+    './RecipientParcelGroups.vue': {}, './recipientFormat': loadModule('recipientFormat'),
   }))
   const readyEvent = { eventType: 'STATION_PICKUP_READY', occurredAt: '2026-12-08T18:00:00+08:00' }
   const parcel = {

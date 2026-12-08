@@ -63,3 +63,10 @@ delivery:
       <<: *sentinel-defaults
     ai-support:
       <<: *sentinel-defaults
+    pickup-verify:
+      <<: *sentinel-defaults
+      qps: 20
+  pickup:
+    code-ttl-hours: ${DELIVERY_PICKUP_CODE_TTL_HOURS:72}
+    code-lock-threshold: ${DELIVERY_PICKUP_CODE_LOCK_THRESHOLD:5}
+    code-lock-window-minutes: ${DELIVERY_PICKUP_CODE_LOCK_WINDOW_MINUTES:15}

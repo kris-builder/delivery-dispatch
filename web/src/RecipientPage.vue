@@ -9,6 +9,8 @@ import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
 import AiChatPanel from './AiChatPanel.vue'
+import RecipientParcelGroups from './RecipientParcelGroups.vue'
+import { formatBeijingTime, nodeTitle } from './recipientFormat'
 import TechDetails from './TechDetails.vue'
 import {
   getRecipientParcel, getRecipientPickupCode, listRecipientParcels, putRecipientPreference,
@@ -148,18 +150,7 @@ const stepper = computed(() => {
   }))
 })
 
-// 节点标题用收件人视角人话；后端内部话术降级为描述行
-const NODE_TITLES: Record<string, string> = {
-  INBOUND_RECEIVED: '包裹到达派送网点',
-  COURIER_PICKED_UP: '快递员已取件，正在派送',
-  DELIVERY_FAILED: '本次派送未成功',
-  DELIVERED_TO_RECIPIENT: '收件人已签收',
-  STATION_PICKUP_READY: '驿站已备好，待取件',
-  STATION_PICKED_UP: '已在驿站领取',
-}
-function nodeTitle(event: { eventType?: string | null; label?: string | null }) {
-  return (event.eventType && NODE_TITLES[event.eventType]) || event.label || '暂无可公开的进度'
-}
+// 节点标题用收件人视角人话；后端内部话术降级为描述行（共享口径见 recipientFormat.ts）
 
 // 包裹卡片流按履约状态分组：待取件 → 派送中 → 在站 → 异常 → 已签收
 const parcelGroups = computed(() => {
@@ -227,17 +218,9 @@ watch(() => detail.value?.parcelId, (parcelId, _, onCleanup) => {
   })
 })
 
-const eventTime = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Shanghai', hourCycle: 'h23',
-})
 const expiryTime = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Shanghai', hourCycle: 'h23',
 })
-
-function formatBeijingTime(iso: string) {
-  return `${eventTime.format(new Date(iso))} (+08:00)`
-}
 
 function showError(reason: unknown) {
   if (session.value?.type === 'RECIPIENT' && reason instanceof ApiError && reason.status === 401) {
@@ -552,42 +535,15 @@ function logout() {
       <template v-else-if="parcels">
         <p v-if="!parcels.items.length" class="empty-state">本页暂无包裹。</p>
         <template v-else>
-          <section v-for="group in parcelGroups" :key="group.key" class="parcel-group">
-            <div class="group-title">
-              <span class="badge" :class="`badge--${group.tone}`">{{ group.label }}</span>
-              <span class="group-count">{{ group.items.length }} 件</span>
-            </div>
-            <ul class="parcels">
-              <li v-for="parcel in group.items" :key="parcel.parcelId">
-                <button type="button" class="parcel-card" :disabled="busy" @click="openParcel(parcel.parcelId)">
-                  <div class="parcel-row">
-                    <code class="waybill-code">{{ parcel.waybillNo }}</code>
-                    <span class="badge" :class="`badge--${classifyFromEventType(parcel.latestEvent?.eventType).tone}`">
-                      {{ classifyFromEventType(parcel.latestEvent?.eventType).label }}
-                    </span>
-                  </div>
-                  <p class="parcel-latest">{{ parcel.latestEvent ? nodeTitle(parcel.latestEvent) : '暂无可公开的进度' }}</p>
-                  <p v-if="parcel.latestEvent?.stationName" class="parcel-addr">{{ parcel.latestEvent.stationName }}</p>
-                  <p v-if="parcel.recipientName || parcel.maskedPhone" class="parcel-addr">
-                    {{ parcel.recipientName }} {{ parcel.maskedPhone }}
-                  </p>
-                  <p v-if="parcel.address" class="parcel-addr">{{ parcel.address }}</p>
-                  <div class="parcel-foot">
-                    <time v-if="parcel.latestEvent?.occurredAt" :datetime="parcel.latestEvent.occurredAt">
-                      {{ formatBeijingTime(parcel.latestEvent.occurredAt) }}
-                    </time>
-                    <span class="chevron">详情 ›</span>
-                  </div>
-                </button>
-              </li>
-            </ul>
-          </section>
+          <RecipientParcelGroups :groups="parcelGroups" :busy="busy" @open="openParcel" />
         </template>
         <nav v-if="parcels.page > 1 || parcels.total > parcels.pageSize" class="actions" aria-label="包裹分页">
           <button type="button" :disabled="busy || parcels.page <= 1" @click="changePage(parcels.page - 1)">上一页</button>
           <span class="muted">第 {{ parcels.page }} 页</span>
           <button type="button" :disabled="busy || parcels.page * parcels.pageSize >= parcels.total"
-                  @click="changePage(parcels.page + 1)">下一页</button>
+                  @click="changePage(parcels.page + 1)">
+下一页
+</button>
         </nav>
       </template>
       <button v-else-if="!busy" type="button" @click="changePage(1)">重新读取包裹</button>
@@ -643,26 +599,6 @@ function logout() {
 .muted { color: var(--c-muted); font-size: 13px; }
 label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 
-.parcels { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
-.parcel-group { display: grid; gap: 8px; }
-.group-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.group-count { font-size: 12px; color: var(--c-muted); font-family: var(--font-mono); }
-.parcel-card {
-  width: 100%;
-  display: grid;
-  gap: 6px;
-  padding: 12px 14px;
-  text-align: left;
-  color: var(--c-text);
-  background: var(--c-surface);
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-}
-.parcel-card:hover:not(:disabled) {
-  background: var(--c-surface-2);
-  border-color: var(--c-brand);
-}
-.parcel-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .waybill-code {
   display: block;
   font-family: var(--font-mono);
@@ -671,14 +607,6 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
   letter-spacing: .03em;
 }
 .detail-top .waybill-code { font-size: 18px; }
-.parcel-latest { font-size: 14px; font-weight: 600; color: var(--c-text); }
-.parcel-addr {
-  font-size: 12px;
-  color: var(--c-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .hero-line { display: flex; flex-direction: column; gap: 2px; margin: 10px 0 4px; }
 .h-stepper { display: flex; list-style: none; margin: 14px 0 6px; padding: 0; }
 .h-stepper li { flex: 1; display: grid; justify-items: center; gap: 6px; position: relative; }
@@ -711,15 +639,6 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 .hero-status { font-size: 24px; line-height: 1.2; letter-spacing: .01em; }
 .hero-sub { font-size: 13px; color: var(--c-muted); }
 .node-raw { opacity: .75; }
-.parcel-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--c-muted);
-  margin-top: 2px;
-}
-.chevron { color: var(--c-brand); font-weight: 600; }
 
 .back-btn { justify-self: start; min-height: 34px; padding: 4px 12px; font-size: 13px; }
 .detail-card {

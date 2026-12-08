@@ -70,7 +70,9 @@ export async function putJson<T>(path: string, data: unknown): Promise<T> {
 async function writeJson<T>(method: 'POST' | 'PATCH' | 'PUT', path: string, data: unknown, options: WriteOptions): Promise<T> {
   const csrf = await requestJson<{ headerName: string; token: string }>('/auth/csrf', { signal: options.signal })
   const headers = new Headers({ [csrf.headerName]: csrf.token })
-  if (data) headers.set('Content-Type', 'application/json')
+  // 写请求一律带 JSON Content-Type（含空 body）：无 Content-Type 的 POST 会被
+  // Spring Security 的 MVC 匹配器落入 denyAll（403），见 seed 脚本同口径注释。
+  headers.set('Content-Type', 'application/json')
   if (options.operationKey) headers.set('Idempotency-Key', options.operationKey)
   return requestJson<T>(path, {
     method,

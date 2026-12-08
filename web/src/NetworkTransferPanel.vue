@@ -174,7 +174,9 @@ function publish() {
               <li v-for="item in candidates" :key="item.parcelId" class="transfer-row">
                 <code>{{ item.waybillNo }}</code>
                 <button type="button" :aria-label="`移除 ${item.waybillNo}`"
-                        @click="candidates = candidates.filter(row => row !== item)">移除</button>
+                        @click="candidates = candidates.filter(row => row !== item)">
+移除
+</button>
               </li>
             </ul>
             <p v-if="error" class="error">{{ error }}</p>
