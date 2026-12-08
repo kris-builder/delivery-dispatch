@@ -11,6 +11,8 @@ import java.util.Optional;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import org.example.delivery.eta.RouteEstimates;
+import org.example.delivery.fulfillment.ParcelReadFields;
+import org.example.delivery.fulfillment.StationPickupCodes;
 import org.example.delivery.redis.ReadCache;
 import tools.jackson.core.type.TypeReference;
 import org.example.delivery.time.BeijingTime;
@@ -52,11 +54,13 @@ class RecipientParcels {
     private final RouteEstimates estimates;
 
     private final ReadCache cache;
+    private final StationPickupCodes codes;
 
-    RecipientParcels(JdbcClient jdbc, RouteEstimates estimates, ReadCache cache) {
+    RecipientParcels(JdbcClient jdbc, RouteEstimates estimates, ReadCache cache, StationPickupCodes codes) {
         this.cache = cache;
         this.jdbc = jdbc;
         this.estimates = estimates;
+        this.codes = codes;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -67,20 +71,23 @@ class RecipientParcels {
         long total = ownedQuery("SELECT COUNT(*) FROM parcel p WHERE " + OWN_WITH_FULFILLMENT, phone)
                 .query(Long.class).single();
         var items = ownedQuery("""
-                SELECT p.id, p.waybill_no, latest.event_type, latest.occurred_at,
-                       r.point_name_snapshot, r.destination_snapshot
+                SELECT p.id, p.waybill_no, e.event_type, e.occurred_at,
+                       r.point_name_snapshot, r.destination_snapshot,
+                """ + ParcelReadFields.ACTOR + """
+
                 FROM parcel p
-                LEFT JOIN parcel_event latest ON latest.id = (
+                LEFT JOIN parcel_event e ON e.id = (
                     SELECT e.id FROM parcel_event e
                     WHERE e.parcel_id = p.id AND CAST(e.event_type AS BINARY) IN (:publicTypes)
                       AND NOT EXISTS (SELECT 1 FROM inbound_receipt vr WHERE vr.scan_event_id = e.id AND vr.voided_at IS NOT NULL)
                     ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1
                 )
-                LEFT JOIN delivery_result r ON r.event_id=latest.id
+                """ + ParcelReadFields.ACTOR_JOINS + """
+                LEFT JOIN delivery_result r ON r.event_id=e.id
                     AND r.kind IN ('STATION_PICKUP_READY','STATION_PICKED_UP')
                 WHERE
                 """ + OWN_WITH_FULFILLMENT + """
-                ORDER BY latest.occurred_at DESC, p.id DESC
+                ORDER BY e.occurred_at DESC, p.id DESC
                 LIMIT :limit OFFSET :offset
                 """, phone).param("publicTypes", PUBLIC_LABELS.keySet())
                 .param("limit", pageSize).param("offset", (long) (page - 1) * pageSize)
@@ -93,22 +100,29 @@ class RecipientParcels {
     public Optional<Detail> detail(String phone, long parcelId) {
         // Probe the recipient's phone/id index for both misses, before reading any event or agreement.
         var parcel = ownedQuery("""
-                SELECT p.id, p.waybill_no, p.stage, p.preference_home_only, p.version
+                SELECT p.id, p.waybill_no, p.stage, p.preference_home_only, p.version,
+                       p.recipient_name, p.recipient_phone, p.preference_time_window,
+                       p.preference_leave_at_door, p.preference_contact_mode,
+                """ + ParcelReadFields.ADDRESS + """
                 FROM parcel p FORCE INDEX (ix_parcel_recipient_phone)
                 WHERE p.id = :id AND
                 """ + OWN_PHONE, phone).param("id", parcelId)
                 .query((row, index) -> new Parcel(row.getString("id"), row.getString("waybill_no"), row.getString("stage"),
-                        row.getBoolean("preference_home_only"), row.getLong("version"))).optional();
+                        row.getBoolean("preference_home_only"), row.getLong("version"), row.getString("recipient_name"),
+                        ParcelReadFields.maskedPhone(row.getString("recipient_phone")), row.getString("parcel_address"),
+                        row.getString("preference_time_window"), row.getBoolean("preference_leave_at_door"),
+                        row.getString("preference_contact_mode"))).optional();
         if (parcel.isEmpty()) {
             return Optional.empty();
         }
         var owned = parcel.orElseThrow();
-        var projection = cache.read(cache.scope("parcel:" + parcelId), Long.toString(owned.version()),
+        var projection = cache.read(cache.scope("parcel:" + parcelId), "tracking-v2:" + owned.version(),
                 new TypeReference<TrackingProjection>() {}, () -> loadProjection(parcelId),
                 data -> data.timeline().isEmpty());
         return projection.map(data -> new Detail(owned.id(), owned.waybillNo(), data.method(), data.timeline(),
                 estimates.recipientEstimate(parcelId, owned.stage()), estimates.actualDelivery(parcelId, owned.stage()),
-                owned.homeOnly()));
+                owned.homeOnly(), owned.recipientName(), owned.maskedPhone(), owned.address(),
+                owned.timeWindow(), owned.leaveAtDoor(), owned.contactMode()));
     }
 
     private Optional<TrackingProjection> loadProjection(long parcelId) {
@@ -123,9 +137,11 @@ class RecipientParcels {
             return Optional.empty();
         }
         var timeline = jdbc.sql("""
-                SELECT e.event_type, e.occurred_at, r.point_name_snapshot, r.destination_snapshot
+                SELECT e.event_type, e.occurred_at, r.point_name_snapshot, r.destination_snapshot,
+                """ + ParcelReadFields.ACTOR + """
                 FROM parcel_event e LEFT JOIN delivery_result r ON r.event_id=e.id
                     AND r.kind IN ('STATION_PICKUP_READY','STATION_PICKED_UP')
+                """ + ParcelReadFields.ACTOR_JOINS + """
                 WHERE e.parcel_id = :id AND CAST(e.event_type AS BINARY) IN (:publicTypes)
                   AND NOT EXISTS (SELECT 1 FROM inbound_receipt vr WHERE vr.scan_event_id = e.id AND vr.voided_at IS NOT NULL)
                 ORDER BY e.occurred_at, e.id
@@ -134,14 +150,24 @@ class RecipientParcels {
         return Optional.of(new TrackingProjection(agreement.orElseThrow().method(), timeline));
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Optional<StationPickupCodes.Credential> pickupCode(String phone, long parcelId) {
+        var owned = ownedQuery("""
+                SELECT p.id FROM parcel p FORCE INDEX (ix_parcel_recipient_phone)
+                WHERE p.id = :id AND
+                """ + OWN_PHONE, phone).param("id", parcelId).query(Long.class).optional();
+        return owned.map(id -> codes.forAuthorizedParcel(id).orElseThrow(() -> new ApiProblems.Failure(
+                HttpStatus.CONFLICT, "PICKUP_CODE_UNAVAILABLE", "当前运单没有可用的取件码。")));
+    }
+
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public boolean updatePreference(String phone, long parcelId, boolean homeOnly) {
+    public Optional<PreferenceView> updatePreference(String phone, long parcelId, PreferenceUpdate input) {
         var owned = ownedQuery("""
                 SELECT p.id FROM parcel p FORCE INDEX (ix_parcel_recipient_phone)
                 WHERE p.id = :id AND
                 """ + OWN_WITH_FULFILLMENT, phone).param("id", parcelId).query(Long.class).optional();
         if (owned.isEmpty()) {
-            return false;
+            return Optional.empty();
         }
         // Recheck under the primary row lock used by inbound writes and transfer publication.
         var locked = ownedQuery("""
@@ -149,11 +175,24 @@ class RecipientParcels {
                 """ + OWN_WITH_FULFILLMENT + " FOR UPDATE", phone).param("id", parcelId)
                 .query(Long.class).optional();
         if (locked.isEmpty()) {
-            return false;
+            return Optional.empty();
         }
-        jdbc.sql("UPDATE parcel SET preference_home_only = :homeOnly WHERE id = :id")
-                .param("id", parcelId).param("homeOnly", homeOnly).update();
-        return true;
+        jdbc.sql("""
+                UPDATE parcel SET preference_home_only = :homeOnly,
+                    preference_time_window = IF(:setTimeWindow, :timeWindow, preference_time_window),
+                    preference_leave_at_door = COALESCE(:leaveAtDoor, preference_leave_at_door),
+                    preference_contact_mode = IF(:setContact, :contact, preference_contact_mode)
+                WHERE id = :id
+                """).param("id", parcelId).param("homeOnly", input.homeOnly())
+                .param("setTimeWindow", input.setTimeWindow()).param("timeWindow", input.timeWindow())
+                .param("leaveAtDoor", input.leaveAtDoor())
+                .param("setContact", input.setContactPreference()).param("contact", input.contactPreference()).update();
+        return jdbc.sql("""
+                SELECT id, preference_home_only, preference_time_window, preference_leave_at_door, preference_contact_mode
+                FROM parcel WHERE id = :id
+                """).param("id", parcelId).query((row, index) -> new PreferenceView(row.getString("id"),
+                        row.getBoolean("preference_home_only"), row.getString("preference_time_window"),
+                        row.getBoolean("preference_leave_at_door"), row.getString("preference_contact_mode"))).optional();
     }
 
     private JdbcClient.StatementSpec ownedQuery(String sql, String phone) {
@@ -168,16 +207,27 @@ class RecipientParcels {
         }
         return new Event(type, PUBLIC_LABELS.get(type),
                 BeijingTime.fromDatabase(row.getObject("occurred_at", LocalDateTime.class)),
-                row.getString("point_name_snapshot"), row.getString("destination_snapshot"));
+                row.getString("point_name_snapshot"), row.getString("destination_snapshot"),
+                row.getString("actor_name"), row.getString("role_code"));
     }
 
-    private record Parcel(String id, String waybillNo, String stage, boolean homeOnly, long version) {}
+    private record Parcel(String id, String waybillNo, String stage, boolean homeOnly, long version,
+                          String recipientName, String maskedPhone, String address, String timeWindow,
+                          boolean leaveAtDoor, String contactMode) {}
     private record TrackingProjection(String method, List<Event> timeline) {}
     private record Agreement(String method) {}
     record Summary(String parcelId, String waybillNo, Event latestEvent) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    record Event(String eventType, String label, OffsetDateTime occurredAt, String stationName, String stationAddress) {}
+    record Event(String eventType, String label, OffsetDateTime occurredAt, String stationName, String stationAddress,
+                 @JsonInclude(JsonInclude.Include.ALWAYS) String actorName,
+                 @JsonInclude(JsonInclude.Include.ALWAYS) String actorRole) {}
     record Page(List<Summary> items, int page, int pageSize, long total) {}
     record Detail(String parcelId, String waybillNo, String agreedMethod, List<Event> timeline,
-                  RouteEstimates.EstimateView eta, RouteEstimates.ActualDelivery actualDelivery, boolean homeOnly) {}
+                  RouteEstimates.EstimateView eta, RouteEstimates.ActualDelivery actualDelivery, boolean homeOnly,
+                  String recipientName, String maskedPhone, String address, String preferenceTimeWindow,
+                  boolean preferenceLeaveAtDoor, String preferenceContactMode) {}
+    record PreferenceUpdate(boolean homeOnly, boolean setTimeWindow, String timeWindow, Boolean leaveAtDoor,
+                            boolean setContactPreference, String contactPreference) {}
+    record PreferenceView(String parcelId, boolean homeOnly, String timeWindow, boolean leaveAtDoor,
+                          String contactPreference) {}
 }

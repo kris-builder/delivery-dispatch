@@ -66,6 +66,7 @@ class RecipientAiSupportTests {
     private static final String INTERNAL = "/internal/ai-support/parcels/";
     private static final String PII_ADDRESS = "合成敏感地址";
     private static final String PII_CODE = "pickup-fixture-8975";
+    private static final String PII_SHORT_CODE = "029417";
     private static final String PII_URL = "https://objects.example.test/private-proof";
     private static final Map<String, String> QUESTION = Map.of("question", "我的包裹到了吗？");
     private static final AtomicReference<Mode> MODE = new AtomicReference<>();
@@ -151,10 +152,10 @@ class RecipientAiSupportTests {
                 WHERE id = :id
                 """).param("proof", PII_URL).param("id", localEvent).update();
         jdbc.sql("""
-                INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, pickup_reference, completed_at)
-                VALUES (:parcel, :event, 'STATION_PICKED_UP', :destination, :code, '2026-12-01 00:01:00')
+                INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, pickup_reference, proof_url, completed_at)
+                VALUES (:parcel, :event, 'STATION_PICKED_UP', :destination, :code, :proof, '2026-12-01 00:01:00')
                 """).param("parcel", id).param("event", localEvent).param("destination", PII_ADDRESS)
-                .param("code", PII_CODE).update();
+                .param("code", PII_CODE).param("proof", PII_URL).update();
 
         try (var recipient = new AuthHttpClient(port)) {
             login(recipient, PHONE);
@@ -252,10 +253,10 @@ class RecipientAiSupportTests {
 
             stationEvent(id, "STATION_PICKUP_READY");
             jdbc.sql("""
-                    INSERT INTO delivery_result (parcel_id, event_id, kind, actual_point_id, pickup_reference, completed_at)
-                    SELECT parcel_id, id, event_type, :point, :code, occurred_at
+                    INSERT INTO delivery_result (parcel_id, event_id, kind, actual_point_id, pickup_reference, pickup_code, completed_at)
+                    SELECT parcel_id, id, event_type, :point, :code, :shortCode, occurred_at
                     FROM parcel_event WHERE parcel_id = :id AND event_type = 'STATION_PICKUP_READY'
-                    """).param("id", id).param("point", point).param("code", PII_CODE).update();
+                    """).param("id", id).param("point", point).param("code", PII_CODE).param("shortCode", PII_SHORT_CODE).update();
             jdbc.sql("""
                     INSERT INTO parcel_exception (network_id, parcel_id, kind, discovered_phase, discovered_unit_id,
                                                   handling_unit_id, status, discovered_at)
@@ -519,7 +520,7 @@ class RecipientAiSupportTests {
 
     private static void assertPiiFree(String... json) {
         for (String body : json) {
-            for (String sensitive : new String[]{PII_ADDRESS, PHONE, PHONE.substring(3), PII_CODE, PII_URL}) {
+            for (String sensitive : new String[]{PII_ADDRESS, PHONE, PHONE.substring(3), PII_CODE, PII_SHORT_CODE, PII_URL}) {
                 assertFalse(body.contains(sensitive), body);
             }
         }

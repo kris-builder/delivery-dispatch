@@ -89,7 +89,8 @@ class RecipientAuthTests {
             assertEquals("2026-11-30T23:59:59+08:00", timeline.get(0).path("occurredAt").asText());
             assertEquals("2026-12-01T00:00:00+08:00", timeline.get(1).path("occurredAt").asText());
             assertFalse(detail.toString().contains("fixture internal name"));
-            assertFalse(detail.toString().contains("合成敏感地址"));
+            assertEquals("合成敏感地址", detail.path("address").asText());
+            assertFalse(timeline.toString().contains("合成敏感地址"));
             assertFalse(detail.toString().contains("actorEmployeeId"));
             assertFalse(detail.toString().contains(PHONE));
 

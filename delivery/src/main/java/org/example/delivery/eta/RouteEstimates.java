@@ -1,7 +1,13 @@
 package org.example.delivery.eta;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
@@ -20,6 +26,26 @@ import tools.jackson.databind.node.ObjectNode;
 
 @Service
 public class RouteEstimates {
+    private static final EstimateView UNAVAILABLE = new EstimateView(null, null, null, null, null,
+            "UNAVAILABLE", null, null);
+    private static final String AUTHORIZED = """
+            SELECT p.id, p.stage FROM parcel p
+            WHERE p.id IN (:parcels) AND p.network_id = :unit
+              AND (:worker IS NULL OR (p.holder_kind = 'WORKER' AND p.holder_worker_id = :worker AND EXISTS (
+                SELECT 1 FROM trip_parcel tp JOIN delivery_trip t ON t.id = tp.trip_id
+                WHERE tp.active_parcel_id = p.id AND t.status = 'OPEN'
+                  AND t.worker_id = :worker AND t.origin_unit_id = :unit
+              )))
+            """;
+    private static final String COMPLETED = """
+            SELECT r.parcel_id, r.kind, r.completed_at, r.proof_url,
+                   COALESCE(r.point_name_snapshot, r.destination_snapshot) AS destination
+            FROM delivery_result r
+            WHERE r.parcel_id IN (:parcels) AND NOT EXISTS (
+                SELECT 1 FROM delivery_result newer WHERE newer.supersedes_result_id = r.id
+            )
+            ORDER BY r.completed_at DESC, r.id DESC
+            """;
     private final JdbcClient jdbc;
     private final TripEta eta;
     private final CourierPickups pickups;
@@ -34,6 +60,49 @@ public class RouteEstimates {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public StaffEstimate staffEstimate(EmployeePrincipal employee, long parcelId) {
+        String stage = authorizedStages(employee, List.of(parcelId)).get(parcelId);
+        if (stage == null) {
+            throw missingParcel();
+        }
+        return new StaffEstimate(stage, estimate(parcelId, stage, true), actualDelivery(parcelId, stage));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Map<String, StaffEstimate> staffBatch(EmployeePrincipal employee, List<Long> parcelIds) {
+        var ids = parcelIds.stream().distinct().toList();
+        var stages = authorizedStages(employee, ids);
+        if (stages.size() != ids.size()) {
+            throw missingParcel();
+        }
+        var current = batchEstimates(ids.stream().filter(id -> "OUT_FOR_DELIVERY".equals(stages.get(id))).toList());
+        var delivered = ids.stream().filter(id -> "DELIVERED".equals(stages.get(id))).toList();
+        var actual = new HashMap<Long, ActualDelivery>();
+        if (!delivered.isEmpty()) {
+            jdbc.sql(COMPLETED).param("parcels", delivered).query(row -> {
+                actual.putIfAbsent(row.getLong("parcel_id"), readActual(row));
+            });
+        }
+        var result = new LinkedHashMap<String, StaffEstimate>();
+        ids.forEach(id -> result.put(id.toString(), new StaffEstimate(stages.get(id),
+                current.getOrDefault(id, UNAVAILABLE), actual.get(id))));
+        return result;
+    }
+
+    // Call after authorizing these OUT_FOR_DELIVERY parcels in the same read snapshot.
+    public Map<Long, EstimateView> batchEstimates(List<Long> authorizedParcelIds) {
+        if (authorizedParcelIds.isEmpty()) {
+            return Map.of();
+        }
+        var estimates = eta.currentForAuthorizedParcels(authorizedParcelIds);
+        var result = new HashMap<Long, EstimateView>();
+        authorizedParcelIds.forEach(id -> {
+            var value = estimates.get(id);
+            result.put(id, value == null ? UNAVAILABLE : baseline(value, true));
+        });
+        return result;
+    }
+
+    private Map<Long, String> authorizedStages(EmployeePrincipal employee, List<Long> parcelIds) {
         Long worker = switch (employee.role()) {
             case "NETWORK_COURIER" -> pickups.requireNetworkCourier(employee);
             case "NETWORK_OPERATOR", "NETWORK_DISPATCHER" -> {
@@ -44,18 +113,12 @@ public class RouteEstimates {
             }
             default -> throw forbidden();
         };
-        var stage = jdbc.sql("""
-                SELECT p.stage FROM parcel p
-                WHERE p.id = :parcel AND p.network_id = :unit
-                  AND (:worker IS NULL OR (p.holder_kind = 'WORKER' AND p.holder_worker_id = :worker AND EXISTS (
-                    SELECT 1 FROM trip_parcel tp JOIN delivery_trip t ON t.id = tp.trip_id
-                    WHERE tp.active_parcel_id = p.id AND t.status = 'OPEN'
-                      AND t.worker_id = :worker AND t.origin_unit_id = :unit
-                  )))
-                """).param("parcel", parcelId).param("unit", employee.unitId()).param("worker", worker)
-                .query(String.class).optional().orElseThrow(() -> new ApiProblems.Failure(
-                        HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "未查到可访问的运单。"));
-        return new StaffEstimate(stage, estimate(parcelId, stage, true), actualDelivery(parcelId, stage));
+        var result = new HashMap<Long, String>();
+        jdbc.sql(AUTHORIZED).param("parcels", parcelIds).param("unit", employee.unitId())
+                .param("worker", worker).query(row -> {
+                    result.put(row.getLong("id"), row.getString("stage"));
+                });
+        return result;
     }
 
     public EstimateView recipientEstimate(long authorizedParcelId, String stage) {
@@ -67,17 +130,13 @@ public class RouteEstimates {
         if (!"DELIVERED".equals(stage)) {
             return null;
         }
-        return jdbc.sql("""
-                SELECT r.kind, r.completed_at, COALESCE(r.point_name_snapshot, r.destination_snapshot) AS destination
-                FROM delivery_result r
-                WHERE r.parcel_id = :parcel AND NOT EXISTS (
-                    SELECT 1 FROM delivery_result newer WHERE newer.supersedes_result_id = r.id
-                )
-                ORDER BY r.completed_at DESC, r.id DESC LIMIT 1
-                """).param("parcel", authorizedParcelId)
-                .query((row, index) -> new ActualDelivery(
-                        BeijingTime.fromDatabase(row.getObject("completed_at", LocalDateTime.class)),
-                        row.getString("kind"), row.getString("destination"))).optional().orElse(null);
+        return jdbc.sql(COMPLETED + " LIMIT 1").param("parcels", List.of(authorizedParcelId))
+                .query((row, index) -> readActual(row)).optional().orElse(null);
+    }
+
+    private static ActualDelivery readActual(ResultSet row) throws SQLException {
+        return new ActualDelivery(BeijingTime.fromDatabase(row.getObject("completed_at", LocalDateTime.class)),
+                row.getString("kind"), row.getString("destination"), row.getString("proof_url"));
     }
 
     private EstimateView estimate(long parcelId, String stage, boolean staff) {
@@ -106,12 +165,20 @@ public class RouteEstimates {
                                 value.status(), value.fallbackLevel(), basis);
                     }
                 }
-                return new EstimateView(Integer.valueOf(value.remainingStops()), value.calculatedAt(),
-                        Long.toString(value.routeVersion()), value.from(), value.until(), value.status(),
-                        value.fallbackLevel(), staff ? value.basis() : null);
+                return baseline(value, staff);
             }
         }
-        return new EstimateView(null, null, null, null, null, "UNAVAILABLE", null, null);
+        return UNAVAILABLE;
+    }
+
+    private static EstimateView baseline(TripEta.Estimate value, boolean staff) {
+        return new EstimateView(Integer.valueOf(value.remainingStops()), value.calculatedAt(),
+                Long.toString(value.routeVersion()), value.from(), value.until(), value.status(),
+                value.fallbackLevel(), staff ? value.basis() : null);
+    }
+
+    private static ApiProblems.Failure missingParcel() {
+        return new ApiProblems.Failure(HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "未查到可访问的运单。");
     }
 
     private static SecurityException forbidden() {
@@ -122,5 +189,9 @@ public class RouteEstimates {
     public record EstimateView(Integer remainingStops, OffsetDateTime calculatedAt, String routeVersion,
                                OffsetDateTime etaFrom, OffsetDateTime etaUntil, String availabilityStatus,
                                String fallbackLevel, @JsonInclude(JsonInclude.Include.NON_NULL) JsonNode basis) {}
-    public record ActualDelivery(OffsetDateTime deliveredAt, String kind, String destination) {}
+    public record ActualDelivery(OffsetDateTime deliveredAt, String kind, String destination, String proofUrl) {
+        public ActualDelivery(OffsetDateTime deliveredAt, String kind, String destination) {
+            this(deliveredAt, kind, destination, null);
+        }
+    }
 }

@@ -1,7 +1,10 @@
 package org.example.delivery.tracking;
 
+import java.util.Set;
+
 import org.example.delivery.identity.RecipientPrincipal;
 import org.example.delivery.web.ApiProblems;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -12,9 +15,11 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 @RestController
 class RecipientTrackingController {
+    private static final Set<String> CONTACT_MODES = Set.of("CALL_BEFORE", "SMS_ONLY", "DO_NOT_CALL");
     private final RecipientParcels parcels;
 
     RecipientTrackingController(RecipientParcels parcels) {
@@ -37,6 +42,15 @@ class RecipientTrackingController {
         return missingParcel();
     }
 
+    @GetMapping("/api/v1/me/parcels/{parcelId}/pickup-code")
+    ResponseEntity<?> pickupCode(@AuthenticationPrincipal RecipientPrincipal recipient, @PathVariable long parcelId) {
+        var code = parcels.pickupCode(recipient.normalizedPhone(), parcelId);
+        if (code.isEmpty()) {
+            return missingParcel();
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(code.get());
+    }
+
     @PutMapping("/api/v1/recipient/preferences")
     ResponseEntity<?> preference(@AuthenticationPrincipal RecipientPrincipal recipient, @RequestBody Preference input) {
         if (input.parcelId() == null || !input.parcelId().matches("[1-9][0-9]{0,18}") || input.homeOnly() == null) {
@@ -48,8 +62,28 @@ class RecipientTrackingController {
         } catch (NumberFormatException failure) {
             throw invalidPreference();
         }
-        return parcels.updatePreference(recipient.normalizedPhone(), parcelId, input.homeOnly())
-                ? ResponseEntity.ok(input) : missingParcel();
+        String timeWindow = nullableText(input.timeWindow(), 64);
+        String contact = nullableText(input.contactPreference(), 32);
+        if (contact != null && !CONTACT_MODES.contains(contact)
+                || input.leaveAtDoor() != null && !input.leaveAtDoor().isNull() && !input.leaveAtDoor().isBoolean()) {
+            throw invalidPreference();
+        }
+        Boolean leaveAtDoor = input.leaveAtDoor() == null || input.leaveAtDoor().isNull()
+                ? null : input.leaveAtDoor().asBoolean();
+        var update = new RecipientParcels.PreferenceUpdate(input.homeOnly(), input.timeWindow() != null, timeWindow,
+                leaveAtDoor, input.contactPreference() != null, contact);
+        var saved = parcels.updatePreference(recipient.normalizedPhone(), parcelId, update);
+        return saved.isPresent() ? ResponseEntity.ok(saved.get()) : missingParcel();
+    }
+
+    private static String nullableText(JsonNode value, int maxLength) {
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isTextual() || value.asText().codePointCount(0, value.asText().length()) > maxLength) {
+            throw invalidPreference();
+        }
+        return value.asText().isBlank() ? null : value.asText();
     }
 
     private static ApiProblems.Failure invalidPreference() {
@@ -62,7 +96,8 @@ class RecipientTrackingController {
                 .body(new MissingParcel("about:blank", "Not Found", 404, "未找到运单。", "RESOURCE_NOT_FOUND"));
     }
 
-    record Preference(String parcelId, Boolean homeOnly) {}
+    record Preference(String parcelId, Boolean homeOnly, JsonNode timeWindow, JsonNode leaveAtDoor,
+                      JsonNode contactPreference) {}
 
     private record MissingParcel(String type, String title, int status, String detail, String code) {}
 }
