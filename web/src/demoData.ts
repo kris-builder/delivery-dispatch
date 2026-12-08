@@ -47,25 +47,7 @@ export const DEMO_ROLES: DemoRole[] = [
   },
 ]
 
-export interface DemoWaybillMeta {
-  waybillNo: string
-  recipientName: string
-  maskedPhone: string
-  address: string
-}
-
-export const DEMO_WAYBILLS: DemoWaybillMeta[] = [
-  { waybillNo: '000726080001', recipientName: '张先生', maskedPhone: '100****0101', address: '武汉市江岸区解放大道1288号 万科城3栋902室' },
-  { waybillNo: '000726080002', recipientName: '张先生', maskedPhone: '100****0101', address: '武汉市江岸区中山大道1515号 天地御江苑2栋1601室' },
-  { waybillNo: '000726080003', recipientName: '张先生', maskedPhone: '100****0101', address: '武汉市江岸区解放大道1288号 万科城5栋403室' },
-  { waybillNo: '000726080004', recipientName: '李女士', maskedPhone: '100****0102', address: '武汉市江岸区中山大道1515号 天地御江苑6栋1104室' },
-  { waybillNo: '000726080005', recipientName: '张先生', maskedPhone: '100****0101', address: '武汉市江岸区解放大道1288号 万科城1栋2201室' },
-  { waybillNo: '000726080006', recipientName: '李女士', maskedPhone: '100****0102', address: '武汉市江岸区中山大道1515号 天地御江苑1栋802室' },
-  { waybillNo: '000726080007', recipientName: '张先生', maskedPhone: '100****0101', address: '武汉市江岸区解放大道1288号 万科城8栋501室' },
-  { waybillNo: '000726080008', recipientName: '李女士', maskedPhone: '100****0102', address: '武汉市江岸区黄浦大街266号 百步亭花园温馨苑4栋301室' },
-]
-
-export const DEMO_WAYBILL_MAP = new Map(DEMO_WAYBILLS.map(item => [item.waybillNo, item]))
+export const DEMO_WAYBILL_NUMBERS = ['000726080001', '000726080002', '000726080003', '000726080004']
 
 export type StatusTone = 'blue' | 'orange' | 'red' | 'green'
 export type FulfillmentStage = 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'PENDING_STATION_RETURN' | 'AT_PICKUP_STATION' | 'DELIVERED'

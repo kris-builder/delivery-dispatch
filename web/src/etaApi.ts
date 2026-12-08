@@ -1,3 +1,5 @@
+import { postJson } from './api'
+
 export type EtaEstimate = {
   remainingStops: number | null
   calculatedAt: string | null
@@ -17,11 +19,25 @@ export type ActualDelivery = {
   deliveredAt: string
   kind: string
   destination: string | null
+  proofUrl?: string | null
 }
 
 export type StaffEstimate = EtaEstimate & {
   parcelStage: string
   actualDelivery: ActualDelivery | null
+}
+
+export function batchStaffEstimates(parcelIds: string[], signal?: AbortSignal) {
+  return postJson<{ items: Record<string, StaffEstimate> }>('/staff/route-estimates:batch', { parcelIds }, { signal })
+}
+
+export function deliveryProofLink(proofUrl?: string | null) {
+  const value = proofUrl?.trim()
+  if (!value) return null
+  if (/[\\\u0000-\u0020\u007f]/.test(value)) return null
+  if (value.startsWith('/') && !value.startsWith('//')) return value
+  if (!/^https?:\/\//i.test(value)) return null
+  return URL.canParse(value) ? value : null
 }
 
 export function startEtaRefresh(refresh: () => void) {

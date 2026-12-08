@@ -71,3 +71,13 @@ test('收件人页以抽屉形态挂载 AI 客服并传 parcelId', () => {
   assert.match(template, /class="drawer-overlay"/)
   assert.doesNotMatch(template, /AI 客服（演示）/)
 })
+test('收件页对接真实身份、取件码和结构化偏好', () => {
+  const template = templateOf('RecipientPage.vue')
+  for (const field of ['recipientName', 'maskedPhone', 'address', 'actorName', 'actorRole',
+    'pickupCode', 'homeOnly', 'timeWindow', 'leaveAtDoor', 'contactPreference']) {
+    assert.ok(template.includes(field), field)
+  }
+  assert.match(template, /复制取件码/)
+  assert.match(template, /运单号与收件手机号/)
+  assert.match(templateOf('EtaPanel.vue'), /签收凭证/)
+})

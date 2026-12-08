@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError, requestJson } from './api'
-import { startEtaRefresh, type ActualDelivery, type EtaEstimate, type StaffEstimate } from './etaApi'
+import { deliveryProofLink, startEtaRefresh, type ActualDelivery, type EtaEstimate, type StaffEstimate } from './etaApi'
 import { createStationTime } from './stationTime'
 
 const props = defineProps<{
@@ -17,6 +17,7 @@ const busy = ref(false)
 const failed = ref(false)
 const estimate = computed(() => props.parcelId ? staff.value : props.estimate)
 const actual = computed(() => props.parcelId ? staff.value?.actualDelivery : props.actualDelivery)
+const proofLink = computed(() => deliveryProofLink(actual.value?.proofUrl))
 let stopRefresh: (() => void) | undefined
 let pending: AbortController | undefined
 
@@ -63,6 +64,9 @@ defineExpose({ refresh })
       <strong>实际交付</strong>
       <p><time :datetime="actual.deliveredAt">{{ format(actual.deliveredAt) }}</time>（北京时间）</p>
       <p>{{ actual.kind === 'DELIVERED_TO_RECIPIENT' ? '已交给收件人' : '实际去向' }}<span v-if="actual.destination"> · {{ actual.destination }}</span></p>
+      <p v-if="proofLink">
+        <a :href="proofLink" target="_blank" rel="noopener noreferrer">查看签收凭证</a>
+      </p>
     </div>
     <div v-else>
       <strong>预计送达</strong>
