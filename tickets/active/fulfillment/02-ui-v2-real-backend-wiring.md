@@ -2,9 +2,9 @@
 
 **所属 Spec** `docs/ui-v2-backend-gaps.md`
 
-**状态** `ready-for-agent`
+**状态** `dev-complete`
 
-**前置依赖 / Worktree** `main`（`e82f874`）；Worktree：`.worktrees/s9-02-ui-v2-wiring`，分支：`codex/s9-02-ui-v2-wiring`
+**前置依赖 / Worktree** UI 合入基线 `e82f874`，执行起点 `42533a8`，联调依赖 S9-01 V28。工作树 `.worktrees/s9-02-ui-v2-wiring`，分支 `codex/s9-02-ui-v2-wiring`。
 
 ## 必读范围（精准指针）
 
@@ -45,16 +45,23 @@
 
 ## 验收场景
 
-- [ ] `ParcelBoardPanel.vue` 调用 `GET /api/v1/staff/parcels?page=...` 服务端分页，展示真实 `recipientName`/`maskedPhone`/`address`、内嵌 `estimate` 与 `actorName`/`actorRole`。
-- [ ] `RecipientPage.vue` 在备好待取态拉取 `GET /api/v1/me/parcels/{id}/pickup-code` 并渲染取件码卡片与复制动作；结构化偏好支持读写 `homeOnly`/`timeWindow`/`leaveAtDoor`/`contactPreference`。
-- [ ] 本地命令（开发必须实跑）：在 worktree `web/` 下加载 `. ..\scripts\use-local-tools.ps1`，执行 `node --test tests/*.test.*` 与 `npm run build`，全部通过。
+- [x] `ParcelBoardPanel.vue` 调用 `GET /api/v1/staff/parcels?page=...` 服务端分页，展示真实 `recipientName`/`maskedPhone`/`address`、内嵌 `estimate` 与 `actorName`/`actorRole`。
+- [x] `RecipientPage.vue` 在备好待取态拉取 `GET /api/v1/me/parcels/{id}/pickup-code` 并渲染取件码卡片与复制动作；结构化偏好支持读写 `homeOnly`/`timeWindow`/`leaveAtDoor`/`contactPreference`。
+- [x] 本地命令（开发必须实跑）：在 worktree `web/` 下加载 `. ..\scripts\use-local-tools.ps1`，执行 `node --test tests/*.test.*` 与 `npm run build`，全部通过。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
-- **Changed Files**：
-- **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+- **Source Branch** `codex/s9-02-ui-v2-wiring`
+- **Source Commit** `655fd2e09ed70602b17388b4b4a0680cdfbb3d73`（实现和测试，本票验收记录另提交）
+- **Changed Files**
+  - 员工端与驿站：`web/src/App.vue`、`web/src/ParcelBoardPanel.vue`、`web/src/parcelBoard.ts`、`web/src/WaybillLookupPanel.vue`、`web/src/PickupStationWorkbench.vue`、`web/src/demoData.ts`
+  - 收件人端与 ETA：`web/src/RecipientPage.vue`、`web/src/recipientApi.ts`、`web/src/EtaPanel.vue`、`web/src/etaApi.ts`
+  - 测试与交接：`web/tests/consoleWorkbench.test.mjs`、`web/tests/recipientSupport.test.mjs`、S9-02 原票
+- **Tests** 在工作树的 `web/` 下执行 `. ..\scripts\use-local-tools.ps1`、`npm ci`、`node --test tests/*.test.*` 和 `npm run build`。
+- **Test Results** `npm ci` 退出码 0。原基线 41/41 通过。两条新增契约断言先复现缺口，最终全量 49/49 通过，退出码 0。覆盖查询参数与响应页、并发翻页、内嵌和批量估时、操作人/收件人及凭证渲染、取件码 409、偏好保存与回显、驿站核销前导零和 CSRF/幂等头。`npm run build` 退出码 0，包含 `vue-tsc --noEmit` 及 `vite build`。完整日志位于本工作树的 `web/.s9-02-tests.log` 和 `web/.s9-02-build.log`。
+- **开发自检** 已核对暂存范围及 `git diff --cached --check`。取件码与偏好写入沿用现有同源 Cookie、CSRF 和站点动作幂等封装。会话互斥、OTP 桥接和 AI 客服抽屉沿用既有入口。
+- **Unverified Items** 与 S9-01 Java 实际 DTO 的最终比对、V28 联调、真实浏览器剪贴板与凭证访问、MySQL 偏好落库及核销、独立审查。在实现提交时同仓库 S9-01 ref 仍为 `42533a8`，前端以 S9-01 原票和现有后端基线作契约对照，接口与渲染验证使用模拟响应。
+- **Blockers** 前端本地交付无。真实联调依赖 S9-01 V28 可运行版本。
 
 ## Review 发现
 
@@ -64,11 +71,11 @@
 
 ## 交接摘要 (UTF-8)
 
-- **目标与基线**：基于 `main`（`e82f874`）在 `web/` 内将 UI v2 全面接入 S9-01 V28 真实后端契约。
+- **目标与基线**：从 `42533a8` 在 `web/` 实现 S9-01 V28 接线。运单工作台按状态、片区及关键词服务端分页，查件和待返站候选使用真实字段。
 - **本轮约束**：严守 `web/` 单目录边界，保持既有测试、CSRF 与 AI 客服抽屉完整可用。
 - **下一步**：提交分支后交独立只读审查，并与 S9-01 合批联调及真实浏览器端到端验收。
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
-- **偏离原 Spec 的改动**：
+- **实现选择**：运单更新时间排序作用于当前页。调度员首页的最新批次概览继续使用其既有指标口径。收件人摘要只在列表接口提供真实字段时显示这些字段，收件详情直接使用详情 DTO。
 - **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：
