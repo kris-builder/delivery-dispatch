@@ -82,7 +82,9 @@ const brands = [
     <div class="settle-tabs" role="tablist" aria-label="台账筛选">
       <button v-for="tab in tabs" :key="tab.key" type="button" role="tab"
               :aria-selected="active === tab.key" :aria-pressed="active === tab.key"
-              @click="active = tab.key">{{ tab.label }}</button>
+              @click="active = tab.key">
+{{ tab.label }}
+</button>
     </div>
 
     <div class="table-wrap">

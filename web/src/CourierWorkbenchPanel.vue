@@ -1326,7 +1326,9 @@ function goToPage(nextPage: number) {
           <div v-if="group.label === '待送' && item.deliveryMethod === 'HOME'" class="mode-actions">
             <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="startDelivery(item, null)">确认交给收件人</button>
             <button type="button" :disabled="sendingDelivery || !!pendingDelivery"
-              @click="failureDraft = { parcelId: item.parcelId, reason: '' }">登记投递失败</button>
+              @click="failureDraft = { parcelId: item.parcelId, reason: '' }">
+登记投递失败
+</button>
           </div>
           <form v-if="failureDraft?.parcelId === item.parcelId && group.label === '待送'" class="mode-actions"
             @submit.prevent="failureDraft.reason && startDelivery(item, failureDraft.reason)">
@@ -1355,8 +1357,7 @@ function goToPage(nextPage: number) {
         <button type="button" class="primary" @click="confirmInterceptAlert">知道了</button>
       </div>
     </div>
-
-  </section>
+</section>
 </template>
 
 <style scoped>

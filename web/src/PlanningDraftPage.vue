@@ -347,7 +347,8 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
         </div>
         <table>
           <thead><tr><th scope="col">选择</th><th scope="col">运单号</th><th scope="col">包裹版本</th><th scope="col">拟领件人</th><th scope="col">草案状态</th></tr></thead>
-          <tbody><tr v-for="item in group.items" :key="item.parcelId">
+          <tbody>
+<tr v-for="item in group.items" :key="item.parcelId">
             <td>
               <input v-if="group.areaId && !item.released" v-model="selected" type="checkbox" :value="item.parcelId"
                 :aria-label="`选择运单 ${item.waybillNo}`" :disabled="editingDisabled">
@@ -356,7 +357,8 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
             <td v-if="item.released"><span class="badge badge--green">已发布</span></td>
             <td v-else-if="item.pendingReason"><span class="badge badge--orange">{{ pendingLabels[item.pendingReason] ?? item.pendingReason }}</span></td>
             <td v-else><span class="badge badge--blue">{{ item.hasAgreementSnapshot ? '已拟派' : '需重新生成草案后发布' }}</span></td>
-          </tr></tbody>
+          </tr>
+</tbody>
         </table>
       </details>
 

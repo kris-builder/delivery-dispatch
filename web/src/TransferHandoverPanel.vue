@@ -172,7 +172,9 @@ defineExpose({ loadBatch })
     <ul v-else class="transfer-list">
       <li v-for="batch in batches" :key="batch.id">
         <button type="button" :disabled="busy" :aria-pressed="selected === batch.id"
-                @click="loadBatch(batch.id)">{{ batch.batchNo }} · {{ batch.targetName }}</button>
+                @click="loadBatch(batch.id)">
+{{ batch.batchNo }} · {{ batch.targetName }}
+</button>
       </li>
     </ul>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -182,8 +184,10 @@ defineExpose({ loadBatch })
         <h3>{{ view.batch.batchNo }} · {{ view.batch.targetName }}</h3>
         <span class="badge badge--blue">{{ batchLabels[view.batch.status] }}</span>
       </div>
-      <p>应发 {{ view.items.length }} 件 · 实发 {{ view.items.filter(item => item.sentEventId).length }} 件 ·
-        实收 {{ view.items.filter(item => item.status === 'RECEIVED').length }} 件 · 差异 {{ view.differences.length }} 条</p>
+      <p>
+应发 {{ view.items.length }} 件 · 实发 {{ view.items.filter(item => item.sentEventId).length }} 件 ·
+        实收 {{ view.items.filter(item => item.status === 'RECEIVED').length }} 件 · 差异 {{ view.differences.length }} 条
+</p>
       <details>
         <summary>逐票清单</summary>
         <ul class="transfer-list">
@@ -199,10 +203,14 @@ defineExpose({ loadBatch })
 
       <div v-if="driver && active" class="transfer-row">
         <button v-if="pending.length" type="button" :aria-pressed="mode === 'load'" :disabled="busy"
-                @click="mode = 'load'; clearForm(); focusScan()">装车接手</button>
+                @click="mode = 'load'; clearForm(); focusScan()">
+装车接手
+</button>
         <button v-if="sent.length || view.items.some(item => item.sentEventId)" type="button"
                 :aria-pressed="mode === 'arrival'" :disabled="busy"
-                @click="mode = 'arrival'; clearForm()">到站核对</button>
+                @click="mode = 'arrival'; clearForm()">
+到站核对
+</button>
       </div>
 
       <form v-if="active && !readOnly && ((phase === 'load' && pending.length)
@@ -252,8 +260,10 @@ defineExpose({ loadBatch })
             </template>
           </template>
           <label v-if="!driver">司机确认编号 <input v-model="confirmation" inputmode="numeric" pattern="[0-9]+" required></label>
-          <button type="submit">{{ driver ? (phase === 'load' ? '确认装车接手' : '确认到站核对')
-            : (phase === 'load' ? '确认装车实发' : '提交驿站验收') }}</button>
+          <button type="submit">
+{{ driver ? (phase === 'load' ? '确认装车接手' : '确认到站核对')
+            : (phase === 'load' ? '确认装车实发' : '提交驿站验收') }}
+</button>
           <label v-if="issued">司机交接凭证 <input :value="issued" readonly @focus="($event.target as HTMLInputElement).select()"></label>
         </fieldset>
       </form>

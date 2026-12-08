@@ -145,7 +145,9 @@ onBeforeUnmount(() => {
           type="button" :disabled="saving || memberLoading || !!memberError"
           :aria-label="`${member.status === 'ON_DUTY' ? '登记请假' : '恢复在岗'} · ${member.displayName}`"
           @click="changeStatus(member)"
-        >{{ member.status === 'ON_DUTY' ? '登记请假' : '恢复在岗' }}</button>
+        >
+{{ member.status === 'ON_DUTY' ? '登记请假' : '恢复在岗' }}
+</button>
       </li>
     </ul>
     <p v-else-if="members && !memberLoading">所选时点没有已登记的班次成员。</p>

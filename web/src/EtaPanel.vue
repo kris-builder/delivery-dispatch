@@ -87,7 +87,9 @@ defineExpose({ refresh })
         <span v-if="estimate.fallbackLevel === 'WIDE'"> · 已使用较宽范围</span>
       </p>
       <button v-if="parcelId || refreshable" type="button" :disabled="busy"
-        @click="parcelId ? refresh() : emit('refresh')">刷新估时</button>
+        @click="parcelId ? refresh() : emit('refresh')">
+刷新估时
+</button>
     </div>
   </section>
 </template>

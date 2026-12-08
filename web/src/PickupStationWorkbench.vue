@@ -89,7 +89,9 @@ async function submit() {
           <button type="button" :disabled="busy || inventory.page <= 1" @click="refresh(inventory.page - 1)">上一页</button>
           <span>第 {{ inventory.page }} 页</span>
           <button type="button" :disabled="busy || inventory.page * inventory.pageSize >= inventory.total"
-                  @click="refresh(inventory.page + 1)">下一页</button>
+                  @click="refresh(inventory.page + 1)">
+下一页
+</button>
         </div>
       </template>
     </section>

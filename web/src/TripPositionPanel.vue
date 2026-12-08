@@ -104,8 +104,10 @@ onUnmounted(() => {
     <p v-if="view?.remainingStops != null">目标站前还有 {{ view.remainingStops }} 站。</p>
     <p v-else-if="view?.courierName">目标件暂无待送的确认站点。</p>
     <template v-if="view?.position">
-      <p>经度 {{ view.position.longitude.toFixed(6) }}，纬度 {{ view.position.latitude.toFixed(6) }}
-        （{{ view.position.coordinateSystem }}，精度 {{ Math.round(view.position.accuracyMeters) }} 米）</p>
+      <p>
+经度 {{ view.position.longitude.toFixed(6) }}，纬度 {{ view.position.latitude.toFixed(6) }}
+        （{{ view.position.coordinateSystem }}，精度 {{ Math.round(view.position.accuracyMeters) }} 米）
+</p>
       <p>采集于 <time :datetime="view.position.capturedAt">{{ timeFormatter.format(new Date(view.position.capturedAt)) }}</time>（北京时间）</p>
       <p v-if="view.nearbyAddress">附近地址 {{ view.nearbyAddress }}</p>
     </template>
@@ -115,8 +117,10 @@ onUnmounted(() => {
       <button v-if="view.remainingStops != null" type="button" :disabled="busy" @click="load('route')">计算剩余路程</button>
       <button type="button" :disabled="busy" @click="load('position')">刷新配送进度</button>
     </div>
-    <p v-if="route" role="status">道路距离 {{ kilometers.format(route.distanceMeters / 1000) }} 公里，
-      行驶时间 {{ Math.ceil(route.roadSeconds / 60) }} 分钟。</p>
+    <p v-if="route" role="status">
+道路距离 {{ kilometers.format(route.distanceMeters / 1000) }} 公里，
+      行驶时间 {{ Math.ceil(route.roadSeconds / 60) }} 分钟。
+</p>
     <p v-if="message" role="status">{{ message }}</p>
   </section>
 </template>

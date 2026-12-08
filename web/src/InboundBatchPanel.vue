@@ -355,9 +355,13 @@ async function saveQuarantine() {
             <strong>{{ result.message }}</strong>
             <button v-if="result.errorCode === 'WAYBILL_NOT_EXPECTED'
                          && !detail.quarantines.some(item => item.waybillNo === result.waybill)" type="button"
-                    :disabled="!!quarantineDraft" @click="beginQuarantine('UNLISTED', result.waybill)">暂存此件</button>
+                    :disabled="!!quarantineDraft" @click="beginQuarantine('UNLISTED', result.waybill)">
+暂存此件
+</button>
             <button v-if="result.errorCode === 'INBOUND_BATCH_MISMATCH' && scanning" type="button"
-                    :disabled="sending || queue.length > 0 || !!quarantineDraft" @click="switchBatch">切换批次</button>
+                    :disabled="sending || queue.length > 0 || !!quarantineDraft" @click="switchBatch">
+切换批次
+</button>
           </li>
         </ul>
         <div class="quarantine-actions" :class="{ prominent: mobile }">
@@ -392,12 +396,16 @@ async function saveQuarantine() {
       </div>
       <details v-if="detail.quarantines.length">
         <summary>隔离和暂存明细（{{ detail.quarantines.length }}）</summary>
-        <p>{{ quarantineNames.DAMAGED }} {{ quarantineCounts.DAMAGED }} · {{ quarantineNames.MISSING_LABEL }}
-          {{ quarantineCounts.MISSING_LABEL }} · {{ quarantineNames.UNLISTED }} {{ quarantineCounts.UNLISTED }}</p>
+        <p>
+{{ quarantineNames.DAMAGED }} {{ quarantineCounts.DAMAGED }} · {{ quarantineNames.MISSING_LABEL }}
+          {{ quarantineCounts.MISSING_LABEL }} · {{ quarantineNames.UNLISTED }} {{ quarantineCounts.UNLISTED }}
+</p>
         <ul class="quarantine-lines">
           <li v-for="item in quarantineRows" :key="item.id">
-            <p><code>{{ item.waybillNo ?? item.temporaryNo }}</code> · {{ quarantineNames[item.kind] }}
-              · {{ quarantineStatuses[item.status] }}</p>
+            <p>
+<code>{{ item.waybillNo ?? item.temporaryNo }}</code> · {{ quarantineNames[item.kind] }}
+              · {{ quarantineStatuses[item.status] }}
+</p>
             <p v-if="item.note || item.evidenceRef">
               {{ item.note }}<template v-if="item.evidenceRef">{{ item.note ? ' · ' : '' }}凭证 {{ item.evidenceRef }}</template>
             </p>
@@ -408,11 +416,15 @@ async function saveQuarantine() {
                 核实批次 {{ batches.find(batch => batch.id === item.review?.targetBatchId)?.sourceBatchNo }}
               </p>
               <p>核实依据 · {{ item.review.evidence }}</p>
-              <p>核实时间 <time :datetime="item.review.verifiedAt">{{ stationTime.format(item.review.verifiedAt) }}</time>
-                · 调度编号 {{ item.review.reviewedBy }}</p>
+              <p>
+核实时间 <time :datetime="item.review.verifiedAt">{{ stationTime.format(item.review.verifiedAt) }}</time>
+                · 调度编号 {{ item.review.reviewedBy }}
+</p>
             </template>
             <button v-else-if="dispatcher && item.kind !== 'DAMAGED' && item.status === 'UPSTREAM_REVIEW'"
-                    type="button" :disabled="!!reviewing || loading" @click="reviewing = item">核对处理</button>
+                    type="button" :disabled="!!reviewing || loading" @click="reviewing = item">
+核对处理
+</button>
             <QuarantineReviewPanel
               v-if="reviewing?.id === item.id && item.kind !== 'DAMAGED'"
               :batch-id="detail.id"
