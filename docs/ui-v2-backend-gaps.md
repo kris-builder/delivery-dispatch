@@ -1,7 +1,8 @@
 # UI v2 对齐原型后的后端接口缺口清单
 
-对照菜鸟 / 顺丰 / 快递100 / AfterShip / ShipStation 五个真实产品做细节对齐后，前端能自洽的部分已全部落地（见 exp/ui-v2）。
-以下是对不上的后端契约，按影响排序。每条附代码证据与建议契约，均未经后端改动验证。
+> **状态更新（V28 已全量补齐）**：以下 1–7 项后端缺口已通过 Flyway `V28__industry_alignment_recipient_pickup_code_and_preferences.sql`、Java 后端契约与 `web/` 前端真实接线全部落地并通过全量回归（后端 202 项 + 前端 49 项）。
+
+对照菜鸟 / 顺丰 / 快递100 / AfterShip / ShipStation 五个真实产品做细节对齐后，前端与 V28 后端已全量对接。以下是历史缺口基线与解决说明：
 
 ## 1. staff 侧没有运单列表 / 搜索 / 分页接口（阻塞全量运单检索）
 - 证据：`delivery/src/main/java/org/example/delivery/fulfillment/InboundController.java:117-121`

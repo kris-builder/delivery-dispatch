@@ -16,6 +16,7 @@ const filter = ref('')
 const waybill = ref('')
 const scanInput = ref<HTMLInputElement | null>(null)
 const action = ref<Action>('shelvings')
+const pickupCode = ref('')
 const shelf = ref('')
 const reason = ref('')
 const actionLabels = {
@@ -23,7 +24,6 @@ const actionLabels = {
   'pickup-confirmations': '核销自取',
   'home-delivery-requests': '登记改上门诉求',
 }
-// 扫入的演示运单命中收件人偏好时，派前强提醒（真实偏好以后端下发为准）
 
 async function load(page: number) {
   const query = new URLSearchParams({ page: String(page) })
@@ -41,13 +41,14 @@ onMounted(() => refresh())
 async function submit() {
   let saved = false
   await run(async () => {
-    const data: { waybillNo: string; shelf?: string; reason?: string } = { waybillNo: waybill.value.trim() }
+    const data: { waybillNo: string; pickupCode?: string; shelf?: string; reason?: string } = { waybillNo: waybill.value.trim() }
     if (action.value === 'shelvings' && shelf.value.trim()) data.shelf = shelf.value.trim()
+    if (action.value === 'pickup-confirmations' && pickupCode.value.trim()) data.pickupCode = pickupCode.value.trim()
     if (action.value === 'home-delivery-requests') data.reason = reason.value.trim()
     await write(`${base}/${action.value}`, data)
     saved = true
     status.value = `${data.waybillNo} · ${actionLabels[action.value]}已登记。`
-    waybill.value = reason.value = ''
+    waybill.value = reason.value = pickupCode.value = ''
     await load(1)
   })
   await nextTick()
@@ -105,6 +106,9 @@ async function submit() {
             </select>
           </label>
           <label>本站实物运单 <input ref="scanInput" v-model="waybill" maxlength="64" required></label>
+          <label v-if="action === 'pickup-confirmations'">取件码（选填）
+            <input v-model.trim="pickupCode" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="off">
+          </label>
           <label v-if="action === 'shelvings'">货架位置（选填） <input v-model="shelf" maxlength="128"></label>
           <label v-if="action === 'home-delivery-requests'">收件人诉求 <input v-model="reason" maxlength="500" required></label>
           <button type="submit">{{ actionLabels[action] }}</button>

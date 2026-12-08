@@ -1,7 +1,9 @@
-import { requestJson } from './api'
+import { putJson, requestJson } from './api'
 import type { ActualDelivery, EtaEstimate } from './etaApi'
 
-export type TrackingEvent = {
+import type { ParcelRecipient, TimelineActor } from './parcelBoard'
+
+export type TrackingEvent = TimelineActor & {
   eventType: string
   label: string
   occurredAt: string
@@ -9,7 +11,7 @@ export type TrackingEvent = {
   stationAddress?: string
 }
 
-export type RecipientParcel = {
+export type RecipientParcel = ParcelRecipient & {
   parcelId: string
   waybillNo: string
   latestEvent: TrackingEvent | null
@@ -22,7 +24,9 @@ export type RecipientParcelPage = {
   total: number
 }
 
-export type RecipientParcelDetail = {
+export type ContactPreference = 'CALL_BEFORE' | 'SMS_ONLY' | 'DO_NOT_CALL'
+
+export type RecipientParcelDetail = ParcelRecipient & {
   homeOnly: boolean
   parcelId: string
   waybillNo: string
@@ -30,6 +34,34 @@ export type RecipientParcelDetail = {
   timeline: TrackingEvent[]
   eta: EtaEstimate | null
   actualDelivery: ActualDelivery | null
+  preferenceTimeWindow?: string | null
+  preferenceLeaveAtDoor?: boolean
+  preferenceContactMode?: ContactPreference | null
+}
+
+export type RecipientPickupCode = {
+  parcelId: string
+  waybillNo: string
+  pickupCode: string
+  stationName: string | null
+  stationAddress: string | null
+  readyAt: string
+}
+
+export type RecipientPreference = {
+  parcelId: string
+  homeOnly: boolean
+  timeWindow: string | null
+  leaveAtDoor: boolean
+  contactPreference: ContactPreference | null
+}
+
+export function getRecipientPickupCode(parcelId: string, signal?: AbortSignal) {
+  return requestJson<RecipientPickupCode>(`/me/parcels/${encodeURIComponent(parcelId)}/pickup-code`, { signal })
+}
+
+export function putRecipientPreference(preference: RecipientPreference) {
+  return putJson<RecipientPreference>('/recipient/preferences', preference)
 }
 
 export function listRecipientParcels(page: number) {

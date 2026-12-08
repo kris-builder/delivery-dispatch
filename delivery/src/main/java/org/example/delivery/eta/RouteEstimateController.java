@@ -1,6 +1,7 @@
 package org.example.delivery.eta;
 
 import java.util.List;
+import java.util.Map;
 
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.web.ApiProblems;
@@ -59,6 +60,24 @@ class RouteEstimateController {
         return estimates.staffEstimate(employee, parcelId);
     }
 
+    @PostMapping("/route-estimates:batch")
+    BatchEstimates batch(@AuthenticationPrincipal EmployeePrincipal employee, @RequestBody BatchRequest input) {
+        if (input.parcelIds() == null || input.parcelIds().isEmpty() || input.parcelIds().size() > 100) {
+            throw invalidBatch();
+        }
+        List<Long> ids;
+        try {
+            ids = input.parcelIds().stream().map(value -> decimal(value, 1)).toList();
+        } catch (ApiProblems.Failure invalid) {
+            throw invalidBatch();
+        }
+        return new BatchEstimates(estimates.staffBatch(employee, ids));
+    }
+
+    private static ApiProblems.Failure invalidBatch() {
+        return new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请提供 1 至 100 个有效运单标识。");
+    }
+
     private static TripRoutes.StopRequest stop(RouteStop input) {
         if (input == null || input.parcelIds() == null || input.displayName() == null || !input.displayName().isTextual()) {
             throw invalidRoute();
@@ -96,6 +115,8 @@ class RouteEstimateController {
         return new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_ROUTE", "请检查停靠顺序、运单标识和趟次版本。");
     }
 
+    record BatchRequest(List<JsonNode> parcelIds) {}
+    record BatchEstimates(Map<String, RouteEstimates.StaffEstimate> items) {}
     record RouteOrder(JsonNode expectedRouteVersion, List<RouteStop> stops) {}
     record RouteStop(JsonNode displayName, List<JsonNode> parcelIds, JsonNode coordinates) {}
     record StopSkip(JsonNode expectedRouteVersion, JsonNode stopNo) {}

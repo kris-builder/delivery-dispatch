@@ -163,10 +163,10 @@ class InboundBatches {
 
     private void insertExpected(long unit, long batch, SourceParcel parcel, LocalDateTime now) {
         jdbc.sql("""
-                INSERT INTO parcel (network_id, waybill_no, recipient_phone, street, community, address, created_at, updated_at)
-                VALUES (:unit, :waybill, :phone, :street, :community, :address, :now, :now)
-                ON DUPLICATE KEY UPDATE id = parcel.id
-                """).param("unit", unit).param("waybill", parcel.waybillNo()).param("phone", parcel.recipientPhone())
+                INSERT INTO parcel (network_id, waybill_no, recipient_phone, recipient_name, street, community, address, created_at, updated_at)
+                VALUES (:unit, :waybill, :phone, :name, :street, :community, :address, :now, :now) AS incoming
+                ON DUPLICATE KEY UPDATE recipient_name = COALESCE(NULLIF(parcel.recipient_name, ''), incoming.recipient_name)
+                """).param("unit", unit).param("waybill", parcel.waybillNo()).param("phone", parcel.recipientPhone()).param("name", parcel.recipientName())
                 .param("street", parcel.street()).param("community", parcel.community()).param("address", parcel.address())
                 .param("now", now).update();
         if (parcel.brandCode() != null) {
@@ -184,11 +184,11 @@ class InboundBatches {
             }
         }
         jdbc.sql("""
-                INSERT INTO inbound_expected (batch_id, parcel_id, recipient_phone, street, community, address, imported_at)
-                SELECT :batch, id, :phone, :street, :community, :address, :now FROM parcel
+                INSERT INTO inbound_expected (batch_id, parcel_id, recipient_phone, recipient_name, street, community, address, imported_at)
+                SELECT :batch, id, :phone, :name, :street, :community, :address, :now FROM parcel
                 WHERE network_id = :unit AND waybill_no = :waybill
                 """).param("batch", batch).param("unit", unit).param("waybill", parcel.waybillNo())
-                .param("phone", parcel.recipientPhone()).param("street", parcel.street()).param("community", parcel.community())
+                .param("phone", parcel.recipientPhone()).param("name", parcel.recipientName()).param("street", parcel.street()).param("community", parcel.community())
                 .param("address", parcel.address()).param("now", now).update();
     }
 
@@ -204,7 +204,8 @@ class InboundBatches {
             }
             return new SourceParcel(waybill.waybillNo(), optionalText(line.recipientPhone(), 20, "收件联系方式"),
                     optionalText(line.street(), 128, "街道"), optionalText(line.community(), 128, "小区"),
-                    optionalText(line.address(), 255, "地址"), waybill.brandCode(), waybill.gridCode());
+                    optionalText(line.address(), 255, "地址"), waybill.brandCode(), waybill.gridCode(),
+                    optionalText(line.recipientName(), 64, "收件人姓名"));
         }).sorted(Comparator.comparing(SourceParcel::waybillNo)).toList();
     }
 
@@ -217,11 +218,12 @@ class InboundBatches {
 
     record Manifest(JsonNode targetNetworkCode, JsonNode sourceBatchNo, List<ManifestLine> parcels) {}
     record ManifestLine(JsonNode waybillNo, JsonNode recipientPhone, JsonNode street, JsonNode community,
-                        JsonNode address, JsonNode brandCode, JsonNode brandPayload) {}
+                        JsonNode address, JsonNode brandCode, JsonNode brandPayload, JsonNode recipientName) {}
     // Omit unset additions so persisted fingerprints from legacy manifests still replay.
     private record SourceParcel(String waybillNo, String recipientPhone, String street, String community, String address,
                                 @JsonInclude(JsonInclude.Include.NON_NULL) String brandCode,
-                                @JsonInclude(JsonInclude.Include.NON_NULL) String gridCode) {}
+                                @JsonInclude(JsonInclude.Include.NON_NULL) String gridCode,
+                                @JsonInclude(JsonInclude.Include.NON_NULL) String recipientName) {}
     private record StoredManifest(long id, byte[] fingerprint) {}
     private record ReceiptCounts(long received, long assigned, long pending, long sortCredits) {}
     record ExpectedLine(String waybillNo, String street, String community) {}

@@ -2,9 +2,9 @@
 
 **所属 Spec** `docs/ui-v2-backend-gaps.md` + `docs/specs/tracking/0001-recipient-parcel-tracking.md` + `docs/specs/pickup-station/0001-transfer-and-receiving.md`
 
-**状态** `ready-for-agent`
+**状态** `dev-complete`
 
-**前置依赖 / Worktree** `main`（`e82f874`）；Worktree：`.worktrees/s9-01-v28-backend`，分支：`codex/s9-01-v28-backend`
+**前置依赖 / Worktree** 主线前置 `e82f874`，实际开发基线 `42533a8`。工作树 `.worktrees/s9-01-v28-backend`，分支 `codex/s9-01-v28-backend`。
 
 ## 必读范围（精准指针）
 
@@ -64,22 +64,34 @@
 
 ## 验收场景
 
-- [ ] `V28IndustryAlignmentMigrationTests.java` 在真实 MySQL 8.4.13 Testcontainers 验证空库与 V27 升级至 V28，断言 `version = '28' AND success = 1`。
-- [ ] `IndustryAlignmentTests.java` 在真实 MySQL 8.4.13 Testcontainers 验证：
+- [x] `V28IndustryAlignmentMigrationTests.java` 在真实 MySQL 8.4.13 Testcontainers 验证空库与 V27 升级至 V28，断言 `version = '28' AND success = 1`。
+- [x] `IndustryAlignmentTests.java` 在真实 MySQL 8.4.13 Testcontainers 验证：
   1. `GET /api/v1/staff/parcels` 精确单票兼容 + 分页/状态/片区/关键字检索 + 内嵌 ETA；
   2. `POST /api/v1/staff/route-estimates:batch` 批量估时与跨网点权限拦截；
   3. `WaybillLookup.Result` 与 `RecipientParcels.Detail` 返回 `recipientName`/`maskedPhone`/`address` 及时间线 `actorName`/`actorRole`、`ActualDelivery.proofUrl`；
   4. 驿站备货签发 `pickupCode` → 收件人 `GET /me/parcels/{id}/pickup-code` 读取（越权同构 404）→ 错码 409 拦截与正码核销（及仅凭 `pickupCode` 核销）；
   5. `PUT /api/v1/recipient/preferences` 读写 `homeOnly`/`timeWindow`/`leaveAtDoor`/`contactPreference`；
   6. Stage 8 `RecipientAiSupportTests` 回归全通过（AI Facade 绝不泄漏 `pickupCode`/门牌/手机号）。
-- [ ] 本地命令（开发必须实跑）：在 worktree `delivery/` 下加载 `. ..\scripts\use-local-tools.ps1`，运行 `./mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dtest=V28IndustryAlignmentMigrationTests,IndustryAlignmentTests,RecipientAiSupportTests,InboundBatchTests,StationPickupClosureHttpTests' test` 与 `./mvnw.cmd -B -ntp '-DskipTests' package`，全部退出码 0。
+- [x] 本地命令（开发必须实跑）：在 worktree `delivery/` 下加载 `. ..\scripts\use-local-tools.ps1`，运行 `./mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dtest=V28IndustryAlignmentMigrationTests,IndustryAlignmentTests,RecipientAiSupportTests,InboundBatchTests,StationPickupClosureHttpTests' test` 与 `./mvnw.cmd -B -ntp '-DskipTests' package`，全部退出码 0。
 
 ## 验收记录
 
-- **Source Branch / Source Commit**：
-- **Changed Files**：
-- **Tests / Test Results**：
-- **Unverified Items / Blockers**：
+- **Source Branch / Source Commit** `codex/s9-01-v28-backend` / `751067326f4c1cd91e1dc394c63c3385cb7348ae`。本票验收记录单独提交。
+- **Changed Files**
+  - `delivery/src/main/java/org/example/delivery/demo/` · `DemoShowcaseData.java`
+  - `delivery/src/main/java/org/example/delivery/eta/` · `RouteEstimateController.java`、`RouteEstimates.java`、`TripEta.java`
+  - `delivery/src/main/java/org/example/delivery/fulfillment/` · `InboundBatches.java`、`InboundController.java`、`InboundReceipts.java`、`ParcelReadFields.java`、`StationPickupCodes.java`、`StationPickups.java`、`WaybillLookup.java`
+  - `delivery/src/main/java/org/example/delivery/pickupstation/` · `StationPickupController.java`
+  - `delivery/src/main/java/org/example/delivery/tracking/` · `RecipientParcels.java`、`RecipientTrackingController.java`
+  - `delivery/src/main/resources/` · `application-demo-showcase.yaml`、`db/migration/V28__industry_alignment_recipient_pickup_code_and_preferences.sql`
+  - `delivery/src/test/java/org/example/delivery/` · `IndustryAlignmentTests.java`、`RecipientAiSupportTests.java`、`RecipientAuthTests.java`、`TripPresenceHttpTests.java`、`V28IndustryAlignmentMigrationTests.java`
+  - `tickets/active/fulfillment/01-v28-industry-alignment-backend.md`
+- **Tests / Test Results** 在工作树的 `delivery/` 执行，先加载 `. ..\scripts\use-local-tools.ps1`。脚本保留系统 Java 17，验证使用工作树 `delivery/target/s9-validation/` 内解压的 Corretto 21.0.13.1。
+  - `./mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dtest=V28IndustryAlignmentMigrationTests,IndustryAlignmentTests,RecipientAiSupportTests,InboundBatchTests,StationPickupClosureHttpTests' test` 退出码 0。MySQL 8.4.13 Testcontainers 上通过 21 项，失败、错误和跳过均为 0。迁移 2 项、行业接口 4 项、AI 客服 8 项、入站清单 6 项、驿站保管闭环 1 项。日志 `delivery/target/s9-validation/final-source.log`。
+  - `./mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dtest=RecipientAuthTests,InboundReceiptTests,TripPresenceHttpTests' test` 退出码 0。收件人认证 11 项、入站收货 20 项、趟次位置与 Redis 缓存 5 项全部通过，失败、错误和跳过均为 0。日志 `delivery/target/s9-validation/compatibility-verified.log`。
+  - `./mvnw.cmd -B -ntp '-DskipTests' package` 退出码 0，47 个测试源文件编译验证通过并生成可执行 JAR。日志 `delivery/target/s9-validation/package-final.log`。
+  - 开发自检通过 `git diff --cached --check`，核实工作树、分支和暂存路径。缺少 V28 时迁移红测的两条用例按预期找不到成功迁移记录，见 `delivery/target/s9-validation/migration-red.log`。首轮 Stage 8 熔断时序断言曾失败，指定组合后续复跑通过。带 `waybillNo` 的分页组合红测暴露 SQL 拼接缺少换行，修复后同一 HTTP 断言通过。补充回归将旧本人地址断言更新为本人详情显示地址、时间线保持脱敏，并覆盖 V27 的 Redis 跟踪投影在 V28 下重新填充。
+- **Unverified Items / Blockers** 开发无阻塞。独立 Review、合批全量 `verify`、S9-02 浏览器 E2E，以及真实凭证资源和扫码硬件待集成验收。
 
 ## Review 发现
 
@@ -89,11 +101,13 @@
 
 ## 交接摘要 (UTF-8)
 
-- **目标与基线**：基于 `main`（`e82f874`）落地 V28 数据库结构升级与 7 项业界对齐后端接口。
+- **目标与基线**：基于 `42533a8` 落地 V28 数据库结构升级与 7 项后端接口。
 - **本轮约束**：严守 `delivery/` 单目录边界，测试类必须 `*Tests.java`，守住员工/收件人会话互斥与 AI PII 脱敏红线。
 - **下一步**：提交分支后交独立只读审查，并与 S9-02 前端接线合批跑全量验证与真实浏览器端到端验收。
 
 ## 偏差登记与知识晋升（Deviations & Promotion）
 
-- **偏离原 Spec 的改动**：
-- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则**：
+- **实现细节** 员工批量 ETA 整批校验逐票权限，混入无权访问的运单返回与单票相同的 404。列表与批量 ETA 从 MySQL 批量读取已持久化估时，原单票估时仍支持现有道路增强。
+- **实现细节** 取件码以驿站为命名空间。备货在既有包裹、授权和约定锁之后取得驿站行锁，提交前避开同站当前待取凭证。演示补码复用同一分配机制。V28 前已经备货的非演示件可继续凭运单号核销。
+- **实现细节** 物理入站优先使用实收批次的姓名，批次姓名空缺时保留已补录姓名。收件偏好省略字段时保留已存值，显式 `null` 可清空时间窗和联络偏好。
+- **需晋升至 `tickets/STATE.md` 或 `docs/` 的长期规则** 暂无。

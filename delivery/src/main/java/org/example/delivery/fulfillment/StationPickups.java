@@ -2,6 +2,8 @@ package org.example.delivery.fulfillment;
 
 import java.util.List;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.station.TransferRoster;
@@ -39,15 +41,17 @@ public class StationPickups {
     private final InboundReceipts events;
     private final TransferCustody custody;
     private final ObjectMapper json;
+    private final StationPickupCodes codes;
 
     StationPickups(JdbcClient jdbc, TransferRoster roster, OperationReceipts operations, InboundReceipts events,
-                   TransferCustody custody, ObjectMapper json) {
+                   TransferCustody custody, ObjectMapper json, StationPickupCodes codes) {
         this.jdbc = jdbc;
         this.roster = roster;
         this.operations = operations;
         this.events = events;
         this.custody = custody;
         this.json = json;
+        this.codes = codes;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -64,33 +68,44 @@ public class StationPickups {
                 .param("network", actor.networkId()).param("station", station).param("waybill", waybill)
                 .param("status", status).query(Long.class).single();
         var items = jdbc.sql("""
-                SELECT p.id, p.waybill_no, pt.id AS point_id, p.stage, r.pickup_reference,
+                SELECT p.id, p.waybill_no, pt.id AS point_id, p.stage, r.pickup_reference, r.pickup_code,
                     CASE WHEN r.id IS NULL THEN 'RECEIVED' ELSE 'READY' END AS pickup_status
                 """ + INVENTORY + filter + " ORDER BY p.id DESC LIMIT :limit OFFSET :offset")
                 .param("network", actor.networkId()).param("station", station).param("waybill", waybill)
                 .param("status", status).param("limit", pageSize).param("offset", (long) (page - 1) * pageSize)
                 .query((row, index) -> new InventoryItem(row.getString("id"), row.getString("waybill_no"),
                         row.getString("point_id"), row.getString("stage"), row.getString("pickup_status"),
-                        row.getString("pickup_reference"))).list();
+                        row.getString("pickup_reference"), row.getString("pickup_code"))).list();
         return new Page(items, page, pageSize, total);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result record(EmployeePrincipal actor, long station, JsonNode scannedWaybill, String note,
                          String key, Action action) {
+        return record(actor, station, scannedWaybill, note, key, action, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Result record(EmployeePrincipal actor, long station, JsonNode scannedWaybill, String note,
+                         String key, Action action, String pickupCode) {
         requireStation(actor, station, action == Action.SHELVE);
-        if (scannedWaybill == null || !scannedWaybill.isTextual()) throw invalid();
-        String waybill = text(scannedWaybill.asText(), 64);
+        boolean hasWaybill = scannedWaybill != null && !scannedWaybill.isNull();
+        if ((hasWaybill && !scannedWaybill.isTextual()) || (!hasWaybill && pickupCode == null)) throw invalid();
+        String requestedWaybill = hasWaybill ? text(scannedWaybill.asText(), 64) : null;
+        if (pickupCode != null && !pickupCode.matches("[0-9]{6}")) throw codeMismatch();
         String detail = text(note, action == Action.SHELVE ? 128 : 500);
         if (action == Action.REQUEST_HOME && detail == null) throw invalid();
         OperationReceipts.requireOperationKey(key);
         var operation = operations.reserveOperation(actor.accountId(), action.command, key,
-                OperationReceipts.hash(json.writeValueAsBytes(new Request(station, waybill, detail))));
+                OperationReceipts.hash(json.writeValueAsBytes(new Request(station, requestedWaybill, detail, pickupCode))));
         if (operation.result() != null) {
             var prior = json.readValue(operation.result(), Result.class);
             roster.requireStationPoint(actor.networkId(), station, Long.parseLong(prior.pickupPointId()));
             return prior;
         }
+        String waybill = requestedWaybill == null
+                ? codes.waybillForCode(actor.networkId(), station, pickupCode).orElseThrow(StationPickups::codeMismatch)
+                : requestedWaybill;
         var parcel = jdbc.sql("""
                 SELECT id, holder_point_id, stage, holder_kind FROM parcel
                 WHERE network_id=:network AND waybill_no=:waybill FOR UPDATE
@@ -98,7 +113,7 @@ public class StationPickups {
                 .query((row, index) -> new Parcel(row.getLong("id"), row.getObject("holder_point_id", Long.class),
                         row.getString("stage"), row.getString("holder_kind"))).optional()
                 .filter(p -> "PICKUP_STATION".equals(p.holder()) && p.point() != null)
-                .orElseThrow(TransferRoster::notFound);
+                .orElseThrow(() -> requestedWaybill == null ? codeMismatch() : TransferRoster.notFound());
         var authorization = jdbc.sql("""
                 SELECT status, kind, unit_id, target_unit_id, transfer_item_id
                 FROM parcel_authorization WHERE parcel_id=:parcel FOR UPDATE
@@ -109,6 +124,9 @@ public class StationPickups {
                 SELECT pickup_point_id FROM delivery_agreement WHERE active_parcel_id=:parcel AND method='PICKUP' FOR SHARE
                 """).param("parcel", parcel.id()).query((row, index) -> row.getObject(1, Long.class))
                 .optional().orElse(null);
+        if (action == Action.SHELVE) {
+            codes.lockStation(actor.networkId(), station);
+        }
         roster.requireStationPoint(actor.networkId(), station, parcel.point());
         if (!parcel.point().equals(agreedPoint)) throw conflict();
         if (action == Action.PICKUP) {
@@ -128,12 +146,16 @@ public class StationPickups {
                         row.getString("address"), row.getString("condition_code")))
                 .optional().orElseThrow(StationPickups::conflict);
         var ready = jdbc.sql("""
-                SELECT id FROM delivery_result WHERE parcel_id=:parcel AND kind=:ready AND actual_point_id=:point
+                SELECT pickup_code FROM delivery_result WHERE parcel_id=:parcel AND kind=:ready AND actual_point_id=:point
                     AND event_id > :received ORDER BY id DESC LIMIT 1
                 """).param("parcel", parcel.id()).param("ready", READY).param("point", parcel.point())
-                .param("received", receipt.event()).query(Long.class).optional();
+                .param("received", receipt.event()).query((row, index) -> new Ready(row.getString("pickup_code"))).optional();
+        if (pickupCode != null && ready.filter(r -> pickupCode.equals(r.code())).isEmpty()) {
+            throw codeMismatch();
+        }
         if ((action == Action.SHELVE) == ready.isPresent()) throw conflict();
 
+        String issuedCode = action == Action.SHELVE ? codes.availableCode(actor.networkId(), station) : null;
         var now = BeijingTime.now();
         var details = json.createObjectNode().put("pickupPointId", parcel.point().toString());
         long fact;
@@ -166,18 +188,18 @@ public class StationPickups {
             fact = events.writeEvent(actor, parcel.id(), operation.id(), now, action.command, details);
             jdbc.sql("""
                     INSERT INTO delivery_result (parcel_id,event_id,kind,actual_point_id,point_name_snapshot,
-                        destination_snapshot,pickup_reference,completed_at)
-                    VALUES (:parcel,:event,:kind,:point,:name,:address,:shelf,:now)
+                        destination_snapshot,pickup_reference,pickup_code,completed_at)
+                    VALUES (:parcel,:event,:kind,:point,:name,:address,:shelf,:code,:now)
                     """).param("parcel", parcel.id()).param("event", fact).param("kind", action.command)
                     .param("point", parcel.point()).param("name", receipt.name()).param("address", receipt.address())
-                    .param("shelf", detail).param("now", now).update();
+                    .param("shelf", detail).param("code", issuedCode).param("now", now).update();
             if (action == Action.PICKUP) {
                 custody.giveToRecipient(parcel.id(), parcel.point(), fact, receipt.condition(), now);
                 jdbc.sql("DELETE FROM parcel_authorization WHERE parcel_id=:parcel").param("parcel", parcel.id()).update();
             }
         }
         var result = new Result(Long.toString(parcel.id()), waybill, parcel.point().toString(), action.command,
-                Long.toString(fact), BeijingTime.fromDatabase(now).toString());
+                Long.toString(fact), BeijingTime.fromDatabase(now).toString(), issuedCode);
         operations.completeOperation(operation.id(), result, now);
         return result;
     }
@@ -201,6 +223,10 @@ public class StationPickups {
         return new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请检查扫码内容或查询参数。");
     }
 
+    private static ApiProblems.Failure codeMismatch() {
+        return new ApiProblems.Failure(HttpStatus.CONFLICT, "PICKUP_CODE_MISMATCH", "取件码与当前待取包裹不匹配。");
+    }
+
     private static ApiProblems.Failure conflict() {
         return new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT", "运单当前状态或自取约定不允许该操作。");
     }
@@ -211,13 +237,15 @@ public class StationPickups {
         Action(String command) { this.command = command; }
     }
 
-    private record Request(long station, String waybill, String detail) {}
+    private record Request(long station, String waybill, String detail,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String pickupCode) {}
+    private record Ready(String code) {}
     private record Parcel(long id, Long point, String stage, String holder) {}
     private record Authorization(String status, String kind, long network, long station, long item) {}
     private record Receipt(long event, String name, String address, String condition) {}
     public record InventoryItem(String parcelId, String waybillNo, String pickupPointId, String stage,
-                                String status, String shelf) {}
+                                String status, String shelf, String pickupCode) {}
     public record Page(List<InventoryItem> items, int page, int pageSize, long total) {}
     public record Result(String parcelId, String waybillNo, String pickupPointId, String outcome, String factId,
-                         String occurredAt) {}
+                         String occurredAt, String pickupCode) {}
 }

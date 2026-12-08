@@ -152,10 +152,10 @@ class InboundReceipts {
                                   long operation, LocalDateTime now, Action action, long creditedEmployee, Waybill input) {
         long parcel = locked.id();
         ExpectedAddress expected = jdbc.sql("""
-                SELECT recipient_phone, street, community, address FROM inbound_expected
+                SELECT recipient_phone, recipient_name, street, community, address FROM inbound_expected
                 WHERE batch_id = :batch AND parcel_id = :parcel
                 """).param("batch", batch).param("parcel", parcel).query((row, index) -> new ExpectedAddress(
-                        row.getString("recipient_phone"), row.getString("street"), row.getString("community"),
+                        row.getString("recipient_phone"), row.getString("recipient_name"), row.getString("street"), row.getString("community"),
                         row.getString("address"))).optional().orElseThrow(() -> wrongBatch(parcel));
         String nextStage = ParcelStateMachine.advance(locked.stage(), action);
         var metadata = locked.metadata().merge(input);
@@ -167,12 +167,14 @@ class InboundReceipts {
         jdbc.sql("""
                 UPDATE parcel SET stage = :stage, holder_kind = 'NETWORK', holder_unit_id = :unit,
                     brand_code = :brand, grid_code = :grid,
-                    recipient_phone = :phone, street = :street, community = :community, address = :address,
+                    recipient_phone = :phone, recipient_name = COALESCE(:recipientName, recipient_name),
+                    street = :street, community = :community, address = :address,
                     address_area_id = :area, address_area_name = :areaName, pending_area_reason = :pending,
                     version = version + 1, updated_at = :now
                 WHERE id = :parcel
                 """).param("stage", nextStage).param("brand", metadata.brandCode()).param("grid", metadata.gridCode())
-                .param("unit", employee.unitId()).param("phone", expected.phone()).param("street", expected.street())
+                .param("unit", employee.unitId()).param("phone", expected.phone()).param("recipientName", expected.name())
+                .param("street", expected.street())
                 .param("community", expected.community()).param("address", expected.address()).param("area", areaId)
                 .param("areaName", name).param("pending", pending == null ? null : pending.name())
                 .param("now", now).param("parcel", parcel).update();
@@ -278,7 +280,7 @@ class InboundReceipts {
         }
     }
 
-    private record ExpectedAddress(String phone, String street, String community, String address) {}
+    private record ExpectedAddress(String phone, String name, String street, String community, String address) {}
     private record BrandedScan(long batchId, Waybill waybill) {}
     record LockedParcel(long id, String stage, Metadata metadata, long version) {}
     record Operation(int status, Receipt result) {}

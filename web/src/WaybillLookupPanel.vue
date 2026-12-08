@@ -2,31 +2,15 @@
 import { ref } from 'vue'
 import EtaPanel from './EtaPanel.vue'
 import TripPositionPanel from './TripPositionPanel.vue'
-import { ApiError, requestJson } from './api'
-import { classifyFromEventType, DEMO_WAYBILLS, DEMO_WAYBILL_MAP } from './demoData'
-import { pendingAreaReasons, type PendingAreaReason } from './inboundAreaReasons'
+import { ApiError } from './api'
+import { classifyFromEventType, DEMO_WAYBILL_NUMBERS } from './demoData'
+import { actorLabel, getStaffParcel, type StaffParcel } from './parcelBoard'
+import { pendingAreaReasons } from './inboundAreaReasons'
 import { BEIJING_ZONE } from './stationTime'
-
-interface Batch {
-  id: string
-  sourceBatchNo: string
-}
-
-interface Waybill {
-  parcelId: string
-  waybillNo: string
-  status: 'EXPECTED' | 'PENDING_AREA' | 'RECEIVED' | 'QUARANTINED' | 'RETURNED_UPSTREAM'
-  firstReceivedAt: string | null
-  receivedBatch: Batch | null
-  area: { name: string } | null
-  pendingAreaReason: PendingAreaReason | null
-  expectedBatches: Batch[]
-  events: { type: string; occurredAt: string }[]
-}
 
 const emit = defineEmits<{ sessionExpired: [] }>()
 const waybillNo = ref('')
-const result = ref<Waybill | null>(null)
+const result = ref<StaffParcel | null>(null)
 const loading = ref(false)
 const error = ref('')
 const statuses = {
@@ -56,8 +40,7 @@ async function lookup() {
   error.value = ''
   loading.value = true
   try {
-    const query = new URLSearchParams({ waybillNo: waybill })
-    result.value = await requestJson<Waybill>(`/staff/parcels?${query}`)
+    result.value = await getStaffParcel(waybill)
   } catch (failure) {
     if (failure instanceof ApiError && failure.status === 401) emit('sessionExpired')
     else error.value = failure instanceof ApiError ? failure.message : '暂时无法查件，请重试。'
@@ -89,14 +72,14 @@ function formatTime(value: string) {
     <div class="quick-chips" aria-label="演示运单快捷查询">
       <span class="chip-label">快捷查件：</span>
       <button
-        v-for="item in DEMO_WAYBILLS.slice(0, 4)"
-        :key="item.waybillNo"
+        v-for="number in DEMO_WAYBILL_NUMBERS"
+        :key="number"
         type="button"
         class="chip"
         :disabled="loading"
-        @click="quickLookup(item.waybillNo)"
+        @click="quickLookup(number)"
       >
-        {{ item.waybillNo.slice(-4) }} · {{ item.recipientName }}
+        {{ number }}
       </button>
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -109,12 +92,10 @@ function formatTime(value: string) {
         <span class="sub-status">{{ statuses[result.status] }}</span>
       </div>
       <dl>
-        <template v-if="DEMO_WAYBILL_MAP.get(result.waybillNo)">
-          <dt>收件人</dt>
-          <dd>{{ DEMO_WAYBILL_MAP.get(result.waybillNo)?.recipientName }}（{{ DEMO_WAYBILL_MAP.get(result.waybillNo)?.maskedPhone }}）</dd>
-          <dt>派送地址</dt>
-          <dd>{{ DEMO_WAYBILL_MAP.get(result.waybillNo)?.address }}</dd>
-        </template>
+        <dt>收件人</dt>
+        <dd>{{ result.recipientName || '—' }} {{ result.maskedPhone }}</dd>
+        <dt>派送地址</dt>
+        <dd>{{ result.address || '—' }}</dd>
         <dt>首次有效实收</dt>
         <dd><time v-if="result.firstReceivedAt" :datetime="result.firstReceivedAt">{{ formatTime(result.firstReceivedAt) }}</time><span v-else>尚未实收</span></dd>
         <template v-if="result.receivedBatch">
@@ -144,6 +125,7 @@ function formatTime(value: string) {
           <li v-for="(event, index) in result.events" :key="index">
             <time :datetime="event.occurredAt">{{ formatTime(event.occurredAt) }}</time>
             <strong>{{ eventNames[event.type] ?? event.type }}</strong>
+            <span v-if="event.actorName || event.actorRole"> · {{ actorLabel(event.actorName, event.actorRole) }}</span>
           </li>
         </ul>
       </details>

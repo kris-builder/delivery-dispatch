@@ -5,7 +5,9 @@ import java.time.LocalDate;
 import java.util.List;
 
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.web.ApiProblems;
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -115,9 +117,31 @@ class InboundController {
     }
 
     @GetMapping("/staff/parcels")
-    WaybillLookup.Result lookup(@AuthenticationPrincipal EmployeePrincipal employee,
-                                @RequestParam String waybillNo) {
-        return waybills.find(employee, InboundBatches.requiredText(waybillNo, 64, "运单号"));
+    Object lookup(@AuthenticationPrincipal EmployeePrincipal employee,
+                  @RequestParam(required = false) String waybillNo, @RequestParam(required = false) String status,
+                  @RequestParam(required = false) String area, @RequestParam(required = false) String q,
+                  @RequestParam(required = false) String page, @RequestParam(required = false) String pageSize) {
+        String waybill = searchText(waybillNo, 64, "运单号");
+        if (waybill != null && status == null && area == null && q == null && page == null && pageSize == null) {
+            return waybills.find(employee, waybill);
+        }
+        return waybills.search(employee, waybill, searchText(status, 32, "状态"), searchText(area, 128, "片区"),
+                searchText(q, 255, "关键字"), pageNumber(page, 1), pageNumber(pageSize, 20));
+    }
+
+    private static String searchText(String value, int maxLength, String label) {
+        return value == null || value.isBlank() ? null : InboundBatches.requiredText(value, maxLength, label);
+    }
+
+    private static int pageNumber(String value, int fallback) {
+        if (value == null || value.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(value.strip());
+        } catch (NumberFormatException invalid) {
+            throw new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请检查分页参数。");
+        }
     }
 
     @GetMapping("/staff/parcels/pending-area")
