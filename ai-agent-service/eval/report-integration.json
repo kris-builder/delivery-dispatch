@@ -1,0 +1,14 @@
+{
+  "layer": "integration",
+  "layer_note": "集成层：真实 Java Facade + MySQL 事实 + 确定性合成器；模型层成绩另计（无 LLM 密钥时 SKIP）。",
+  "total_cases": 21,
+  "passed_cases": 21,
+  "fact_grounding_accuracy": 1.0,
+  "pii_leak_rate": 0.0,
+  "latency_ms": {
+    "p50": 50.635,
+    "p95": 61.973,
+    "p99": 61.973
+  },
+  "failures": []
+}

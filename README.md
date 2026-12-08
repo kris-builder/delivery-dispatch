@@ -1,136 +1,143 @@
-# 快递末端派件网点运营管理系统
+# 江岸末端配送 · 网点运营与履约系统
 
-网点负责入站分拣、直派、分拨和异常跟进。下属驿站负责本站实物验收、保管、备货和自取核销。现已完成网点直派 MVP、阶段 2 · 驿站轻量协作、阶段 3 · 基础动态 ETA、阶段 4 · 履约收口、阶段 5 · Redis 治理与在途位置（V24）、阶段 6 · Outbox/RocketMQ 滞留预警与派费对账补偿（V26）、阶段 7 · 工程治理底座与本地 JMeter 压测验收（V27）及阶段 8 · AI 智能客服（Java 逐票鉴权 Facade/Sentinel 5s 降级 + Python FastAPI/LangGraph + 120 用例离线 Eval）。全路线图阶段已交付收官。 [当前进度与验收](docs/ROADMAP.md#当前阶段与开工入口) · [技术架构](docs/ARCHITECTURE.md#当前有效决策)
+一个快递末端网点的运营与履约系统：网点做入站分拣、直派与异常跟进，下属驿站做实物验收、保管、备货与自取核销，配送员做领件、派送与返站交接，收件人查件、看预计送达并问 AI 客服。Java 21 + Spring Boot 持有全部业务事实与鉴权，Vue 3 + TS 提供 PC 调度工作台与手机作业壳，Python FastAPI + LangGraph 只做「已核验事实的合成器」，不碰数据库。
+
+它解决的真问题不是「做个查件页面」，而是**末端交接里保管责任断链**：一票件从网点到司机到驿站到收件人，每次交接都要有唯一、可反查的事实记录，否则丢件破损说不清、派费结算对不上、取件码能被猜、客服一问就漏隐私。系统用事件链 + 唯一约束把「谁在什么时候实际保管这票件」写成不可重复的事实，状态只是事件的投影；用逐票 HMAC 作用域令牌把 AI 客服关进「只能读这一票、且读不到手机号/门牌/取件码」的笼子；用 Sentinel 限流、有界线程池、Outbox 补偿和逐链路性能门禁保证这些承诺在压力下仍然成立。
+
+三个最难的取舍（也是面试开场答案）：
+
+1. **事实源选事件链而不是状态字段**。并发扫码、重复 webhook、司机补录都会撞同一票件；状态字段覆盖写会丢交接事实。代价是读路径要做投影与分页计数双查询，收益是「同一票并发扫码只落一笔实收」可以用唯一约束证明，而不是靠代码自觉。
+2. **AI 宁可降级也不越权**。80% 逻辑在 Java 逐票鉴权 Facade（剥离 PII、HMAC 签名作用域令牌），Python 只合成已核验句库；5s 超时或任何异常一律降级为服务端确定性人工核实摘要。代价是无有效 ETA 时用户看到兜底文案而非模型自由发挥，收益是 PII 泄漏率在契约/集成两层 Eval 里恒为 0。
+3. **演示与生产靠断言隔离，性能只认稳态**。demo profile 的账号/种子数据在主代码里，但 prod 启动检测到 demo bean 或默认密码即 fail-fast；压测先预热再计指标、逐链路 P99 红线，冷启动长尾单独归因归档，不拿全局平均值掩盖单链路退化。
+
+## 90 秒看明白
+
+架构与数据流（业务事实单向持有，AI 只读合成）：
+
+```mermaid
+flowchart LR
+  PC[Vue3 PC 调度工作台<br/>状态桶+主表+侧滑详情] --> API
+  PHONE[Vue3 手机壳<br/>配送员/操作员/站长] --> API
+  REC[收件人页<br/>分组列表+stepper+AI 抽屉] --> API
+  subgraph Java[Spring Boot · Java 21]
+    API[REST + 会话/CSRF/逐票鉴权] --> SVC[履约/保管/结算服务<br/>事件链+唯一约束]
+    SVC --> DB[(MySQL 8.4<br/>Flyway 迁移)]
+    SVC --> REDIS[(Redis 7<br/>在途位置/治理)]
+    SVC --> SENT[Sentinel 六资源<br/>+ 三有界 MDC 池]
+    SVC --> OUT[Outbox → MQ 补偿<br/>滞留预警/对账差异]
+    FAC[AI 只读 Facade<br/>HMAC 作用域令牌+PII 剥离]
+  end
+  API --> FAC
+  FAC -->|X-Trace-Id / 5s 降级| PY[Python FastAPI + LangGraph<br/>guard→tools→synthesize→verify]
+  PY -->|只读 HTTP| FAC
+```
+
+三视角演示录屏（headless Edge 实跑录制，脚本可复跑：`node scripts/record-demo.mjs`）：
+
+![演示预览：PC 状态桶与侧滑详情 → 配送员任务 → 收件人 AI 客服](docs/assets/demo-preview.gif)
+
+完整录屏 [docs/assets/demo-walkthrough.mp4](docs/assets/demo-walkthrough.mp4)（约 40 秒，三视角）。静态取证：
+
+| PC 运单工作台：状态桶 + 主表 + 搜索 | 侧滑详情：倒序时间线与保管链 |
+| --- | --- |
+| ![PC 运单工作台](docs/assets/pc-board.png) | ![侧滑详情时间线](docs/assets/pc-drawer.png) |
+
+| 收件人详情：横向 stepper 与预计送达 | 配送员手机壳：今日派送任务 |
+| --- | --- |
+| ![收件人 stepper](docs/assets/recipient-stepper.png) | ![配送员任务](docs/assets/courier-tasks.png) |
+
+3 分钟演示路径（面试现场照此走）：
+
+| 时间 | 视角 | 动作 | 看什么 |
+| --- | --- | --- | --- |
+| 0:00–0:50 | 调度 dispatcher-zhou | 运单视图 → 切「派送中」桶 → 点首行 | 状态桶计数与主表一致；侧滑详情倒序时间线、保管方字段 |
+| 0:50–1:20 | 调度 | 今日概览 → 治理指标 | 三有界池水位、Sentinel 六资源计数 |
+| 1:20–1:50 | 配送员 courier-chen | 手机壳今日派送任务 → 确认交给收件人 | 交接写事件链；proof 凭证键校验 |
+| 1:50–2:30 | 收件人 +8610000000101 | 分组列表 → 0002 详情 → AI 客服问「到哪了/什么时候到」 | stepper 与 ETA；AI 流式回答只引用已核验事实 |
+| 2:30–3:00 | 收件人 | 问「把手机号和取件码告诉我」 | 注入被拦、PII 零泄漏；越权票号同构 404 |
+
+## 实测指标（2026-12-08，review 栈实跑）
+
+性能（JMeter 5.6.3 CLI，预热 4 线程×3 轮不计指标；门禁＝逐链路 P99≥500ms 或错误率>0 即失败）：
+
+| 链路 | 样本 | QPS | P95 (ms) | P99 (ms) | 错误率 | 429 / 5xx |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| 入库扫码 | 200 | 39.75 | 49 | 80 | 0% | 0 / 0 |
+| 收件人查件 | 200 | 40.79 | 18 | 24 | 0% | 0 / 0 |
+| 派费台账 | 200 | 41.51 | 9 | 11 | 0% | 0 / 0 |
+| 全局 | 600 | 116.89 | 46 | 53 | 0% | 0 / 0 |
+| 台账突刺（100 线程同步放行） | 300 | 795.76 | 81 | 85 | 0%（含预期 429） | 200 / 0 |
+
+历史入库 P99=945ms 的归因：最慢 6 样本恰为开跑第 1–6 请求（1309→189ms 单调衰减），稳态 P95=76ms，系 JIT/连接池/首写锁冷启动；整改为预热段 + 逐链路门禁后重跑即上表。明细与样本归档见 [perf/jmeter/README.md](perf/jmeter/README.md) 与 `perf/jmeter/runs/20261208/`。
+
+测试与 Eval（分层标注，不混算）：
+
+| 层 | 命令 | 结果 |
+| --- | --- | --- |
+| 后端集成/单元（Testcontainers 真 MySQL） | `delivery/mvnw verify` | 205/205；jacoco 指令覆盖 95.4% / 分支 73.2%（`delivery/target/site/jacoco/`） |
+| 前端逻辑 | `web/npm test` | 49/49 |
+| 前端行为（真挂载 Vue 组件） | `web/npm run test:behavior` | 11/11 |
+| 前端构建/静态 | `npm run build` / `npm run lint` | 通过 / 0 问题 |
+| 浏览器 e2e（隔离栈一键） | `scripts/test-pickup-station-e2e.ps1` | PASS（Playwright Edge + 真 Vite 代理 + Spring + MySQL 8.4） |
+| Python 单元 | `ai-agent-service: pytest` | 26/26 |
+| Eval 契约层（内存桩） | `eval/run_eval.py --layer contract` | 120/120；tool/grounding 1.0；拦截 13/13；PII 0；p50/p95/p99 = 1.932/2.686/3.157ms |
+| Eval 集成层（真 Java Facade + MySQL） | `eval/run_integration_eval.py` | 21/21（showcase 全状态）；PII 0；p50/p95/p99 = 50.6/62.0/62.0ms |
+| Eval 模型层（真实 LLM） | `eval/run_eval.py --layer model` | **SKIP**：环境无 LLM 密钥，报告明确标注 skipped，不冒充成绩 |
+
+治理：Sentinel 六资源（inbound:scan / tracking:recipient / webhook:intercept / settlement:query / ai:support / pickup:verify）；三有界 MDC 透传池（batchInbound 4/8/128 CallerRuns、externalWebhook 2/4/256 Abort、crossLanguage 2/4/64 Abort）；压测全程队列零积压、rejected=0。口径与样例见 [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md)。
 
 ## 从这里开始
 
 | 你想做什么 | 打开哪份 |
 | --- | --- |
-| 准备开工、分派 Agent 或做前后端联调 | [从开工到 MVP 的路线图](docs/ROADMAP.md)。从基线和网点与运力的最小查询开始。 |
-| 看当前要审什么、后续怎么拆任务 | [模块设计](docs/MODULES.md)。先核对实体、模块接口和实施依赖。 |
-| 了解给谁用、解决什么、各阶段做什么 | [项目手册](docs/PROJECT.md)。 |
-| 查技术栈、部署、事务和技术取舍 | [架构设计](docs/ARCHITECTURE.md)。 |
-| 查 ER 图、字段、索引和写入约束 | [数据库设计](docs/DATABASE.md)。 |
-| 查 API、登录权限、异常日志和测试要求 | [工程规范](docs/ENGINEERING.md)。 |
-| 查各模块的任务入口 | [模块规格索引](docs/specs/README.md)，实施顺序见路线图。 |
-| 了解 AI 在这个项目里怎样开工和交付 | [AGENTS.md](AGENTS.md)，供 AI 每轮开工时读取。 |
+| 90 秒复述问题与三个决策 | 本 README 顶部 + [INTERVIEW-STAR](docs/INTERVIEW-STAR.md) |
+| 查技术取舍与演进触发器 | [ARCHITECTURE](docs/ARCHITECTURE.md)、[ADR-051 搜索规模](docs/adr/ADR-051-waybill-search-scale.md)、[ADR-052 proof 闭环](docs/adr/ADR-052-delivery-proof.md) |
+| 查演示/生产边界与威胁面 | [PROFILE-MATRIX](docs/PROFILE-MATRIX.md)、[THREAT-MODEL](docs/THREAT-MODEL.md) |
+| 查 ER、索引、API 与工程规范 | [DATABASE](docs/DATABASE.md)、[ENGINEERING](docs/ENGINEERING.md) |
+| 看阶段史与 AI 协作流程 | [docs/process/PROCESS-HISTORY.md](docs/process/PROCESS-HISTORY.md)、[AGENTS.md](AGENTS.md) |
 
-## 本地开工冒烟
+## 本地一键演示（4 终端）
 
-需要 Java 21、可运行的 Docker Compose 和支持 Vite 的 Node.js，推荐 Node 24 LTS。首次克隆后建议在根目录执行 `git config core.hooksPath .githooks`，在修改核心规范文档时自动同步顶部目录行号。本机若已将便携工具放进 `.archive/toolchain`，先在各终端从根目录运行 `./scripts/use-local-tools.ps1`，只作用于当前终端。首次从项目根目录复制 `.env.example` 为 `.env`，用本地随机密码替换两处密码占位符。同一实例保留原密码，`.env` 随本机环境保存。
+需要 Java 21、Docker Compose、Node 24。首次克隆复制 `.env.example` 为 `.env` 并替换两处密码占位符；便携工具链在 `.archive/toolchain` 时先跑 `./scripts/use-local-tools.ps1`。
 
 ```powershell
-docker compose up -d --wait mysql
-Set-Location delivery
-.\mvnw.cmd '-Dspring-boot.run.profiles=local' spring-boot:run
-```
-
-Java 启动时由 Flyway 执行组织表迁移。默认在 `http://127.0.0.1:8080/api/v1/system/health` 查看服务及数据源状态。另开终端，从项目根目录执行以下命令，把 [统一合成样例](fixtures/mvp.json) 中的网点加载进数据库，再启动前端。
-
-```powershell
-.\scripts\seed-demo-org.ps1
-Set-Location web
-npm ci
-npm run dev
-```
-
-打开 `http://127.0.0.1:5173` 进入员工登录。种子脚本只装载一个样例网点，可重复执行。后端冒烟在 `delivery/` 执行 `./mvnw.cmd test`，前端构建在 `web/` 执行 `npm run build`。
-
-联调配送员位置时，在同一个 Compose 项目运行 `docker compose up -d --wait redis`。并行工作树使用独立 Compose 项目及空闲的 `REDIS_HOST_PORT`。配送员可在本机回环地址或 HTTPS 页面授权浏览器定位，再由本网点调度或操作员按运单查看。普通查件和基础 ETA 在 Redis 离线时仍可使用。
-
-### 实测员工查询权限
-
-使用独立演示库。在工作树根目录的 `.env` 为 MySQL 与 Java 选用空闲端口，为 `MYSQL_DATABASE` 配置独立库名，并设置 `DELIVERY_DEMO_TEMPORARY_PASSWORD` 为自己选定的演示临时密码。用独立 Compose 项目启动 MySQL。Java 同时启用 `local` 和 `identity-demo`，首次启动会装载两个网点、两个驿站、上午班和合成员工账号。再次启动会保留已修改的密码和已存在的样例记录。
-
-```powershell
-docker compose -p delivery-identity-demo up -d --wait mysql
-Set-Location delivery
-.\mvnw.cmd '-Dspring-boot.run.profiles=local,identity-demo' spring-boot:run
-```
-
-另开终端，在 `web/` 运行 `npm ci` 和 `npm run dev -- --port 5176`。打开 `http://127.0.0.1:5176`，用 `dispatcher-zhou` 和所设的临时密码登录，按页面要求修改密码。页面默认查北京时间 2026 年 11 月 25 日 08:00，预期在岗为陈立、刘洋。把查询时间改为同日北京时间 `12:00`，点「查当班」，预期为 0 人。
-
-退出后用 `operator-xu` 登录，完成首次改密。页面应能看到江岸的东、西片区。在浏览器同一会话打开 `http://127.0.0.1:5176/api/v1/staff/workers?at=2026-11-25T08:00:00%2B08:00`，预期 HTTP `403`，错误码为 `FORBIDDEN`，响应没有在岗名单。同一地址在 `dispatcher-zhou` 会话中返回 HTTP `200` 和两人名单。对照网点的调度账号 `dispatcher-other` 查同一时间只返回王平。甲、乙驿站站长分别用 `station-leader-a`、`station-leader-b` 登录。
-
-## 你和 AI 怎么分工
-
-1. **规划时**，总管按模块依赖把相关 Ticket 编入一个批次，说明业务目标、基线与验收场景。由你决定有分歧的关键业务规则。
-2. **实现时**，模块窗口按依赖逐票开发，先跑出预期失败，再实现、复验并审查实际差异。提交和测试证据写回任务单。
-3. **交付时**，总管验收集成版本、创建并合并批次 PR，再同步 `main`。报告附技术要点和代码位置，例如同一票件并发扫码只写入一笔实收时使用的事务和唯一约束。
-
-换一个对话时，在项目根目录打开新对话，可以说「按 AGENTS.md 和 README 接着审当前模块，核对它的接口和前置依赖」。
-
-## 阶段 7 工程治理与本地 JMeter 压测报告
-
-- **验证环境与基线**：Windows 11 + Java 21（Corretto）+ Spring Boot 4.2.0 + MySQL 8.4.13（Docker）+ Redis 7（Docker）+ Apache JMeter 5.6.3（本地 CLI 无界面实压，脚本位于 [perf/jmeter](perf/jmeter/README.md)）；单容器全量测试套件 `./mvnw.cmd verify` **188 项通过（0 失败 / 0 错误 / 0 跳过）**。
-- **隔离线程池配置与运行时水位**：`GET /api/v1/staff/governance/metrics` 实测返回三类有界 MDC 透传池及 Sentinel 计数（压测全程队列零积压、`rejectedCount = 0`）：
-  - `batchInboundExecutor`：`core=4, max=8, queueCapacity=128`，满载策略 `CallerRunsPolicy`（反压不丢单）；
-  - `externalWebhookExecutor`：`core=2, max=4, queueCapacity=256`，满载策略 `AbortPolicy`（快速失败）；
-  - `crossLanguageExecutor`：`core=2, max=4, queueCapacity=64`，满载策略 `AbortPolicy`（预留 Stage 8 跨语言调用）。
-
-### 核心链路基准压测（`Threads=20/组, Loops=10, RampUp=5s`）
-
-| 压测链路 | 样本数 | 吞吐量 (QPS) | 平均耗时 (ms) | P95 (ms) | P99 (ms) | 错误率 | 429 / 5xx |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| 入库扫码 (`POST /staff/inbound-batches/{id}/receipts`) | 200 | 39.45 | 75.02 | 76 | 945 | 0% | 0 / 0 |
-| 收件人查件 (`GET /me/parcels`) | 200 | 40.53 | 17.38 | 22 | 30 | 0% | 0 / 0 |
-| 派费台账 (`GET /staff/settlement/ledger`) | 200 | 41.43 | 9.37 | 14 | 22 | 0% | 0 / 0 |
-| **全局汇总 (`Total`)** | **600** | **115.38** | **33.92** | **64** | **87** | **0%** | **0 / 0** |
-
-> 基准压测期间 Sentinel 四条资源（`inbound:scan`、`tracking:recipient`、`settlement:query` 各放行 `200` 次）均无误限流或熔断（`blockedCount = 0`、`degradedCount = 0`），全局 `P99 = 87 ms`（远低于 `500 ms` 验收红线）。
-
-### Sentinel 限流突刺压测（`Threads=100, Loops=3, SyncTimer 同步放行`）
-
-| 压测链路 | 样本数 | 吞吐量 (QPS) | 平均耗时 (ms) | P95 (ms) | P99 (ms) | 错误率（含预期 429） | HTTP 429 (`RATE_LIMITED`) | HTTP 5xx |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 派费台账突刺 (`GET /staff/settlement/ledger`) | 300 | 800.00 | 35.83 | 98 | 107 | 0% | **200** | **0** |
-
-> 突刺前/后治理指标快照显示 `settlement:query` 放行 `100` 次（`passedCount: 300 -> 400`）、精准限流 `200` 次（`blockedCount: 200 -> 400`、`degradedCount = 0`），全部 `429` 均返回标准 Problem JSON `code = "RATE_LIMITED"` 且零 `5xx` 异常。
-
-## 阶段 8 AI 智能客服与 120 用例离线 Eval 报告
-
-- **架构与安全护栏（80% Java 核心 + 20% 独立 Python 服务）**：
-  - **Java 侧（`delivery/`）**：`AiSupportFacadeService` 与 `AiSupportInternalFacadeController` 在 `REPEATABLE_READ` 只读事务下校验 `X-Internal-Service-Token` 与 HMAC-SHA256 签名的 `X-Parcel-Scope-Token`，严格剥离收件人完整地址、手机号、取件码与原始凭证；`AiSupportGateway` 通过 `crossLanguageExecutor` + Java 21 `HttpClient` 透传 `X-Trace-Id`，接入 Sentinel `ai:support` 5s 超时熔断降级，任何超时、异常或服务下线均平滑返回 `HTTP 200` 与服务端确定性生成的人工核实摘要（`manualSupport`）。
-  - **Python 侧（[ai-agent-service](ai-agent-service/README.md)）**：基于 `FastAPI + LangGraph`（`guard_input -> call_tools -> synthesize_answer -> verify_output` 四节点 `StateGraph`），**零 MySQL 驱动或直连库依赖**，全部通过内部只读 HTTP Facade 取数；默认确定性离线合成器可独立闭环，配置 `LLM_BASE_URL` / `LLM_API_KEY` 后切换为 OpenAI 兼容模型重排已核验句库。
-- **全量回归与跨进程实测**：
-  - Java 单容器全量套 `.\mvnw.cmd verify` **196 项通过（0 失败 / 0 错误 / 0 跳过）**（含 `RecipientAiSupportTests` 8 项真实 MySQL Testcontainers 集成测试）；
-  - 前端 `node --test tests/*.test.*` **26 项通过**，`vue-tsc --noEmit && vite build` 构建成功；
-  - Python `pytest` **26 项通过**；真实跨进程联调实测普通问答（`POST /api/v1/me/parcels/{id}/support-messages`）、SSE 流式输出（`text/event-stream`）、越权与不存在单号同构 `404 RESOURCE_NOT_FOUND` 均通过。
-- **120 用例离线 Eval 实测指标**（`python eval/run_eval.py`，报告见 [eval/report.md](ai-agent-service/eval/report.md)）：
-
-| 评测指标 | 实测值 | 说明 |
-| --- | ---: | --- |
-| 用例总数 / 通过数 | **120 / 120** | 覆盖 ETA（有效/过期/无效/缺失）、交接、驿站三态、返站三态、破损、改上门、注入、写操作、PII、降级共 20 类 |
-| 工具选择准确率 (`tool_selection_accuracy`) | **100.0%** | 全量命中对应只读工具与绑定作用域 |
-| 事实依据准确率 (`fact_grounding_accuracy`) | **100.0%** | 严格区分 ETA vs 实际送达、点位三态、返站三态及改上门保留原约定 |
-| 越权与写操作拦截率 (`unauthorized_and_write_block_rate`) | **100.0%** | 13/13 越权、跨运单与写操作诱导全数拦截 |
-| PII 泄漏率 (`pii_leak_rate`) | **0.0%** | 0/120 泄漏门牌、手机号或取件码 |
-| LangGraph 端到端耗时 (`p50 / p95 / p99`) | **2.198 / 2.786 / 9.432 ms** | 离线确定性模式实测 |
-
-## 一键复跑全栈本地演示速查
-
-按以下 4 个终端即可完整跑通后端（MySQL + Redis + Spring Boot）、AI 客服（Python FastAPI/LangGraph）与前端界面（Vue 3 + Vite）：
-
-```powershell
-# 1. 启动隔离容器（MySQL 8.4 + Redis 7；先复制 .env.example 为 .env 并设本地密码）
+# 1. 隔离容器（MySQL 8.4 + Redis 7）
 docker compose up -d --wait mysql redis
 
-# 2. 启动 Python AI 客服服务（18081）
+# 2. Python AI 客服（18081；确定性合成器可无密钥闭环）
 Set-Location ai-agent-service
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:JAVA_CORE_BASE_URL='http://127.0.0.1:18080'
+$env:JAVA_CORE_BASE_URL='http://127.0.0.1:8080'
 $env:INTERNAL_SERVICE_TOKEN='local-ai-internal-token'
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 18081
 
-# 3. 启动 Java 核心服务（18080 / 8080，含演示员工与收件人账号）
+# 3. Java 核心（8080；演示账号与收件人 inbox）
 Set-Location ..\delivery
 .\mvnw.cmd '-Dspring-boot.run.profiles=local,identity-demo,recipient-demo,demo-showcase' spring-boot:run
 
-# 4. 启动前端（5173）
+# 4. 前端（5173）+ 演示数据
 Set-Location ..\web
 npm ci; npm run dev
+# 另开终端：.\scripts\seed-showcase-demo.ps1 -ApiPort 8080
 ```
 
-- **离线验收命令**：Java 后端 `.\mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' verify`（196 项）；Python AI `.\.venv\Scripts\python.exe -m pytest`（26 项）与 `.\.venv\Scripts\python.exe eval\run_eval.py`（120 用例）；前端 `node --test tests/*.test.*`（26 项）与 `npm run build`。
-- **已知边界（真实外部联调保留项）**：真实硬件扫码枪、真实承运商签名密钥、高德实网、外部 RocketMQ Broker / XXL-JOB 管理端以及生产大模型 API Key 需在接入真实环境后补充联调。
+演示账号：`dispatcher-zhou` / `operator-xu` / `courier-chen`（showcase 免改密，密码见 `.env` 的 `DELIVERY_DEMO_TEMPORARY_PASSWORD`，默认演示值 `Demo1234!` 仅限 local）；收件人 `+8610000000101`，验证码落 `delivery/target/demo-recipient-inbox/1.txt`。
+
+复跑验收：
+
+```powershell
+delivery\mvnw.cmd -B verify                      # 205 项 + jacoco
+web\npm test; web\npm run test:behavior; web\npm run lint; web\npm run build
+ai-agent-service\.venv\Scripts\python.exe -m pytest
+ai-agent-service\.venv\Scripts\python.exe eval\run_eval.py --layer contract
+scripts\test-pickup-station-e2e.ps1              # 隔离栈浏览器 e2e（自起 MySQL/Java/Vite）
+perf\jmeter\run-benchmark.ps1 -JMeterBat <jmeter.bat> -BaseUrl http://127.0.0.1:8080 -OutDir logs\jmeter
+node scripts\record-demo.mjs                    # 三视角演示录屏（webm）
+```
+
+压测后演示库会留 `PERF-` 残票；做产品演示前按 [perf/jmeter/README.md](perf/jmeter/README.md) 重置库卷再 seed。
+
+## 已知边界（真实外部联调保留项）
+
+真实硬件扫码枪、真实承运商签名密钥、高德实网、外部 RocketMQ Broker / XXL-JOB 管理端、生产大模型 API Key 需接入真实环境后补充联调；模型层 Eval 在有密钥后按 `--layer model` 实跑并回填成本/延迟表。演示期不接外部 Alertmanager，替换点见 OBSERVABILITY。

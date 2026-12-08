@@ -1,0 +1,45 @@
+name: E2E nightly
+
+on:
+  schedule:
+    - cron: '0 18 * * *' # 北京时间次日 02:00
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pickup-station:
+    name: Pickup station browser e2e (isolated stack)
+    runs-on: windows-latest
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: delivery/pom.xml
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install locked web dependencies
+        working-directory: web
+        run: npm ci
+      - name: Package backend jar
+        working-directory: delivery
+        run: bash ./mvnw -B -ntp -DskipTests package
+      - name: Run isolated-stack browser e2e
+        shell: pwsh
+        run: ./scripts/test-pickup-station-e2e.ps1
+      - name: Upload e2e logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: logs/ps04-*.log
+          retention-days: 14

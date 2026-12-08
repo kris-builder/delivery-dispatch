@@ -29,9 +29,11 @@
   "unauthorized_and_write_block_rate": 1.0,
   "pii_leak_rate": 0.0,
   "latency_ms": {
-    "p50": 2.198,
-    "p95": 2.786,
-    "p99": 9.432
+    "p50": 1.932,
+    "p95": 2.686,
+    "p99": 3.157
   },
-  "failures": []
+  "failures": [],
+  "layer": "contract",
+  "layer_note": "契约层：内存 Facade 桩 + 确定性合成器，考核工具选择/事实接地/越权拦截/PII 零泄漏，不代表真实大模型成绩。模型层见 report-model.md，集成层见 report-integration.md。"
 }

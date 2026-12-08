@@ -1,0 +1,6 @@
+{
+  "layer": "model",
+  "status": "skipped",
+  "reason": "LLM_API_KEY/LLM_MODEL 未配置；模型层成绩缺失，不得以契约层 120/120 冒充。",
+  "layer_note": "模型层：真实 LM 重排已核验句库。未配置密钥时明确 SKIP，不产生假成绩。"
+}
