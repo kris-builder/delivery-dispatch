@@ -1,8 +1,8 @@
-# S9-02 前端 UI v2 全面对接 V28 真实后端契约
+﻿# S9-02 前端 UI v2 全面对接 V28 真实后端契约
 
 **所属 Spec** `docs/ui-v2-backend-gaps.md`
 
-**状态** `dev-complete`
+**状态** `merged`（PR #36 · Merge Commit `0e2acce`）
 
 **前置依赖 / Worktree** UI 合入基线 `e82f874`，执行起点 `42533a8`，联调依赖 S9-01 V28。工作树 `.worktrees/s9-02-ui-v2-wiring`，分支 `codex/s9-02-ui-v2-wiring`。
 

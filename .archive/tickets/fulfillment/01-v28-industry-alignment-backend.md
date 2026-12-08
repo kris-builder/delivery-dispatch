@@ -1,8 +1,8 @@
-# S9-01 V28 数据库结构升级与 7 项业界对齐后端契约
+﻿# S9-01 V28 数据库结构升级与 7 项业界对齐后端契约
 
 **所属 Spec** `docs/ui-v2-backend-gaps.md` + `docs/specs/tracking/0001-recipient-parcel-tracking.md` + `docs/specs/pickup-station/0001-transfer-and-receiving.md`
 
-**状态** `dev-complete`
+**状态** `merged`（PR #36 · Merge Commit `0e2acce`）
 
 **前置依赖 / Worktree** 主线前置 `e82f874`，实际开发基线 `42533a8`。工作树 `.worktrees/s9-01-v28-backend`，分支 `codex/s9-01-v28-backend`。
 
