@@ -2,15 +2,18 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import EtaPanel from './EtaPanel.vue'
 import { startEtaRefresh } from './etaApi'
-import { ApiError, postJson, putJson, requestJson } from './api'
-import { classifyFromEventType, DEMO_WAYBILL_MAP } from './demoData'
+import { ApiError, postJson, requestJson } from './api'
+import { classifyFromEventType } from './demoData'
+import { actorLabel } from './parcelBoard'
 import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
 import AiChatPanel from './AiChatPanel.vue'
 import TechDetails from './TechDetails.vue'
 import {
-  getRecipientParcel, listRecipientParcels, type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
+  getRecipientParcel, getRecipientPickupCode, listRecipientParcels, putRecipientPreference,
+  type ContactPreference, type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
+  type RecipientPickupCode,
 } from './recipientApi'
 
 type RecipientSession = { type: 'RECIPIENT'; recipientId: string }
@@ -30,27 +33,60 @@ const parcels = ref<RecipientParcelPage | null>(null)
 const detail = ref<RecipientParcelDetail | null>(null)
 const etaFailed = ref(false)
 const homeOnly = ref(false)
+const timeWindow = ref('')
+const leaveAtDoor = ref(false)
+const contactPreference = ref<ContactPreference | ''>('')
+const timeWindows = [
+  { value: '09:00-12:00', label: '上午 09:00-12:00' },
+  { value: '14:00-18:00', label: '下午 14:00-18:00' },
+  { value: '18:00-21:00', label: '晚间 18:00-21:00' },
+]
+const customTimeWindow = computed(() =>
+  timeWindow.value && !timeWindows.some(option => option.value === timeWindow.value)
+    ? timeWindow.value : '',
+)
+const pickup = ref<RecipientPickupCode | null>(null)
+const pickupLoading = ref(false)
 const savingPreference = ref(false)
 const chatOpen = ref(false)
 const chatWaybill = ref('')
 const chatParcelId = ref('')
 const firstParcel = computed(() => parcels.value?.items[0] ?? null)
-watch(() => detail.value?.parcelId, () => { homeOnly.value = detail.value?.homeOnly ?? false })
+function setPreferenceForm(parcel: RecipientParcelDetail | null) {
+  homeOnly.value = parcel?.homeOnly ?? false
+  timeWindow.value = parcel?.preferenceTimeWindow ?? ''
+  leaveAtDoor.value = parcel?.preferenceLeaveAtDoor ?? false
+  contactPreference.value = parcel?.preferenceContactMode ?? ''
+}
+
+watch(() => detail.value?.parcelId, () => setPreferenceForm(detail.value))
 
 async function savePreference() {
   const parcelId = detail.value?.parcelId
   if (!parcelId || savingPreference.value) return
   savingPreference.value = true
   try {
-    const saved = await putJson<{ parcelId: string; homeOnly: boolean }>('/recipient/preferences', {
-      parcelId, homeOnly: homeOnly.value,
+    const saved = await putRecipientPreference({
+      parcelId,
+      homeOnly: homeOnly.value,
+      timeWindow: timeWindow.value || null,
+      leaveAtDoor: leaveAtDoor.value,
+      contactPreference: contactPreference.value || null,
     })
     if (detail.value?.parcelId === saved.parcelId) {
-      detail.value = { ...detail.value, homeOnly: saved.homeOnly }
+      detail.value = {
+        ...detail.value,
+        homeOnly: saved.homeOnly,
+        preferenceTimeWindow: saved.timeWindow,
+        preferenceLeaveAtDoor: saved.leaveAtDoor,
+        preferenceContactMode: saved.contactPreference,
+      }
+      setPreferenceForm(detail.value)
     }
     notify('收件偏好已保存。', 'success')
   } catch (reason) {
-    notify(reason instanceof Error ? reason.message : '保存偏好失败。', 'error')
+    if (reason instanceof ApiError && reason.status === 401) showError(reason)
+    else notify(reason instanceof Error ? reason.message : '保存偏好失败。', 'error')
   } finally {
     savingPreference.value = false
   }
@@ -60,12 +96,42 @@ function openChat(parcelId: string, waybillNo?: string) {
   chatWaybill.value = waybillNo ?? ''
   chatOpen.value = true
 }
-const pickupFact = computed(() => detail.value?.timeline.filter(event =>
-  event.eventType === 'STATION_PICKUP_READY' || event.eventType === 'STATION_PICKED_UP').at(-1))
-
 // 倒序时间轴：最新节点置顶（对标商用查件页）
 const timelineDesc = computed(() => [...(detail.value?.timeline ?? [])].reverse())
 const heroEvent = computed(() => detail.value?.timeline.at(-1))
+const pickupFact = computed(() => {
+  const event = heroEvent.value
+  return event?.eventType === 'STATION_PICKUP_READY' || event?.eventType === 'STATION_PICKED_UP' ? event : null
+})
+const readyAt = computed(() => pickupFact.value?.eventType === 'STATION_PICKUP_READY' ? pickupFact.value.occurredAt : null)
+const visiblePickup = computed(() =>
+  readyAt.value && pickup.value?.parcelId === detail.value?.parcelId ? pickup.value : null,
+)
+const recipientSubtitle = computed(() => {
+  if (session.value?.type !== 'RECIPIENT') return '江岸末端配送 · 实时追踪'
+  // 列表接口可只返回运单摘要。仅在有真实收件信息时显示姓名和掩码号码。
+  const parcel = detail.value
+  return [parcel?.recipientName, parcel?.maskedPhone].filter(Boolean).join(' · ') || '我的包裹'
+})
+
+watch([() => detail.value?.parcelId, readyAt], async ([parcelId, ready], _, onCleanup) => {
+  pickup.value = null
+  pickupLoading.value = false
+  if (!parcelId || !ready) return
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  pickupLoading.value = true
+  try {
+    const result = await getRecipientPickupCode(parcelId, request.signal)
+    if (!request.signal.aborted) pickup.value = result
+  } catch (reason) {
+    if (request.signal.aborted) return
+    if (reason instanceof ApiError && reason.status === 401) showError(reason)
+    // 409 或其他暂不可用情况使用人工核验。
+  } finally {
+    if (!request.signal.aborted) pickupLoading.value = false
+  }
+})
 
 // 横向四步进度（对标快递100/顺丰首屏 stepper）：驿站自取与上门派送两套文案
 const stepper = computed(() => {
@@ -112,17 +178,17 @@ const parcelGroups = computed(() => {
   return groups.filter(group => group.items.length)
 })
 
-// 取件凭证一键复制；无取件码时以运单号 + 收件手机号作为人工核验兜底凭证
+// 无法使用剪贴板时，保留当前凭证用于手工核验。
 async function copyCredential(value: string) {
   if (!navigator.clipboard) {
-    notify('当前环境不支持自动复制，请手动记录运单号', 'warning')
+    notify('当前环境不支持自动复制，请手动记录凭证', 'warning')
     return
   }
   try {
     await navigator.clipboard.writeText(value)
     notify('取件凭证已复制', 'success')
   } catch {
-    notify('复制失败，请手动记录运单号', 'warning')
+    notify('复制失败，请手动记录凭证', 'warning')
   }
 }
 
@@ -132,7 +198,7 @@ watch(() => detail.value?.parcelId, (parcelId, _, onCleanup) => {
   let pending: AbortController | undefined
   const stopRefresh = startEtaRefresh(async () => {
     const current = detail.value
-    if (pending || busy.value
+    if (pending || busy.value || savingPreference.value
         || !current || current.parcelId !== parcelId || current.actualDelivery) return
     const request = new AbortController()
     pending = request
@@ -310,7 +376,7 @@ function logout() {
   <ToastHost />
   <PhoneShell
     title="收件人查件"
-    :subtitle="session?.type === 'RECIPIENT' ? '张先生 · 100****0101' : '江岸末端配送 · 实时追踪'"
+    :subtitle="recipientSubtitle"
   >
     <template #actions>
       <a class="bar-link" href="/">员工端</a>
@@ -388,9 +454,10 @@ function logout() {
           <p v-if="detail.agreedMethod" class="detail-meta">
             约定方式：<strong>{{ detail.agreedMethod === 'HOME' ? '上门配送' : '驿站自取' }}</strong>
           </p>
-          <p v-if="DEMO_WAYBILL_MAP.get(detail.waybillNo)" class="detail-meta">
-            收货地址：{{ DEMO_WAYBILL_MAP.get(detail.waybillNo)?.address }}
+          <p v-if="detail.recipientName || detail.maskedPhone" class="detail-meta">
+            收件人：{{ detail.recipientName }} {{ detail.maskedPhone }}
           </p>
+          <p v-if="detail.address" class="detail-meta">收货地址：{{ detail.address }}</p>
           <TechDetails>
             <span translate="no">parcelId：{{ detail.parcelId }}</span>
           </TechDetails>
@@ -402,14 +469,22 @@ function logout() {
         <section v-if="pickupFact" class="panel stack" aria-label="驿站自取">
           <h2 class="panel-title">{{ pickupFact.eventType === 'STATION_PICKED_UP' ? '驿站已领取' : '驿站已备好待取' }}</h2>
           <div v-if="pickupFact.eventType === 'STATION_PICKUP_READY'" class="pickup-credential">
-            <span class="credential-label">取件凭证 · 运单号</span>
-            <strong class="credential-code">{{ detail.waybillNo }}</strong>
-            <button type="button" class="copy-btn" @click="copyCredential(detail.waybillNo)">复制凭证</button>
-            <p class="credential-note">向驿站工作人员出示运单号与收件手机号，即可人工核验取件。</p>
+            <p v-if="pickupLoading" role="status">正在读取取件码…</p>
+            <template v-else-if="visiblePickup?.pickupCode">
+              <span class="credential-label">取件码</span>
+              <strong class="credential-code">{{ visiblePickup.pickupCode }}</strong>
+              <button type="button" class="copy-btn" @click="copyCredential(visiblePickup.pickupCode)">复制取件码</button>
+            </template>
+            <template v-else>
+              <span class="credential-label">取件凭证 · 运单号</span>
+              <strong class="credential-code">{{ detail.waybillNo }}</strong>
+              <button type="button" class="copy-btn" @click="copyCredential(detail.waybillNo)">复制运单号</button>
+              <p class="credential-note" role="status">取件码暂不可用。请向驿站工作人员出示运单号与收件手机号，人工核验取件。</p>
+            </template>
           </div>
-          <strong v-if="pickupFact.stationName">{{ pickupFact.stationName }}</strong>
-          <p v-if="pickupFact.stationAddress" class="detail-meta">{{ pickupFact.stationAddress }}</p>
-          <time :datetime="pickupFact.occurredAt">{{ formatBeijingTime(pickupFact.occurredAt) }}</time>
+          <strong v-if="visiblePickup?.stationName || pickupFact.stationName">{{ visiblePickup?.stationName || pickupFact.stationName }}</strong>
+          <p v-if="visiblePickup?.stationAddress || pickupFact.stationAddress" class="detail-meta">{{ visiblePickup?.stationAddress || pickupFact.stationAddress }}</p>
+          <time :datetime="visiblePickup?.readyAt || pickupFact.occurredAt">{{ formatBeijingTime(visiblePickup?.readyAt || pickupFact.occurredAt) }}</time>
         </section>
         <h2 class="panel-title">物流详情</h2>
         <section class="panel stack preference-card" aria-label="收件偏好">
@@ -419,6 +494,24 @@ function logout() {
               <option :value="false">允许驿站或柜自取</option>
               <option :value="true">必须送货上门</option>
             </select>
+          </label>
+          <label class="preference-option">配送时间
+            <select v-model="timeWindow" :disabled="savingPreference">
+              <option value="">不限</option>
+              <option v-if="customTimeWindow" :value="customTimeWindow">{{ customTimeWindow }}</option>
+              <option v-for="option in timeWindows" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+          </label>
+          <label class="preference-option">联系偏好
+            <select v-model="contactPreference" :disabled="savingPreference">
+              <option value="">不限</option>
+              <option value="CALL_BEFORE">派前电联</option>
+              <option value="SMS_ONLY">短信通知</option>
+              <option value="DO_NOT_CALL">勿电联</option>
+            </select>
+          </label>
+          <label class="preference-option">
+            <input v-model="leaveAtDoor" type="checkbox" :disabled="savingPreference" />允许放门口
           </label>
           <button type="button" class="primary" :disabled="savingPreference" @click="savePreference">保存偏好</button>
         </section>
@@ -444,6 +537,7 @@ function logout() {
                       :class="`badge--${classifyFromEventType(event.eventType).tone}`">最新</span>
               </div>
               <p class="detail-meta node-raw">{{ event.label }}</p>
+              <p v-if="event.actorName || event.actorRole" class="detail-meta">{{ actorLabel(event.actorName, event.actorRole) }}</p>
               <p v-if="event.stationName" class="detail-meta">
                 {{ event.stationName }}<template v-if="event.stationAddress"> · {{ event.stationAddress }}</template>
               </p>
@@ -474,9 +568,10 @@ function logout() {
                   </div>
                   <p class="parcel-latest">{{ parcel.latestEvent ? nodeTitle(parcel.latestEvent) : '暂无可公开的进度' }}</p>
                   <p v-if="parcel.latestEvent?.stationName" class="parcel-addr">{{ parcel.latestEvent.stationName }}</p>
-                  <p v-if="DEMO_WAYBILL_MAP.get(parcel.waybillNo)" class="parcel-addr">
-                    {{ DEMO_WAYBILL_MAP.get(parcel.waybillNo)?.address }}
+                  <p v-if="parcel.recipientName || parcel.maskedPhone" class="parcel-addr">
+                    {{ parcel.recipientName }} {{ parcel.maskedPhone }}
                   </p>
+                  <p v-if="parcel.address" class="parcel-addr">{{ parcel.address }}</p>
                   <div class="parcel-foot">
                     <time v-if="parcel.latestEvent?.occurredAt" :datetime="parcel.latestEvent.occurredAt">
                       {{ formatBeijingTime(parcel.latestEvent.occurredAt) }}

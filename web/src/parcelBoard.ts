@@ -1,4 +1,68 @@
-/** 运单对象工作台纯函数：状态桶归类、计数与过滤。数据源为真实 /staff/parcels 逐票查询。 */
+import { requestJson } from './api'
+import type { EtaEstimate } from './etaApi'
+import type { PendingAreaReason } from './inboundAreaReasons'
+import type { Page } from './stationApi'
+
+export interface ParcelRecipient {
+  recipientName?: string | null
+  maskedPhone?: string | null
+  address?: string | null
+}
+
+export interface TimelineActor {
+  actorName?: string | null
+  actorRole?: string | null
+}
+
+interface InboundBatch {
+  id: string
+  sourceBatchNo: string
+}
+
+export interface StaffParcel extends ParcelRecipient {
+  parcelId: string
+  waybillNo: string
+  status: 'EXPECTED' | 'PENDING_AREA' | 'RECEIVED' | 'QUARANTINED' | 'RETURNED_UPSTREAM'
+  firstReceivedAt: string | null
+  receivedBatch: InboundBatch | null
+  area: { id: string; name: string } | null
+  pendingAreaReason: PendingAreaReason | null
+  expectedBatches: InboundBatch[]
+  events: ({ type: string; occurredAt: string } & TimelineActor)[]
+  estimate?: EtaEstimate | null
+}
+
+const ACTOR_ROLES: Record<string, string> = {
+  NETWORK_OPERATOR: '操作员',
+  NETWORK_DISPATCHER: '调度员',
+  NETWORK_COURIER: '配送员',
+  NETWORK_TRANSFER_DRIVER: '转运司机',
+  PICKUP_STATION_LEADER: '驿站站长',
+  PICKUP_STATION_SORTER: '驿站分拣员',
+}
+
+export function actorLabel(actorName?: string | null, actorRole?: string | null) {
+  const role = actorRole ? ACTOR_ROLES[actorRole] ?? actorRole : ''
+  return [role, actorName].filter(Boolean).join(' ')
+}
+
+export function listStaffParcels(
+  { status = 'all', area = '', q = '', page = 1, pageSize = 20 }: {
+    status?: BucketKey; area?: string; q?: string; page?: number; pageSize?: number
+  } = {},
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+  if (status !== 'all') query.set('status', status)
+  if (area.trim()) query.set('area', area.trim())
+  if (q.trim()) query.set('q', q.trim())
+  return requestJson<Page<StaffParcel>>(`/staff/parcels?${query}`, { signal })
+}
+
+export function getStaffParcel(waybillNo: string) {
+  const query = new URLSearchParams({ waybillNo })
+  return requestJson<StaffParcel>(`/staff/parcels?${query}`)
+}
 export type BucketKey = 'all' | 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'AWAITING_PICKUP' | 'PENDING_STATION_RETURN' | 'DELIVERED' | 'EXCEPTION'
 
 export interface BoardRow {
@@ -12,6 +76,7 @@ export interface BoardRow {
   areaName: string
   inboundLabel: string
   address: string
+  parcel: StaffParcel
 }
 
 export const BUCKETS: { key: BucketKey; label: string }[] = [

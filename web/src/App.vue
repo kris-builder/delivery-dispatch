@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ApiError, postJson, requestJson } from './api'
 import {
-  classifyFromEventType, DEMO_PASSWORD, DEMO_ROLES, DEMO_WAYBILL_MAP, type DemoRole,
+  classifyFromEventType, DEMO_PASSWORD, DEMO_ROLES, type DemoRole,
 } from './demoData'
 import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
@@ -21,6 +21,7 @@ import AreaAssignmentPanel from './AreaAssignmentPanel.vue'
 import SortCreditsPanel from './SortCreditsPanel.vue'
 import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
 import ParcelBoardPanel from './ParcelBoardPanel.vue'
+import { getStaffParcel, listStaffParcels, type BucketKey } from './parcelBoard'
 import OfflineSyncPanel from './OfflineSyncPanel.vue'
 import BatchOpsPanel from './BatchOpsPanel.vue'
 import TransferDriverWorkbench from './TransferDriverWorkbench.vue'
@@ -39,7 +40,6 @@ interface EmployeeSession {
 
 interface BatchSummary { id: string; sourceBatchNo: string }
 interface BatchDetail { expected: { waybillNo: string }[] }
-interface ParcelLookup { waybillNo: string; events: { type: string; occurredAt: string }[] }
 
 const roleNames = {
   NETWORK_DISPATCHER: '网点调度',
@@ -71,13 +71,13 @@ const overviewLoading = ref(false)
 const demoBannerDismissed = ref(false)
 // PC 控制台对象式视图：一屏只处理一个业务对象（对标 ShipStation/AfterShip）
 const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'transfers' | 'settlement' | 'tickets'>('overview')
-const boardBucket = ref<'all' | 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'AWAITING_PICKUP' | 'PENDING_STATION_RETURN' | 'DELIVERED' | 'EXCEPTION'>('all')
+const boardBucket = ref<BucketKey>('all')
 function gotoConsole(view: typeof consoleView.value, bucket: typeof boardBucket.value = 'all') {
   boardBucket.value = bucket
   consoleView.value = view
 }
 const overview = ref({ inStation: 0, outForDelivery: 0, awaitingPickup: 0, pendingReturn: 0, delivered: 0, stale24: 0, total: 0 })
-const pendingReturnCandidates = ref<{ waybillNo: string; label: string }[]>([])
+const pendingReturnCandidates = ref<{ waybillNo: string; label: string }[]>()
 const signRate = computed(() =>
   overview.value.total ? Math.round(overview.value.delivered / overview.value.total * 100) : 0,
 )
@@ -131,16 +131,26 @@ async function loadSession() {
 
 async function loadOverview() {
   if (!isDispatcher.value && !isOperator.value) return
+  const owner = employee.value
   overviewLoading.value = true
+  pendingReturnCandidates.value = undefined
   try {
+    if (isOperator.value) {
+      const pending = await listStaffParcels({ status: 'PENDING_STATION_RETURN' })
+      if (employee.value !== owner) return
+      pendingReturnCandidates.value = pending.items.map(({ waybillNo, recipientName, maskedPhone, address }) => ({
+        waybillNo,
+        label: [waybillNo, recipientName, maskedPhone, address].filter(Boolean).join(' · '),
+      }))
+      return
+    }
     const batches = await requestJson<BatchSummary[]>('/staff/inbound-batches')
     const counts = { inStation: 0, outForDelivery: 0, awaitingPickup: 0, pendingReturn: 0, delivered: 0, stale24: 0, total: 0 }
-    const returnList: { waybillNo: string; label: string }[] = []
     if (batches.length) {
       const detail = await requestJson<BatchDetail>(`/staff/inbound-batches/${batches[0].id}`)
       const lookups = await Promise.all(
         detail.expected.slice(0, 30).map(line =>
-          requestJson<ParcelLookup>(`/staff/parcels?${new URLSearchParams({ waybillNo: line.waybillNo })}`).catch(() => null),
+          getStaffParcel(line.waybillNo).catch(() => null),
         ),
       )
       for (const item of lookups) {
@@ -149,14 +159,8 @@ async function loadOverview() {
         const latest = item.events.length ? item.events[item.events.length - 1].type : null
         const meta = classifyFromEventType(latest)
         if (meta.stage === 'DELIVERED') counts.delivered++
-        else if (meta.stage === 'PENDING_STATION_RETURN') {
-          counts.pendingReturn++
-          const demo = DEMO_WAYBILL_MAP.get(item.waybillNo)
-          returnList.push({
-            waybillNo: item.waybillNo,
-            label: demo ? `${item.waybillNo} · ${demo.recipientName}（${demo.maskedPhone}）` : item.waybillNo,
-          })
-        } else if (meta.stage === 'OUT_FOR_DELIVERY') counts.outForDelivery++
+        else if (meta.stage === 'PENDING_STATION_RETURN') counts.pendingReturn++
+        else if (meta.stage === 'OUT_FOR_DELIVERY') counts.outForDelivery++
         else if (meta.stage === 'AT_PICKUP_STATION') counts.awaitingPickup++
         else counts.inStation++
         // 24h 滞留预警：未妥投且最后一个履约事件已超过 24 小时（仅统计最新批次抽样）
@@ -164,12 +168,11 @@ async function loadOverview() {
         if (meta.stage !== 'DELIVERED' && lastAt && Date.now() - Date.parse(lastAt) > 24 * 3600 * 1000) counts.stale24++
       }
     }
-    overview.value = counts
-    pendingReturnCandidates.value = returnList
+    if (employee.value === owner) overview.value = counts
   } catch {
     // 概览刷新失败不阻塞主操作区
   } finally {
-    overviewLoading.value = false
+    if (employee.value === owner) overviewLoading.value = false
   }
 }
 
