@@ -381,7 +381,7 @@ function simulateIntercept() {
 type DeliverySubmission = { parcelId: string; waybillNo: string; reason: FailureReason | null; key: string }
 const pendingDelivery = ref<DeliverySubmission | null>(null)
 const tripGroups = computed(() => [
-  { label: '待送', items: (trip.value?.items ?? []).filter(item => item.stage === 'OUT_FOR_DELIVERY') },
+  { label: '派送中', items: (trip.value?.items ?? []).filter(item => item.stage === 'OUT_FOR_DELIVERY') },
   { label: '待返站', items: (trip.value?.items ?? []).filter(item => item.stage === 'PENDING_STATION_RETURN') },
   { label: '已处理', items: trip.value?.processedItems ?? [] },
 ])
@@ -948,14 +948,14 @@ function goToPage(nextPage: number) {
   <section class="panel courier-workbench" aria-label="配送员领件工作台">
     <div class="workbench-header">
       <div>
-        <h2>本人领件工作台</h2>
+        <h2>今日派送任务</h2>
         <p class="subtitle">
           <template v-if="trip">
-            当前趟次 #{{ trip.tripId }} · 班次 {{ formatShiftCode(trip.shiftCode) }} · 开趟
+            今日任务 · 班次 {{ formatShiftCode(trip.shiftCode) }} · 开始
             <time :datetime="trip.openedAt">{{ stationTime.format(trip.openedAt) }}</time>
           </template>
           <template v-else>
-            尚未建立本趟，首笔领件扫码成功后自动建趟
+            还没有今日任务，首笔领件扫码后自动开始
           </template>
         </p>
       </div>
@@ -964,18 +964,20 @@ function goToPage(nextPage: number) {
 
     <div class="kpi-grid">
       <div class="kpi-card">
-        <span class="kpi-label">本人当班候领</span>
+        <span class="kpi-label">待领件</span>
         <strong class="kpi-value" data-testid="pending-count">{{ pickupPage.total }}</strong>
       </div>
       <div class="kpi-card">
-        <span class="kpi-label">本趟实领件数</span>
+        <span class="kpi-label">已领件</span>
         <strong class="kpi-value" data-testid="picked-up-count">{{ trip ? trip.pickedUpCount : 0 }}</strong>
       </div>
     </div>
 
     <div v-if="trip || pendingClosure || closureFeedback" class="trip-closure-section">
       <div v-if="trip" class="trip-action-bar" data-testid="trip-closure-bar">
-        <span class="meta">当前趟次 #{{ trip.tripId }} · 版本 {{ trip.version }}</span>
+        <span class="meta">今日任务 · 已领 {{ trip.pickedUpCount }} 件
+          <details class="tech-details"><summary>技术信息</summary><span class="tech-details-body" translate="no">趟次 #{{ trip.tripId }} · 版本 {{ trip.version }}</span></details>
+        </span>
         <button
           type="button"
           class="close-trip-btn"
@@ -983,7 +985,7 @@ function goToPage(nextPage: number) {
           :disabled="loading || closingTrip || !!pendingClosure"
           @click="closeCurrentTrip"
         >
-          {{ closingTrip ? '正在关趟…' : '结束本趟 / 关趟' }}
+          {{ closingTrip ? '正在结束…' : '结束今日派送' }}
         </button>
       </div>
 
@@ -994,7 +996,7 @@ function goToPage(nextPage: number) {
         data-testid="pending-closure-confirmation"
       >
         <p class="error">
-          趟次 #{{ pendingClosure.tripId }} 关趟结果待确认：{{ pendingClosure.note }}
+          今日任务结束结果待确认：{{ pendingClosure.note }}
         </p>
         <p class="op-key">原操作标识：<code>{{ pendingClosure.key }}</code></p>
         <div class="pending-actions">
@@ -1142,7 +1144,7 @@ function goToPage(nextPage: number) {
               maxlength="64"
               autocomplete="off"
               spellcheck="false"
-              :placeholder="scanMode === 'load_return' ? '请复扫需装车回库的运单号' : '请扫描或输入运单号'"
+              :placeholder="scanMode === 'load_return' ? '请复扫需装车回库的运单号…' : '请扫描或输入运单号…'"
             >
           </label>
           <button type="submit" data-testid="pickup-scan-submit">
@@ -1268,7 +1270,7 @@ function goToPage(nextPage: number) {
           class="delivery-filter"
           type="search"
           maxlength="64"
-          placeholder="按楼栋/小区/运单号筛单"
+          placeholder="按楼栋/小区/运单号筛单…"
           aria-label="按地址或运单号筛选待送件"
         >
       </div>

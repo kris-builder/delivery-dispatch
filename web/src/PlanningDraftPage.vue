@@ -254,6 +254,7 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
 </script>
 
 <template>
+  <a class="skip-link" href="#draft-main">跳到主要内容</a>
   <header class="draft-top">
     <div class="draft-top-inner">
       <div class="brand">
@@ -269,7 +270,7 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
       </nav>
     </div>
   </header>
-  <main class="draft-main">
+  <main id="draft-main" class="draft-main">
     <p v-if="status" class="panel status-banner" role="status">{{ status }}</p>
     <p v-if="error" class="panel error" role="alert">{{ error }}</p>
 
@@ -304,7 +305,7 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
       <section v-if="verified" class="panel" aria-labelledby="reopen-title">
         <h2 id="reopen-title">重新打开</h2>
         <form @submit.prevent="reopenDraft">
-          <label>草案编号 <input v-model.trim="reopenId" inputmode="numeric" pattern="[1-9][0-9]*" placeholder="例如 1" required></label>
+          <label>草案编号 <input v-model.trim="reopenId" inputmode="numeric" pattern="[1-9][0-9]*" placeholder="例如 1…" required></label>
           <button type="submit" :disabled="editingDisabled">查草案</button>
         </form>
       </section>
@@ -369,7 +370,7 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
             </select>
           </label>
           <p v-else class="empty-note">该班次暂无在岗配送员。</p>
-          <label>调整原因 <input v-model="reason" maxlength="500" :disabled="editingDisabled" placeholder="例如：东片区高峰支援" required></label>
+          <label>调整原因 <input v-model="reason" maxlength="500" :disabled="editingDisabled" placeholder="例如：东片区高峰支援…" required></label>
           <button v-if="workers.length" type="submit" :disabled="editingDisabled || !selected.length || !supportWorkerId || !reason.trim()">
             安排选中 {{ selected.length }} 票
           </button>

@@ -48,7 +48,7 @@ async function refresh() {
   } catch (failure) {
     if (current.signal.aborted) return
     if (failure instanceof ApiError && failure.status === 401) emit('sessionExpired')
-    else error.value = failure instanceof ApiError ? failure.message : '暂时无法刷新计件，请重试。'
+    else error.value = failure instanceof ApiError ? failure.message : '暂时无法刷新计件工资，请重试。'
   } finally {
     if (request === current) loading.value = false
   }
@@ -62,11 +62,11 @@ onBeforeUnmount(() => request?.abort())
 <template>
   <section class="sort-credits" aria-labelledby="sort-credit-title" :aria-busy="loading">
     <div class="credits-heading">
-      <h2 id="sort-credit-title">本人今日分拣计件</h2>
-      <button type="button" :disabled="loading" @click="refresh">刷新计件</button>
+      <h2 id="sort-credit-title">本人今日分拣计件工资</h2>
+      <button type="button" :disabled="loading" @click="refresh">刷新计件工资</button>
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <p v-else-if="loading && !statement" role="status">正在读取计件</p>
+    <p v-else-if="loading && !statement" role="status">正在读取计件工资</p>
     <template v-if="statement">
       <p class="credit-count" aria-live="polite">
         {{ statement.businessDate }}（北京时间） · 有效计件 <strong>{{ statement.effectiveCount }}</strong> 件
