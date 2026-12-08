@@ -40,7 +40,9 @@ export function fallbackReasonText(reason: string | null | undefined): string {
 
 const HOLDER_TEXT: Record<string, string> = {
   NETWORK: '网点',
+  WORKER: '配送员',
   COURIER: '配送员',
+  PICKUP_POINT: '驿站',
   PICKUP_STATION: '驿站',
   TRANSFER_DRIVER: '转运司机',
 }
