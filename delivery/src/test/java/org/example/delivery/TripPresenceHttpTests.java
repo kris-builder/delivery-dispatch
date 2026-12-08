@@ -111,9 +111,11 @@ class TripPresenceHttpTests {
             loginRecipient(owner);
             expect(403, owner.get(fixture.positionPath() + "?details=true"));
             expect(403, owner.get(fixture.routePath()));
-            var tracking = expect(200, owner.get("/me/parcels/" + fixture.parcel()));
             String trackingScope = cache.scope("parcel:" + fixture.parcel());
-            assertTrue(redis.hasKey(trackingScope + "0"));
+            redis.opsForValue().set(trackingScope + "0", "{\"method\":null,\"timeline\":[]}", ofSeconds(30));
+            var tracking = expect(200, owner.get("/me/parcels/" + fixture.parcel()));
+            assertFalse(tracking.path("timeline").isEmpty());
+            assertEquals(2, redis.keys(trackingScope + "*").size());
             assertEquals(tracking, expect(200, owner.get("/me/parcels/" + fixture.parcel())));
             expect(404, owner.get("/me/parcels/" + foreign.parcel()));
             for (String field : new String[]{"position", "longitude", "latitude", "courierName", "capturedAt"}) {

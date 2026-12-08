@@ -1,9 +1,12 @@
 package org.example.delivery.eta;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -225,26 +228,45 @@ public class TripEta {
         return findCurrent(parcelId, null);
     }
 
+    Map<Long, Estimate> currentForAuthorizedParcels(List<Long> parcelIds) {
+        var result = new HashMap<Long, Estimate>();
+        jdbc.sql(currentEstimatesSql() + " WHERE e.active_parcel_id IN (:parcels)")
+                .param("parcels", parcelIds).query(row -> {
+                    result.put(row.getLong("parcel_id"), readEstimate(row));
+                });
+        return result;
+    }
+
     private Optional<Estimate> findCurrent(long parcelId, Long tripId) {
-        return jdbc.sql("""
+        return jdbc.sql(currentEstimatesSql() + " WHERE e.active_parcel_id = :parcel"
+                        + (tripId == null ? "" : " AND e.trip_id = :trip"))
+                .params(tripId == null ? Map.of("parcel", parcelId)
+                        : Map.of("parcel", parcelId, "trip", tripId))
+                .query((row, index) -> readEstimate(row)).optional();
+    }
+
+    private static String currentEstimatesSql() {
+        return """
                 SELECT e.route_version, e.calculated_at, e.remaining_stops, e.eta_from, e.eta_until,
                        e.availability_status, e.fallback_level,
                        JSON_REMOVE(e.basis_json, '$.replayHistory', '$.replaySnapshotId', '$.replayAt',
                                    '$.replayRoadSignal') AS basis_json,
-                       e.trip_id, pending.network_id
+                       e.trip_id, pending.network_id, e.parcel_id
                 FROM eta_estimate e
                 JOIN (
                 """ + PENDING_PARCELS + """
                 ) pending ON pending.parcel_id = e.parcel_id AND pending.trip_id = e.trip_id
                     AND pending.route_version = e.route_version
-                WHERE e.active_parcel_id = :parcel
-                """ + (tripId == null ? "" : " AND e.trip_id = :trip"))
-                .params(tripId == null ? Map.of("parcel", parcelId)
-                        : Map.of("parcel", parcelId, "trip", tripId))
-                .query((row, i) -> new Estimate(row.getLong(1), BeijingTime.fromDatabase(row.getObject(2, LocalDateTime.class)),
-                        row.getInt(3), asBeijing(row.getObject(4, LocalDateTime.class)),
-                        asBeijing(row.getObject(5, LocalDateTime.class)), row.getString(6), row.getString(7),
-                        json.readTree(row.getString(8)), row.getLong(9), row.getLong(10))).optional();
+                """;
+    }
+
+    private Estimate readEstimate(ResultSet row) throws SQLException {
+        return new Estimate(row.getLong("route_version"),
+                BeijingTime.fromDatabase(row.getObject("calculated_at", LocalDateTime.class)),
+                row.getInt("remaining_stops"), asBeijing(row.getObject("eta_from", LocalDateTime.class)),
+                asBeijing(row.getObject("eta_until", LocalDateTime.class)), row.getString("availability_status"),
+                row.getString("fallback_level"), json.readTree(row.getString("basis_json")),
+                row.getLong("trip_id"), row.getLong("network_id"));
     }
 
     private static OffsetDateTime asBeijing(LocalDateTime time) {
