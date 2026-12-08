@@ -85,7 +85,7 @@ try {
         if ($containerId -match '^([0-9a-f]{64})\s*$') { $container = $Matches[1] }
         if ($LASTEXITCODE -or !$container) { throw 'MySQL failed to start. See ps04-mysql-start-error.log.' }
         for ($attempt = 0; $attempt -lt 60; $attempt++) {
-            docker exec $container mysqladmin --protocol=TCP -h127.0.0.1 ping `
+            docker exec $container mysqladmin --protocol=TCP --host=127.0.0.1 --user=root --password=ps04-test-root ping `
                 *> "$logs/ps04-mysql-readiness.log"
             if ($LASTEXITCODE -eq 0) { break }
             Start-Sleep -Seconds 1

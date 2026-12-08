@@ -35,7 +35,7 @@ public class SentinelConfig implements WebMvcConfigurer {
         var flows = new ArrayList<FlowRule>();
         var breakers = new ArrayList<DegradeRule>();
         for (String resource : List.of("inbound:scan", "tracking:recipient", "webhook:intercept",
-                "settlement:query", "ai:support")) {
+                "settlement:query", "ai:support", "pickup:verify")) {
             resources.put(resource, new Counters());
             String prefix = "delivery.sentinel." + resource.replace(':', '-') + ".";
             flows.add(new FlowRule(resource).setGrade(RuleConstant.FLOW_GRADE_QPS)
@@ -59,6 +59,7 @@ public class SentinelConfig implements WebMvcConfigurer {
         protect(registry, "tracking:recipient", List.of("GET"), "/api/v1/me/parcels", "/api/v1/me/parcels/*");
         protect(registry, "webhook:intercept", List.of("POST"), "/api/v1/integrations/ecommerce/intercepts");
         protect(registry, "settlement:query", List.of("GET", "POST"), "/api/v1/staff/settlement/**");
+        protect(registry, "pickup:verify", List.of("POST"), "/api/v1/staff/pickup-stations/*/pickup-confirmations");
     }
 
     private void protect(InterceptorRegistry registry, String resource, List<String> methods, String... paths) {

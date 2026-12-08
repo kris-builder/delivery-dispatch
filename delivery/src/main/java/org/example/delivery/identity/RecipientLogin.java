@@ -31,10 +31,13 @@ class RecipientLogin {
     private final JdbcClient jdbc;
     private final PasswordEncoder passwords;
     private final SecureRandom random = new SecureRandom();
+    private final long otpCooldownSeconds;
 
-    RecipientLogin(JdbcClient jdbc, PasswordEncoder passwords) {
+    RecipientLogin(JdbcClient jdbc, PasswordEncoder passwords,
+                   @org.springframework.beans.factory.annotation.Value("${delivery.recipient.otp-cooldown-seconds:60}") long otpCooldownSeconds) {
         this.jdbc = jdbc;
         this.passwords = passwords;
+        this.otpCooldownSeconds = otpCooldownSeconds;
     }
 
     @Transactional
@@ -61,7 +64,7 @@ class RecipientLogin {
                 .param("hash", hash).param("now", now).param("expires", expiresAt).update();
         Challenge current = lockChallenge(key).orElseThrow();
         if (!current.id().equals(challengeId)) {
-            if (now.isBefore(current.issuedAt().plusMinutes(1))) {
+            if (now.isBefore(current.issuedAt().plusSeconds(otpCooldownSeconds))) {
                 throw new ApiProblems.Failure(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED", "请间隔至少一分钟再获取验证码。");
             }
             jdbc.sql("""

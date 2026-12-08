@@ -1,0 +1,75 @@
+{
+  "threadPools": [
+    {
+      "poolName": "batchInboundExecutor",
+      "corePoolSize": 4,
+      "maxPoolSize": 8,
+      "activeCount": 0,
+      "poolSize": 0,
+      "queueSize": 0,
+      "queueCapacity": 128,
+      "completedTaskCount": 0,
+      "rejectedCount": 0
+    },
+    {
+      "poolName": "externalWebhookExecutor",
+      "corePoolSize": 2,
+      "maxPoolSize": 4,
+      "activeCount": 0,
+      "poolSize": 0,
+      "queueSize": 0,
+      "queueCapacity": 256,
+      "completedTaskCount": 0,
+      "rejectedCount": 0
+    },
+    {
+      "poolName": "crossLanguageExecutor",
+      "corePoolSize": 2,
+      "maxPoolSize": 4,
+      "activeCount": 0,
+      "poolSize": 0,
+      "queueSize": 0,
+      "queueCapacity": 64,
+      "completedTaskCount": 0,
+      "rejectedCount": 0
+    }
+  ],
+  "sentinelResources": [
+    {
+      "resource": "inbound:scan",
+      "passedCount": 0,
+      "blockedCount": 0,
+      "degradedCount": 0
+    },
+    {
+      "resource": "tracking:recipient",
+      "passedCount": 0,
+      "blockedCount": 0,
+      "degradedCount": 0
+    },
+    {
+      "resource": "webhook:intercept",
+      "passedCount": 0,
+      "blockedCount": 0,
+      "degradedCount": 0
+    },
+    {
+      "resource": "settlement:query",
+      "passedCount": 0,
+      "blockedCount": 0,
+      "degradedCount": 0
+    },
+    {
+      "resource": "ai:support",
+      "passedCount": 0,
+      "blockedCount": 0,
+      "degradedCount": 0
+    },
+    {
+      "resource": "pickup:verify",
+      "passedCount": 0,
+      "blockedCount": 0,
+      "degradedCount": 0
+    }
+  ]
+}

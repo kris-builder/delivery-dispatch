@@ -10,6 +10,7 @@ import java.util.Optional;
 import org.example.delivery.station.TransferRoster;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -27,15 +28,18 @@ public class StationPickupCodes {
             WHERE p.stage = 'AT_PICKUP_STATION' AND p.holder_kind = 'PICKUP_STATION'
               AND r.kind = 'STATION_PICKUP_READY' AND r.event_id > i.received_event_id
               AND r.pickup_code IS NOT NULL
+              AND r.completed_at > DATE_SUB(NOW(), INTERVAL :ttlHours HOUR)
             """;
 
     private static final String STATION_SCOPE = " AND pt.network_id = :network AND pt.site_unit_id = :station";
 
     private final JdbcClient jdbc;
     private final SecureRandom random = new SecureRandom();
+    private final int ttlHours;
 
-    StationPickupCodes(JdbcClient jdbc) {
+    StationPickupCodes(JdbcClient jdbc, @Value("${delivery.pickup.code-ttl-hours:72}") int ttlHours) {
         this.jdbc = jdbc;
+        this.ttlHours = ttlHours;
     }
 
     // Acquire before taking shared roster locks. Same station is the namespace for code-only scans.
@@ -76,7 +80,7 @@ public class StationPickupCodes {
 
     private JdbcClient.StatementSpec stationQuery(String select, long network, long station, String suffix) {
         return jdbc.sql(select + ACTIVE_CODES + STATION_SCOPE + suffix)
-                .param("network", network).param("station", station);
+                .param("network", network).param("station", station).param("ttlHours", ttlHours);
     }
 
     // Call after checking recipient ownership in the same read snapshot.
@@ -85,7 +89,7 @@ public class StationPickupCodes {
                 SELECT p.id, p.waybill_no, r.pickup_code, COALESCE(r.point_name_snapshot, pt.name) AS station_name,
                        COALESCE(r.destination_snapshot, pt.address) AS station_address, r.completed_at
                 """ + ACTIVE_CODES + " AND p.id = :parcel ORDER BY r.id DESC LIMIT 1")
-                .param("parcel", parcelId).query((row, index) -> new Credential(row.getString("id"),
+                .param("parcel", parcelId).param("ttlHours", ttlHours).query((row, index) -> new Credential(row.getString("id"),
                         row.getString("waybill_no"), row.getString("pickup_code"), row.getString("station_name"),
                         row.getString("station_address"),
                         BeijingTime.fromDatabase(row.getObject("completed_at", LocalDateTime.class)))).optional();

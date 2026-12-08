@@ -34,6 +34,11 @@ function Invoke-Api {
     if ($null -ne $Body) {
         $params['ContentType'] = 'application/json; charset=utf-8'
         $params['Body'] = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Depth 10))
+    } elseif ($Method -ne 'Get') {
+        # 无 body 的写请求也必须带 JSON Content-Type：Spring Security 的 MVC 匹配器
+        # 对无 Content-Type 的 @RequestBody 端点会落入 denyAll（403 FORBIDDEN）。
+        $params['ContentType'] = 'application/json; charset=utf-8'
+        $params['Body'] = [Text.Encoding]::UTF8.GetBytes('{}')
     }
     Invoke-RestMethod @params
 }
