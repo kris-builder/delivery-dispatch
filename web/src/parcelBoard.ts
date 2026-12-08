@@ -1,5 +1,5 @@
 /** 运单对象工作台纯函数：状态桶归类、计数与过滤。数据源为真实 /staff/parcels 逐票查询。 */
-export type BucketKey = 'all' | 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'PENDING_STATION_RETURN' | 'DELIVERED' | 'EXCEPTION'
+export type BucketKey = 'all' | 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'AWAITING_PICKUP' | 'PENDING_STATION_RETURN' | 'DELIVERED' | 'EXCEPTION'
 
 export interface BoardRow {
   parcelId: string
@@ -11,12 +11,14 @@ export interface BoardRow {
   latestAt: string | null
   areaName: string
   inboundLabel: string
+  address: string
 }
 
 export const BUCKETS: { key: BucketKey; label: string }[] = [
   { key: 'all', label: '全部' },
   { key: 'IN_STATION', label: '待派送' },
   { key: 'OUT_FOR_DELIVERY', label: '派送中' },
+  { key: 'AWAITING_PICKUP', label: '待取件' },
   { key: 'PENDING_STATION_RETURN', label: '待返站' },
   { key: 'DELIVERED', label: '已签收' },
   { key: 'EXCEPTION', label: '隔离与退回' },
@@ -50,7 +52,7 @@ export function bucketOf(inboundStatus: string, lastEventType: string | null | u
     case 'STATION_PICKED_UP':
       return 'DELIVERED'
     case 'STATION_PICKUP_READY':
-      return 'DELIVERED'
+      return 'AWAITING_PICKUP'
     default:
       return 'IN_STATION'
   }
@@ -62,6 +64,8 @@ export function stageMeta(bucket: Exclude<BucketKey, 'all'>): { label: string; t
       return { label: '派送中', tone: 'orange' }
     case 'PENDING_STATION_RETURN':
       return { label: '待返站', tone: 'red' }
+    case 'AWAITING_PICKUP':
+      return { label: '待取件', tone: 'blue' }
     case 'DELIVERED':
       return { label: '已签收', tone: 'green' }
     case 'EXCEPTION':
@@ -80,4 +84,23 @@ export function buildBuckets(rows: BoardRow[]): { key: BucketKey; label: string;
 
 export function filterRows(rows: BoardRow[], key: BucketKey): BoardRow[] {
   return key === 'all' ? rows : rows.filter(row => row.bucket === key)
+}
+
+/** 工作台搜索：运单号子串或收件地址子串（对标 AfterShip 表头搜索框） */
+export function searchRows(rows: BoardRow[], query: string): BoardRow[] {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return rows
+  return rows.filter(row =>
+    row.waybillNo.toLowerCase().includes(needle) || row.address.toLowerCase().includes(needle))
+}
+
+/** 按更新时间排序；无更新时间的票沉底（对标 ShipStation 列排序） */
+export function sortRows(rows: BoardRow[], dir: 'asc' | 'desc'): BoardRow[] {
+  const factor = dir === 'asc' ? 1 : -1
+  return [...rows].sort((a, b) => {
+    if (!a.latestAt && !b.latestAt) return 0
+    if (!a.latestAt) return 1
+    if (!b.latestAt) return -1
+    return (Date.parse(a.latestAt) - Date.parse(b.latestAt)) * factor
+  })
 }

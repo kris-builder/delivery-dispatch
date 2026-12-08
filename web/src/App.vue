@@ -71,12 +71,12 @@ const overviewLoading = ref(false)
 const demoBannerDismissed = ref(false)
 // PC 控制台对象式视图：一屏只处理一个业务对象（对标 ShipStation/AfterShip）
 const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'transfers' | 'settlement' | 'tickets'>('overview')
-const boardBucket = ref<'all' | 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'PENDING_STATION_RETURN' | 'DELIVERED' | 'EXCEPTION'>('all')
+const boardBucket = ref<'all' | 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'AWAITING_PICKUP' | 'PENDING_STATION_RETURN' | 'DELIVERED' | 'EXCEPTION'>('all')
 function gotoConsole(view: typeof consoleView.value, bucket: typeof boardBucket.value = 'all') {
   boardBucket.value = bucket
   consoleView.value = view
 }
-const overview = ref({ inStation: 0, outForDelivery: 0, pendingReturn: 0, delivered: 0, stale24: 0, total: 0 })
+const overview = ref({ inStation: 0, outForDelivery: 0, awaitingPickup: 0, pendingReturn: 0, delivered: 0, stale24: 0, total: 0 })
 const pendingReturnCandidates = ref<{ waybillNo: string; label: string }[]>([])
 const signRate = computed(() =>
   overview.value.total ? Math.round(overview.value.delivered / overview.value.total * 100) : 0,
@@ -134,7 +134,7 @@ async function loadOverview() {
   overviewLoading.value = true
   try {
     const batches = await requestJson<BatchSummary[]>('/staff/inbound-batches')
-    const counts = { inStation: 0, outForDelivery: 0, pendingReturn: 0, delivered: 0, stale24: 0, total: 0 }
+    const counts = { inStation: 0, outForDelivery: 0, awaitingPickup: 0, pendingReturn: 0, delivered: 0, stale24: 0, total: 0 }
     const returnList: { waybillNo: string; label: string }[] = []
     if (batches.length) {
       const detail = await requestJson<BatchDetail>(`/staff/inbound-batches/${batches[0].id}`)
@@ -157,6 +157,7 @@ async function loadOverview() {
             label: demo ? `${item.waybillNo} · ${demo.recipientName}（${demo.maskedPhone}）` : item.waybillNo,
           })
         } else if (meta.stage === 'OUT_FOR_DELIVERY') counts.outForDelivery++
+        else if (meta.stage === 'AT_PICKUP_STATION') counts.awaitingPickup++
         else counts.inStation++
         // 24h 滞留预警：未妥投且最后一个履约事件已超过 24 小时（仅统计最新批次抽样）
         const lastAt = item.events.length ? item.events[item.events.length - 1].occurredAt : null
@@ -472,6 +473,11 @@ async function logout() {
                   <span class="metric-label">派送中</span>
                   <strong class="metric-value">{{ overview.outForDelivery }}</strong>
                   <span class="metric-hint">配送员上门派送中</span>
+                </button>
+                <button type="button" class="metric violet" @click="gotoConsole('parcels', 'AWAITING_PICKUP')">
+                  <span class="metric-label">待取件</span>
+                  <strong class="metric-value">{{ overview.awaitingPickup }}</strong>
+                  <span class="metric-hint">驿站已备好，待收件人领取</span>
                 </button>
                 <button type="button" class="metric red" @click="gotoConsole('parcels', 'PENDING_STATION_RETURN')">
                   <span class="metric-label">待返站</span>

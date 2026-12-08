@@ -67,6 +67,21 @@ const pickupFact = computed(() => detail.value?.timeline.filter(event =>
 const timelineDesc = computed(() => [...(detail.value?.timeline ?? [])].reverse())
 const heroEvent = computed(() => detail.value?.timeline.at(-1))
 
+// 横向四步进度（对标快递100/顺丰首屏 stepper）：驿站自取与上门派送两套文案
+const stepper = computed(() => {
+  const station = detail.value?.agreedMethod === 'PICKUP'
+  const labels = station ? ['已揽收', '运输中', '待取件', '已领取'] : ['已揽收', '运输中', '派送中', '已签收']
+  const type = heroEvent.value?.eventType
+  const failed = type === 'DELIVERY_FAILED'
+  let current = detail.value?.timeline.length ? 1 : 0
+  if (type === 'COURIER_PICKED_UP' || type === 'STATION_PICKUP_READY' || failed) current = 2
+  if (type === 'DELIVERED_TO_RECIPIENT' || type === 'STATION_PICKED_UP') current = 3
+  return labels.map((label, index) => ({
+    label: failed && index === 2 && !station ? '派送异常' : label,
+    state: index < current ? 'done' : index === current ? (failed ? 'failed' : 'current') : 'todo',
+  }))
+})
+
 // 节点标题用收件人视角人话；后端内部话术降级为描述行
 const NODE_TITLES: Record<string, string> = {
   INBOUND_RECEIVED: '包裹到达派送网点',
@@ -359,6 +374,17 @@ function logout() {
             <strong class="hero-status">{{ classifyFromEventType(heroEvent?.eventType).label }}</strong>
             <span class="hero-sub">{{ heroEvent ? nodeTitle(heroEvent) : '暂无可公开的进度' }}</span>
           </p>
+          <ol class="h-stepper" aria-label="履约进度">
+            <li
+              v-for="(step, index) in stepper"
+              :key="index"
+              :class="step.state"
+              :aria-current="step.state === 'current' || step.state === 'failed' ? 'step' : undefined"
+            >
+              <span class="s-dot" aria-hidden="true" />
+              <span class="s-label">{{ step.label }}</span>
+            </li>
+          </ol>
           <p v-if="detail.agreedMethod" class="detail-meta">
             约定方式：<strong>{{ detail.agreedMethod === 'HOME' ? '上门配送' : '驿站自取' }}</strong>
           </p>
@@ -447,6 +473,7 @@ function logout() {
                     </span>
                   </div>
                   <p class="parcel-latest">{{ parcel.latestEvent ? nodeTitle(parcel.latestEvent) : '暂无可公开的进度' }}</p>
+                  <p v-if="parcel.latestEvent?.stationName" class="parcel-addr">{{ parcel.latestEvent.stationName }}</p>
                   <p v-if="DEMO_WAYBILL_MAP.get(parcel.waybillNo)" class="parcel-addr">
                     {{ DEMO_WAYBILL_MAP.get(parcel.waybillNo)?.address }}
                   </p>
@@ -558,6 +585,34 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
   white-space: nowrap;
 }
 .hero-line { display: flex; flex-direction: column; gap: 2px; margin: 10px 0 4px; }
+.h-stepper { display: flex; list-style: none; margin: 14px 0 6px; padding: 0; }
+.h-stepper li { flex: 1; display: grid; justify-items: center; gap: 6px; position: relative; }
+.h-stepper li + li::before {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 50%;
+  width: 100%;
+  height: 2px;
+  background: var(--c-hair);
+}
+.h-stepper li.done + li::before, .h-stepper li.done::before { background: var(--c-green-strong); }
+.h-stepper li.current::before, .h-stepper li.failed::before { background: var(--c-blue-line); }
+.h-stepper li.failed::before { background: var(--c-red-line); }
+.s-dot {
+  z-index: 1;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--c-hair);
+  box-shadow: 0 0 0 3px var(--c-surface);
+}
+.h-stepper li.done .s-dot { background: var(--c-green-strong); }
+.h-stepper li.current .s-dot { background: var(--c-blue); }
+.h-stepper li.failed .s-dot { background: var(--c-red-strong); }
+.s-label { font-size: 12px; color: var(--c-muted); }
+.h-stepper li.current .s-label { color: var(--c-text); font-weight: 600; }
+.h-stepper li.failed .s-label { color: var(--c-red-strong); font-weight: 600; }
 .hero-status { font-size: 24px; line-height: 1.2; letter-spacing: .01em; }
 .hero-sub { font-size: 13px; color: var(--c-muted); }
 .node-raw { opacity: .75; }
