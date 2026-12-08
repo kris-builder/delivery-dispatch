@@ -4,9 +4,9 @@
 
 ## 当前进度
 
-- **里程碑**：Stage 2（V19）、Stage 3（V18）、Stage 4（V22）、Stage 5（V24）、Stage 6（V26）、Stage 7（V27 工程治理底座+本地 JMeter 压测验收）与终局 Stage 8（AI 智能客服 `tracking/0002` + 120 用例离线 Eval）已全部合入并归档（PR #27–#33）。
-- **活跃子票**：`tickets/active/` 已随 Stage 8 收官归档清零；MVP–Stage 8 全路线图交付完毕。现场扫码枪、真实承运商签名、高德实网、外部 RocketMQ Broker、XXL-JOB 管理端联调与真实大模型 API Key 待接入外部环境后验证。
-- **基线迁移版本**：`V27__add_trace_id_to_parcel_event_and_outbox.sql`。
+- **里程碑**：MVP–Stage 8（V27）及 **V28 业界对齐升级**（`ui-v2` 合并 + 全量运单分页检索/收件人资料与脱敏/时间线操作人与凭证/驿站 6 位取件码签发核销/结构化偏好/演示 2h 会话 + 前端真实接线）已完成并合批验收。
+- **活跃子票**：V28 对齐两张票（`01`/`02`）已合批待随 PR 合并后归档；现场扫码枪、真实承运商签名、高德实网、外部 RocketMQ Broker、XXL-JOB 管理端联调与真实大模型 API Key 待接入外部环境后验证。
+- **基线迁移版本**：`V28__industry_alignment_recipient_pickup_code_and_preferences.sql`。
 
 ## 已生效的长期决策与隐性约束
 
@@ -15,7 +15,7 @@
 | 派工与异构 | 派发开发/审查/返修/验收强制走 `t3 thread start` / `send`（Windows 须用 stdin `-` 防换行截断），以 `t3 thread list --json` 判活；开发用 Codex `gpt-6.2-sol`（默认 `medium`，清晰单模块可 `low`），审查用 `antigravity/gemini-4-hydrogen`（`thought_level=medium`）。 |
 | 锁序防死锁 | 写事务用 `READ_COMMITTED`，严格按 `operation_receipt → delivery_plan/plan_item (parcel_id 升序) → parcel → parcel_authorization → receipt/area/agreement/pickup_point (FOR SHARE) → parcel_exception (FOR UPDATE) → worker_profile → duty_shift/shift_member (FOR SHARE) → transfer_batch (FOR UPDATE) → delivery_trip → trip_parcel (id 升序) → trip_stop/trip_stop_item/eta_estimate`（锁 `parcel` 后只读 `inbound_quarantine`）；`closeTrip` 绝不在持 `worker_profile` 锁后再锁 `parcel`；`EtaRecalculation`（`refresh`/`markReplayPoint`）在 `AFTER_COMMIT` + `REQUIRES_NEW` 仅锁 `delivery_trip (FOR UPDATE) → eta_estimate`，履约写事务提交前必调 `eta.invalidate`；Redisson 分布式锁必须在 `@Transactional` 外层获取与释放。 |
 | Redis 缓存 | 热点只读缓存（片区/查件）读前先核归属与权限（保同构 404），采用随机抖动 TTL 与短 TTL 空值哨兵；写入口须在 `@Transactional` 内注册 `AFTER_COMMIT` 轮换代际命名空间（或键含版本号），Redis 故障静默回源 MySQL。 |
-| 驿站保管 | 驿站实收保管为 `holder_kind='PICKUP_STATION'`、`holder_point_id=pickup_point.id`（`holder_unit_id`/`holder_worker_id` 为 `NULL`，归属经 `pickup_point.site_unit_id` 判定，库存直读 `parcel` 无独立台账）；`MISSING` 保持最后可信交接绝不生成回交事件，错件按实际扫码匹配或留双凭证，核销释放 `parcel_authorization`；改上门诉求只写 `parcel_exception`/`exception_action`，保持原自取约定/保管/授权不变；已批准外包装破损件以 `APPROVED_CONTINUE` + `RECIPIENT_APPROVED_CONTINUE` 驱动并写 `IN_PERSON_INSPECTION`。 |
+| 驿站保管 | 驿站实收保管为 `holder_kind='PICKUP_STATION'`、`holder_point_id=pickup_point.id`（`holder_unit_id`/`holder_worker_id` 为 `NULL`，归属经 `pickup_point.site_unit_id` 判定，库存直读 `parcel` 无独立台账）；V28 备货 `SHELVE` 在站级行锁保护下签发同站唯一 6 位 `pickup_code`（核销时校验，仅传 `pickupCode` 需唯一命中否则 `409 PICKUP_CODE_MISMATCH`）；`MISSING` 保持最后可信交接绝不生成回交事件，错件按实际扫码匹配或留双凭证，核销释放 `parcel_authorization`；改上门诉求只写 `parcel_exception`/`exception_action`，保持原自取约定/保管/授权不变；已批准外包装破损件以 `APPROVED_CONTINUE` + `RECIPIENT_APPROVED_CONTINUE` 驱动并写 `IN_PERSON_INSPECTION`。 |
 | 幂等占位 | 可重试写入口须先在 `operation_receipt` 做 `ON DUPLICATE KEY UPDATE` + `FOR UPDATE` 占位并校验 SHA-256 `request_hash`；重放前先校验当前单位/领件人归属。MQ 消费去重（`mq_consume_dedup`）同理使用 `INSERT ... ON DUPLICATE KEY UPDATE id = id` + `FOR UPDATE` + `PROPAGATION_NESTED` 保护业务投影回滚，严禁用 `INSERT IGNORE` 后直接 `FOR UPDATE`（防锁升级死锁）。 |
 | 派费与对账 | `settlement_ledger` 严格只追加不改删（禁止任何 `UPDATE`/`DELETE`），申诉通过插正数 `APPEAL_REVERSAL` 引用 `ref_ledger_id`；`DistributedLockService` 分布式锁（`settlement:waybill:{waybill}`）必须在 `@Transactional` 外层获取与释放。 |
 | 治理与限流 | `TraceIdFilter` 维护 `X-Trace-Id` 与 MDC `traceId`（`finally` 必清理，严禁改动 `X-Request-Id` 与收件人 404 同构体）；三类隔离有界线程池（`batchInboundExecutor` `CallerRunsPolicy`、`externalWebhookExecutor` / `crossLanguageExecutor` `AbortPolicy`）须配置 `spring.task.execution.mode=force` 以保留 `applicationTaskExecutor`；纯 `sentinel-core` 仅将非 `ApiProblems.Failure`/`SecurityException`/4xx 的 5xx 系统异常计入熔断。 |
