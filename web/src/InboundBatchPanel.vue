@@ -327,7 +327,7 @@ async function saveQuarantine() {
         <p>实收 <strong>{{ detail.receivedCount }}</strong></p>
         <p v-if="!mobile">已分区 <strong>{{ detail.assignedCount }}</strong></p>
         <p>待分区 <strong>{{ detail.pendingAreaCount }}</strong></p>
-        <p v-if="!mobile">计件 <strong>{{ detail.sortCreditCount }}</strong></p>
+        <p v-if="!mobile">计件工资 <strong>{{ detail.sortCreditCount }}</strong></p>
       </div>
       <!-- 手机端：扫完即大字高亮目标片区/格口 -->
       <div v-if="mobile && history.length" class="scan-display" :class="{ rejected: history[0].errorCode }" aria-live="polite">

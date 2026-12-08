@@ -163,9 +163,9 @@ defineExpose({ loadBatch })
 </script>
 
 <template>
-  <section class="panel transfer-stack" aria-label="分拨交接">
+  <section class="panel transfer-stack" aria-label="驿站交接">
     <div class="transfer-row">
-      <h2>分拨交接</h2>
+      <h2>驿站交接</h2>
       <button type="button" :disabled="busy" @click="reload">刷新批次</button>
     </div>
     <p v-if="!batches.length && !busy" class="muted">当前没有待交接批次。</p>

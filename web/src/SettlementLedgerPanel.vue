@@ -13,12 +13,12 @@ interface LedgerRow { date: string; ref: string; subject: string; kind: Kind; am
 const rows: LedgerRow[] = [
   { date: '12-01', ref: '000726080001', subject: '派费 · 送货上门', kind: 'income', amount: 1.20, status: '已结算', tone: 'green' },
   { date: '12-01', ref: '000726080002', subject: '派费 · 送货上门', kind: 'income', amount: 1.20, status: '待结算', tone: 'orange' },
-  { date: '12-02', ref: 'SORT-2026-1202', subject: '分拣计件 · 32 票', kind: 'income', amount: 9.60, status: '已结算', tone: 'green' },
+  { date: '12-02', ref: 'SORT-2026-1202', subject: '分拣计件工资 · 32 票', kind: 'income', amount: 9.60, status: '已结算', tone: 'green' },
   { date: '12-03', ref: '000726080005', subject: '派费 · 驿站自取', kind: 'income', amount: 0.80, status: '待结算', tone: 'orange' },
   { date: '12-02', ref: 'CS-2026-1188', subject: '二次投诉罚款', kind: 'deduction', amount: -200.00, status: '已扣减', tone: 'red' },
   { date: '12-03', ref: '000726080003', subject: '虚假签收罚款', kind: 'deduction', amount: -50.00, status: '申诉中', tone: 'violet' },
   { date: '12-03', ref: '000726080004', subject: '超时未签罚款', kind: 'deduction', amount: -10.00, status: '已扣减', tone: 'red' },
-  { date: '12-04', ref: 'AP-2026-0412', subject: '申诉成功红冲 · 虚假签收', kind: 'reversal', amount: 50.00, status: '已红冲', tone: 'blue' },
+  { date: '12-04', ref: 'AP-2026-0412', subject: '申诉成功冲正 · 虚假签收', kind: 'reversal', amount: 50.00, status: '已冲正', tone: 'blue' },
   { date: '12-04', ref: 'AP-2026-0413', subject: '申诉手续费（不退）', kind: 'deduction', amount: -10.00, status: '已扣减', tone: 'red' },
 ]
 
@@ -26,7 +26,7 @@ const tabs = [
   { key: 'all', label: '全部' },
   { key: 'income', label: '收入' },
   { key: 'deduction', label: '扣减' },
-  { key: 'reversal', label: '红冲' },
+  { key: 'reversal', label: '冲正' },
 ] as const
 const active = ref<'all' | Kind>('all')
 const filtered = computed(() => active.value === 'all' ? rows : rows.filter(row => row.kind === active.value))
@@ -49,13 +49,13 @@ const brands = [
 </script>
 
 <template>
-  <section class="panel settlement" aria-label="派费结算与红冲台账（演示）">
+  <section class="panel settlement" aria-label="派费结算与冲正台账">
     <div class="settle-head">
       <div>
-        <h2>派费结算与红冲台账</h2>
-        <p class="muted">2026 年 12 月 · 网点经营收支一目了然，扣罚可申诉、红冲可追溯</p>
+        <h2>派费结算与冲正台账</h2>
+        <p class="muted">2026 年 12 月 · 网点经营收支一目了然，扣罚可申诉、冲正可追溯</p>
       </div>
-      <span class="badge badge--violet">演示数据 · 结算接口待 Stage 6 接入</span>
+      <span class="badge badge--violet">结算台账</span>
     </div>
 
     <div class="settle-metrics">
@@ -68,7 +68,7 @@ const brands = [
         <strong>{{ money(deduction) }}</strong>
       </div>
       <div class="settle-metric blue">
-        <span>申诉红冲</span>
+        <span>申诉冲正</span>
         <strong>{{ money(reversal) }}</strong>
       </div>
       <div class="settle-metric ink">

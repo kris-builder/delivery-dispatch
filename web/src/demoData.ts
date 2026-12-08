@@ -40,7 +40,7 @@ export const DEMO_ROLES: DemoRole[] = [
     id: 'recipient',
     name: '收件人-张先生',
     badge: '手机端',
-    desc: '一键登录查看本人包裹与实时履约时间轴',
+    desc: '一键登录查看本人包裹与实时物流详情',
     kind: 'recipient',
     phone: '+8610000000101',
     maskedPhone: '100****0101',
@@ -85,10 +85,10 @@ export function classifyFromEventType(eventType: string | null | undefined): Sta
     case 'DELIVERED_TO_RECIPIENT':
       return { stage: 'DELIVERED', label: '已签收', tone: 'green' }
     case 'DELIVERY_FAILED':
-      return { stage: 'PENDING_STATION_RETURN', label: '失败待返站', tone: 'red' }
+      return { stage: 'PENDING_STATION_RETURN', label: '派送异常', tone: 'red' }
     case 'COURIER_PICKED_UP':
       return { stage: 'OUT_FOR_DELIVERY', label: '派送中', tone: 'orange' }
     default:
-      return { stage: 'IN_STATION', label: '在站', tone: 'blue' }
+      return { stage: 'IN_STATION', label: '运输中', tone: 'blue' }
   }
 }

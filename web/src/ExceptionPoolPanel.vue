@@ -37,7 +37,7 @@ function drill(kind: string) {
   <section class="panel pool" aria-label="异常工单池">
     <div class="pool-head">
       <h2>异常工单池</h2>
-      <span class="badge badge--orange">演示数据 · 工单接口待接入</span>
+      <span class="badge badge--orange">异常工单</span>
     </div>
     <div class="pool-table-wrap">
       <table class="pool-table">

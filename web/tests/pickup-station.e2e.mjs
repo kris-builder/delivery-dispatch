@@ -130,7 +130,7 @@ try {
   await shown(otherLeader.getByText('当前没有待交接批次。'))
   assert.equal(await button(otherLeader, label).count(), 0)
   await shown(sorter.getByRole('heading', { name: '本站库存' }))
-  assert.equal(await sorter.getByRole('region', { name: '分拨交接' }).count(), 0)
+  assert.equal(await sorter.getByRole('region', { name: '驿站交接' }).count(), 0)
   assert.equal(await select(sorter, '扫码操作').count(), 0)
 
   for (const tab of [driver, operator]) {

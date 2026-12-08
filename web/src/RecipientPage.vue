@@ -48,7 +48,7 @@ async function savePreference() {
     if (detail.value?.parcelId === saved.parcelId) {
       detail.value = { ...detail.value, homeOnly: saved.homeOnly }
     }
-    notify('收货偏好已保存。', 'success')
+    notify('收件偏好已保存。', 'success')
   } catch (reason) {
     notify(reason instanceof Error ? reason.message : '保存偏好失败。', 'error')
   } finally {
@@ -65,15 +65,29 @@ const pickupFact = computed(() => detail.value?.timeline.filter(event =>
 
 // 倒序时间轴：最新节点置顶（对标商用查件页）
 const timelineDesc = computed(() => [...(detail.value?.timeline ?? [])].reverse())
+const heroEvent = computed(() => detail.value?.timeline.at(-1))
+
+// 节点标题用收件人视角人话；后端内部话术降级为描述行
+const NODE_TITLES: Record<string, string> = {
+  INBOUND_RECEIVED: '包裹到达派送网点',
+  COURIER_PICKED_UP: '快递员已取件，正在派送',
+  DELIVERY_FAILED: '本次派送未成功',
+  DELIVERED_TO_RECIPIENT: '收件人已签收',
+  STATION_PICKUP_READY: '驿站已备好，待取件',
+  STATION_PICKED_UP: '已在驿站领取',
+}
+function nodeTitle(event: { eventType?: string | null; label?: string | null }) {
+  return (event.eventType && NODE_TITLES[event.eventType]) || event.label || '暂无可公开的进度'
+}
 
 // 包裹卡片流按履约状态分组：待取件 → 派送中 → 在站 → 异常 → 已签收
 const parcelGroups = computed(() => {
   const groups: { key: string; label: string; tone: string; items: RecipientParcel[] }[] = [
     { key: 'AT_PICKUP_STATION', label: '待取件', tone: 'blue', items: [] },
     { key: 'OUT_FOR_DELIVERY', label: '派送中', tone: 'orange', items: [] },
-    { key: 'IN_STATION', label: '在站处理中', tone: 'blue', items: [] },
-    { key: 'PENDING_STATION_RETURN', label: '异常待返站', tone: 'red', items: [] },
-    { key: 'DELIVERED', label: '已签收 / 已领取', tone: 'green', items: [] },
+    { key: 'IN_STATION', label: '运输中', tone: 'blue', items: [] },
+    { key: 'PENDING_STATION_RETURN', label: '异常', tone: 'red', items: [] },
+    { key: 'DELIVERED', label: '已签收', tone: 'green', items: [] },
   ]
   for (const parcel of parcels.value?.items ?? []) {
     const stage = classifyFromEventType(parcel.latestEvent?.eventType).stage
@@ -305,7 +319,7 @@ function logout() {
 
     <section v-else-if="session?.type === 'RECIPIENT'" class="panel stack">
       <div class="actions">
-        <h1>{{ detail ? '运单详情' : '我的包裹' }}</h1>
+        <h1>{{ detail ? '包裹详情' : '我的包裹' }}</h1>
         <span v-if="!detail && parcels" class="badge badge--blue">共 {{ parcels.total }} 件</span>
         <button v-if="!detail && firstParcel" type="button" class="chat-entry" @click="openChat(firstParcel.parcelId, firstParcel.waybillNo)">问 AI</button>
       </div>
@@ -321,7 +335,7 @@ function logout() {
         <AiChatPanel v-if="chatOpen" :parcel-id="chatParcelId" :waybill-no="chatWaybill" @close="chatOpen = false" />
       </Transition>
 
-      <!-- 运单详情 + 纵向履约时间轴 -->
+      <!-- 包裹详情 + 纵向物流详情 -->
       <template v-if="detail">
         <div class="detail-nav">
           <button type="button" class="back-btn" :disabled="busy" @click="closeParcel">← 返回包裹列表</button>
@@ -341,6 +355,10 @@ function logout() {
               {{ classifyFromEventType(detail.timeline.at(-1)?.eventType).label }}
             </span>
           </div>
+          <p class="hero-line">
+            <strong class="hero-status">{{ classifyFromEventType(heroEvent?.eventType).label }}</strong>
+            <span class="hero-sub">{{ heroEvent ? nodeTitle(heroEvent) : '暂无可公开的进度' }}</span>
+          </p>
           <p v-if="detail.agreedMethod" class="detail-meta">
             约定方式：<strong>{{ detail.agreedMethod === 'HOME' ? '上门配送' : '驿站自取' }}</strong>
           </p>
@@ -351,6 +369,9 @@ function logout() {
             <span translate="no">parcelId：{{ detail.parcelId }}</span>
           </TechDetails>
         </div>
+
+        <EtaPanel :estimate="detail.eta" :actual-delivery="detail.actualDelivery" :refresh-error="etaFailed"
+          :refreshable="!busy" @refresh="openParcel(detail.parcelId)" />
 
         <section v-if="pickupFact" class="panel stack" aria-label="驿站自取">
           <h2 class="panel-title">{{ pickupFact.eventType === 'STATION_PICKED_UP' ? '驿站已领取' : '驿站已备好待取' }}</h2>
@@ -364,10 +385,10 @@ function logout() {
           <p v-if="pickupFact.stationAddress" class="detail-meta">{{ pickupFact.stationAddress }}</p>
           <time :datetime="pickupFact.occurredAt">{{ formatBeijingTime(pickupFact.occurredAt) }}</time>
         </section>
-        <h2 class="panel-title">履约时间轴</h2>
-        <section class="panel stack preference-card" aria-label="收货偏好">
-          <strong>收货偏好</strong>
-          <label class="preference-option">本运单配送限制
+        <h2 class="panel-title">物流详情</h2>
+        <section class="panel stack preference-card" aria-label="收件偏好">
+          <strong>收件偏好</strong>
+          <label class="preference-option">送货要求
             <select v-model="homeOnly" :disabled="savingPreference">
               <option :value="false">允许驿站或柜自取</option>
               <option :value="true">必须送货上门</option>
@@ -375,10 +396,8 @@ function logout() {
           </label>
           <button type="button" class="primary" :disabled="savingPreference" @click="savePreference">保存偏好</button>
         </section>
-        <EtaPanel :estimate="detail.eta" :actual-delivery="detail.actualDelivery" :refresh-error="etaFailed"
-          :refreshable="!busy" @refresh="openParcel(detail.parcelId)" />
         <p v-if="!detail.timeline.length" class="empty-state">暂无可公开的履约进度。</p>
-        <ol v-else class="v-timeline" aria-label="履约时间线（北京时间）">
+        <ol v-else class="v-timeline" aria-label="物流详情（北京时间）">
           <li
             v-for="(event, index) in timelineDesc"
             :key="index"
@@ -394,10 +413,11 @@ function logout() {
             <span class="v-dot" aria-hidden="true" />
             <div class="v-content">
               <div class="v-head">
-                <strong>{{ event.label }}</strong>
+                <strong>{{ nodeTitle(event) }}</strong>
                 <span v-if="index === 0" class="badge"
                       :class="`badge--${classifyFromEventType(event.eventType).tone}`">最新</span>
               </div>
+              <p class="detail-meta node-raw">{{ event.label }}</p>
               <p v-if="event.stationName" class="detail-meta">
                 {{ event.stationName }}<template v-if="event.stationAddress"> · {{ event.stationAddress }}</template>
               </p>
@@ -426,7 +446,7 @@ function logout() {
                       {{ classifyFromEventType(parcel.latestEvent?.eventType).label }}
                     </span>
                   </div>
-                  <p class="parcel-latest">{{ parcel.latestEvent?.label ?? '暂无可公开的进度' }}</p>
+                  <p class="parcel-latest">{{ parcel.latestEvent ? nodeTitle(parcel.latestEvent) : '暂无可公开的进度' }}</p>
                   <p v-if="DEMO_WAYBILL_MAP.get(parcel.waybillNo)" class="parcel-addr">
                     {{ DEMO_WAYBILL_MAP.get(parcel.waybillNo)?.address }}
                   </p>
@@ -477,7 +497,7 @@ function logout() {
           <strong>演示快捷角色</strong>
           <span class="badge badge--orange">免输验证码</span>
         </div>
-        <p class="muted">一键以「收件人-张先生（100****0101）」登录，体验 5 票真实包裹与纵向履约时间轴。</p>
+        <p class="muted">一键以「收件人-张先生（100****0101）」登录，体验 5 票真实包裹与纵向物流详情。</p>
         <button type="button" class="primary" :disabled="busy" @click="quickDemoLogin">
           {{ busy ? '正在登录…' : '一键登录：收件人-张先生' }}
         </button>
@@ -530,7 +550,17 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 }
 .detail-top .waybill-code { font-size: 18px; }
 .parcel-latest { font-size: 14px; font-weight: 600; color: var(--c-text); }
-.parcel-addr { font-size: 12px; color: var(--c-muted); }
+.parcel-addr {
+  font-size: 12px;
+  color: var(--c-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hero-line { display: flex; flex-direction: column; gap: 2px; margin: 10px 0 4px; }
+.hero-status { font-size: 24px; line-height: 1.2; letter-spacing: .01em; }
+.hero-sub { font-size: 13px; color: var(--c-muted); }
+.node-raw { opacity: .75; }
 .parcel-foot {
   display: flex;
   align-items: center;

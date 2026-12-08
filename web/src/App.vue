@@ -67,6 +67,7 @@ const newPassword = ref('')
 
 // 桌面后台概览指标 + 操作员待返站模拟扫码候选
 const overviewLoading = ref(false)
+const demoBannerDismissed = ref(false)
 const overview = ref({ inStation: 0, outForDelivery: 0, pendingReturn: 0, delivered: 0, stale24: 0, total: 0 })
 const pendingReturnCandidates = ref<{ waybillNo: string; label: string }[]>([])
 const signRate = computed(() =>
@@ -426,14 +427,14 @@ async function logout() {
           <aside class="console-side">
             <div class="side-head">
               <span class="badge badge--blue">{{ roleNames[employee.role] }}</span>
-              <strong>{{ employee.unitName }} · 履约控制台</strong>
+              <strong>{{ employee.unitName }} · 运营工作台</strong>
             </div>
             <nav class="side-nav" aria-label="控制台模块导航">
-              <a href="#console-overview">风控驾驶舱</a>
-              <a href="#console-ops">入站与分区</a>
-              <a href="#network-transfers">分拨交接</a>
-              <a href="#console-settlement">结算红冲</a>
-              <a href="#console-hitl">人工坐席</a>
+              <a href="#console-overview">今日概览</a>
+              <a href="#console-ops">入站批次</a>
+              <a href="#network-transfers">驿站交接</a>
+              <a href="#console-settlement">结算与冲正</a>
+              <a href="#console-hitl">客服工单</a>
             </nav>
             <div class="side-actions">
               <button type="button" :disabled="overviewLoading" @click="loadOverview">
@@ -443,24 +444,28 @@ async function logout() {
             </div>
           </aside>
           <div class="console-main">
+            <p v-if="!demoBannerDismissed" class="demo-banner" role="status">
+              演示模式：异常工单、客服工单与结算台账为演示数据；入站、派送、驿站与收件人查件连接真实本地服务。
+              <button type="button" @click="demoBannerDismissed = true">知道了</button>
+            </p>
             <section class="console-group" id="console-overview">
               <header class="group-head">
-                <h1>风控驾驶舱</h1>
-                <p class="muted">实时签收率、24h 滞留预警与异常工单池 · 对标圆通管理驾驶舱</p>
+                <h1>今日概览</h1>
+                <p class="muted">实时签收率、超 24h 未更新预警与异常工单</p>
               </header>
               <section class="metric-grid" aria-label="网点运单概览">
           <div class="metric blue">
-            <span class="metric-label">在站（含待派草案）</span>
+            <span class="metric-label">待派送（在站）</span>
             <strong class="metric-value">{{ overview.inStation }}</strong>
             <span class="metric-hint">最新批次共 {{ overview.total }} 票</span>
           </div>
           <div class="metric orange">
-            <span class="metric-label">派送中（已领在途）</span>
+            <span class="metric-label">派送中</span>
             <strong class="metric-value">{{ overview.outForDelivery }}</strong>
             <span class="metric-hint">配送员上门派送中</span>
           </div>
           <div class="metric red">
-            <span class="metric-label">失败待返站</span>
+            <span class="metric-label">待返站</span>
             <strong class="metric-value">{{ overview.pendingReturn }}</strong>
             <span class="metric-hint">待操作员扫码实物收回</span>
           </div>
@@ -470,12 +475,12 @@ async function logout() {
             <span class="metric-hint">已妥投交付收件人</span>
           </div>
           <div class="metric violet">
-            <span class="metric-label">实时签收率</span>
+            <span class="metric-label">今日签收率</span>
             <strong class="metric-value">{{ signRate }}%</strong>
             <span class="metric-hint">最新批次抽样 {{ overview.delivered }} / {{ overview.total }} 票</span>
           </div>
           <div class="metric red">
-            <span class="metric-label">24h 滞留预警</span>
+            <span class="metric-label">超 24h 未更新</span>
             <strong class="metric-value">{{ overview.stale24 }}</strong>
             <span class="metric-hint">超 24 小时无新履约事件</span>
           </div>
@@ -493,7 +498,7 @@ async function logout() {
 
             <section class="console-group" id="console-ops">
               <header class="group-head">
-                <h2>入站与分区</h2>
+                <h2>入站批次</h2>
                 <p class="muted">批次实收、格口分区规则与当班运力</p>
               </header>
               <div class="group-grid group-grid--ops">
@@ -520,7 +525,7 @@ async function logout() {
 
             <section class="console-group" id="network-transfers">
               <header class="group-head">
-                <h2>分拨交接</h2>
+                <h2>驿站交接</h2>
                 <p class="muted">驿站自取分拨发布与转运司机交接</p>
               </header>
               <NetworkTransferPanel :key="employee.employeeId"
@@ -530,15 +535,15 @@ async function logout() {
 
             <section class="console-group" id="console-settlement">
               <header class="group-head">
-                <h2>结算红冲</h2>
-                <p class="muted">不可变派费流水、扣罚申诉与红冲追溯</p>
+                <h2>结算与冲正</h2>
+                <p class="muted">不可变派费流水、扣罚申诉与冲正追溯</p>
               </header>
               <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" />
             </section>
 
             <section class="console-group" id="console-hitl">
               <header class="group-head">
-                <h2>人工坐席</h2>
+                <h2>客服工单</h2>
                 <p class="muted">三栏人机协同：排队会话｜对话流｜运单摘要与 AI 建议</p>
               </header>
               <HitlDeskPanel :key="`hitl-${employee.employeeId}`" />

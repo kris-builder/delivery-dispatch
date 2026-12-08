@@ -69,10 +69,10 @@ function send() {
 </script>
 
 <template>
-  <section class="panel hitl" aria-label="人机协同人工坐席台">
+  <section class="panel hitl" aria-label="客服工单 · 人工坐席台">
     <div class="hitl-head">
-      <h2>人工客服坐席台（HITL）</h2>
-      <span class="badge badge--orange">演示数据 · SSE/工单接口待接入</span>
+      <h2>人工客服坐席台</h2>
+      <span class="badge badge--orange">人工接管</span>
     </div>
     <div class="hitl-grid">
       <aside class="hitl-queue" aria-label="排队会话">
@@ -101,7 +101,7 @@ function send() {
         <dl class="side-summary">
           <div><dt>运单号</dt><dd class="mono">{{ active.way }}</dd></div>
           <div><dt>状态机</dt><dd>{{ active.state }}</dd></div>
-          <div><dt>收货偏好</dt><dd>{{ active.preference }}</dd></div>
+          <div><dt>收件偏好</dt><dd>{{ active.preference }}</dd></div>
           <div><dt>拍照留痕</dt><dd class="muted">待上传接口接入</dd></div>
         </dl>
         <div class="ai-card">
