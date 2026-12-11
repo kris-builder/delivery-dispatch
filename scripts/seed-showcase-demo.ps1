@@ -1,13 +1,18 @@
 ﻿param(
     [ValidateRange(1, 65535)] [int]$ApiPort = 8080,
     [string]$DemoPassword = $(if ($env:DELIVERY_DEMO_TEMPORARY_PASSWORD) { $env:DELIVERY_DEMO_TEMPORARY_PASSWORD } else { 'Demo1234!' }),
-    [string]$MysqlDatabase = $(if ($env:MYSQL_DATABASE) { $env:MYSQL_DATABASE } else { 'delivery_local' })
+    [string]$MysqlDatabase = $(if ($env:MYSQL_DATABASE) { $env:MYSQL_DATABASE } else { 'delivery_local' }),
+    [string]$ComposeFile = '',
+    [string]$ComposeProject = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $api = "http://127.0.0.1:$ApiPort/api/v1"
 $batchNo = 'SHOWCASE-JA-2026-01'
+$composeArgs = @('--project-directory', $project)
+if ($ComposeFile) { $composeArgs += @('-f', $ComposeFile) }
+if ($ComposeProject) { $composeArgs += @('-p', $ComposeProject) }
 
 function Invoke-Api {
     param(
@@ -147,7 +152,7 @@ WHERE u.code = 'JIANGAN-DEMO'
   AND NOT EXISTS (SELECT 1 FROM delivery_agreement a WHERE a.parcel_id = p.id);
 "@
 
-$agreementSql | docker compose --project-directory $project exec -T mysql sh -c "export MYSQL_PWD=`"`$MYSQL_PASSWORD`"; exec mysql --default-character-set=utf8mb4 --user=`"`$MYSQL_USER`" `"$MysqlDatabase`""
+$agreementSql | docker compose @composeArgs exec -T mysql sh -c "export MYSQL_PWD=`"`$MYSQL_PASSWORD`"; exec mysql --default-character-set=utf8mb4 --user=`"`$MYSQL_USER`" `"$MysqlDatabase`""
 if ($LASTEXITCODE -ne 0) {
     throw '写入演示上门约定失败，请检查 MySQL 容器与 MYSQL_DATABASE。'
 }

@@ -339,7 +339,7 @@ async function quickDemoLogin() {
     phone.value = DEMO_RECIPIENT_PHONE
     const issued = await postJson<Challenge>('/recipient-auth/otp-challenges', { phone: DEMO_RECIPIENT_PHONE })
     challenge.value = issued
-    const otpResp = await fetch('/__demo/recipient-otp').catch(() => null)
+    const otpResp = await fetch('/api/v1/recipient-auth/demo-otp').catch(() => null)
     if (otpResp?.ok) {
       const data = await otpResp.json() as { code?: string }
       if (data.code && /^\d{6}$/.test(data.code)) {
