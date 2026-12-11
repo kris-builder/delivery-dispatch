@@ -35,6 +35,35 @@ jobs:
           else
             bash ./mvnw -B -ntp -Duser.timezone=Asia/Shanghai -Dspring.test.context.cache.maxSize=1 verify
           fi
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-jacoco
+          path: delivery/target/site/jacoco
+          if-no-files-found: error
+
+  ai-agent:
+    name: AI Agent Service
+    runs-on: ubuntu-24.04
+    env:
+      TZ: Asia/Shanghai
+    defaults:
+      run:
+        working-directory: ai-agent-service
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: ai-agent-service/requirements.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run unit tests
+        run: python -m pytest
+      - name: Run offline evaluation
+        run: python eval/run_eval.py
 
   frontend:
     name: Frontend
