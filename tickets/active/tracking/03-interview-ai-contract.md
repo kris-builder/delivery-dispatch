@@ -52,3 +52,9 @@ Python 用 Java 真实只读契约回答实际交接、保管方、失败原因�
 
 - **偏离原 Spec 的改动**：开工前无。
 - **需晋升的长期规则**：开工前无。
+
+## 第一批集成复验
+
+- 独立审查 3d19bb77，初审 PASS WITH MERGE CHECKLIST，争议问法和配置修复后复核 1e2dd58..bc63353 为 PASS。
+- 集成分支 codex/interview-integration，153d88f，显式启用跨进程测试且使用符合长度规则的隔离令牌。按 ai-agent-service/README.md 启动回环 Python 后，delivery 下 mvnw.cmd -o -B -ntp -Dtest=ShowcaseAccessTests,ShowcaseDefaultsTests,RecipientAiSupportTests,RecipientAiCrossServiceTests -Dai.cross-service=true test 退出 0，15 项通过，含真实 MySQL 和跨服务。LLM_ENABLED=0 时 python -m pytest -q 61 项通过、python eval/run_eval.py 120/120，均退出 0。外部模型与人工盲评待验。
+- 建议 PR 标题为 feat(demo) 隔离演示身份并校准客服事实与评测。按会话投递验证码，验证逐票履约事实与模型降级统计。
