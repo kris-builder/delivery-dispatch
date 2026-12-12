@@ -19,14 +19,21 @@ import org.example.delivery.web.ApiProblems;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.crypto.password.PasswordEncoder;
 
+import static org.example.delivery.AuthHttpClient.expect;
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(properties = "delivery.redis.distributed-lock.enabled=false")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "delivery.redis.distributed-lock.enabled=false")
 @Import(TestcontainersConfiguration.class)
 class SettlementServiceTests {
+    private static final String PASSWORD = "SettlementFixture123!";
+    @LocalServerPort int port;
+    @Autowired PasswordEncoder passwords;
     @Autowired JdbcClient jdbc;
     @Autowired OperationReceipts operations;
     @Autowired SettlementLedgerService ledger;
@@ -90,6 +97,56 @@ class SettlementServiceTests {
         assertEquals(1, count("SELECT COUNT(*) FROM settlement_ledger WHERE biz_type = 'RECONCILE_COMPENSATION'"));
         assertEquals(diff.compensatedLedgerId(), ledger.accrueDeliveryFee(dispatcher, "00ab", null, "s6-after-compensation").id());
         assertEquals(4, count("SELECT COUNT(*) FROM settlement_ledger"));
+        verifyReadApis(penalty, reversals.getFirst(), yesterday);
+    }
+
+    private void verifyReadApis(SettlementLedgerService.Entry penalty, SettlementLedgerService.Entry reversal,
+            LocalDate yesterday) throws Exception {
+        String base = "/staff/settlement/";
+        try (var operator = new AuthHttpClient(port); var dispatcher = new AuthHttpClient(port);
+                var otherSite = new AuthHttpClient(port); var courier = new AuthHttpClient(port);
+                var anonymous = new AuthHttpClient(port)) {
+            expect(200, dispatcher.login("S6-1", PASSWORD));
+            expect(200, otherSite.login("S6-2", PASSWORD));
+            expect(200, courier.login("S6-3", PASSWORD));
+            expect(200, operator.login("S6-4", PASSWORD));
+
+            var page = expect(200, dispatcher.get(base + "ledger?waybillNo=00Ab&workerId=1&pageSize=1"));
+            assertEquals(3, page.path("total").asInt());
+            assertEquals(1, page.path("items").size());
+            var item = page.path("items").get(0);
+            assertEquals(reversal.id(), item.path("id").asText());
+            assertEquals(penalty.id(), item.path("refLedgerId").asText());
+            assertEquals("20.00", item.path("amount").asText());
+            assertTrue(item.path("amount").isString());
+            assertEquals("CNY", item.path("currency").asText());
+
+            var original = expect(200, dispatcher.get(base + "ledger?waybillNo=00Ab&page=2&pageSize=1"))
+                    .path("items").get(0);
+            assertEquals(penalty.id(), original.path("id").asText());
+            assertEquals("-20.00", original.path("amount").asText());
+            assertEquals(penalty.amount(), jdbc.sql("SELECT amount FROM settlement_ledger WHERE id = :id")
+                    .param("id", Long.parseLong(penalty.id())).query(BigDecimal.class).single().toPlainString());
+
+            var summary = expect(200, dispatcher.get(base + "summary?waybillNo=00Ab&workerId=1"));
+            assertEquals("1.50", summary.path("netAmount").asText());
+            assertEquals(3, summary.path("totals").size());
+            assertEquals(1, expect(200, dispatcher.get(base + "ledger?waybillNo=00ab")).path("total").asInt());
+            assertEquals(0, expect(200, dispatcher.get(base + "ledger?waybillNo=00AB")).path("total").asInt());
+            assertEquals(1, expect(200, dispatcher.get(base + "ledger?waybillNo=00Ab&startDate=" + yesterday))
+                    .path("total").asInt());
+            assertEquals(2, expect(200, dispatcher.get(base + "ledger")).path("total").asInt());
+            assertEquals("0.00", expect(200, dispatcher.get(base + "summary")).path("netAmount").asText());
+            assertEquals(0, expect(200, otherSite.get(base + "ledger?waybillNo=00Ab")).path("total").asInt());
+            assertEquals("0.00", expect(200, otherSite.get(base + "summary?waybillNo=00Ab")).path("netAmount").asText());
+            assertEquals(3, expect(200, courier.get(base + "ledger?waybillNo=00Ab")).path("total").asInt());
+            expect(403, courier.get(base + "summary?waybillNo=00Ab&workerId=2"));
+            expect(403, operator.get(base + "ledger?waybillNo=00Ab"));
+            expect(401, anonymous.get(base + "ledger?waybillNo=00Ab"));
+            var diffs = expect(200, dispatcher.get(base + "reconcile/diffs?businessDate=" + yesterday + "&pageSize=1"));
+            assertEquals("COMPENSATED", diffs.path("items").get(0).path("status").asText());
+            expect(403, courier.get(base + "reconcile/diffs?businessDate=" + yesterday));
+        }
     }
 
     private int count(String sql) {
@@ -108,11 +165,12 @@ class SettlementServiceTests {
                        (2, 1, 'S6-2', 'NETWORK_COURIER', 'Other courier')
                 """).update();
         jdbc.sql("""
-                INSERT INTO employee_account (id, unit_id, worker_id, login_name, password_hash, role_code)
-                VALUES (1, 1, NULL, 'S6-1', 'fixture', 'NETWORK_DISPATCHER'),
-                       (2, 2, NULL, 'S6-2', 'fixture', 'NETWORK_DISPATCHER'),
-                       (3, 1, 1, 'S6-3', 'fixture', 'NETWORK_COURIER')
-                """).update();
+                INSERT INTO employee_account (id, unit_id, worker_id, login_name, password_hash, role_code, must_change_password)
+                VALUES (1, 1, NULL, 'S6-1', :password, 'NETWORK_DISPATCHER', FALSE),
+                       (2, 2, NULL, 'S6-2', :password, 'NETWORK_DISPATCHER', FALSE),
+                       (3, 1, 1, 'S6-3', :password, 'NETWORK_COURIER', FALSE),
+                       (4, 1, NULL, 'S6-4', :password, 'NETWORK_OPERATOR', FALSE)
+                """).param("password", passwords.encode(PASSWORD)).update();
         for (int id = 1; id <= 2; id++) {
             var time = id == 1 ? yesterday.atStartOfDay() : yesterday.atTime(23, 59, 59);
             jdbc.sql("""
