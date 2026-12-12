@@ -6,6 +6,16 @@ from app.schemas import Tool
 
 BEIJING = timezone(timedelta(hours=8))
 ACTUAL = re.compile(r"实际交接|怎么交接|怎么给|送达|签收|当面|投柜|柜子|放柜|谁接的|交给谁")
+REPORTED_DELIVERY = re.compile(
+    r"(?:已(?:经)?|(?:显示|写着|说是|标记为)(?:包裹|快递|这票|该件|为|是|\s|[:：]){0,4})"
+    r"(?:交接|送达|签收|妥投|投柜|领取)"
+    r"|(?<!没)(?<!未)(?<!没有)(?:交接|送达|签收|妥投|投柜|领取)了"
+)
+NOT_IN_HAND = re.compile(
+    r"(?:没(?:有)?(?:收到|拿到|领到|见到|找到)|未收到|找不到)"
+    r"(?!\s*(?:(?:签收|交接|送达|投柜|取件|派送)(?:的)?\s*)?(?:通知|短信|提醒|时间|记录|入口))"
+    r"|(?:手(?:里|上)|柜(?:子)?里)(?:怎么|还是|却)?(?:没(?:有)?|是空的)"
+)
 HOLDER = re.compile(r"谁.{0,4}保管|谁拿着|在谁手|保管方")
 FAILURE = re.compile(
     r"(?:为什么|为啥|怎么).{0,8}(?:未妥投|失败|没送成|没送到)"
@@ -90,15 +100,22 @@ def dated_event(event: object, now: datetime) -> tuple[datetime, str] | None:
     return (stamp, label) if stamp and stamp <= now and label else None
 
 
-def read_facts(tool: Tool, data: dict, now: datetime, question: str = "") -> tuple[list[str], bool]:
-    """Project only typed timestamps and known domain values into approved answer sentences."""
+def reported_delivery_dispute(question: str) -> bool:
+    return bool(REPORTED_DELIVERY.search(question) and NOT_IN_HAND.search(question))
+
+
+def actual_delivery_sentence(data: dict, now: datetime) -> str | None:
     delivery = obj(data.get("actualDelivery"))
     delivered_at = instant(delivery.get("deliveredAt"))
     actual = lookup(DELIVERY_KINDS, delivery.get("kind"))
+    if actual and delivered_at and delivered_at <= now:
+        return f"实际交接时间为北京时间 {format_time(delivered_at)}，交接方式为{actual}。"
+    return None
 
-    actual_sentence = None
-    if tool in {"facts", "eta"} and actual and delivered_at and delivered_at <= now:
-        actual_sentence = f"实际交接时间为北京时间 {format_time(delivered_at)}，交接方式为{actual}。"
+
+def read_facts(tool: Tool, data: dict, now: datetime, question: str = "") -> tuple[list[str], bool]:
+    """Project only typed timestamps and known domain values into approved answer sentences."""
+    actual_sentence = actual_delivery_sentence(data, now) if tool in {"facts", "eta"} else None
     if tool == "eta":
         if actual_sentence:
             return [actual_sentence], True
@@ -122,12 +139,15 @@ def read_facts(tool: Tool, data: dict, now: datetime, question: str = "") -> tup
     status = lookup(STAGES, stage)
     sentences = [status] if status else []
     usable = bool(status)
-    if tool == "facts" and ACTUAL.search(question):
+    reported_dispute = reported_delivery_dispute(question)
+    if tool == "facts" and (ACTUAL.search(question) or reported_dispute
+                            or (actual_sentence and NOT_IN_HAND.search(question))):
         if actual_sentence:
             sentences = [actual_sentence]
             usable = True
         else:
-            sentences.append("当前没有可核实的实际交接时间和方式。请通过页面联系入口核实。")
+            no_actual = "当前没有可核实的实际交接时间和方式。"
+            sentences.append(no_actual if reported_dispute else no_actual + "请通过页面联系入口核实。")
     if tool == "facts" and HOLDER.search(question):
         holder = lookup(HOLDERS, data.get("holderKind"))
         if holder:

@@ -3,6 +3,10 @@ import os
 from dataclasses import dataclass, field
 
 
+class ModelConfigurationError(ValueError):
+    pass
+
+
 @dataclass(frozen=True)
 class Settings:
     java_base_url: str = "http://127.0.0.1:18080"
@@ -13,6 +17,15 @@ class Settings:
     llm_proxy: str = ""
     timeout_seconds: float = 4.5
     model_timeout_seconds: float = 1.0
+
+    def __post_init__(self) -> None:
+        key, model = self.llm_api_key.strip(), self.llm_model.strip()
+        if key and not model:
+            raise ModelConfigurationError("LLM_MODEL 必须与 LLM_API_KEY 一起配置且不能为空白")
+        if model and not key:
+            raise ModelConfigurationError("LLM_API_KEY 必须与 LLM_MODEL 一起配置且不能为空白")
+        object.__setattr__(self, "llm_api_key", key)
+        object.__setattr__(self, "llm_model", model)
 
     @property
     def model_enabled(self) -> bool:

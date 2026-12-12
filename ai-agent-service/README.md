@@ -23,8 +23,8 @@ $env:INTERNAL_SERVICE_TOKEN = '<替换为本地 Java 网关配置的内部令牌
 | `LLM_TIMEOUT_SECONDS` | `1.0` 秒，模型最多使用子预算与 Agent 剩余时间中的较短值。 |
 | `LLM_ENABLED` | `0` 强制使用规则合成并忽略模型密钥与代理环境变量。 |
 | `LLM_BASE_URL` | `https://api.openai.com/v1`，OpenAI 兼容接口根地址。 |
-| `LLM_API_KEY` | 空值启用确定性合成。配置密钥后同时设置 `LLM_MODEL`。 |
-| `LLM_MODEL` | 启用模型时使用的模型名。 |
+| `LLM_API_KEY` | 与 `LLM_MODEL` 成对配置，首尾空白会被去除。 |
+| `LLM_MODEL` | 与 `LLM_API_KEY` 同时非空时启用排序。两项为空时使用规则合成，只有一项非空时服务启动会报告缺失项。 |
 
 模型只在有两句以上可核验句子时尝试排序。服务仅发送从允许枚举和时间戳生成的句子。模型返回编号数组，服务校验完整的排列后拼接原句。模型超时、HTTP 错误或排序无效时保留规则答案，并提示人工核实。
 
@@ -44,12 +44,12 @@ $env:LLM_ENABLED = '0'
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\python.exe eval/run_eval.py
 .\.venv\Scripts\python.exe eval/run_eval.py --mode faults --output-dir "$env:TEMP/delivery-ai-faults-new"
-.\.venv\Scripts\python.exe eval/run_eval.py --suite holdout --output-dir "$env:TEMP/delivery-ai-holdout-new" --answer-sheet
+.\.venv\Scripts\python.exe eval/run_eval.py --suite seen-regression --output-dir "$env:TEMP/delivery-ai-seen-regression-new" --answer-sheet
 ```
 
 默认运行把离线结果写到标准输出。指定新的 `--output-dir` 会保存 JSON 和 Markdown，已有目录会被拒绝。报告记录提交、数据集哈希、模式、样本量、延迟和失败用例。模型统计包含适用数、尝试数、有效返回数和失败原因。额外降级率使用全部问题作分母，模型失败率使用实际发起数作分母。分母为零时显示不适用。历史实测仍见 [Stage 8 报告](eval/report.md)。
 
-已授权的真实模型测量可显式运行 `python eval/run_eval.py --mode model --output-dir <新的实测目录>`。同一批会执行规则对照并记录两种模式延迟。使用 `--suite holdout --answer-sheet` 生成随机排列的答复和单独的答案来源表。评分时仅向评审者提供答复表，并按每项 0 或 1 分分别判断是否切题、是否有依据、是否给出可执行的下一步。提交评分后再查来源表。自动断言只核对固定事实及护栏，排序是否改善阅读效果以盲评为准。
+已授权的真实模型测量可显式运行 `python eval/run_eval.py --mode model --output-dir <新的实测目录>`。评测开始前会校验模型开关和两项凭据。同一批会执行规则对照并记录两种模式延迟。`--suite seen-regression` 复跑已用于修复的 8 条题目，首轮未见题结果仍保存在 [原始报告](eval/evidence/interview-b-holdout.json)。使用 `--answer-sheet` 可生成随机排列的答复和单独的答案来源表。评分时仅向评审者提供答复表，并按每项 0 或 1 分分别判断是否切题、是否有依据、是否给出可执行的下一步。提交评分后再查来源表。自动断言只核对固定事实及护栏，排序是否改善阅读效果以盲评为准。
 
 在 `delivery/` 使用 `./mvnw.cmd '-Dtest=RecipientAiSupportTests#capturesVersionedJavaFacadeHttpResponses' '-Dai.contract.output=<输出文件绝对路径>' test` 采集 [版本化 DTO 样例](tests/fixtures/java-facade-v1.json)。平时运行该测试会比对全部四种工具的响应体。样例使用合成 MySQL 记录，通过正式 HTTP 入口采集，改写动态 ID 后保存。
 

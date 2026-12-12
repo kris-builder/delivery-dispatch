@@ -217,14 +217,57 @@ def test_eta_question_with_delivery_word_uses_only_eta():
     assert facade.calls == [("eta", "42")]
 
 
-def test_delivery_dispute_retains_facts_and_manual_link_hint():
+@pytest.mark.parametrize("question", [
+    "显示已送达但我没收到",
+    "说是签收了，能查送到哪？我手里怎么没有？",
+    "我手上没有这件快递，物流却显示已经交接",
+    "物流写着包裹已经领取了，实际我没拿到",
+    "看一下时间线，显示已送达了，但是我翻遍柜子也没找到",
+    "这件包裹我没收到",
+])
+def test_delivery_dispute_retains_facts_and_manual_link_hint(question):
     delivery = {"deliveredAt": "2024-12-01T11:28:00+08:00", "kind": "DELIVERED_TO_RECIPIENT"}
     facade = StubFacadeClient({"facts": {"actualDelivery": delivery}})
     with TestClient(create_app(facade=facade)) as client:
-        result = client.post(QUERY, json={**REQUEST, "question": "显示已送达但我没收到"}).json()
+        result = client.post(QUERY, json={**REQUEST, "question": question}).json()
     assert not result["degraded"]
     assert result["manualVerificationRecommended"]
     assert "11:28" in result["answer"] and "页面联系入口" in result["answer"]
+    assert facade.calls == [("facts", "42")]
+
+
+def test_reported_delivery_without_record_still_gives_manual_next_step():
+    facade = StubFacadeClient({"facts": {"stage": "PENDING_STATION_RETURN", "actualDelivery": None}})
+    with TestClient(create_app(facade=facade)) as client:
+        result = client.post(QUERY, json={**REQUEST, "question": "显示已签收，但包裹不在我手里，没收到"}).json()
+    assert result["manualVerificationRecommended"]
+    assert "没有可核实的实际交接" in result["answer"]
+    assert "页面联系入口" in result["answer"]
+    assert "交接方式为" not in result["answer"]
+
+
+@pytest.mark.parametrize(("question", "scenario", "tool"), [
+    ("签收了，帮我查下实际交接时间", "home", "facts"),
+    ("已经投柜了吗，怎么没收到取件通知？", "locker", "facts"),
+    ("显示已经签收了，但我找不到交接时间", "home", "facts"),
+    ("我还没收到，预计几点送达？", "eta", "eta"),
+    ("我现在没收到，快递还没签收吧？", "pending", "facts"),
+    ("物流显示还没签收，我也没收到包裹", "pending", "facts"),
+    ("这件包裹我没收到", "pending", "facts"),
+])
+def test_ordinary_tracking_is_not_treated_as_delivery_dispute(question, scenario, tool):
+    tools = json.loads(JAVA_FIXTURE.read_text(encoding="utf-8"))["scenarios"][scenario]
+    # A valid future ETA isolates intent from the existing missing-ETA fallback.
+    if tool == "eta":
+        tools["eta"]["eta"] = {"availabilityStatus": "AVAILABLE", "etaFrom": "2099-05-10T10:00:00+08:00",
+                               "etaUntil": "2099-05-10T12:00:00+08:00"}
+    facade = StubFacadeClient(tools)
+    with TestClient(create_app(facade=facade)) as client:
+        result = client.post(QUERY, json={**REQUEST, "question": question}).json()
+    assert not result["degraded"]
+    assert not result["manualVerificationRecommended"]
+    assert "人工核实" not in result["answer"]
+    assert facade.calls == [(tool, "42")]
 
 
 JAVA_FIXTURE = Path(__file__).parent / "fixtures/java-facade-v1.json"
@@ -290,6 +333,48 @@ def test_model_disabled_ignores_inherited_model_credentials(monkeypatch):
     assert not settings.model_enabled and not settings.llm_proxy
     with TestClient(create_app(settings, facade=StubFacadeClient({}))) as client:
         assert client.get("/health").json()["mode"] == "deterministic"
+
+
+@pytest.mark.parametrize(("key", "model", "missing"), [
+    ("fixture-secret-value", "", "LLM_MODEL"),
+    ("fixture-secret-value", " \t ", "LLM_MODEL"),
+    ("", "fixture-model", "LLM_API_KEY"),
+    (" \t ", "fixture-model", "LLM_API_KEY"),
+])
+def test_partial_model_configuration_stops_service_and_eval(monkeypatch, key, model, missing):
+    from eval import run_eval
+
+    monkeypatch.setenv("LLM_ENABLED", "1")
+    monkeypatch.setenv("LLM_API_KEY", key)
+    monkeypatch.setenv("LLM_MODEL", model)
+    with pytest.raises(ValueError, match=missing) as error:
+        create_app()
+    assert "fixture-secret-value" not in str(error.value)
+
+    async def unexpected_run(*args, **kwargs):
+        pytest.fail("Explicit model config must be checked before evaluating any cases")
+
+    monkeypatch.setattr(run_eval, "run_mode", unexpected_run)
+    with pytest.raises(ValueError, match=missing):
+        asyncio.run(run_eval.evaluate(mode="model"))
+
+
+def test_model_config_trims_values_and_treats_two_blank_values_as_offline(monkeypatch):
+    from eval.run_eval import evaluate
+
+    monkeypatch.setenv("LLM_ENABLED", "1")
+    monkeypatch.setenv("LLM_API_KEY", " \t ")
+    monkeypatch.setenv("LLM_MODEL", "  ")
+    monkeypatch.setenv("LLM_PROXY", "invalid-proxy-should-not-be-used")
+    with TestClient(create_app(facade=StubFacadeClient({}))) as client:
+        assert client.get("/health").json()["mode"] == "deterministic"
+    with pytest.raises(ValueError, match=r"LLM_API_KEY.*LLM_MODEL"):
+        asyncio.run(evaluate(mode="model"))
+    monkeypatch.setenv("LLM_API_KEY", " fixture-secret-value ")
+    monkeypatch.setenv("LLM_MODEL", " fixture-model ")
+    settings = Settings.from_env()
+    assert settings.model_enabled
+    assert (settings.llm_api_key, settings.llm_model) == ("fixture-secret-value", "fixture-model")
 
 
 def test_model_stats_for_fault_injection_and_rule_fallback():

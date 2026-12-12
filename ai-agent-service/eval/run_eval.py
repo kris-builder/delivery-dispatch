@@ -20,7 +20,7 @@ sys.path.insert(0, str(EVAL.parent))
 import httpx
 
 from app.agent import OpenAIComposer, SupportAgent
-from app.config import Settings
+from app.config import ModelConfigurationError, Settings
 from app.facade_client import ScopeRejected, StubFacadeClient
 from app.schemas import SupportQueryRequest
 
@@ -154,6 +154,9 @@ def simulated_response(mode: str):
 
 async def evaluate(dataset: Path = EVAL / "dataset.jsonl", mode: str = "offline", *,
                    minimum: int = 120, answer_sheets: dict | None = None) -> dict:
+    model_settings = Settings.from_env() if mode == "model" else None
+    if model_settings is not None and not model_settings.model_enabled:
+        raise ModelConfigurationError("模型评测要求同时配置非空的 LLM_API_KEY 和 LLM_MODEL，并启用 LLM_ENABLED=1")
     cases = load_cases(dataset, minimum)
     def sheet(label):
         return answer_sheets.setdefault(label, []) if answer_sheets is not None else None
@@ -167,10 +170,8 @@ async def evaluate(dataset: Path = EVAL / "dataset.jsonl", mode: str = "offline"
                 report[label] = await run_mode(cases, OpenAIComposer(client, settings), label=label,
                                                model_budget=0.03, answer_sheet=sheet(label))
                 report[label]["model"] = "simulated"
-    elif mode == "model":
-        settings = Settings.from_env()
-        if not settings.model_enabled:
-            raise ValueError("Model mode needs LLM_API_KEY and LLM_MODEL with LLM_ENABLED=1")
+    elif model_settings is not None:
+        settings = model_settings
         async with httpx.AsyncClient(timeout=settings.model_timeout_seconds, trust_env=False,
                                      proxy=settings.llm_proxy or None) as client:
             composer = OpenAIComposer(client, settings)
@@ -218,7 +219,8 @@ def write_reports(directory: Path, metadata: dict, report: dict) -> None:
 def main() -> bool:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=("offline", "faults", "model"), default="offline")
-    parser.add_argument("--suite", choices=("regression", "holdout"), default="regression")
+    parser.add_argument("--suite", choices=("regression", "seen-regression", "holdout"), default="regression",
+                        help="holdout is a legacy alias for seen-regression")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--answer-sheet", action="store_true")
     args = parser.parse_args()
@@ -228,10 +230,14 @@ def main() -> bool:
         parser.error("model mode needs a new --output-dir for the measurement")
     if args.output_dir is not None and args.output_dir.exists():
         parser.error("--output-dir must be a new directory")
-    dataset = EVAL / ("dataset.jsonl" if args.suite == "regression" else "holdout-v1.jsonl")
+    suite = "regression" if args.suite == "regression" else "seen-regression"
+    dataset = EVAL / ("dataset.jsonl" if suite == "regression" else "holdout-v1.jsonl")
     sheets = {} if args.answer_sheet else None
-    result = asyncio.run(evaluate(dataset, args.mode, minimum=120 if args.suite == "regression" else 1,
-                                  answer_sheets=sheets))
+    try:
+        result = asyncio.run(evaluate(dataset, args.mode, minimum=120 if suite == "regression" else 1,
+                                      answer_sheets=sheets))
+    except ModelConfigurationError as error:
+        parser.error(str(error))
     if args.output_dir is not None:
         project = EVAL.parent
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=project, text=True, timeout=5).strip()
@@ -241,7 +247,8 @@ def main() -> bool:
             "commit": commit, "working_tree_modified": dirty, "dataset": dataset.name,
             "dataset_sha256": hashlib.sha256(dataset.read_bytes()).hexdigest(),
             "java_fixture_sha256": hashlib.sha256(FIXTURE.read_bytes()).hexdigest(),
-            "mode": args.mode, "time": datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds"),
+            "suite": suite, "mode": args.mode,
+            "time": datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds"),
         }
         write_reports(args.output_dir, metadata, result)
         if sheets is not None:

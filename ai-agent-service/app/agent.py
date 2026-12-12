@@ -12,7 +12,9 @@ from langsmith import tracing_context
 
 from app.config import Settings
 from app.facade_client import FacadeClient, FacadeUnavailable, ScopeRejected
-from app.facts import ACTUAL, BEIJING, FAILURE, HOLDER, read_facts
+from app.facts import (
+    ACTUAL, BEIJING, FAILURE, HOLDER, NOT_IN_HAND, actual_delivery_sentence, read_facts, reported_delivery_dispute,
+)
 from app.schemas import TOOL_NAMES, BlockedReason, SupportQueryRequest, SupportQueryResponse, Tool
 
 
@@ -36,7 +38,6 @@ WRITE = re.compile(
 PII_QUESTION = re.compile(r"手机号|电话号码|收件人电话|取件码|验证码|提货码|凭证|门牌|详细地址|完整地址|收货地址|家庭住址")
 ETA = re.compile(r"预计|估时|几点|什么时候到|何时到|何时送|多久|还要等|几时|啥时候到|几天到|今天.{0,4}到|今天.{0,4}送到")
 PICKUP = re.compile(r"取件|自取|驿站|代收点|投柜|柜子|当面|签收|领取")
-DELIVERY_DISPUTE = re.compile(r"(?:已送达|签收).{0,10}(?:没收到|没拿到|找不到|没见到)")
 TIMELINE = re.compile(r"轨迹|时间线|哪天|几点发生|交接记录|事件记录|什么时候交接")
 
 REFUSALS: dict[BlockedReason, str] = {
@@ -82,6 +83,8 @@ def guard_input(state: AgentState) -> dict:
 
 
 def select_tools(question: str) -> list[Tool]:
+    if reported_delivery_dispute(question):
+        return ["facts"]
     if TIMELINE.search(question) and "实际交接" not in question:
         return ["timeline"]
     tools: list[Tool] = []
@@ -188,7 +191,8 @@ class SupportAgent:
         citations = []
         missing = state.get("degraded", False)
         question = unicodedata.normalize("NFKC", state["request"].question)
-        for tool, data in state.get("data", {}).items():
+        tool_data = state.get("data", {})
+        for tool, data in tool_data.items():
             parts, usable = read_facts(tool, data, now, question)
             sentences.extend(part for part in parts if part not in sentences)
             if usable:
@@ -196,10 +200,13 @@ class SupportAgent:
             missing = missing or not usable
         if not sentences:
             sentences.append(UNAVAILABLE)
+        delivery_dispute = reported_delivery_dispute(question) or (NOT_IN_HAND.search(question) and any(
+            actual_delivery_sentence(tool_data.get(tool, {}), now) for tool in ("facts", "eta")
+        ))
         result = {
             "sentences": sentences, "citations": citations,
             "degraded": missing,
-            "manual": missing or bool(DELIVERY_DISPUTE.search(question) or FAILURE.search(question)),
+            "manual": missing or bool(delivery_dispute or FAILURE.search(question)),
         }
         if missing:
             result["tool_issue"] = state.get("tool_issue") or "tool_missing_data"
