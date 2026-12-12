@@ -3,8 +3,7 @@ import { ref } from 'vue'
 import EtaPanel from './EtaPanel.vue'
 import TripPositionPanel from './TripPositionPanel.vue'
 import { ApiError } from './api'
-import { classifyFromEventType, DEMO_WAYBILL_NUMBERS } from './demoData'
-import { actorLabel, getStaffParcel, type StaffParcel } from './parcelBoard'
+import { actorLabel, displayMeta, eventTitle, getStaffParcel, holderLabel, type StaffParcel } from './parcelBoard'
 import { pendingAreaReasons } from './inboundAreaReasons'
 import { BEIJING_ZONE } from './stationTime'
 
@@ -16,18 +15,6 @@ const error = ref('')
 const statuses = {
   EXPECTED: '仅应到', PENDING_AREA: '已实收待补分', RECEIVED: '已实收已分区',
   QUARANTINED: '隔离待核', RETURNED_UPSTREAM: '已交回上游',
-}
-const eventNames: Record<string, string> = {
-  INBOUND_RECEIVED: '入站实收',
-  MANUAL_AREA_ASSIGNED: '人工补分',
-  INBOUND_QUARANTINED: '破损实收隔离',
-  INBOUND_RETURNED_UPSTREAM: '交回上游',
-  HOME_PICKUP_AUTHORIZED: '已发布领件授权',
-  COURIER_PICKED_UP: '配送员已领件',
-  COURIER_LOAD_RETURNED: '配送员装车回库',
-  DELIVERED_TO_RECIPIENT: '已签收',
-  DELIVERY_FAILED: '投递失败 · 待返站',
-  STATION_RETURN_RECEIVED: '网点已收回',
 }
 const timeFormatter = new Intl.DateTimeFormat('zh-CN', {
   dateStyle: 'medium', timeStyle: 'medium', timeZone: BEIJING_ZONE,
@@ -49,11 +36,6 @@ async function lookup() {
   }
 }
 
-function quickLookup(wb: string) {
-  waybillNo.value = wb
-  void lookup()
-}
-
 function formatTime(value: string) {
   return `${timeFormatter.format(new Date(value))} (+08:00)`
 }
@@ -65,33 +47,22 @@ function formatTime(value: string) {
     <form @submit.prevent="lookup">
       <label>
         完整运单号
-        <input v-model="waybillNo" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="输入或点选下方演示单号…">
+        <input v-model="waybillNo" required maxlength="64" autocomplete="off" spellcheck="false">
       </label>
       <button type="submit" :disabled="loading">{{ loading ? '查询中…' : '查询运单' }}</button>
     </form>
-    <div class="quick-chips" aria-label="演示运单快捷查询">
-      <span class="chip-label">快捷查件：</span>
-      <button
-        v-for="number in DEMO_WAYBILL_NUMBERS"
-        :key="number"
-        type="button"
-        class="chip"
-        :disabled="loading"
-        @click="quickLookup(number)"
-      >
-        {{ number }}
-      </button>
-    </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <div v-if="result" class="lookup-result" aria-live="polite">
       <div class="result-head">
         <code>{{ result.waybillNo }}</code>
-        <span class="badge" :class="`badge--${classifyFromEventType(result.events.at(-1)?.type).tone}`">
-          {{ classifyFromEventType(result.events.at(-1)?.type).label }}
+        <span class="badge" :class="`badge--${displayMeta(result.displayState).tone}`">
+          {{ displayMeta(result.displayState).label }}
         </span>
         <span class="sub-status">{{ statuses[result.status] }}</span>
       </div>
       <dl>
+        <dt>当前保管方</dt>
+        <dd>{{ holderLabel(result.holder) }}</dd>
         <dt>收件人</dt>
         <dd>{{ result.recipientName || '—' }} {{ result.maskedPhone }}</dd>
         <dt>派送地址</dt>
@@ -124,13 +95,12 @@ function formatTime(value: string) {
         <ul class="event-list">
           <li v-for="(event, index) in result.events" :key="index">
             <time :datetime="event.occurredAt">{{ formatTime(event.occurredAt) }}</time>
-            <strong>{{ eventNames[event.type] ?? event.type }}</strong>
+            <strong>{{ eventTitle(event.type) }}</strong>
             <span v-if="event.actorName || event.actorRole"> · {{ actorLabel(event.actorName, event.actorRole) }}</span>
           </li>
         </ul>
       </details>
     </div>
-    <p v-else-if="!loading && !error" class="empty-note">输入运单号或点击上方快捷单号，查看完整履约轨迹。</p>
   </section>
 </template>
 
@@ -138,9 +108,6 @@ function formatTime(value: string) {
 .lookup, .lookup-result, label { display: grid; gap: 10px; }
 form { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
 label { flex: 1 1 180px; font-size: 14px; font-weight: 500; }
-.quick-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.chip-label { font-size: 12px; color: var(--c-muted); }
-.chip { min-height: 30px; padding: 3px 10px; font-size: 12px; border-radius: 3px; font-family: var(--font-mono); }
 .result-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .result-head code { font-size: 16px; font-weight: 700; letter-spacing: .03em; }
 .sub-status { font-size: 12px; color: var(--c-muted); }

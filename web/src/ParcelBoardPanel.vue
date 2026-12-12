@@ -2,16 +2,15 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError } from './api'
 import EtaPanel from './EtaPanel.vue'
+import TripPositionPanel from './TripPositionPanel.vue'
 import { batchStaffEstimates, type EtaEstimate } from './etaApi'
 import { createStationTime } from './stationTime'
 import {
   actorLabel, DISPLAY_STATES, displayMeta, eventTitle, holderLabel, listStaffParcels, sortRows,
-  type BoardRow, type BucketKey, type DisplayState, type ParcelActivity, type ParcelFilter,
+  type BoardRow, type DisplayState, type ParcelActivity, type ParcelFilter,
 } from './parcelBoard'
 
-const props = withDefaults(defineProps<{ initialBucket?: BucketKey; initialFilter?: ParcelFilter }>(), {
-  initialBucket: 'all',
-})
+const props = defineProps<{ initialFilter?: ParcelFilter }>()
 const emit = defineEmits<{ (e: 'session-expired'): void }>()
 const stationTime = createStationTime()
 
@@ -26,9 +25,8 @@ const INBOUND_LABEL: Record<string, string> = {
 const rows = ref<BoardRow[]>([])
 const loading = ref(true)
 const error = ref('')
-type StateSelection = DisplayState | 'all' | 'EXCEPTION'
-const bucket = ref<StateSelection>(props.initialFilter?.displayState ?? props.initialBucket)
-const legacyBucket = ref<BucketKey>(props.initialFilter ? 'all' : props.initialBucket)
+type StateSelection = DisplayState | 'all'
+const bucket = ref<StateSelection>(props.initialFilter?.displayState ?? 'all')
 const detail = ref<BoardRow | null>(null)
 const query = ref('')
 const area = ref('')
@@ -49,8 +47,7 @@ const narrow = ref(narrowQuery?.matches ?? false)
 function syncNarrow() { narrow.value = narrowQuery?.matches ?? false }
 narrowQuery?.addEventListener('change', syncNarrow)
 
-const buckets = [{ key: 'all', label: '全部' }, ...DISPLAY_STATES,
-  { key: 'EXCEPTION', label: '隔离与退回' }] satisfies { key: StateSelection; label: string }[]
+const buckets: { key: StateSelection; label: string }[] = [{ key: 'all', label: '全部' }, ...DISPLAY_STATES]
 const visible = computed(() => sortRows(rows.value, sortDir.value))
 
 function toggleSort() {
@@ -63,15 +60,13 @@ function applyFilters() {
 }
 
 function selectState(state: StateSelection) {
-  if (state === bucket.value && legacyBucket.value === 'all') return
+  if (state === bucket.value) return
   bucket.value = state
-  legacyBucket.value = 'all'
   void load(1)
 }
 
-watch(() => [props.initialBucket, props.initialFilter] as const, ([initialBucket, initialFilter]) => {
-  bucket.value = initialFilter?.displayState ?? initialBucket
-  legacyBucket.value = initialFilter ? 'all' : initialBucket
+watch(() => props.initialFilter, initialFilter => {
+  bucket.value = initialFilter?.displayState ?? 'all'
   query.value = ''
   area.value = ''
   activity.value = initialFilter?.activity ?? ''
@@ -97,12 +92,10 @@ async function load(targetPage = page.value) {
   try {
     const { q, area, activity, businessDate } = filters.value
     const state = bucket.value
-    const status = state === 'EXCEPTION' ? state : legacyBucket.value
     const facts: ParcelFilter = activity ? { activity, businessDate } : {}
     const params = {
       ...facts, q, area, pageSize: pageSize.value,
-      status,
-      displayState: status === 'all' && state !== 'all' && state !== 'EXCEPTION' ? state : undefined,
+      displayState: state === 'all' ? undefined : state,
     }
     let result = await listStaffParcels({ ...params, page: targetPage }, request.signal)
     const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize))
@@ -288,6 +281,8 @@ onUnmounted(() => {
             </p>
             <p class="detail-meta">收件地址：{{ detail.address }}</p>
             <p v-if="detail.bucket === 'OUT_FOR_DELIVERY'" class="detail-meta">预计送达：{{ etaLabel(detail) }}</p>
+            <TripPositionPanel v-if="detail.bucket === 'OUT_FOR_DELIVERY'" :key="detail.parcelId"
+              :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
             <EtaPanel v-if="detail.bucket === 'DELIVERED'" :key="detail.parcelId" :parcel-id="detail.parcelId"
               @session-expired="emit('session-expired')" />
             <h3 class="panel-title">物流详情</h3>

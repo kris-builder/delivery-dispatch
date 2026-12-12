@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError } from './api'
+import EtaPanel from './EtaPanel.vue'
+import TripPositionPanel from './TripPositionPanel.vue'
 import { activityLabel, elapsedLabel, getDispatchOverview, type DispatchOverview } from './dispatchOverview'
 import { actorLabel, displayMeta, eventTitle, getStaffParcel, holderLabel, type ParcelFilter, type StaffParcel } from './parcelBoard'
 import { createStationTime } from './stationTime'
@@ -159,6 +161,10 @@ onUnmounted(() => {
         <p v-else-if="detailError" class="error" role="alert">{{ detailError }}</p>
         <template v-else-if="detail">
           <p>{{ displayMeta(detail.displayState).label }} · {{ holderLabel(detail.holder) }}</p>
+          <EtaPanel v-if="detail.displayState === 'OUT_FOR_DELIVERY' || detail.displayState === 'DELIVERED'"
+            :key="detail.parcelId" :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
+          <TripPositionPanel v-if="detail.displayState === 'OUT_FOR_DELIVERY'" :key="detail.parcelId"
+            :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
           <h3>履约轨迹</h3>
           <p v-if="!detail.events.length" class="muted">暂无履约事件。</p>
           <ol v-else class="v-timeline">

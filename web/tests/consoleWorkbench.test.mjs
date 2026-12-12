@@ -329,9 +329,9 @@ test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t
   const parcelBoard = loadModule('parcelBoard', { './api': api })
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
-    './api': api, './EtaPanel.vue': {}, './etaApi': { batchStaffEstimates },
+    './api': api, './EtaPanel.vue': {}, './TripPositionPanel.vue': {}, './etaApi': { batchStaffEstimates },
     './stationTime': { createStationTime }, './parcelBoard': parcelBoard,
-  }, { initialBucket: 'all' })
+  })
   const latestAt = '2026-12-08T18:00:00+08:00'
   const parcel = {
     parcelId: '7', waybillNo: '000007', status: 'RECEIVED',
@@ -379,6 +379,7 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
   const panel = setupPanel('DispatchOverviewPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} }, './api': api,
     './dispatchOverview': loadModule('dispatchOverview', { './api': api }),
+    './EtaPanel.vue': {}, './TripPositionPanel.vue': {},
     './parcelBoard': loadModule('parcelBoard', { './api': api }), './stationTime': loadModule('stationTime'),
   })
   let response = json({ detail: '服务暂不可用' }, 503)
@@ -387,12 +388,13 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
     return response
   })
   await panel.loadOverview()
-  const initialFailure = await renderTemplate('DispatchOverviewPanel.vue', panel)
+  const detailPanels = { EtaPanel: {}, TripPositionPanel: {} }
+  const initialFailure = await renderTemplate('DispatchOverviewPanel.vue', panel, detailPanels)
   assert.match(initialFailure, /role="alert"[^>]*>刷新概览失败。/)
   assert.doesNotMatch(initialFailure, /今日发生量|暂无返站或隔离待办/)
   response = json(overviewData)
   await panel.loadOverview()
-  const success = await renderTemplate('DispatchOverviewPanel.vue', panel)
+  const success = await renderTemplate('DispatchOverviewPanel.vue', panel, detailPanels)
   assert.match(success, /待返站\s*<strong>2<\/strong>/)
   assert.match(success, /实际签收\s*<strong>0<\/strong>/)
   assert.match(success, /1 天 2 小时/)
@@ -400,7 +402,7 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
   assert.match(success, /陈立/)
   response = json({ detail: '服务暂不可用' }, 503)
   await panel.loadOverview()
-  const stale = await renderTemplate('DispatchOverviewPanel.vue', panel)
+  const stale = await renderTemplate('DispatchOverviewPanel.vue', panel, detailPanels)
   assert.match(stale, /刷新概览失败/)
   assert.match(stale, /最近成功读取于/)
   assert.equal(panel.overview.value.current[0].count, 2)
@@ -410,9 +412,9 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
 test('指标下钻沿用服务器返回的业务日，查询失败不渲染空列表', async t => {
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
-    './api': api, './EtaPanel.vue': {}, './etaApi': { batchStaffEstimates },
+    './api': api, './EtaPanel.vue': {}, './TripPositionPanel.vue': {}, './etaApi': { batchStaffEstimates },
     './stationTime': loadModule('stationTime'), './parcelBoard': loadModule('parcelBoard', { './api': api }),
-  }, { initialBucket: 'all', initialFilter: { activity: 'DELIVERED', businessDate: '2026-12-11' } })
+  }, { initialFilter: { activity: 'DELIVERED', businessDate: '2026-12-11' } })
   const fetch = t.mock.method(globalThis, 'fetch', async () => json({ detail: '运单查询超时' }, 503))
   await panel.load()
   assert.equal(fetch.mock.callCount(), 1)
@@ -420,19 +422,23 @@ test('指标下钻沿用服务器返回的业务日，查询失败不渲染空�
   assert.deepEqual(Object.fromEntries(url.searchParams), {
     page: '1', pageSize: '20', activity: 'DELIVERED', businessDate: '2026-12-11',
   })
-  const html = await renderTemplate('ParcelBoardPanel.vue', panel, { EtaPanel: {} })
+  const html = await renderTemplate('ParcelBoardPanel.vue', panel, { EtaPanel: {}, TripPositionPanel: {} })
   assert.match(html, /role="alert"/)
   assert.match(html, /运单查询超时/)
   assert.doesNotMatch(html, /共 0 票|暂无符合筛选条件的运单/)
 })
 
-test('PC 控制台为对象式单视图切换且概览指标可直达状态桶', () => {
+test('调度概览透传服务器下钻筛选，演示入口仍受可用性控制', () => {
   const template = templateOf('App.vue')
+  const source = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
   assert.match(template, /v-if="consoleView === 'overview'"/)
   assert.match(template, /v-else-if="consoleView === 'parcels'"/)
-  assert.match(template, /:initial-bucket="boardBucket"/)
-  assert.match(template, /gotoConsole\('parcels', 'IN_STATION'\)/)
-  assert.match(template, /gotoConsole\('parcels', 'PENDING_STATION_RETURN'\)/)
+  assert.match(template, /<DispatchOverviewPanel[^>]*@open-parcels="openParcels"/)
+  assert.match(template, /:initial-filter="boardFilter"/)
+  assert.match(template, /v-if="showcase" class="panel demo-dock"/)
+  assert.match(template, /v-if="showcase" class="demo-banner">合成演示环境/)
+  assert.match(source, /gotoConsole\('parcels', filter\)/)
+  assert.doesNotMatch(source, /loadOverview|\.slice\(0, 30\)|signRate|stale24/)
   const side = template.split('<nav class="side-nav"')[1]?.split('</nav>')[0]
   assert.match(side ?? '', /<button type="button"[^>]*>运单<\/button>/)
   assert.doesNotMatch(side ?? '', /<a href="#console-/)

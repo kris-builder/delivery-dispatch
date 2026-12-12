@@ -131,6 +131,8 @@ export interface BoardRow {
 /** 节点标题人话化（与收件人端同一套口径） */
 export const EVENT_TITLES: Record<string, string> = {
   INBOUND_RECEIVED: '包裹到达派送网点',
+  MANUAL_AREA_ASSIGNED: '已人工补分',
+  INBOUND_QUARANTINED: '破损实收隔离',
   HOME_PICKUP_AUTHORIZED: '已授权配送员领件派送',
   COURIER_PICKED_UP: '快递员已取件，正在派送',
   DELIVERY_FAILED: '本次派送未成功',

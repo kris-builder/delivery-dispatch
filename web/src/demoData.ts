@@ -45,8 +45,6 @@ export const DEMO_ROLES: DemoRole[] = [
   },
 ]
 
-export const DEMO_WAYBILL_NUMBERS = ['000726080001', '000726080002', '000726080003', '000726080004']
-
 export type StatusTone = 'blue' | 'orange' | 'red' | 'green'
 export type FulfillmentStage = 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'PENDING_STATION_RETURN' | 'AT_PICKUP_STATION' | 'DELIVERED'
 
