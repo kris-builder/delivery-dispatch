@@ -22,11 +22,15 @@ def create_app(settings: Settings | None = None, *, facade: FacadeClient | None 
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        async with httpx.AsyncClient(timeout=settings.timeout_seconds, trust_env=False) as client:
+        # The Java core is internal, so its client never honours proxy environment variables.
+        # The model endpoint is usually external and needs LLM_PROXY when the host has no direct route.
+        async with httpx.AsyncClient(timeout=settings.timeout_seconds, trust_env=False) as client, \
+                httpx.AsyncClient(timeout=settings.timeout_seconds, trust_env=False,
+                                  proxy=settings.llm_proxy or None) as llm_client:
             active_facade = facade if facade is not None else HttpFacadeClient(
                 client, settings.java_base_url, settings.internal_token
             )
-            composer = OpenAIComposer(client, settings) if settings.llm_api_key else None
+            composer = OpenAIComposer(llm_client, settings) if settings.llm_api_key else None
             app.state.agent = SupportAgent(active_facade, settings.timeout_seconds, composer)
             yield
 

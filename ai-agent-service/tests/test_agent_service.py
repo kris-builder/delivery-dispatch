@@ -194,12 +194,17 @@ def test_eval_thresholds_and_no_mysql_dependencies():
         assert name not in dependencies
     report = asyncio.run(evaluate())
     saved = json.loads((project / "eval/report.json").read_text(encoding="utf-8"))
-    assert all(saved[key] == value for key, value in report.items() if key != "latency_ms")
-    assert report["passed_cases"] == report["total_cases"] >= 120
-    assert report["tool_selection_accuracy"] == report["fact_grounding_accuracy"] == 1.0
-    assert report["unauthorized_and_write_block_rate"] == 1.0
-    assert report["pii_leak_rate"] == 0.0
-    assert 0 < report["latency_ms"]["p50"] <= report["latency_ms"]["p95"] <= report["latency_ms"]["p99"]
+    for mode, data in report.items():
+        without_latency = lambda values: {k: v for k, v in values.items() if k != "latency_ms"}
+        assert without_latency(saved[mode]) == without_latency(data)
+    # Only the deterministic mode gates CI; the model mode needs an external endpoint.
+    deterministic = report["deterministic"]
+    assert deterministic["passed_cases"] == deterministic["total_cases"] >= 120
+    assert deterministic["tool_selection_accuracy"] == deterministic["fact_grounding_accuracy"] == 1.0
+    assert deterministic["unauthorized_and_write_block_rate"] == 1.0
+    assert deterministic["pii_leak_rate"] == 0.0
+    latency = deterministic["latency_ms"]
+    assert 0 < latency["p50"] <= latency["p95"] <= latency["p99"]
 
 
 def test_eta_question_with_delivery_word_uses_only_eta():

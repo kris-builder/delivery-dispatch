@@ -3,7 +3,10 @@ package org.example.delivery.identity;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.example.delivery.web.ApiProblems;
 import org.springframework.beans.factory.annotation.Value;
@@ -43,6 +46,32 @@ class RecipientDemoInbox implements ApplicationRunner {
             Files.writeString(directory.resolve(challenge.recipientId() + ".txt"), challenge.code());
         } catch (IOException unavailable) {
             throw new ApiProblems.Failure(HttpStatus.SERVICE_UNAVAILABLE, "DEPENDENCY_UNAVAILABLE", "模拟发送暂不可用。");
+        }
+    }
+
+    Optional<String> latestCode() {
+        try (Stream<Path> files = Files.list(directory)) {
+            return files.filter(path -> path.getFileName().toString().endsWith(".txt"))
+                    .max(Comparator.comparingLong(RecipientDemoInbox::lastModified))
+                    .map(RecipientDemoInbox::readCode);
+        } catch (IOException unavailable) {
+            return Optional.empty();
+        }
+    }
+
+    private static long lastModified(Path path) {
+        try {
+            return Files.getLastModifiedTime(path).toMillis();
+        } catch (IOException unavailable) {
+            return 0L;
+        }
+    }
+
+    private static String readCode(Path path) {
+        try {
+            return Files.readString(path).strip();
+        } catch (IOException unavailable) {
+            return "";
         }
     }
 }

@@ -1,0 +1,93 @@
+services:
+  mysql:
+    image: mysql:8.4.13
+    command: ["--default-time-zone=+08:00", "--innodb-use-native-aio=OFF"]
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-delivery_demo}
+      MYSQL_USER: ${MYSQL_USER:-delivery_app}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+    volumes:
+      - mysql-demo-data:/var/lib/mysql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$$MYSQL_USER" "$$MYSQL_DATABASE" -e "SELECT 1" >/dev/null
+      interval: 5s
+      timeout: 4s
+      retries: 30
+      start_period: 30s
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  backend:
+    build: ./delivery
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      # container last so its datasource and bind address win over the demo profiles.
+      SPRING_PROFILES_ACTIVE: identity-demo,recipient-demo,demo-showcase,container
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-delivery_demo}
+      MYSQL_USER: ${MYSQL_USER:-delivery_app}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      AI_SUPPORT_BASE_URL: http://ai:18081
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env}
+      AI_SUPPORT_SCOPE_SECRET: ${AI_SUPPORT_SCOPE_SECRET:?set AI_SUPPORT_SCOPE_SECRET in .env}
+      DELIVERY_DEMO_TEMPORARY_PASSWORD: ${DELIVERY_DEMO_TEMPORARY_PASSWORD:-Demo1234!}
+      DELIVERY_RECIPIENT_DEMO_INBOX: /var/lib/delivery/demo-recipient-inbox
+    volumes:
+      - backend-demo-data:/var/lib/delivery
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/api/v1/system/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 40s
+
+  ai:
+    build: ./ai-agent-service
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      JAVA_CORE_BASE_URL: http://backend:8080
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:18081/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_HOST_PORT:-5173}:80"
+
+volumes:
+  mysql-demo-data:
+  backend-demo-data:

@@ -10,6 +10,7 @@ class Settings:
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = field(default="", repr=False)
     llm_model: str = ""
+    llm_proxy: str = ""
     timeout_seconds: float = 4.5
 
     @classmethod
@@ -23,5 +24,6 @@ class Settings:
             llm_base_url=os.getenv("LLM_BASE_URL", cls.llm_base_url).rstrip("/"),
             llm_api_key=os.getenv("LLM_API_KEY", ""),
             llm_model=os.getenv("LLM_MODEL", ""),
+            llm_proxy=os.getenv("LLM_PROXY", ""),
             timeout_seconds=timeout,
         )

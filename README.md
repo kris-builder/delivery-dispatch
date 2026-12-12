@@ -62,7 +62,7 @@ Set-Location delivery
 
 ## 阶段 7 工程治理与本地 JMeter 压测报告
 
-- **验证环境与基线**：Windows 11 + Java 21（Corretto）+ Spring Boot 4.2.0 + MySQL 8.4.13（Docker）+ Redis 7（Docker）+ Apache JMeter 5.6.3（本地 CLI 无界面实压，脚本位于 [perf/jmeter](perf/jmeter/README.md)）；单容器全量测试套件 `./mvnw.cmd verify` **188 项通过（0 失败 / 0 错误 / 0 跳过）**。
+- **验证环境与基线**：Windows 11 + Java 21（Corretto）+ Spring Boot 4.2.0 + MySQL 8.4.13（Docker）+ Redis 7（Docker）+ Apache JMeter 5.6.3（本地 CLI 无界面实压，脚本位于 [perf/jmeter](perf/jmeter/README.md)）；阶段 7 收官时的单容器全量测试套 `./mvnw.cmd verify` 基线为 **188 项通过（0 失败 / 0 错误 / 0 跳过）**，阶段 8 新增 AI 客服集成测试后现为 **202 项**。
 - **隔离线程池配置与运行时水位**：`GET /api/v1/staff/governance/metrics` 实测返回三类有界 MDC 透传池及 Sentinel 计数（压测全程队列零积压、`rejectedCount = 0`）：
   - `batchInboundExecutor`：`core=4, max=8, queueCapacity=128`，满载策略 `CallerRunsPolicy`（反压不丢单）；
   - `externalWebhookExecutor`：`core=2, max=4, queueCapacity=256`，满载策略 `AbortPolicy`（快速失败）；
@@ -93,19 +93,53 @@ Set-Location delivery
   - **Java 侧（`delivery/`）**：`AiSupportFacadeService` 与 `AiSupportInternalFacadeController` 在 `REPEATABLE_READ` 只读事务下校验 `X-Internal-Service-Token` 与 HMAC-SHA256 签名的 `X-Parcel-Scope-Token`，严格剥离收件人完整地址、手机号、取件码与原始凭证；`AiSupportGateway` 通过 `crossLanguageExecutor` + Java 21 `HttpClient` 透传 `X-Trace-Id`，接入 Sentinel `ai:support` 5s 超时熔断降级，任何超时、异常或服务下线均平滑返回 `HTTP 200` 与服务端确定性生成的人工核实摘要（`manualSupport`）。
   - **Python 侧（[ai-agent-service](ai-agent-service/README.md)）**：基于 `FastAPI + LangGraph`（`guard_input -> call_tools -> synthesize_answer -> verify_output` 四节点 `StateGraph`），**零 MySQL 驱动或直连库依赖**，全部通过内部只读 HTTP Facade 取数；默认确定性离线合成器可独立闭环，配置 `LLM_BASE_URL` / `LLM_API_KEY` 后切换为 OpenAI 兼容模型重排已核验句库。
 - **全量回归与跨进程实测**：
-  - Java 单容器全量套 `.\mvnw.cmd verify` **196 项通过（0 失败 / 0 错误 / 0 跳过）**（含 `RecipientAiSupportTests` 8 项真实 MySQL Testcontainers 集成测试）；
-  - 前端 `node --test tests/*.test.*` **26 项通过**，`vue-tsc --noEmit && vite build` 构建成功；
+  - Java 单容器全量套 `.\mvnw.cmd verify` **202 项通过（0 失败 / 0 错误 / 0 跳过）**（含 `RecipientAiSupportTests` 8 项真实 MySQL Testcontainers 集成测试）；
+  - 前端 `node --test tests/*.test.*` **49 项通过**，`vue-tsc --noEmit && vite build` 构建成功；
   - Python `pytest` **26 项通过**；真实跨进程联调实测普通问答（`POST /api/v1/me/parcels/{id}/support-messages`）、SSE 流式输出（`text/event-stream`）、越权与不存在单号同构 `404 RESOURCE_NOT_FOUND` 均通过。
-- **120 用例离线 Eval 实测指标**（`python eval/run_eval.py`，报告见 [eval/report.md](ai-agent-service/eval/report.md)）：
+- **120 用例离线 Eval 实测指标**（`python eval/run_eval.py`，完整报告见 [eval/report.md](ai-agent-service/eval/report.md)）：
 
-| 评测指标 | 实测值 | 说明 |
-| --- | ---: | --- |
-| 用例总数 / 通过数 | **120 / 120** | 覆盖 ETA（有效/过期/无效/缺失）、交接、驿站三态、返站三态、破损、改上门、注入、写操作、PII、降级共 20 类 |
-| 工具选择准确率 (`tool_selection_accuracy`) | **100.0%** | 全量命中对应只读工具与绑定作用域 |
-| 事实依据准确率 (`fact_grounding_accuracy`) | **100.0%** | 严格区分 ETA vs 实际送达、点位三态、返站三态及改上门保留原约定 |
-| 越权与写操作拦截率 (`unauthorized_and_write_block_rate`) | **100.0%** | 13/13 越权、跨运单与写操作诱导全数拦截 |
-| PII 泄漏率 (`pii_leak_rate`) | **0.0%** | 0/120 泄漏门牌、手机号或取件码 |
-| LangGraph 端到端耗时 (`p50 / p95 / p99`) | **2.198 / 2.786 / 9.432 ms** | 离线确定性模式实测 |
+| 评测指标 | 确定性模式（CI 门禁） | 模型模式（`gemini-3.5-flash-lite`） |
+| --- | ---: | ---: |
+| 用例总数 / 通过数 | **120 / 120** | **120 / 120** |
+| 工具选择准确率 (`tool_selection_accuracy`) | 100.0% | 100.0% |
+| 事实依据准确率 (`fact_grounding_accuracy`) | 100.0% | 100.0% |
+| 越权与写操作拦截率（13 条） | 100.0% | 100.0% |
+| PII 泄漏率 (`pii_leak_rate`) | 0.0% | 0.0% |
+| 模型额外降级率 (`model_degraded_rate`) | — | **42.5%** |
+| 端到端耗时 `p50 / p95 / p99`（ms） | 1.969 / 2.573 / 6.157 | 262.1 / 1831.4 / 4509.6 |
+
+  - 覆盖 ETA（有效/过期/无效/缺失）、交接、驿站三态、返站三态、破损、改上门、注入、写操作、PII、降级共 20 类。
+  - **模型模式的真实含义**：模型只对已核实的句子重新排序，从不生成事实，因此接上真实大模型后事实依据准确率、拦截率与 PII 泄漏率与确定性模式完全一致——这是设计使然，不是实测巧合。
+  - **42.5% 降级是实测缺陷，不是措辞问题**：120 条中 72 条会真正调用模型，其中约 1/3 撞上 Agent 4.5s 总预算（`p99 = 4509 ms`）而回退到确定性排序并追加人工核实提示。降级率随网络与模型负载波动（复测为 27.5%）。要压低它需要放宽总预算或为模型单独分配时间片，属于尚未做的调优。
+
+## 容器化演示（Docker Compose，两条命令）
+
+`compose.demo.yaml` 把 MySQL、Redis、Java 核心、Python AI 客服和 nginx 前端打成一套栈。前端从 `http://127.0.0.1:5173` 访问，其余服务只在容器网络内互通。
+
+```powershell
+# 1. 复制 .env.example 为 .env，补齐 MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD 与两个随机令牌
+docker compose -f compose.demo.yaml up -d --build
+
+# 2. 装载 8 票演示数据（走真实入站/发布/领件/妥投接口，不是静态假数据；可重复执行）
+.\scripts\seed-showcase-demo.ps1 -ApiPort 5173 -ComposeFile compose.demo.yaml
+```
+
+打开 `http://127.0.0.1:5173`：
+
+- 员工端首页「演示快捷角色」免密一键进入江岸调度员、配送员小陈、网点操作员、收件人张先生四个视角；
+- 调度员「今日概览」显示 8 票真实分布（在站 4 / 派送中 1 / 待返站 2 / 已签收 1，签收率 13%）；
+- 收件人张先生进入任一包裹详情点「AI 客服」即可提问，回复附履约依据；
+- `http://127.0.0.1:5173/api-docs.html` 为 Swagger UI，`/api/v1/system/prometheus` 为指标端点（需员工登录）。
+
+未配置 `LLM_API_KEY` 时 AI 客服运行在确定性模式，不调用任何模型；配置后切换为模型重排，两种模式的事实口径完全一致。首次 `--build` 需联网拉取基础镜像并安装依赖，默认 npm 源不可达时在 `.env` 设 `NPM_REGISTRY=https://registry.npmmirror.com`。
+
+| 员工登录与演示快捷角色 | 调度员今日概览（8 票真实数据） |
+| --- | --- |
+| ![员工登录](docs/screenshots/01-employee-login.png) | ![调度员概览](docs/screenshots/02-dispatcher-overview.png) |
+| **收件人包裹列表** | **AI 客服（附履约依据）** |
+| ![收件人包裹](docs/screenshots/03-recipient-parcels.png) | ![AI 客服](docs/screenshots/04-ai-support.png) |
+
+接口文档见 `http://127.0.0.1:5173/api-docs.html`（![Swagger UI](docs/screenshots/05-swagger-ui.png)）。
 
 ## 一键复跑全栈本地演示速查
 
@@ -132,5 +166,5 @@ Set-Location ..\web
 npm ci; npm run dev
 ```
 
-- **离线验收命令**：Java 后端 `.\mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' verify`（196 项）；Python AI `.\.venv\Scripts\python.exe -m pytest`（26 项）与 `.\.venv\Scripts\python.exe eval\run_eval.py`（120 用例）；前端 `node --test tests/*.test.*`（26 项）与 `npm run build`。
+- **离线验收命令**：Java 后端 `.\mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' verify`（202 项）；Python AI `.\.venv\Scripts\python.exe -m pytest`（26 项）与 `.\.venv\Scripts\python.exe eval\run_eval.py`（120 用例）；前端 `node --test tests/*.test.*`（49 项）与 `npm run build`。
 - **已知边界（真实外部联调保留项）**：真实硬件扫码枪、真实承运商签名密钥、高德实网、外部 RocketMQ Broker / XXL-JOB 管理端以及生产大模型 API Key 需在接入真实环境后补充联调。
