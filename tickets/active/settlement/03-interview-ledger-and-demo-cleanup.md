@@ -41,3 +41,9 @@
 
 - **偏离原 Spec 的改动**：开工前无。
 - **需晋升的长期规则**：开工前无。
+
+## 协调者确认的只读接线
+
+- `ledger` 支持 `workerId/startDate/endDate/page/pageSize`，`summary` 支持相同业务范围但不含分页，`reconcile/diffs` 独立用 `businessDate/page/pageSize`。
+- 从任意运单定位流水需要精确运单过滤。现有 ledger/summary 无此入参，允许增量添加可选 `waybillNo`，复用网点/岗位及精确大小写语义，保持无参数旧契约。数据库完成所有筛选与汇总。
+- 对 `000726080003` 禁止用任何金额或签收争议假设填充页面或造数。追加流水及冲正必须用另一个合成样例走已有写接口。
