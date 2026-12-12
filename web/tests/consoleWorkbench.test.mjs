@@ -6,7 +6,7 @@ import { compileScript, compileTemplate, parse } from 'vue/compiler-sfc'
 import * as vue from 'vue'
 import * as serverRenderer from 'vue/server-renderer'
 const api = loadModule('api')
-const { BUCKETS, bucketOf, buildBuckets, eventTitle, filterRows, searchRows, sortRows, stageMeta,
+const { DISPLAY_STATES, displayMeta, eventTitle, holderLabel, sortRows,
   listStaffParcels, getStaffParcel, actorLabel } = loadModule('parcelBoard', { './api': api })
 
 const recipientApi = loadModule('recipientApi', { './api': api })
@@ -18,7 +18,9 @@ function loadModule(name, dependencies = {}) {
 }
 
 function evaluate(source, dependencies) {
-  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
   const exports = {}
   new Function('exports', 'require', outputText)(exports, path => {
     assert.ok(path in dependencies, path)
@@ -37,7 +39,7 @@ async function renderTemplate(filename, state, components = {}) {
   })
   assert.deepEqual(errors, [])
   const { ssrRender } = evaluate(code, { vue, 'vue/server-renderer': serverRenderer })
-  return serverRenderer.renderToString(vue.createSSRApp({ setup: () => state, ssrRender, components }))
+  return serverRenderer.renderToString(vue.createSSRApp({ setup: () => ({ ...state }), ssrRender, components }))
 }
 
 function setupPanel(filename, deps, props = {}) {
@@ -57,8 +59,8 @@ const row = (waybillNo, bucket) => ({
   parcelId: waybillNo,
   waybillNo,
   bucket,
-  stageLabel: stageMeta(bucket).label,
-  tone: stageMeta(bucket).tone,
+  stageLabel: displayMeta(bucket).label,
+  tone: displayMeta(bucket).tone,
   latestTitle: eventTitle(null),
   latestAt: null,
   areaName: '东片区',
@@ -66,33 +68,22 @@ const row = (waybillNo, bucket) => ({
   address: '万科城8栋501室',
 })
 
-test('状态桶归类：隔离与退回优先于履约事件', () => {
-  assert.equal(bucketOf('QUARANTINED', 'COURIER_PICKED_UP'), 'EXCEPTION')
-  assert.equal(bucketOf('RETURNED_UPSTREAM', null), 'EXCEPTION')
-  assert.equal(bucketOf('RECEIVED', 'COURIER_PICKED_UP'), 'OUT_FOR_DELIVERY')
-  assert.equal(bucketOf('RECEIVED', 'DELIVERY_FAILED'), 'PENDING_STATION_RETURN')
-  assert.equal(bucketOf('RECEIVED', 'DELIVERED_TO_RECIPIENT'), 'DELIVERED')
-  assert.equal(bucketOf('RECEIVED', 'STATION_PICKUP_READY'), 'AWAITING_PICKUP')
-  assert.equal(bucketOf('RECEIVED', 'STATION_PICKED_UP'), 'DELIVERED')
-  assert.equal(bucketOf('RECEIVED', 'INBOUND_RECEIVED'), 'IN_STATION')
-  assert.equal(bucketOf('EXPECTED', null), 'IN_STATION')
-})
-
-test('状态桶计数与过滤保持封闭枚举顺序', () => {
-  const rows = [row('1', 'IN_STATION'), row('2', 'IN_STATION'), row('3', 'DELIVERED'), row('4', 'EXCEPTION')]
-  const buckets = buildBuckets(rows)
-  assert.deepEqual(buckets.map(item => item.key), BUCKETS.map(item => item.key))
-  assert.deepEqual(buckets.map(item => item.count), [4, 2, 0, 0, 0, 1, 1])
-  assert.deepEqual(filterRows(rows, 'IN_STATION').map(item => item.waybillNo), ['1', '2'])
-  assert.deepEqual(filterRows(rows, 'all').length, 4)
-  assert.deepEqual(filterRows(rows, 'OUT_FOR_DELIVERY'), [])
+test('查询展示显式区分保管、履约状态与历史动作', () => {
+  assert.equal(DISPLAY_STATES.length, 12)
+  assert.equal(displayMeta('STATION_RETURNED').label, '已收回')
+  assert.equal(displayMeta('AT_PICKUP_STATION').label, '驿站已接收')
+  assert.equal(displayMeta('AWAITING_PICKUP').label, '驿站已备好')
+  assert.equal(displayMeta('UNFAMILIAR_STATE').label, '未知状态')
+  assert.equal(displayMeta(undefined).label, '未知状态')
+  assert.equal(holderLabel({ kind: 'WORKER', name: '在途配送员' }), '在途配送员')
+  assert.equal(holderLabel(null), '—')
 })
 
 test('节点标题人话化且未知类型兜底', () => {
   assert.equal(eventTitle('INBOUND_RECEIVED'), '包裹到达派送网点')
   assert.equal(eventTitle('DELIVERY_FAILED'), '本次派送未成功')
-  assert.equal(eventTitle('SOMETHING_NEW'), '暂无可公开的进度')
-  assert.equal(eventTitle(null), '暂无可公开的进度')
+  assert.equal(eventTitle('SOMETHING_NEW'), 'SOMETHING_NEW')
+  assert.equal(eventTitle(null), '暂无履约事件')
 })
 
 test('运单视图为状态桶 + 主表 + 侧滑详情结构', () => {
@@ -109,15 +100,12 @@ test('运单视图为状态桶 + 主表 + 侧滑详情结构', () => {
   assert.match(template, /aria-sort/)
 })
 
-test('工作台搜索命中运单号与地址，排序无更新时间沉底', () => {
+test('工作台当前页排序时无更新时间沉底', () => {
   const rows = [
     { ...row('000726080001', 'DELIVERED'), latestAt: '2026-12-08T13:51:00+08:00' },
     { ...row('000726080002', 'OUT_FOR_DELIVERY'), latestAt: '2026-12-08T14:51:00+08:00', address: '天地御江苑2栋1601室' },
     { ...row('000726080003', 'IN_STATION'), latestAt: null },
   ]
-  assert.deepEqual(searchRows(rows, '0002').map(item => item.waybillNo), ['000726080002'])
-  assert.deepEqual(searchRows(rows, '御江苑').map(item => item.waybillNo), ['000726080002'])
-  assert.deepEqual(searchRows(rows, '  ').length, 3)
   assert.deepEqual(sortRows(rows, 'desc').map(item => item.waybillNo),
     ['000726080002', '000726080001', '000726080003'])
   assert.deepEqual(sortRows(rows, 'asc').map(item => item.waybillNo),
@@ -347,8 +335,9 @@ test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t
   const latestAt = '2026-12-08T18:00:00+08:00'
   const parcel = {
     parcelId: '7', waybillNo: '000007', status: 'RECEIVED',
+    displayState: 'OUT_FOR_DELIVERY', holder: { kind: 'WORKER', name: '当前配送员' },
     recipientName: '测试收件人', maskedPhone: '100****0037', address: '测试路 12 号',
-    events: [{ type: 'COURIER_PICKED_UP', occurredAt: latestAt, actorName: '陈**', actorRole: 'NETWORK_COURIER' }],
+    events: [{ type: 'SOMETHING_NEW', occurredAt: latestAt, actorName: '陈**', actorRole: 'NETWORK_COURIER' }],
     estimate: { availabilityStatus: 'AVAILABLE', etaFrom: latestAt,
       etaUntil: '2026-12-08T18:30:00+08:00' },
   }
@@ -371,10 +360,70 @@ test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t
   assert.equal(panel.total.value, 23)
   const [row] = panel.visible.value
   assert.equal(row.parcel.recipientName, '测试收件人')
+  assert.equal(row.stageLabel, '派送中')
+  assert.equal(row.latestTitle, 'SOMETHING_NEW')
   assert.match(panel.etaLabel(row), /18:00.*18:30/)
   await panel.openDetail(row)
   assert.equal(panel.detail.value.parcel.events[0].actorName, '陈**')
   assert.equal(fetch.mock.callCount(), 2)
+})
+
+test('概览每次刷新只发一次请求并保留最近成功的结果', async t => {
+  const overviewData = {
+    asOf: '2026-12-12T11:30:00+08:00', businessDate: '2026-12-12',
+    current: [{ count: 2, filter: { displayState: 'PENDING_STATION_RETURN' } }],
+    today: [{ count: 0, filter: { activity: 'DELIVERED', businessDate: '2026-12-12' } }],
+    workQueue: [{ waybillNo: '0007', displayState: 'PENDING_STATION_RETURN', holder: { kind: 'WORKER', name: '陈立' },
+      lastEventType: 'DELIVERY_FAILED', lastEventAt: '2026-12-11T09:30:00+08:00' }],
+  }
+  const panel = setupPanel('DispatchOverviewPanel.vue', {
+    vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} }, './api': api,
+    './dispatchOverview': loadModule('dispatchOverview', { './api': api }),
+    './parcelBoard': loadModule('parcelBoard', { './api': api }), './stationTime': loadModule('stationTime'),
+  })
+  let response = json({ detail: '服务暂不可用' }, 503)
+  const fetch = t.mock.method(globalThis, 'fetch', async path => {
+    assert.equal(path, '/api/v1/staff/dashboard/overview')
+    return response
+  })
+  await panel.loadOverview()
+  const initialFailure = await renderTemplate('DispatchOverviewPanel.vue', panel)
+  assert.match(initialFailure, /role="alert"[^>]*>刷新概览失败。/)
+  assert.doesNotMatch(initialFailure, /今日发生量|暂无返站或隔离待办/)
+  response = json(overviewData)
+  await panel.loadOverview()
+  const success = await renderTemplate('DispatchOverviewPanel.vue', panel)
+  assert.match(success, /待返站\s*<strong>2<\/strong>/)
+  assert.match(success, /实际签收\s*<strong>0<\/strong>/)
+  assert.match(success, /1 天 2 小时/)
+  assert.match(success, /0007/)
+  assert.match(success, /陈立/)
+  response = json({ detail: '服务暂不可用' }, 503)
+  await panel.loadOverview()
+  const stale = await renderTemplate('DispatchOverviewPanel.vue', panel)
+  assert.match(stale, /刷新概览失败/)
+  assert.match(stale, /最近成功读取于/)
+  assert.equal(panel.overview.value.current[0].count, 2)
+  assert.equal(fetch.mock.callCount(), 3)
+})
+
+test('指标下钻沿用服务器返回的业务日，查询失败不渲染空列表', async t => {
+  const panel = setupPanel('ParcelBoardPanel.vue', {
+    vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
+    './api': api, './EtaPanel.vue': {}, './etaApi': { batchStaffEstimates },
+    './stationTime': loadModule('stationTime'), './parcelBoard': loadModule('parcelBoard', { './api': api }),
+  }, { initialBucket: 'all', initialFilter: { activity: 'DELIVERED', businessDate: '2026-12-11' } })
+  const fetch = t.mock.method(globalThis, 'fetch', async () => json({ detail: '运单查询超时' }, 503))
+  await panel.load()
+  assert.equal(fetch.mock.callCount(), 1)
+  const url = new URL(fetch.mock.calls[0].arguments[0], 'http://test.local')
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    page: '1', pageSize: '20', activity: 'DELIVERED', businessDate: '2026-12-11',
+  })
+  const html = await renderTemplate('ParcelBoardPanel.vue', panel, { EtaPanel: {} })
+  assert.match(html, /role="alert"/)
+  assert.match(html, /运单查询超时/)
+  assert.doesNotMatch(html, /共 0 票|暂无符合筛选条件的运单/)
 })
 
 test('PC 控制台为对象式单视图切换且概览指标可直达状态桶', () => {

@@ -5,11 +5,13 @@ import EtaPanel from './EtaPanel.vue'
 import { batchStaffEstimates, type EtaEstimate } from './etaApi'
 import { createStationTime } from './stationTime'
 import {
-  actorLabel, BUCKETS, bucketOf, eventTitle, listStaffParcels, sortRows, stageMeta,
-  type BoardRow, type BucketKey,
+  actorLabel, DISPLAY_STATES, displayMeta, eventTitle, holderLabel, listStaffParcels, sortRows,
+  type BoardRow, type BucketKey, type DisplayState, type ParcelActivity, type ParcelFilter,
 } from './parcelBoard'
 
-const props = withDefaults(defineProps<{ initialBucket?: BucketKey }>(), { initialBucket: 'all' })
+const props = withDefaults(defineProps<{ initialBucket?: BucketKey; initialFilter?: ParcelFilter }>(), {
+  initialBucket: 'all',
+})
 const emit = defineEmits<{ (e: 'session-expired'): void }>()
 const stationTime = createStationTime()
 
@@ -24,11 +26,15 @@ const INBOUND_LABEL: Record<string, string> = {
 const rows = ref<BoardRow[]>([])
 const loading = ref(true)
 const error = ref('')
-const bucket = ref<BucketKey>(props.initialBucket)
+type StateSelection = DisplayState | 'all' | 'EXCEPTION'
+const bucket = ref<StateSelection>(props.initialFilter?.displayState ?? props.initialBucket)
+const legacyBucket = ref<BucketKey>(props.initialFilter ? 'all' : props.initialBucket)
 const detail = ref<BoardRow | null>(null)
 const query = ref('')
 const area = ref('')
-const filters = ref({ q: '', area: '' })
+const activity = ref<ParcelActivity | ''>(props.initialFilter?.activity ?? '')
+const businessDate = ref(props.initialFilter?.businessDate ?? '')
+const filters = ref({ q: '', area: '', activity: activity.value, businessDate: businessDate.value })
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
@@ -43,7 +49,8 @@ const narrow = ref(narrowQuery?.matches ?? false)
 function syncNarrow() { narrow.value = narrowQuery?.matches ?? false }
 narrowQuery?.addEventListener('change', syncNarrow)
 
-const buckets = BUCKETS
+const buckets = [{ key: 'all', label: '全部' }, ...DISPLAY_STATES,
+  { key: 'EXCEPTION', label: '隔离与退回' }] satisfies { key: StateSelection; label: string }[]
 const visible = computed(() => sortRows(rows.value, sortDir.value))
 
 function toggleSort() {
@@ -51,11 +58,26 @@ function toggleSort() {
 }
 
 function applyFilters() {
-  filters.value = { q: query.value, area: area.value }
+  filters.value = { q: query.value, area: area.value, activity: activity.value, businessDate: businessDate.value }
   void load(1)
 }
 
-watch(bucket, () => { void load(1) })
+function selectState(state: StateSelection) {
+  if (state === bucket.value && legacyBucket.value === 'all') return
+  bucket.value = state
+  legacyBucket.value = 'all'
+  void load(1)
+}
+
+watch(() => [props.initialBucket, props.initialFilter] as const, ([initialBucket, initialFilter]) => {
+  bucket.value = initialFilter?.displayState ?? initialBucket
+  legacyBucket.value = initialFilter ? 'all' : initialBucket
+  query.value = ''
+  area.value = ''
+  activity.value = initialFilter?.activity ?? ''
+  businessDate.value = initialFilter?.businessDate ?? ''
+  applyFilters()
+})
 
 function etaLabel(row: BoardRow) {
   const estimate = row.parcel.estimate ?? etaByParcel.value[row.parcelId]
@@ -73,7 +95,15 @@ async function load(targetPage = page.value) {
   error.value = ''
   closeDetail()
   try {
-    const params = { ...filters.value, status: bucket.value, pageSize: pageSize.value }
+    const { q, area, activity, businessDate } = filters.value
+    const state = bucket.value
+    const status = state === 'EXCEPTION' ? state : legacyBucket.value
+    const facts: ParcelFilter = activity ? { activity, businessDate } : {}
+    const params = {
+      ...facts, q, area, pageSize: pageSize.value,
+      status,
+      displayState: status === 'all' && state !== 'all' && state !== 'EXCEPTION' ? state : undefined,
+    }
     let result = await listStaffParcels({ ...params, page: targetPage }, request.signal)
     const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize))
     if (result.page > lastPage) {
@@ -86,13 +116,12 @@ async function load(targetPage = page.value) {
     etaByParcel.value = {}
     rows.value = result.items.map(parcel => {
       const last = parcel.events.at(-1)
-      const key = bucketOf(parcel.status, last?.type)
-      const meta = stageMeta(key)
+      const meta = displayMeta(parcel.displayState)
       return {
         parcel,
         parcelId: parcel.parcelId,
         waybillNo: parcel.waybillNo,
-        bucket: key,
+        bucket: parcel.displayState,
         stageLabel: meta.label,
         tone: meta.tone,
         latestTitle: eventTitle(last?.type),
@@ -172,6 +201,12 @@ onUnmounted(() => {
         placeholder="运单号 / 收件人 / 手机尾号 / 地址"
       />
       <input v-model="area" aria-label="片区 ID 或名称" placeholder="片区 ID 或名称" />
+      <select v-model="activity" aria-label="履约发生量">
+        <option value="">全部日期</option>
+        <option value="RECEIVED">有效入站</option>
+        <option value="DELIVERED">实际签收</option>
+      </select>
+      <input v-if="activity" v-model="businessDate" type="date" aria-label="发生日期（北京时间）" required />
       <button type="submit">搜索</button>
       <span v-if="!loading && !error" class="muted board-count">共 {{ total }} 票</span>
     </form>
@@ -183,7 +218,7 @@ onUnmounted(() => {
           :key="item.key"
           type="button"
           :aria-current="bucket === item.key ? 'true' : undefined"
-          @click="bucket = item.key"
+          @click="selectState(item.key)"
         >
           <span>{{ item.label }}</span>
         </button>
@@ -193,14 +228,15 @@ onUnmounted(() => {
         <div v-if="loading" class="skeleton-stack" role="status" aria-label="正在读取运单">
           <div class="skeleton skeleton-line" v-for="n in 5" :key="n" />
         </div>
-        <p v-else-if="!visible.length" class="empty-state">📭 该状态下暂无匹配的运单。</p>
-        <table v-else class="board-table">
+        <p v-else-if="!error && !visible.length" class="empty-state">暂无符合筛选条件的运单。</p>
+        <table v-else-if="!error" class="board-table">
           <thead>
             <tr>
               <th scope="col">运单号</th>
               <th scope="col">收件人</th>
               <th scope="col">收件地址</th>
               <th scope="col">状态</th>
+              <th scope="col">当前保管方</th>
               <th scope="col">最新进度</th>
               <th scope="col">预计送达</th>
               <th scope="col">片区</th>
@@ -224,6 +260,7 @@ onUnmounted(() => {
               <td>{{ row.parcel.recipientName || '—' }}<br v-if="row.parcel.maskedPhone" />{{ row.parcel.maskedPhone }}</td>
               <td class="cell-addr" :title="row.address">{{ row.address }}</td>
               <td><span class="badge" :class="`badge--${row.tone}`">{{ row.stageLabel }}</span></td>
+              <td>{{ holderLabel(row.parcel.holder) }}</td>
               <td>{{ row.latestTitle }}</td>
               <td class="cell-eta">{{ etaLabel(row) }}</td>
               <td>{{ row.areaName }}</td>
@@ -244,6 +281,7 @@ onUnmounted(() => {
           </header>
           <template v-if="detail">
             <p class="detail-meta">入站状态：{{ detail.inboundLabel }}</p>
+            <p class="detail-meta">当前保管方：{{ holderLabel(detail.parcel.holder) }}</p>
             <p class="detail-meta">片区：{{ detail.areaName }}</p>
             <p v-if="detail.parcel.recipientName || detail.parcel.maskedPhone" class="detail-meta">
               收件人：{{ detail.parcel.recipientName }} {{ detail.parcel.maskedPhone }}
@@ -253,7 +291,7 @@ onUnmounted(() => {
             <EtaPanel v-if="detail.bucket === 'DELIVERED'" :key="detail.parcelId" :parcel-id="detail.parcelId"
               @session-expired="emit('session-expired')" />
             <h3 class="panel-title">物流详情</h3>
-            <p v-if="!detail.parcel.events.length" class="empty-state">暂无可公开的履约进度。</p>
+            <p v-if="!detail.parcel.events.length" class="empty-state">暂无履约事件。</p>
             <ol v-else class="v-timeline" aria-label="物流详情（北京时间）">
               <li v-for="(event, index) in [...detail.parcel.events].reverse()" :key="index" class="v-node"
                   :class="{ latest: index === 0, done: index > 0 }">

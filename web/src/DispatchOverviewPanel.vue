@@ -1,0 +1,216 @@
+<script setup lang="ts">
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { ApiError } from './api'
+import { activityLabel, elapsedLabel, getDispatchOverview, type DispatchOverview } from './dispatchOverview'
+import { actorLabel, displayMeta, eventTitle, getStaffParcel, holderLabel, type ParcelFilter, type StaffParcel } from './parcelBoard'
+import { createStationTime } from './stationTime'
+
+const emit = defineEmits<{
+  'open-parcels': [filter: ParcelFilter]
+  'session-expired': []
+}>()
+const stationTime = createStationTime()
+const overview = ref<DispatchOverview | null>(null)
+const loading = ref(true)
+const error = ref('')
+const waybill = ref('')
+const selectedWaybill = ref('')
+const detailLoading = ref(false)
+const detailError = ref('')
+const detail = ref<StaffParcel | null>(null)
+const closeButton = ref<HTMLButtonElement | null>(null)
+let overviewRequest: AbortController | undefined
+let detailRequest: AbortController | undefined
+let detailTrigger: HTMLElement | null = null
+
+const nextAction = {
+  PENDING_STATION_RETURN: '核对实物并扫码收回',
+  QUARANTINED: '核对异常并跟进处理',
+}
+
+async function loadOverview() {
+  overviewRequest?.abort()
+  const request = overviewRequest = new AbortController()
+  error.value = ''
+  loading.value = true
+  try {
+    const result = await getDispatchOverview(request.signal)
+    if (!request.signal.aborted) overview.value = result
+  } catch (reason) {
+    if (request.signal.aborted) return
+    if (reason instanceof ApiError && reason.status === 401) {
+      overview.value = null
+      emit('session-expired')
+    } else {
+      error.value = reason instanceof ApiError ? reason.message : '请重试。'
+    }
+  } finally {
+    if (!request.signal.aborted) loading.value = false
+  }
+}
+
+async function openDetail(value: string) {
+  const trimmed = value.trim()
+  if (!trimmed) return
+  if (!selectedWaybill.value && document.activeElement instanceof HTMLElement) {
+    detailTrigger = document.activeElement
+  }
+  detailRequest?.abort()
+  const request = detailRequest = new AbortController()
+  selectedWaybill.value = trimmed
+  detailLoading.value = true
+  detailError.value = ''
+  detail.value = null
+  void nextTick(() => closeButton.value?.focus())
+  try {
+    const parcel = await getStaffParcel(trimmed, request.signal)
+    if (!request.signal.aborted) detail.value = parcel
+  } catch (reason) {
+    if (request.signal.aborted) return
+    if (reason instanceof ApiError && reason.status === 401) emit('session-expired')
+    else detailError.value = reason instanceof ApiError ? reason.message : '读取运单详情失败，请重试。'
+  } finally {
+    if (!request.signal.aborted) detailLoading.value = false
+  }
+}
+
+function closeDetail() {
+  detailRequest?.abort()
+  selectedWaybill.value = ''
+  detail.value = null
+  detailTrigger?.focus()
+  detailTrigger = null
+}
+
+onMounted(loadOverview)
+onUnmounted(() => {
+  overviewRequest?.abort()
+  detailRequest?.abort()
+})
+</script>
+
+<template>
+  <section class="panel dispatch-overview" aria-label="调度概览">
+    <header class="overview-header">
+      <h1>调度概览</h1>
+      <button type="button" :disabled="loading" @click="loadOverview">刷新</button>
+    </header>
+    <form class="waybill-search" @submit.prevent="openDetail(waybill)">
+      <input v-model="waybill" type="search" aria-label="完整运单号" maxlength="64" placeholder="输入完整运单号" required />
+      <button type="submit">查件</button>
+    </form>
+    <p v-if="loading" role="status">正在读取概览…</p>
+    <p v-if="error" class="error" role="alert">刷新概览失败。{{ error }}</p>
+    <template v-if="overview">
+      <p class="muted" aria-live="polite">
+        最近成功读取于 <time :datetime="overview.asOf">{{ stationTime.format(overview.asOf) }}</time>（北京时间）
+      </p>
+      <h2>当前在途与待处理</h2>
+      <div class="overview-metrics">
+        <button v-for="metric in overview.current" :key="metric.filter.displayState" type="button"
+          @click="emit('open-parcels', metric.filter)">
+          {{ displayMeta(metric.filter.displayState).label }}
+          <strong>{{ metric.count }}</strong>
+        </button>
+      </div>
+      <h2>今日发生量 <small>{{ overview.businessDate }}</small></h2>
+      <div class="overview-metrics">
+        <button v-for="metric in overview.today" :key="metric.filter.activity" type="button"
+          @click="emit('open-parcels', metric.filter)">
+          {{ activityLabel(metric.filter.activity) }}
+          <strong>{{ metric.count }}</strong>
+        </button>
+      </div>
+    </template>
+
+    <div class="overview-layout" :class="{ 'with-detail': overview && selectedWaybill }">
+      <div v-if="overview" class="queue">
+        <h2>返站与隔离待办</h2>
+        <p v-if="!overview.workQueue.length" class="muted">暂无返站或隔离待办。</p>
+        <div v-else class="queue-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">运单号</th>
+                <th scope="col">当前保管方</th>
+                <th scope="col">最近动作</th>
+                <th scope="col">距最近动作</th>
+                <th scope="col">下一步</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in overview.workQueue" :key="item.waybillNo">
+                <td><button type="button" class="waybill-button" @click="openDetail(item.waybillNo)">{{ item.waybillNo }}</button></td>
+                <td>{{ holderLabel(item.holder) }}</td>
+                <td>{{ eventTitle(item.lastEventType) }}</td>
+                <td>{{ elapsedLabel(item.lastEventAt, overview.asOf) }}</td>
+                <td>{{ nextAction[item.displayState] }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <aside v-if="selectedWaybill" class="overview-detail" aria-label="运单详情" @keydown.esc="closeDetail">
+        <header class="overview-header">
+          <strong translate="no">{{ selectedWaybill }}</strong>
+          <button ref="closeButton" type="button" @click="closeDetail">关闭详情</button>
+        </header>
+        <p v-if="detailLoading" role="status">正在查件…</p>
+        <p v-else-if="detailError" class="error" role="alert">{{ detailError }}</p>
+        <template v-else-if="detail">
+          <p>{{ displayMeta(detail.displayState).label }} · {{ holderLabel(detail.holder) }}</p>
+          <h3>履约轨迹</h3>
+          <p v-if="!detail.events.length" class="muted">暂无履约事件。</p>
+          <ol v-else class="v-timeline">
+            <li v-for="(event, index) in [...detail.events].reverse()" :key="index" class="v-node">
+              <div class="v-content">
+                <strong>{{ eventTitle(event.type) }}</strong>
+                <time :datetime="event.occurredAt">{{ stationTime.format(event.occurredAt) }}</time>
+                <span v-if="event.actorName || event.actorRole">{{ actorLabel(event.actorName, event.actorRole) }}</span>
+              </div>
+            </li>
+          </ol>
+        </template>
+      </aside>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.dispatch-overview { display: grid; gap: 12px; }
+.dispatch-overview :is(h1, h2, h3, p) { margin: 0; }
+.dispatch-overview h2 { font-size: 1.05rem; }
+.dispatch-overview small { color: var(--c-muted); font-weight: 400; }
+.overview-header, .waybill-search { display: flex; align-items: center; gap: 10px; }
+.overview-header { justify-content: space-between; }
+.waybill-search input { width: min(100%, 22rem); }
+.overview-metrics { display: flex; flex-wrap: wrap; gap: 8px; }
+.overview-metrics button {
+  display: grid;
+  gap: 4px;
+  min-width: 7rem;
+  padding: 8px 12px;
+  text-align: left;
+}
+.overview-metrics strong { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.overview-layout { display: grid; gap: 16px; align-items: start; }
+.overview-layout.with-detail { grid-template-columns: minmax(0, 1fr) minmax(16rem, 20rem); }
+.queue, .overview-detail { min-width: 0; display: grid; gap: 8px; }
+.queue-scroll { overflow-x: auto; }
+.queue table { width: 100%; border-collapse: collapse; }
+.queue :is(th, td) { padding: 8px; border-bottom: 1px solid var(--c-hair); text-align: left; }
+.waybill-button { font-variant-numeric: tabular-nums; }
+.overview-detail {
+  padding: 12px;
+  max-height: 34rem;
+  overflow-y: auto;
+  border: 1px solid var(--c-hair);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface);
+}
+.overview-detail time { display: block; }
+@media (max-width: 920px) {
+  .overview-layout.with-detail { grid-template-columns: 1fr; }
+  .overview-detail { grid-row: 1; }
+}
+</style>

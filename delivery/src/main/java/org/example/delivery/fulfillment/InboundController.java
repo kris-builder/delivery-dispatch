@@ -2,6 +2,7 @@ package org.example.delivery.fulfillment;
 
 import java.net.URI;
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 
 import org.example.delivery.identity.EmployeePrincipal;
@@ -120,13 +121,36 @@ class InboundController {
     Object lookup(@AuthenticationPrincipal EmployeePrincipal employee,
                   @RequestParam(required = false) String waybillNo, @RequestParam(required = false) String status,
                   @RequestParam(required = false) String area, @RequestParam(required = false) String q,
-                  @RequestParam(required = false) String page, @RequestParam(required = false) String pageSize) {
+                  @RequestParam(required = false) String page, @RequestParam(required = false) String pageSize,
+                  @RequestParam(required = false) String displayState, @RequestParam(required = false) String activity,
+                  @RequestParam(required = false) String businessDate) {
         String waybill = searchText(waybillNo, 64, "运单号");
-        if (waybill != null && status == null && area == null && q == null && page == null && pageSize == null) {
+        if (waybill != null && status == null && area == null && q == null && page == null && pageSize == null
+                && displayState == null && activity == null && businessDate == null) {
             return waybills.find(employee, waybill);
         }
         return waybills.search(employee, waybill, searchText(status, 32, "状态"), searchText(area, 128, "片区"),
-                searchText(q, 255, "关键字"), pageNumber(page, 1), pageNumber(pageSize, 20));
+                searchText(q, 255, "关键字"), factFilter(displayState, activity, businessDate),
+                pageNumber(page, 1), pageNumber(pageSize, 20));
+    }
+
+    @GetMapping("/staff/dashboard/overview")
+    WaybillLookup.Overview overview(@AuthenticationPrincipal EmployeePrincipal employee) {
+        return waybills.overview(employee);
+    }
+
+    private static WaybillLookup.Filter factFilter(String displayState, String activity, String businessDate) {
+        try {
+            var state = displayState == null ? null : WaybillLookup.DisplayState.valueOf(displayState);
+            var kind = activity == null ? null : WaybillLookup.Activity.valueOf(activity);
+            var date = businessDate == null ? null : LocalDate.parse(businessDate);
+            if ((kind == null) == (date == null) && (date == null || date.getYear() >= 1000 && date.getYear() <= 9998)) {
+                return new WaybillLookup.Filter(state, kind, date);
+            }
+        } catch (IllegalArgumentException | DateTimeParseException invalid) {
+            // Invalid enum or date results in the same structured filter error.
+        }
+        throw new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请检查履约状态或发生日期。");
     }
 
     private static String searchText(String value, int maxLength, String label) {
