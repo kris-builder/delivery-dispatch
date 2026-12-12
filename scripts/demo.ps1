@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Up', 'Check', 'Reset')] [string]$Action = 'Up',
+    [ValidatePattern('^delivery-interview-[a-z0-9-]{1,32}$')] [string]$ProjectName = 'delivery-interview-a',
     [string]$EnvFile = '.env.demo',
     [ValidateRange(1, 65535)] [int]$WebPort,
     [switch]$SetupOnly
@@ -8,7 +9,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$projectName = 'delivery-interview-a'
 $composeFile = Join-Path $root 'compose.demo.yaml'
 $envPath = [IO.Path]::GetFullPath($EnvFile, $root)
 if ([IO.Path]::GetDirectoryName($envPath) -ne $root -or [IO.Path]::GetFileName($envPath) -notmatch '^\.env\.demo(?:-[a-z0-9-]+)?$') {
