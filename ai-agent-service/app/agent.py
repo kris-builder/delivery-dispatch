@@ -12,7 +12,7 @@ from langsmith import tracing_context
 
 from app.config import Settings
 from app.facade_client import FacadeClient, FacadeUnavailable, ScopeRejected
-from app.facts import BEIJING, read_facts
+from app.facts import ACTUAL, BEIJING, FAILURE, HOLDER, read_facts
 from app.schemas import TOOL_NAMES, BlockedReason, SupportQueryRequest, SupportQueryResponse, Tool
 
 
@@ -57,7 +57,9 @@ class AgentState(TypedDict, total=False):
     used: list[str]
     sentences: list[str]
     citations: list[str]
-    model_choice: str | None
+    order: list[int]
+    tool_issue: str | None
+    model_outcome: str
     degraded: bool
     manual: bool
     response: SupportQueryResponse
@@ -80,14 +82,17 @@ def guard_input(state: AgentState) -> dict:
 
 
 def select_tools(question: str) -> list[Tool]:
-    if TIMELINE.search(question):
+    if TIMELINE.search(question) and "实际交接" not in question:
         return ["timeline"]
-    if REROUTE_STATUS.search(question) or re.search(r"返站|收回|退回|未妥投|没送成|破损|损坏|失败|重投|再投", question):
-        return ["facts"]
     tools: list[Tool] = []
+    asks_status = REROUTE_STATUS.search(question) or FAILURE.search(question) or re.search(
+        r"返站|收回|退回|未妥投|没送成|破损|损坏|失败|重投|再投", question
+    )
     if ETA.search(question):
         tools.append("eta")
-    if PICKUP.search(question) or (not tools and "送达" in question):
+    if asks_status or HOLDER.search(question) or (ACTUAL.search(question) and (not tools or PICKUP.search(question))):
+        tools.append("facts")
+    elif PICKUP.search(question):
         tools.append("pickup")
     return tools or ["facts"]
 
@@ -119,10 +124,12 @@ class OpenAIComposer:
 
 
 class SupportAgent:
-    def __init__(self, facade: FacadeClient, timeout: float = 4.5, composer: OpenAIComposer | None = None):
+    def __init__(self, facade: FacadeClient, timeout: float = 4.5, composer: OpenAIComposer | None = None,
+                 model_budget: float = 1.0):
         self.facade = facade
         self.timeout = timeout
         self.composer = composer
+        self.model_budget = model_budget
         graph = StateGraph(AgentState)
         graph.add_node("guard_input", guard_input)
         graph.add_node("call_tools", self.call_tools)
@@ -136,10 +143,14 @@ class SupportAgent:
         self.graph = graph.compile()
 
     async def answer(self, request: SupportQueryRequest) -> SupportQueryResponse:
+        response, _, _ = await self.answer_with_metrics(request)
+        return response
+
+    async def answer_with_metrics(self, request: SupportQueryRequest) -> tuple[SupportQueryResponse, str, str | None]:
         deadline = monotonic() + self.timeout
         with tracing_context(enabled=False):
             result = await self.graph.ainvoke({"request": request, "deadline": deadline})
-        return result["response"]
+        return result["response"], result.get("model_outcome", "not_applicable"), result.get("tool_issue")
 
     async def call_tools(self, state: AgentState) -> dict:
         if state.get("blocked"):
@@ -159,11 +170,14 @@ class SupportAgent:
         outcomes = await asyncio.gather(*(read(tool) for tool in tools))
         used = [TOOL_NAMES[tool] for tool in tools]
         if any(isinstance(outcome, ScopeRejected) for outcome in outcomes):
-            return {"blocked": "UNAUTHORIZED", "used": used}
+            return {"blocked": "UNAUTHORIZED", "used": used, "tool_issue": "scope_rejected"}
+        issue = next(("tool_timeout" if isinstance(outcome, TimeoutError) else "tool_unavailable"
+                      for outcome in outcomes if isinstance(outcome, Exception)), None)
         return {
             "used": used,
             "data": {tool: outcome for tool, outcome in zip(tools, outcomes) if isinstance(outcome, dict)},
-            "degraded": any(isinstance(outcome, Exception) for outcome in outcomes),
+            "degraded": issue is not None,
+            "tool_issue": issue,
         }
 
     async def synthesize_answer(self, state: AgentState) -> dict:
@@ -172,32 +186,52 @@ class SupportAgent:
         now = datetime.now(BEIJING)
         sentences = []
         citations = []
-        manual = state.get("degraded", False)
+        missing = state.get("degraded", False)
+        question = unicodedata.normalize("NFKC", state["request"].question)
         for tool, data in state.get("data", {}).items():
-            parts, usable = read_facts(tool, data, now)
+            parts, usable = read_facts(tool, data, now, question)
             sentences.extend(part for part in parts if part not in sentences)
             if usable:
                 citations.append(TOOL_NAMES[tool])
-            manual = manual or not usable
+            missing = missing or not usable
         if not sentences:
             sentences.append(UNAVAILABLE)
-        result = {"sentences": sentences, "citations": citations, "manual": manual, "degraded": manual}
-        if DELIVERY_DISPUTE.search(state["request"].question):
-            result["manual"] = True
-        if self.composer and citations:
+        result = {
+            "sentences": sentences, "citations": citations,
+            "degraded": missing,
+            "manual": missing or bool(DELIVERY_DISPUTE.search(question) or FAILURE.search(question)),
+        }
+        if missing:
+            result["tool_issue"] = state.get("tool_issue") or "tool_missing_data"
+        if missing or not citations or len(sentences) < 2:
+            result["model_outcome"] = "not_applicable"
+        elif self.composer is None:
+            result["model_outcome"] = "disabled"
+        elif (budget := min(self.model_budget, state["deadline"] - monotonic())) <= 0:
+            result["model_outcome"] = "budget_exhausted"
+        else:
             try:
-                result["model_choice"] = await asyncio.wait_for(
-                    self.composer.choose_order(sentences), timeout=state["deadline"] - monotonic()
+                choice = await asyncio.wait_for(
+                    self.composer.choose_order(sentences), timeout=budget
                 )
-            except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, TimeoutError):
-                result.update(degraded=True, manual=True)
+                order = verified_order(choice, len(sentences))
+                result["model_outcome"] = "valid" if order is not None else "invalid_order"
+                result["order"] = order if order is not None else list(range(len(sentences)))
+            except (TimeoutError, httpx.TimeoutException):
+                result["model_outcome"] = "model_timeout"
+            except httpx.HTTPError:
+                result["model_outcome"] = "model_http_error"
+            except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+                result["model_outcome"] = "invalid_order"
+        if result["model_outcome"] not in {"not_applicable", "disabled", "valid"}:
+            result.update(degraded=True, manual=True)
         return result
 
 
 def verified_order(value: str, count: int) -> list[int] | None:
     try:
         order = json.loads(value)
-    except (ValueError, RecursionError):
+    except (ValueError, TypeError, RecursionError):
         return None
     if (isinstance(order, list) and len(order) == count
             and all(type(index) is int for index in order) and sorted(order) == list(range(count))):
@@ -214,22 +248,19 @@ def verify_output(state: AgentState) -> dict:
             manualVerificationRecommended=True,
         )}
     sentences = state["sentences"]
-    order = list(range(len(sentences)))
+    order = state.get("order", range(len(sentences)))
     degraded, manual = state["degraded"], state["manual"]
-    if state.get("model_choice") is not None:
-        model_order = verified_order(state["model_choice"], len(sentences))
-        if model_order is None:
-            degraded = manual = True
-        else:
-            order = model_order
     answer = "".join(sentences[index] for index in order)
     citations = state["citations"]
+    eta = state.get("data", {}).get("eta", {})
+    verified = bool(citations) or ("actualDelivery" in eta and "eta" in eta and eta["eta"] is None)
     if PHONE.search(answer) or SENSITIVE_OUTPUT.search(answer):
         answer, citations = UNAVAILABLE, []
         degraded = manual = True
+        verified = False
     if manual:
         answer += MANUAL
     return {"response": SupportQueryResponse(
         answer=answer, degraded=degraded, usedTools=used, citations=citations,
-        manualVerificationRecommended=manual,
+        manualVerificationRecommended=manual, verifiedFallback=degraded and verified,
     )}

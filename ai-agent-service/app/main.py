@@ -25,13 +25,14 @@ def create_app(settings: Settings | None = None, *, facade: FacadeClient | None 
         # The Java core is internal, so its client never honours proxy environment variables.
         # The model endpoint is usually external and needs LLM_PROXY when the host has no direct route.
         async with httpx.AsyncClient(timeout=settings.timeout_seconds, trust_env=False) as client, \
-                httpx.AsyncClient(timeout=settings.timeout_seconds, trust_env=False,
+                httpx.AsyncClient(timeout=settings.model_timeout_seconds, trust_env=False,
                                   proxy=settings.llm_proxy or None) as llm_client:
             active_facade = facade if facade is not None else HttpFacadeClient(
                 client, settings.java_base_url, settings.internal_token
             )
-            composer = OpenAIComposer(llm_client, settings) if settings.llm_api_key else None
-            app.state.agent = SupportAgent(active_facade, settings.timeout_seconds, composer)
+            composer = OpenAIComposer(llm_client, settings) if settings.model_enabled else None
+            app.state.agent = SupportAgent(active_facade, settings.timeout_seconds, composer,
+                                           settings.model_timeout_seconds)
             yield
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -58,7 +59,7 @@ def create_app(settings: Settings | None = None, *, facade: FacadeClient | None 
 
     @app.get("/health")
     async def health() -> dict[str, str]:
-        return {"status": "ok", "mode": "openai-compatible" if settings.llm_api_key else "deterministic"}
+        return {"status": "ok", "mode": "openai-compatible" if settings.model_enabled else "deterministic"}
 
     @app.post("/api/v1/agent/support/query", dependencies=[Depends(admit)])
     async def query(body: SupportQueryRequest, request: Request, response: Response) -> SupportQueryResponse:

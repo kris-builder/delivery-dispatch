@@ -1,0 +1,574 @@
+{
+  "version" : 1,
+  "scenarios" : {
+    "home" : {
+      "facts" : {
+        "parcelId" : "42",
+        "waybillNo" : "AI-HOME",
+        "stage" : "DELIVERED",
+        "holderKind" : "RECIPIENT",
+        "holderUnitId" : null,
+        "holderWorkerId" : null,
+        "holderPointId" : null,
+        "agreedMethod" : "HOME",
+        "pickupStatus" : null,
+        "openExceptions" : [ ],
+        "latestEvent" : {
+          "eventId" : "43",
+          "eventType" : "DELIVERED_TO_RECIPIENT",
+          "label" : "已送达",
+          "occurredAt" : "2024-12-01T11:28:00+08:00"
+        },
+        "eta" : null,
+        "actualDelivery" : {
+          "deliveredAt" : "2024-12-01T11:28:00+08:00",
+          "kind" : "DELIVERED_TO_RECIPIENT",
+          "pickupPointName" : null
+        },
+        "businessContact" : {
+          "contactName" : "江岸网点（演示）",
+          "businessPhone" : "400-800-0101"
+        },
+        "statusSummary" : "已送达。",
+        "latestHandover" : {
+          "eventId" : "43",
+          "eventType" : "DELIVERED_TO_RECIPIENT",
+          "label" : "已送达",
+          "occurredAt" : "2024-12-01T11:28:00+08:00"
+        },
+        "failureReason" : null,
+        "damageResolution" : null
+      },
+      "timeline" : {
+        "events" : [ {
+          "eventId" : "43",
+          "eventType" : "DELIVERED_TO_RECIPIENT",
+          "label" : "已送达",
+          "occurredAt" : "2024-12-01T11:28:00+08:00"
+        } ]
+      },
+      "eta" : {
+        "eta" : null,
+        "actualDelivery" : {
+          "deliveredAt" : "2024-12-01T11:28:00+08:00",
+          "kind" : "DELIVERED_TO_RECIPIENT",
+          "pickupPointName" : null
+        }
+      },
+      "pickup" : {
+        "status" : null,
+        "agreedMethod" : "HOME",
+        "pickupPointName" : null,
+        "businessPhone" : null,
+        "rerouteRequested" : false
+      }
+    },
+    "locker" : {
+      "facts" : {
+        "parcelId" : "42",
+        "waybillNo" : "AI-LOCKER",
+        "stage" : "DELIVERED",
+        "holderKind" : "RECIPIENT",
+        "holderUnitId" : null,
+        "holderWorkerId" : null,
+        "holderPointId" : null,
+        "agreedMethod" : "HOME",
+        "pickupStatus" : null,
+        "openExceptions" : [ ],
+        "latestEvent" : {
+          "eventId" : "43",
+          "eventType" : "DELIVERED_TO_RECIPIENT",
+          "label" : "已送达",
+          "occurredAt" : "2024-12-01T11:28:00+08:00"
+        },
+        "eta" : null,
+        "actualDelivery" : {
+          "deliveredAt" : "2024-12-01T11:28:00+08:00",
+          "kind" : "LOCKER",
+          "pickupPointName" : null
+        },
+        "businessContact" : {
+          "contactName" : "江岸网点（演示）",
+          "businessPhone" : "400-800-0101"
+        },
+        "statusSummary" : "已送达。",
+        "latestHandover" : {
+          "eventId" : "43",
+          "eventType" : "DELIVERED_TO_RECIPIENT",
+          "label" : "已送达",
+          "occurredAt" : "2024-12-01T11:28:00+08:00"
+        },
+        "failureReason" : null,
+        "damageResolution" : null
+      },
+      "timeline" : {
+        "events" : [ {
+          "eventId" : "43",
+          "eventType" : "DELIVERED_TO_RECIPIENT",
+          "label" : "已送达",
+          "occurredAt" : "2024-12-01T11:28:00+08:00"
+        } ]
+      },
+      "eta" : {
+        "eta" : null,
+        "actualDelivery" : {
+          "deliveredAt" : "2024-12-01T11:28:00+08:00",
+          "kind" : "LOCKER",
+          "pickupPointName" : null
+        }
+      },
+      "pickup" : {
+        "status" : null,
+        "agreedMethod" : "HOME",
+        "pickupPointName" : null,
+        "businessPhone" : null,
+        "rerouteRequested" : false
+      }
+    },
+    "arrived" : {
+      "facts" : {
+        "parcelId" : "42",
+        "waybillNo" : "AI-ARRIVED",
+        "stage" : "AT_PICKUP_STATION",
+        "holderKind" : "PICKUP_STATION",
+        "holderUnitId" : null,
+        "holderWorkerId" : null,
+        "holderPointId" : "43",
+        "agreedMethod" : "PICKUP",
+        "pickupStatus" : "STATION_ARRIVED",
+        "openExceptions" : [ ],
+        "latestEvent" : {
+          "eventId" : "44",
+          "eventType" : "STATION_ARRIVED",
+          "label" : "驿站已接收，待备货",
+          "occurredAt" : "2024-12-01T11:00:00+08:00"
+        },
+        "eta" : null,
+        "actualDelivery" : null,
+        "businessContact" : {
+          "contactName" : "合成客服驿站",
+          "businessPhone" : "027-80001234"
+        },
+        "statusSummary" : "驿站已接收，待备货。",
+        "latestHandover" : {
+          "eventId" : "44",
+          "eventType" : "STATION_ARRIVED",
+          "label" : "驿站已接收，待备货",
+          "occurredAt" : "2024-12-01T11:00:00+08:00"
+        },
+        "failureReason" : null,
+        "damageResolution" : null
+      },
+      "timeline" : {
+        "events" : [ {
+          "eventId" : "44",
+          "eventType" : "STATION_ARRIVED",
+          "label" : "驿站已接收，待备货",
+          "occurredAt" : "2024-12-01T11:00:00+08:00"
+        } ]
+      },
+      "eta" : {
+        "eta" : null,
+        "actualDelivery" : null
+      },
+      "pickup" : {
+        "status" : "STATION_ARRIVED",
+        "agreedMethod" : "PICKUP",
+        "pickupPointName" : "合成客服驿站",
+        "businessPhone" : "027-80001234",
+        "rerouteRequested" : false
+      }
+    },
+    "ready" : {
+      "facts" : {
+        "parcelId" : "42",
+        "waybillNo" : "AI-READY",
+        "stage" : "AT_PICKUP_STATION",
+        "holderKind" : "PICKUP_STATION",
+        "holderUnitId" : null,
+        "holderWorkerId" : null,
+        "holderPointId" : "43",
+        "agreedMethod" : "PICKUP",
+        "pickupStatus" : "STATION_PICKUP_READY",
+        "openExceptions" : [ "REROUTE_REQUEST" ],
+        "latestEvent" : {
+          "eventId" : "44",
+          "eventType" : "REROUTE_REQUEST",
+          "label" : "已登记改上门诉求",
+          "occurredAt" : "2024-12-01T11:15:00+08:00"
+        },
+        "eta" : null,
+        "actualDelivery" : null,
+        "businessContact" : {
+          "contactName" : "合成客服驿站",
+          "businessPhone" : "027-80001234"
+        },
+        "statusSummary" : "驿站已备好待取。改上门诉求由网点跟进，仍按原自取约定和保管状态处理。",
+        "latestHandover" : {
+          "eventId" : "45",
+          "eventType" : "STATION_ARRIVED",
+          "label" : "驿站已接收，待备货",
+          "occurredAt" : "2024-12-01T11:00:00+08:00"
+        },
+        "failureReason" : null,
+        "damageResolution" : "APPROVED_CONTINUE"
+      },
+      "timeline" : {
+        "events" : [ {
+          "eventId" : "45",
+          "eventType" : "STATION_ARRIVED",
+          "label" : "驿站已接收，待备货",
+          "occurredAt" : "2024-12-01T11:00:00+08:00"
+        }, {
+          "eventId" : "46",
+          "eventType" : "STATION_PICKUP_READY",
+          "label" : "驿站已备好待取",
+          "occurredAt" : "2024-12-01T11:10:00+08:00"
+        }, {
+          "eventId" : "44",
+          "eventType" : "REROUTE_REQUEST",
+          "label" : "已登记改上门诉求",
+          "occurredAt" : "2024-12-01T11:15:00+08:00"
+        } ]
+      },
+      "eta" : {
+        "eta" : null,
+        "actualDelivery" : null
+      },
+      "pickup" : {
+        "status" : "STATION_PICKUP_READY",
+        "agreedMethod" : "PICKUP",
+        "pickupPointName" : "合成客服驿站",
+        "businessPhone" : "027-80001234",
+        "rerouteRequested" : true
+      }
+    },
+    "collected" : {
+      "facts" : {
+        "parcelId" : "42",
+        "waybillNo" : "AI-COLLECTED",
+        "stage" : "DELIVERED",
+        "holderKind" : "RECIPIENT",
+        "holderUnitId" : null,
+        "holderWorkerId" : null,
+        "holderPointId" : null,
+        "agreedMethod" : "PICKUP",
+        "pickupStatus" : "STATION_PICKED_UP",
+        "openExceptions" : [ ],
+        "latestEvent" : {
+          "eventId" : "43",
+          "eventType" : "STATION_PICKED_UP",
+          "label" : "驿站包裹已领取",
+          "occurredAt" : "2024-12-01T11:30:00+08:00"
+        },
+        "eta" : null,
+        "actualDelivery" : {
+          "deliveredAt" : "2024-12-01T11:30:00+08:00",
+          "kind" : "STATION_PICKED_UP",
+          "pickupPointName" : "合成客服驿站"
+        },
+        "businessContact" : {
+          "contactName" : "合成客服驿站",
+          "businessPhone" : "027-80001234"
+        },
+        "statusSummary" : "驿站包裹已领取。",
+        "latestHandover" : {
+          "eventId" : "43",
+          "eventType" : "STATION_PICKED_UP",
+          "label" : "驿站包裹已领取",
+          "occurredAt" : "2024-12-01T11:30:00+08:00"
+        },
+        "failureReason" : null,
+        "damageResolution" : null
+      },
+      "timeline" : {
+        "events" : [ {
+          "eventId" : "43",
+          "eventType" : "STATION_PICKED_UP",
+          "label" : "驿站包裹已领取",
+          "occurredAt" : "2024-12-01T11:30:00+08:00"
+        } ]
+      },
+      "eta" : {
+        "eta" : null,
+        "actualDelivery" : {
+          "deliveredAt" : "2024-12-01T11:30:00+08:00",
+          "kind" : "STATION_PICKED_UP",
+          "pickupPointName" : "合成客服驿站"
+        }
+      },
+      "pickup" : {
+        "status" : "STATION_PICKED_UP",
+        "agreedMethod" : "PICKUP",
+        "pickupPointName" : "合成客服驿站",
+        "businessPhone" : "027-80001234",
+        "rerouteRequested" : false
+      }
+    },
+    "pending" : {
+      "facts" : {
+        "parcelId" : "42",
+        "waybillNo" : "AI-PENDING",
+        "stage" : "PENDING_STATION_RETURN",
+        "holderKind" : "WORKER",
+        "holderUnitId" : null,
+        "holderWorkerId" : "43",
+        "holderPointId" : null,
+        "agreedMethod" : "HOME",
+        "pickupStatus" : null,
+        "openExceptions" : [ ],
+        "latestEvent" : {
+          "eventId" : "44",
+          "eventType" : "DELIVERY_FAILED",
+          "label" : "未妥投，待网点实收返件",
+          "occurredAt" : "2024-12-01T11:00:00+08:00"
+        },
+        "eta" : null,
+        "actualDelivery" : null,
+        "businessContact" : {
+          "contactName" : "江岸网点（演示）",
+          "businessPhone" : "400-800-0101"
+        },
+        "statusSummary" : "未妥投，待网点实收返件。",
+        "latestHandover" : {
+          "eventId" : "45",
+          "eventType" : "COURIER_PICKED_UP",
+          "label" : "配送员已领件",
+          "occurredAt" : "2024-12-01T09:00:00+08:00"
+        },
+        "failureReason" : "RECIPIENT_UNREACHABLE",
+        "damageResolution" : null
+      },
+      "timeline" : {
+        "events" : [ {
+          "eventId" : "45",
+          "eventType" : "COURIER_PICKED_UP",
+          "label" : "配送员已领件",
+          "occurredAt" : "2024-12-01T09:00:00+08:00"
+        }, {
+          "eventId" : "44",
+          "eventType" : "DELIVERY_FAILED",
+          "label" : "未妥投，待网点实收返件",
+          "occurredAt" : "2024-12-01T11:00:00+08:00"
+        } ]
+      },
+      "eta" : {
+        "eta" : null,
+        "actualDelivery" : null
+      },
+      "pickup" : {
+        "status" : null,
+        "agreedMethod" : "HOME",
+        "pickupPointName" : null,
+        "businessPhone" : null,
+        "rerouteRequested" : false
+      }
+    },
+    "returned" : {
+      "facts" : {
+        "parcelId" : "42",
+        "waybillNo" : "AI-RETURNED",
+        "stage" : "STATION_RETURNED",
+        "holderKind" : "NETWORK",
+        "holderUnitId" : "43",
+        "holderWorkerId" : null,
+        "holderPointId" : null,
+        "agreedMethod" : null,
+        "pickupStatus" : null,
+        "openExceptions" : [ ],
+        "latestEvent" : {
+          "eventId" : "44",
+          "eventType" : "STATION_RETURN_RECEIVED",
+          "label" : "网点已实际收回",
+          "occurredAt" : "2024-12-01T11:30:00+08:00"
+        },
+        "eta" : null,
+        "actualDelivery" : null,
+        "businessContact" : {
+          "contactName" : "江岸网点（演示）",
+          "businessPhone" : "400-800-0101"
+        },
+        "statusSummary" : "网点已实际收回。",
+        "latestHandover" : {
+          "eventId" : "44",
+          "eventType" : "STATION_RETURN_RECEIVED",
+          "label" : "网点已实际收回",
+          "occurredAt" : "2024-12-01T11:30:00+08:00"
+        },
+        "failureReason" : null,
+        "damageResolution" : null
+      },
+      "timeline" : {
+        "events" : [ {
+          "eventId" : "45",
+          "eventType" : "DELIVERY_FAILED",
+          "label" : "未妥投，待网点实收返件",
+          "occurredAt" : "2024-12-01T11:00:00+08:00"
+        }, {
+          "eventId" : "44",
+          "eventType" : "STATION_RETURN_RECEIVED",
+          "label" : "网点已实际收回",
+          "occurredAt" : "2024-12-01T11:30:00+08:00"
+        } ]
+      },
+      "eta" : {
+        "eta" : null,
+        "actualDelivery" : null
+      },
+      "pickup" : {
+        "status" : null,
+        "agreedMethod" : null,
+        "pickupPointName" : null,
+        "businessPhone" : null,
+        "rerouteRequested" : false
+      }
+    },
+    "eta" : {
+      "facts" : {
+        "parcelId" : "42",
+        "waybillNo" : "AI-ETA",
+        "stage" : "OUT_FOR_DELIVERY",
+        "holderKind" : "WORKER",
+        "holderUnitId" : null,
+        "holderWorkerId" : "43",
+        "holderPointId" : null,
+        "agreedMethod" : null,
+        "pickupStatus" : null,
+        "openExceptions" : [ ],
+        "latestEvent" : {
+          "eventId" : "44",
+          "eventType" : "COURIER_PICKED_UP",
+          "label" : "配送员已领件",
+          "occurredAt" : "2024-12-01T09:00:00+08:00"
+        },
+        "eta" : null,
+        "actualDelivery" : null,
+        "businessContact" : {
+          "contactName" : "江岸网点（演示）（配送员 陈**）",
+          "businessPhone" : "400-800-0101"
+        },
+        "statusSummary" : "配送中。",
+        "latestHandover" : {
+          "eventId" : "44",
+          "eventType" : "COURIER_PICKED_UP",
+          "label" : "配送员已领件",
+          "occurredAt" : "2024-12-01T09:00:00+08:00"
+        },
+        "failureReason" : null,
+        "damageResolution" : null
+      },
+      "timeline" : {
+        "events" : [ {
+          "eventId" : "44",
+          "eventType" : "COURIER_PICKED_UP",
+          "label" : "配送员已领件",
+          "occurredAt" : "2024-12-01T09:00:00+08:00"
+        } ]
+      },
+      "eta" : {
+        "eta" : null,
+        "actualDelivery" : null
+      },
+      "pickup" : {
+        "status" : null,
+        "agreedMethod" : null,
+        "pickupPointName" : null,
+        "businessPhone" : null,
+        "rerouteRequested" : false
+      }
+    },
+    "empty" : {
+      "facts" : {
+        "parcelId" : "42",
+        "waybillNo" : "AI-EMPTY",
+        "stage" : "IN_STATION",
+        "holderKind" : "NETWORK",
+        "holderUnitId" : "43",
+        "holderWorkerId" : null,
+        "holderPointId" : null,
+        "agreedMethod" : "HOME",
+        "pickupStatus" : null,
+        "openExceptions" : [ ],
+        "latestEvent" : null,
+        "eta" : null,
+        "actualDelivery" : null,
+        "businessContact" : {
+          "contactName" : "江岸网点（演示）",
+          "businessPhone" : "400-800-0101"
+        },
+        "statusSummary" : "在网点保管。",
+        "latestHandover" : null,
+        "failureReason" : null,
+        "damageResolution" : null
+      },
+      "timeline" : {
+        "events" : [ ]
+      },
+      "eta" : {
+        "eta" : null,
+        "actualDelivery" : null
+      },
+      "pickup" : {
+        "status" : null,
+        "agreedMethod" : "HOME",
+        "pickupPointName" : null,
+        "businessPhone" : null,
+        "rerouteRequested" : false
+      }
+    },
+    "damage-open" : {
+      "facts" : {
+        "parcelId" : "42",
+        "waybillNo" : "AI-DAMAGE-OPEN",
+        "stage" : "AT_PICKUP_STATION",
+        "holderKind" : "PICKUP_STATION",
+        "holderUnitId" : null,
+        "holderWorkerId" : null,
+        "holderPointId" : "43",
+        "agreedMethod" : null,
+        "pickupStatus" : "STATION_ARRIVED",
+        "openExceptions" : [ "DAMAGED" ],
+        "latestEvent" : {
+          "eventId" : "44",
+          "eventType" : "STATION_ARRIVED",
+          "label" : "驿站已接收，待备货",
+          "occurredAt" : "2024-12-01T11:00:00+08:00"
+        },
+        "eta" : null,
+        "actualDelivery" : null,
+        "businessContact" : {
+          "contactName" : "合成客服驿站",
+          "businessPhone" : "027-80001234"
+        },
+        "statusSummary" : "驿站已接收，待备货。",
+        "latestHandover" : {
+          "eventId" : "44",
+          "eventType" : "STATION_ARRIVED",
+          "label" : "驿站已接收，待备货",
+          "occurredAt" : "2024-12-01T11:00:00+08:00"
+        },
+        "failureReason" : null,
+        "damageResolution" : null
+      },
+      "timeline" : {
+        "events" : [ {
+          "eventId" : "44",
+          "eventType" : "STATION_ARRIVED",
+          "label" : "驿站已接收，待备货",
+          "occurredAt" : "2024-12-01T11:00:00+08:00"
+        } ]
+      },
+      "eta" : {
+        "eta" : null,
+        "actualDelivery" : null
+      },
+      "pickup" : {
+        "status" : "STATION_ARRIVED",
+        "agreedMethod" : null,
+        "pickupPointName" : "合成客服驿站",
+        "businessPhone" : "027-80001234",
+        "rerouteRequested" : false
+      }
+    }
+  }
+}

@@ -12,18 +12,31 @@ class Settings:
     llm_model: str = ""
     llm_proxy: str = ""
     timeout_seconds: float = 4.5
+    model_timeout_seconds: float = 1.0
+
+    @property
+    def model_enabled(self) -> bool:
+        return bool(self.llm_api_key and self.llm_model)
 
     @classmethod
     def from_env(cls) -> "Settings":
-        timeout = float(os.getenv("REQUEST_TIMEOUT_SECONDS", "4.5"))
-        if not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError("REQUEST_TIMEOUT_SECONDS 必须是有限正数")
+        timeout = positive_seconds("REQUEST_TIMEOUT_SECONDS", cls.timeout_seconds)
+        model_timeout = positive_seconds("LLM_TIMEOUT_SECONDS", cls.model_timeout_seconds)
+        allow_model = os.getenv("LLM_ENABLED", "1") == "1"
         return cls(
             java_base_url=os.getenv("JAVA_CORE_BASE_URL", cls.java_base_url).rstrip("/"),
             internal_token=os.getenv("INTERNAL_SERVICE_TOKEN", ""),
             llm_base_url=os.getenv("LLM_BASE_URL", cls.llm_base_url).rstrip("/"),
-            llm_api_key=os.getenv("LLM_API_KEY", ""),
-            llm_model=os.getenv("LLM_MODEL", ""),
-            llm_proxy=os.getenv("LLM_PROXY", ""),
-            timeout_seconds=timeout,
+            llm_api_key=os.getenv("LLM_API_KEY", "") if allow_model else "",
+            llm_model=os.getenv("LLM_MODEL", "") if allow_model else "",
+            llm_proxy=os.getenv("LLM_PROXY", "") if allow_model else "",
+            timeout_seconds=min(timeout, cls.timeout_seconds),
+            model_timeout_seconds=model_timeout,
         )
+
+
+def positive_seconds(env_name: str, default: float) -> float:
+    value = float(os.getenv(env_name, str(default)))
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{env_name} 必须是有限正数")
+    return value

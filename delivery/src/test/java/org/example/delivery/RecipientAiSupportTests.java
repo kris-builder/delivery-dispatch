@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -187,6 +188,77 @@ class RecipientAiSupportTests {
                     case "pickup" -> assertEquals("STATION_PICKED_UP", facts.path("status").asText());
                 }
             }
+        }
+    }
+
+    @Test
+    @Sql("/ai-facade-contract-fixtures.sql")
+    void capturesVersionedJavaFacadeHttpResponses() throws Exception {
+        var document = JSON.createObjectNode().put("version", 1);
+        var fixture = document.putObject("scenarios");
+        try (var recipient = new AuthHttpClient(port)) {
+            login(recipient, PHONE);
+            var csrf = recipient.csrf();
+            for (String scenario : List.of("HOME", "LOCKER", "ARRIVED", "READY", "COLLECTED",
+                    "PENDING", "RETURNED", "ETA", "EMPTY", "DAMAGE-OPEN")) {
+                String id = parcel("AI-" + scenario);
+                expect(200, recipient.post(support(id), QUESTION, csrf));
+                var capture = LAST.get();
+                assertEquals(id, capture.parcelId());
+                var views = fixture.putObject(scenario.toLowerCase(java.util.Locale.ROOT));
+                // Keep the original JSON shape and types while replacing database-generated IDs.
+                var ids = new LinkedHashMap<String, String>();
+                ids.put(id, "42");
+                for (String name : List.of("facts", "timeline", "eta", "pickup")) {
+                    var response = tool(id, name, TOKEN, capture.scope(), capture.trace());
+                    assertPiiFree(response.body());
+                    var body = expect(200, response);
+                    normalizeFixtureIds(body, ids);
+                    views.set(name, body);
+                }
+            }
+        }
+        assertEquals("DELIVERED_TO_RECIPIENT", fixture.at("/home/facts/actualDelivery/kind").asText());
+        assertEquals("LOCKER", fixture.at("/locker/eta/actualDelivery/kind").asText());
+        assertTrue(fixture.at("/locker/pickup/actualDelivery").isMissingNode());
+        assertEquals("APPROVED_CONTINUE", fixture.at("/ready/facts/damageResolution").asText());
+        assertEquals("RECIPIENT_UNREACHABLE", fixture.at("/pending/facts/failureReason").asText());
+        assertTrue(fixture.at("/eta/eta/eta").isNull());
+        assertTrue(fixture.at("/empty/facts/latestEvent").isNull());
+        String output = System.getProperty("ai.contract.output");
+        if (output != null) {
+            Files.writeString(Path.of(output), JSON.writerWithDefaultPrettyPrinter().writeValueAsString(document) + "\n");
+        } else {
+            assertEquals(JSON.readTree(Files.readString(Path.of("../ai-agent-service/tests/fixtures/java-facade-v1.json"))),
+                    document);
+        }
+    }
+
+    private static void normalizeFixtureIds(JsonNode node, Map<String, String> ids) {
+        if (node instanceof tools.jackson.databind.node.ObjectNode object) {
+            object.properties().forEach(entry -> {
+                if (entry.getKey().endsWith("Id") && entry.getValue().isTextual()) {
+                    object.put(entry.getKey(), ids.computeIfAbsent(entry.getValue().asText(),
+                            ignored -> Integer.toString(42 + ids.size())));
+                } else {
+                    normalizeFixtureIds(entry.getValue(), ids);
+                }
+            });
+        } else if (node.isArray()) {
+            node.forEach(item -> normalizeFixtureIds(item, ids));
+        }
+    }
+
+    @Test
+    void keepsVerifiedRuleAnswerWhenOptionalModelFails() throws Exception {
+        MODE.set(Mode.VERIFIED_FALLBACK);
+        try (var recipient = new AuthHttpClient(port)) {
+            login(recipient, PHONE);
+            var reply = expect(200, recipient.post(support(parcel("IDENTITY01-A")), QUESTION, recipient.csrf()));
+            assertTrue(reply.path("degraded").asBoolean());
+            assertEquals("AGENT_DEGRADED", reply.path("fallbackReason").asText());
+            assertEquals("基于履约记录的确定性答复。", reply.path("answer").asText());
+            assertTrue(reply.at("/manualSupport/verificationSummary").asText().contains("IDENTITY01-A"));
         }
     }
 
@@ -458,7 +530,7 @@ class RecipientAiSupportTests {
                     exchange.getResponseBody().flush();
                     release.await(8, TimeUnit.SECONDS);
                 }
-                case WAIT_FOR_META, RETURN -> {
+                case WAIT_FOR_META, RETURN, VERIFIED_FALLBACK -> {
                     if (MODE.get() == Mode.WAIT_FOR_META && !release.await(8, TimeUnit.SECONDS)) {
                         exchange.sendResponseHeaders(503, -1);
                         return;
@@ -472,7 +544,12 @@ class RecipientAiSupportTests {
                     var facts = JSON.readTree(result.body());
                     String answer = "STATION_PICKED_UP".equals(facts.path("pickupStatus").asText())
                             ? "包裹已领取。" : facts.path("statusSummary").asText();
-                    byte[] reply = JSON.writeValueAsBytes(Map.of("answer", answer, "degraded", false,
+                    boolean verifiedFallback = MODE.get() == Mode.VERIFIED_FALLBACK;
+                    if (verifiedFallback) {
+                        answer = "基于履约记录的确定性答复。";
+                    }
+                    byte[] reply = JSON.writeValueAsBytes(Map.of("answer", answer, "degraded", verifiedFallback,
+                            "verifiedFallback", verifiedFallback,
                             "manualSupport", Map.of("contactName", "伪造人工入口")));
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
                     exchange.sendResponseHeaders(200, reply.length);
@@ -557,6 +634,6 @@ class RecipientAiSupportTests {
                 "challengeId", challenge, "code", code), recipient.csrf()));
     }
 
-    private enum Mode { RETURN, WAIT_FOR_META, SLOW_BODY, CLIENT_ERROR, SERVER_ERROR }
+    private enum Mode { RETURN, WAIT_FOR_META, SLOW_BODY, CLIENT_ERROR, SERVER_ERROR, VERIFIED_FALLBACK }
     private record Capture(String parcelId, String scope, String trace, String requestBody) {}
 }

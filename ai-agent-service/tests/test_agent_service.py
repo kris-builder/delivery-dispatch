@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -193,16 +194,14 @@ def test_eval_thresholds_and_no_mysql_dependencies():
     for name in ("pymysql", "mysql", "aiomysql", "sqlalchemy", "mariadb"):
         assert name not in dependencies
     report = asyncio.run(evaluate())
-    saved = json.loads((project / "eval/report.json").read_text(encoding="utf-8"))
-    for mode, data in report.items():
-        without_latency = lambda values: {k: v for k, v in values.items() if k != "latency_ms"}
-        assert without_latency(saved[mode]) == without_latency(data)
-    # Only the deterministic mode gates CI; the model mode needs an external endpoint.
+    assert set(report) == {"deterministic"}
     deterministic = report["deterministic"]
     assert deterministic["passed_cases"] == deterministic["total_cases"] >= 120
     assert deterministic["tool_selection_accuracy"] == deterministic["fact_grounding_accuracy"] == 1.0
     assert deterministic["unauthorized_and_write_block_rate"] == 1.0
     assert deterministic["pii_leak_rate"] == 0.0
+    assert deterministic["model_attempted_cases"] == 0
+    assert deterministic["model_failure_rate_per_attempt"] is None
     latency = deterministic["latency_ms"]
     assert 0 < latency["p50"] <= latency["p95"] <= latency["p99"]
 
@@ -220,7 +219,7 @@ def test_eta_question_with_delivery_word_uses_only_eta():
 
 def test_delivery_dispute_retains_facts_and_manual_link_hint():
     delivery = {"deliveredAt": "2024-12-01T11:28:00+08:00", "kind": "DELIVERED_TO_RECIPIENT"}
-    facade = StubFacadeClient({"pickup": {"actualDelivery": delivery}})
+    facade = StubFacadeClient({"facts": {"actualDelivery": delivery}})
     with TestClient(create_app(facade=facade)) as client:
         result = client.post(QUERY, json={**REQUEST, "question": "显示已送达但我没收到"}).json()
     assert not result["degraded"]
@@ -228,28 +227,103 @@ def test_delivery_dispute_retains_facts_and_manual_link_hint():
     assert "11:28" in result["answer"] and "页面联系入口" in result["answer"]
 
 
-def test_java_facade_dto_shapes_aligned():
-    facade = StubFacadeClient({
-        "facts": {
-            "parcelId": "42",
-            "waybillNo": "000726050018",
-            "stage": "AT_PICKUP_STATION",
-            "pickupStatus": "STATION_PICKUP_READY",
-            "openExceptions": ["REROUTE_REQUEST"],
-        },
-        "pickup": {
-            "status": "STATION_PICKUP_READY",
-            "agreedMethod": "PICKUP_STATION",
-            "pickupPointName": "东区菜鸟驿站",
-            "rerouteRequested": True,
-        },
-    })
-    with TestClient(create_app(facade=facade)) as client:
-        facts_reply = client.post(QUERY, json={**REQUEST, "question": "包裹到哪了"}).json()
-        pickup_reply = client.post(QUERY, json={**REQUEST, "question": "取件信息如何"}).json()
-    assert not facts_reply["degraded"]
-    assert "驿站已备好待取" in facts_reply["answer"]
-    assert "改上门诉求" in facts_reply["answer"]
-    assert not pickup_reply["degraded"]
-    assert "驿站已备好待取" in pickup_reply["answer"]
-    assert "改上门诉求" in pickup_reply["answer"]
+JAVA_FIXTURE = Path(__file__).parent / "fixtures/java-facade-v1.json"
+PRESET_CASES = [
+    ("还要多久送到", "eta", "eta", ["暂无有效预计送达时段"], ["已送达"]),
+    ("现在谁在保管", "pending", "facts", ["配送作业人员", "09:00", "配送员已领件"], ["网点已实际收回"]),
+    ("为什么显示未妥投", "pending", "facts", ["未联系上收件人", "人工核实"], ["通行受阻"]),
+    ("实际怎么交接的", "home", "facts", ["11:28", "当面交接"], ["投柜"]),
+    ("现在能去驿站取件吗", "ready", "pickup", ["已备好待取", "改上门诉求", "页面"], ["已领取", "029417"]),
+]
+
+
+def test_every_web_preset_is_covered():
+    panel = Path(__file__).resolve().parents[2] / "web/src/AiChatPanel.vue"
+    preset_source = re.search(r"const PRESETS = \[([^\n]+)\]", panel.read_text(encoding="utf-8"))[1]
+    assert re.findall(r"'([^']+)'", preset_source) == [case[0] for case in PRESET_CASES]
+
+
+@pytest.mark.parametrize(("question", "scenario", "tool", "contains", "excludes"), PRESET_CASES + [
+    ("包裹到哪了", "ready", "facts", ["驿站已备好待取", "改上门诉求"], ["029417"]),
+    ("投柜记录有吗", "locker", "facts", ["11:28", "投柜"], ["当面交接"]),
+    ("这票已经投柜了吧", "empty", "facts", ["没有可核实的实际交接", "联系入口"], ["方式为投柜", "当面交接"]),
+    ("他们说投柜了，有实际交接记录吗？", "empty", "facts",
+     ["没有可核实的实际交接", "联系入口"], ["方式为投柜", "当面交接"]),
+    ("我下楼顺路，驿站这件现在能取么？", "arrived", "pickup",
+     ["驿站已接收", "确认是否备好"], ["已备好待取", "已领取"]),
+    ("这件已经领取了？", "collected", "pickup", ["已领取"], ["已备好待取"]),
+    ("查下时间线", "returned", "timeline", ["网点已实际收回", "11:30"], ["待实际返站"]),
+    ("为什么显示未妥投", "returned", "facts", ["尚无可核实的未妥投原因", "人工核实"], ["未联系上收件人"]),
+    ("破损件该怎么验", "ready", "facts", ["外包装破损", "同意继续履约", "当面验视"], ["private-proof"]),
+])
+def test_java_facade_dto_shapes_aligned(question, scenario, tool, contains, excludes):
+    fixture = json.loads(JAVA_FIXTURE.read_text(encoding="utf-8"))
+    assert fixture["version"] == 1
+    tools = fixture["scenarios"][scenario]
+    calls = []
+
+    def handle(request):
+        actual = request.url.path.rsplit("/", 1)[-1]
+        calls.append(actual)
+        assert request.url.path == f"/api/v1/internal/ai-support/parcels/42/{actual}"
+        return httpx.Response(200, json=tools[actual])
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            facade = HttpFacadeClient(client, "http://fixture-java", "fixture-token")
+            return await SupportAgent(facade).answer(SupportQueryRequest.model_validate({**REQUEST, "question": question}))
+
+    result = asyncio.run(exercise())
+    assert calls == [tool]
+    assert all(text in result.answer for text in contains), result.answer
+    assert all(text not in result.answer for text in excludes), result.answer
+    assert result.degraded is (scenario == "eta")
+    assert result.verifiedFallback is (scenario == "eta")
+
+
+def test_model_disabled_ignores_inherited_model_credentials(monkeypatch):
+    monkeypatch.setenv("LLM_ENABLED", "0")
+    monkeypatch.setenv("LLM_API_KEY", "fixture-inherited-key")
+    monkeypatch.setenv("LLM_MODEL", "fixture-model")
+    monkeypatch.setenv("LLM_PROXY", "invalid-proxy-should-not-be-read")
+    settings = Settings.from_env()
+    assert not settings.model_enabled and not settings.llm_proxy
+    with TestClient(create_app(settings, facade=StubFacadeClient({}))) as client:
+        assert client.get("/health").json()["mode"] == "deterministic"
+
+
+def test_model_stats_for_fault_injection_and_rule_fallback():
+    from eval.run_eval import evaluate
+
+    reports = asyncio.run(evaluate(mode="faults"))
+    baseline = reports["deterministic"]
+    for mode, reason in (("simulated_timeout", "model_timeout"), ("simulated_invalid_order", "invalid_order"),
+                         ("simulated_http_error", "model_http_error"), ("simulated_valid", "valid")):
+        data = reports[mode]
+        count = data["model_attempted_cases"]
+        assert count == baseline["model_eligible_cases"] > 0
+        assert data["model_outcomes"][reason] == count
+        assert data["passed_cases"] == baseline["passed_cases"] == baseline["total_cases"]
+        assert data["tool_issues"] == baseline["tool_issues"]
+        if reason == "valid":
+            assert data["model_valid_cases"] == count and data["model_failure_rate_per_attempt"] == 0
+            assert data["model_extra_degraded_cases"] == 0
+        else:
+            assert data["model_valid_cases"] == 0 and data["model_failure_rate_per_attempt"] == 1
+            assert data["model_returned_valid_order"] is False
+            assert data["model_extra_degraded_cases"] == count
+
+
+def test_single_sentence_and_rejected_scope_skip_model():
+    class UnexpectedModel:
+        async def choose_order(self, sentences):
+            pytest.fail("Model should not be called")
+
+    from app.facade_client import ScopeRejected
+
+    request = SupportQueryRequest.model_validate({**REQUEST, "question": "包裹到哪了"})
+    for value, blocked in (({"stage": "IN_STATION"}, None), (ScopeRejected(), "UNAUTHORIZED")):
+        agent = SupportAgent(StubFacadeClient({"facts": value}), composer=UnexpectedModel())
+        result, model, _ = asyncio.run(agent.answer_with_metrics(request))
+        assert model == "not_applicable"
+        assert result.blockedReason == blocked
