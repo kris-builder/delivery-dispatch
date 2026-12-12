@@ -32,8 +32,9 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT, properties = {
         "server.address=127.0.0.1", "server.port=18518",
         "delivery.demo.temporary-password=Demo-Temporary-001", "delivery.rocketmq.enabled=false",
+        "delivery.ai-support.enabled=true",
         "delivery.ai-support.base-url=http://127.0.0.1:18519",
-        "delivery.ai-support.internal-token=interview-b-test-only-token",
+        "delivery.ai-support.internal-token=interview-b-test-only-token-18519",
         "delivery.ai-support.scope-secret=interview-b-isolated-test-signing-key"
 })
 @Sql({"/recipient-tracking-fixtures.sql", "/ai-facade-contract-fixtures.sql"})

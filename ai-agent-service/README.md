@@ -53,4 +53,4 @@ $env:LLM_ENABLED = '0'
 
 在 `delivery/` 使用 `./mvnw.cmd '-Dtest=RecipientAiSupportTests#capturesVersionedJavaFacadeHttpResponses' '-Dai.contract.output=<输出文件绝对路径>' test` 采集 [版本化 DTO 样例](tests/fixtures/java-facade-v1.json)。平时运行该测试会比对全部四种工具的响应体。样例使用合成 MySQL 记录，通过正式 HTTP 入口采集，改写动态 ID 后保存。
 
-独立的跨服务测试使用回环端口 18518（Java）和 18519（Python）以及 Testcontainers 临时库。在 Python 启动终端设置 `LLM_ENABLED=0`、`JAVA_CORE_BASE_URL=http://127.0.0.1:18518`、`INTERNAL_SERVICE_TOKEN=interview-b-test-only-token`，启动 `python -m uvicorn app.main:app --host 127.0.0.1 --port 18519`。然后在 `delivery/` 运行 `./mvnw.cmd '-Dtest=RecipientAiCrossServiceTests' '-Dai.cross-service=true' test`。
+独立的跨服务测试使用回环端口 18518（Java）和 18519（Python）以及 Testcontainers 临时库。在 Python 启动终端设置 `LLM_ENABLED=0`、`JAVA_CORE_BASE_URL=http://127.0.0.1:18518`、`INTERNAL_SERVICE_TOKEN=interview-b-test-only-token-18519`，启动 `python -m uvicorn app.main:app --host 127.0.0.1 --port 18519`。然后在 `delivery/` 运行 `./mvnw.cmd '-Dtest=RecipientAiCrossServiceTests' '-Dai.cross-service=true' test`。
