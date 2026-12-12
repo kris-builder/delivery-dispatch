@@ -1,5 +1,3 @@
-export const DEMO_PASSWORD = import.meta.env.VITE_DEMO_PASSWORD || 'Demo1234!'
-
 export interface DemoRole {
   id: 'dispatcher' | 'courier' | 'operator' | 'recipient'
   name: string

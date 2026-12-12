@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ApiError, postJson, requestJson } from './api'
+import { ApiError, postJson, requestJson, showcaseAvailable } from './api'
 import {
-  classifyFromEventType, DEMO_PASSWORD, DEMO_ROLES, type DemoRole,
+  classifyFromEventType, DEMO_ROLES, type DemoRole,
 } from './demoData'
 import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
@@ -63,6 +63,8 @@ const working = ref(false)
 const error = ref('')
 const loginName = ref('')
 const password = ref('')
+const showcase = ref(false)
+const passwordInput = ref<HTMLInputElement | null>(null)
 const temporaryPassword = ref('')
 const newPassword = ref('')
 
@@ -113,6 +115,7 @@ function gotoCourierTab(tab: 'work' | 'batch' | 'offline') {
 }
 
 onMounted(async () => {
+  void showcaseAvailable().then(enabled => { showcase.value = enabled })
   try {
     await loadSession()
     if (isDispatcher.value || isOperator.value) void loadOverview()
@@ -201,28 +204,17 @@ async function login() {
   }
 }
 
-async function quickLogin(role: DemoRole) {
-  if (working.value) return
+function selectDemoRole(role: DemoRole) {
+  if (working.value || !showcase.value) return
   if (role.kind === 'recipient') {
-    window.location.href = '/recipient.html?demo=zhang'
+    window.location.href = '/recipient.html'
     return
   }
   if (!role.loginName) return
-  working.value = true
+  loginName.value = role.loginName
+  password.value = ''
   error.value = ''
-  try {
-    employee.value = await postJson<EmployeeSession>('/employee-auth/login', {
-      loginName: role.loginName,
-      password: DEMO_PASSWORD,
-    })
-    notify(`已一键登录：${role.name}`, 'success')
-    if (isDispatcher.value || isOperator.value) void loadOverview()
-  } catch (reason) {
-    displayError(reason)
-    notify('演示登录失败，请确认后端已启用 demo-showcase 配置', 'error')
-  } finally {
-    working.value = false
-  }
+  passwordInput.value?.focus()
 }
 
 async function changePassword() {
@@ -387,19 +379,19 @@ async function logout() {
           <div class="auth-head">
             <span class="badge badge--blue">员工运营入口</span>
             <h1>员工登录</h1>
-            <p class="muted">输入网点员工账号，或直接点选下方演示角色一键体验。</p>
+            <p class="muted">输入网点员工账号和密码。</p>
           </div>
-          <label>登录名 <input v-model="loginName" required maxlength="64" autocomplete="username" placeholder="例如 dispatcher-zhou…"></label>
-          <label>密码 <input v-model="password" required type="password" autocomplete="current-password" placeholder="请输入登录密码…"></label>
+          <label>登录名 <input v-model="loginName" required maxlength="64" autocomplete="username"></label>
+          <label>密码 <input ref="passwordInput" v-model="password" required type="password" autocomplete="current-password"></label>
           <button type="submit" :disabled="working">{{ working ? '登录中…' : '登录' }}</button>
           <a class="sub-link" href="/recipient.html">收件人登录 →</a>
         </form>
 
-        <section class="panel demo-dock" aria-labelledby="demo-roles-title">
+        <section v-if="showcase" class="panel demo-dock" aria-labelledby="demo-roles-title">
           <div class="demo-dock-head">
             <div>
               <h2 id="demo-roles-title">演示快捷角色</h2>
-              <p class="muted">一键切换四端视角，免输账号密码与验证码</p>
+              <p class="muted">选择合成角色。员工账号仍需输入本机演示密码。</p>
             </div>
             <span class="badge badge--green">投屏演示就绪</span>
           </div>
@@ -410,7 +402,7 @@ async function logout() {
               type="button"
               class="role-card"
               :disabled="working"
-              @click="quickLogin(role)"
+              @click="selectDemoRole(role)"
             >
               <div class="role-top">
                 <strong>{{ role.name }}</strong>
@@ -419,7 +411,7 @@ async function logout() {
                 </span>
               </div>
               <p class="role-desc">{{ role.desc }}</p>
-              <span class="role-account">{{ role.maskedPhone ?? '免密一键进入' }}</span>
+              <span class="role-account">{{ role.maskedPhone ?? role.loginName }}</span>
             </button>
           </div>
         </section>

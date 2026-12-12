@@ -108,6 +108,17 @@ class RecipientLogin {
                 .param("now", BeijingTime.now()).update();
     }
 
+    boolean canReadDelivery(Issued issued) {
+        return jdbc.sql("""
+                SELECT 1 FROM recipient_login_challenge c
+                JOIN recipient_account a ON a.id = c.recipient_id AND a.status = 'ACTIVE'
+                WHERE c.challenge_id = :id AND c.recipient_id = :recipient AND c.consumed_at IS NULL
+                  AND c.expires_at > :now AND c.attempts < :maxAttempts
+                """).param("id", issued.id()).param("recipient", issued.recipientId())
+                .param("now", BeijingTime.now()).param("maxAttempts", MAX_ATTEMPTS)
+                .query(Integer.class).optional().isPresent();
+    }
+
     void discardFailed(String challengeId) {
         jdbc.sql("DELETE FROM recipient_login_challenge WHERE challenge_id = :id AND consumed_at IS NULL")
                 .param("id", challengeId).update();

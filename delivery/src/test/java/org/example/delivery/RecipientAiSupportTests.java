@@ -52,7 +52,9 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "delivery.demo.temporary-password=Demo-Temporary-001", "delivery.rocketmq.enabled=false",
         "delivery.ai-support.timeout-ms=2500", "delivery.ai-support.scope-ttl-seconds=5",
-        "delivery.ai-support.internal-token=it-ai-internal-token",
+        "delivery.ai-support.enabled=true",
+        "delivery.ai-support.internal-token=integration-test-agent-token-0001",
+        "delivery.ai-support.scope-secret=integration-test-scope-secret-0002",
         "delivery.sentinel.ai-support.min-requests=3", "delivery.sentinel.ai-support.error-ratio=0.5",
         "delivery.sentinel.ai-support.time-window-seconds=30"
 })
@@ -61,7 +63,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class RecipientAiSupportTests {
     private static final String PHONE = "+8610000000101";
     private static final String OTHER = "+8610000000102";
-    private static final String TOKEN = "it-ai-internal-token";
+    private static final String TOKEN = "integration-test-agent-token-0001";
     private static final String TRACKING = "/me/parcels/";
     private static final String INTERNAL = "/internal/ai-support/parcels/";
     private static final String PII_ADDRESS = "合成敏感地址";

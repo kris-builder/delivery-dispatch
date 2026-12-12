@@ -112,59 +112,35 @@ Set-Location delivery
   - **模型模式的真实含义**：模型只对已核实的句子重新排序，从不生成事实，因此接上真实大模型后事实依据准确率、拦截率与 PII 泄漏率与确定性模式完全一致——这是设计使然，不是实测巧合。
   - **42.5% 降级是实测缺陷，不是措辞问题**：120 条中 72 条会真正调用模型，其中约 1/3 撞上 Agent 4.5s 总预算（`p99 = 4509 ms`）而回退到确定性排序并追加人工核实提示。降级率随网络与模型负载波动（复测为 27.5%）。要压低它需要放宽总预算或为模型单独分配时间片，属于尚未做的调优。
 
-## 容器化演示（Docker Compose，两条命令）
+## 容器化演示
 
-`compose.demo.yaml` 把 MySQL、Redis、Java 核心、Python AI 客服和 nginx 前端打成一套栈。前端从 `http://127.0.0.1:5173` 访问，其余服务只在容器网络内互通。
-
-```powershell
-# 1. 复制 .env.example 为 .env，补齐 MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD 与两个随机令牌
-docker compose -f compose.demo.yaml up -d --build
-
-# 2. 装载 8 票演示数据（走真实入站/发布/领件/妥投接口，不是静态假数据；可重复执行）
-.\scripts\seed-showcase-demo.ps1 -ApiPort 5173 -ComposeFile compose.demo.yaml
-```
-
-打开 `http://127.0.0.1:5173`：
-
-- 员工端首页「演示快捷角色」免密一键进入江岸调度员、配送员小陈、网点操作员、收件人张先生四个视角；
-- 调度员「今日概览」显示 8 票真实分布（在站 4 / 派送中 1 / 待返站 2 / 已签收 1，签收率 13%）；
-- 收件人张先生进入任一包裹详情点「AI 客服」即可提问，回复附履约依据；
-- `http://127.0.0.1:5173/api-docs.html` 为 Swagger UI，`/api/v1/system/prometheus` 为指标端点（需员工登录）。
-
-未配置 `LLM_API_KEY` 时 AI 客服运行在确定性模式，不调用任何模型；配置后切换为模型重排，两种模式的事实口径完全一致。首次 `--build` 需联网拉取基础镜像并安装依赖，默认 npm 源不可达时在 `.env` 设 `NPM_REGISTRY=https://registry.npmmirror.com`。
-
-| 员工登录与演示快捷角色 | 调度员今日概览（8 票真实数据） |
-| --- | --- |
-| ![员工登录](docs/screenshots/01-employee-login.png) | ![调度员概览](docs/screenshots/02-dispatcher-overview.png) |
-| **收件人包裹列表** | **AI 客服（附履约依据）** |
-| ![收件人包裹](docs/screenshots/03-recipient-parcels.png) | ![AI 客服](docs/screenshots/04-ai-support.png) |
-
-接口文档见 `http://127.0.0.1:5173/api-docs.html`（![Swagger UI](docs/screenshots/05-swagger-ui.png)）。
-
-## 一键复跑全栈本地演示速查
-
-按以下 4 个终端即可完整跑通后端（MySQL + Redis + Spring Boot）、AI 客服（Python FastAPI/LangGraph）与前端界面（Vue 3 + Vite）：
+需要 PowerShell 7.4+ 和 Docker Compose v2。首次构建需联网获取镜像和依赖。从仓库根目录运行：
 
 ```powershell
-# 1. 启动隔离容器（MySQL 8.4 + Redis 7；先复制 .env.example 为 .env 并设本地密码）
-docker compose up -d --wait mysql redis
-
-# 2. 启动 Python AI 客服服务（18081）
-Set-Location ai-agent-service
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:JAVA_CORE_BASE_URL='http://127.0.0.1:18080'
-$env:INTERNAL_SERVICE_TOKEN='local-ai-internal-token'
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 18081
-
-# 3. 启动 Java 核心服务（18080 / 8080，含演示员工与收件人账号）
-Set-Location ..\delivery
-.\mvnw.cmd '-Dspring-boot.run.profiles=local,identity-demo,recipient-demo,demo-showcase' spring-boot:run
-
-# 4. 启动前端（5173）
-Set-Location ..\web
-npm ci; npm run dev
+pwsh -File scripts/demo.ps1
+pwsh -File scripts/demo.ps1 -Action Check
 ```
+
+脚本首次生成独立的 `.env.demo`、随机凭据、MySQL 库和数据卷。同一配置可重复运行。Compose 项目为 `delivery-interview-a`，MySQL、Redis、Java 和 Python 仅在容器网络内开放，Web 默认监听 [127.0.0.1:5517](http://127.0.0.1:5517)。首次装载前可加 `-SetupOnly` 检查五个服务的健康状态。Web 端口冲突时，初次运行可指定 `-WebPort 5527`，已有配置可编辑其中的 `WEB_HOST_PORT` 后重跑。
+
+- 在员工登录页选择江岸调度员、配送员小陈或网点操作员，再手输 `.env.demo` 中的 `DELIVERY_DEMO_TEMPORARY_PASSWORD`。数据库中的账号密码保留在对应场景里。初始化后请保留配置文件。已有账号凭据不匹配时，使用原配置或建立新场景。
+- 在收件人页以张先生和李女士分别登录。并行演示使用普通窗口和无痕窗口。可查看张先生的 `000726080001` 签收记录，点击「查看签收凭证」打开合成样例，再从本票详情发起 AI 客服问答。默认使用规则客服，首次启动无需模型密钥。启用可选模型时，在专用配置文件同时填写 `LLM_API_KEY` 和 `LLM_MODEL`，按需配置 `LLM_PROXY`。
+- 状态检查逐票核对入站、有效实收、约定、草案和履约事件。001 已签收，002 在途，003 和 004 待返站，005 和 006 已发布待领，007 和 008 留在草案。路由、入站、实收、发布、领件、妥投和失败登记走真实业务 API。上门约定与签收样例链接由种子脚本写入合成库。北京时间跨日会创建当天的演示班次，前一天的待领授权按原规则过期，重跑保留已发生的操作。
+- 演示 Swagger 入口为 [API 文档](http://127.0.0.1:5517/api-docs.html)。`/api/v1/system/metrics` 和 `/api/v1/system/prometheus` 需要网点调度员会话。
+
+造数中断时先运行 `-Action Check` 查看逐票状态。已有部分装载的场景会停止写入，可用以下命令创建一个新的隔离库和卷。命令会显示切换目标和保留的旧卷，也会输出接续使用的新配置文件名。
+
+```powershell
+pwsh -File scripts/demo.ps1 -Action Reset -EnvFile .env.demo
+# 将下例换成上条命令输出的文件名
+pwsh -File scripts/demo.ps1 -Action Check -EnvFile .env.demo-<场景ID>
+```
+
+切换回旧数据前先用当前场景的 `--env-file` 执行 `docker compose -p delivery-interview-a -f compose.demo.yaml down`，再对旧配置运行 `-Action Up -EnvFile <旧配置文件>`。保留两份配置与两个数据卷。Windows PowerShell 5.1 用户可从已安装的 PowerShell 7 运行上述 `pwsh` 命令。
+
+## 本机源码联调
+
+完整合成场景使用上面的 Compose 演示。源码联调可沿用「本地开工冒烟」的 Java 和 Vite 命令。需要运行 Python 客服时，向 Java 和 Python 提供同一随机 `INTERNAL_SERVICE_TOKEN`，向 Java 提供另一独立随机 `AI_SUPPORT_SCOPE_SECRET`，再设置 `AI_SUPPORT_ENABLED=true`。两个凭据均至少 32 字符。Python 启动命令和可选模型配置见 [AI 客服说明](ai-agent-service/README.md)。
 
 - **离线验收命令**：Java 后端 `.\mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' verify`（202 项）；Python AI `.\.venv\Scripts\python.exe -m pytest`（26 项）与 `.\.venv\Scripts\python.exe eval\run_eval.py`（120 用例）；前端 `node --test tests/*.test.*`（49 项）与 `npm run build`。
 - **已知边界（真实外部联调保留项）**：真实硬件扫码枪、真实承运商签名密钥、高德实网、外部 RocketMQ Broker / XXL-JOB 管理端以及生产大模型 API Key 需在接入真实环境后补充联调。

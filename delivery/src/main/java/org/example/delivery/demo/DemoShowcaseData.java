@@ -1,28 +1,25 @@
 package org.example.delivery.demo;
 
 import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.LocalTime;
 
 import org.example.delivery.fulfillment.StationPickupCodes;
 import org.example.delivery.time.BeijingTime;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.annotation.Profile;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 仅在 demo-showcase profile 生效的演示初始化：
- * - 为演示账号开通免首登改密，补充配送员小陈账号（courier-chen）
- * - 为当前北京时间日期补充全天班次（MORNING）及在岗配送员，确保投屏演示任意时段均可领件与发布
+ * 演示环境的班次与合成包裹初始化。
  */
-@Profile("demo-showcase")
+@Profile("demo-showcase & identity-demo & recipient-demo")
 @Component
+@EnableScheduling
 class DemoShowcaseData {
     private static final String DEMO_PARCELS = """
             JOIN org_unit u ON u.id = p.network_id AND u.code = 'JIANGAN-DEMO'
@@ -32,57 +29,36 @@ class DemoShowcaseData {
 
     private final StationPickupCodes codes;
     private final JdbcClient jdbc;
-    private final PasswordEncoder passwords;
-    private final String demoPassword;
 
-    DemoShowcaseData(JdbcClient jdbc, PasswordEncoder passwords, StationPickupCodes codes,
-                     @Value("${delivery.demo.temporary-password:${DELIVERY_DEMO_TEMPORARY_PASSWORD:Demo1234!}}") String demoPassword) {
+    DemoShowcaseData(JdbcClient jdbc, StationPickupCodes codes) {
         this.jdbc = jdbc;
         this.codes = codes;
-        this.passwords = passwords;
-        this.demoPassword = demoPassword;
     }
 
     @EventListener(ApplicationReadyEvent.class)
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void prepareShowcase() {
-        String encoded = passwords.encode(demoPassword);
+        prepareShift(BeijingTime.now().toLocalDate());
+        backfillParcels();
+    }
 
-        // 确保江岸演示账号免改密，方便登录页一键演示角色切换
-        jdbc.sql("""
-                UPDATE employee_account
-                SET password_hash = :hash, must_change_password = FALSE, status = 'ACTIVE'
-                WHERE login_name IN ('dispatcher-zhou', 'operator-xu')
-                """).param("hash", encoded).update();
+    @Scheduled(cron = "0 0 0 * * *", zone = "Asia/Shanghai")
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void prepareTodayShift() {
+        prepareShift(BeijingTime.now().toLocalDate());
+    }
 
-        // 新增或重置配送员-小陈（绑定江岸网点 worker courier-chen / 陈立）
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, status, must_change_password)
-                SELECT u.id, w.id, 'courier-chen', :hash, 'NETWORK_COURIER', 'ACTIVE', FALSE
-                FROM org_unit u
-                JOIN worker_profile w ON w.unit_id = u.id AND w.worker_no = 'courier-chen'
-                WHERE u.code = 'JIANGAN-DEMO'
-                ON DUPLICATE KEY UPDATE
-                    password_hash = VALUES(password_hash),
-                    must_change_password = FALSE,
-                    status = 'ACTIVE'
-                """).param("hash", encoded).update();
-
-        // 为当日（北京时间）补齐覆盖全天的演示班次与在岗配送员
-        LocalDate today = BeijingTime.now().toLocalDate();
-        LocalDateTime startsAt = LocalDateTime.of(today, LocalTime.of(0, 0, 0));
-        LocalDateTime endsAt = LocalDateTime.of(today, LocalTime.of(23, 59, 59));
-
+    void prepareShift(LocalDate day) {
         jdbc.sql("""
                 INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
-                SELECT id, :serviceDate, 'MORNING', :startsAt, :endsAt
+                SELECT id, :serviceDate, 'SHOWCASE', :startsAt, :endsAt
                 FROM org_unit
                 WHERE code = 'JIANGAN-DEMO'
-                ON DUPLICATE KEY UPDATE starts_at = VALUES(starts_at), ends_at = VALUES(ends_at)
+                ON DUPLICATE KEY UPDATE code = duty_shift.code
                 """)
-                .param("serviceDate", today)
-                .param("startsAt", startsAt)
-                .param("endsAt", endsAt)
+                .param("serviceDate", day)
+                .param("startsAt", day.atStartOfDay())
+                .param("endsAt", day.plusDays(1).atStartOfDay())
                 .update();
 
         jdbc.sql("""
@@ -91,19 +67,11 @@ class DemoShowcaseData {
                 FROM duty_shift s
                 JOIN org_unit u ON u.id = s.unit_id AND u.code = 'JIANGAN-DEMO'
                 JOIN worker_profile w ON w.unit_id = u.id AND w.worker_no IN ('courier-chen', 'courier-liu')
-                WHERE s.service_date = :serviceDate AND s.code = 'MORNING'
-                ON DUPLICATE KEY UPDATE duty_status = 'ON_DUTY'
+                WHERE s.service_date = :serviceDate AND s.code = 'SHOWCASE'
+                ON DUPLICATE KEY UPDATE duty_status = shift_member.duty_status
                 """)
-                .param("serviceDate", today)
+                .param("serviceDate", day)
                 .update();
-
-        // 确保演示收件人（张先生、李女士）账号就绪
-        jdbc.sql("""
-                INSERT INTO recipient_account (normalized_phone)
-                VALUES ('+8610000000101'), ('+8610000000102')
-                ON DUPLICATE KEY UPDATE normalized_phone = recipient_account.normalized_phone
-                """).update();
-        backfillParcels();
     }
 
     private void backfillParcels() {
@@ -116,11 +84,6 @@ class DemoShowcaseData {
                 UPDATE parcel SET recipient_name = CASE WHEN RIGHT(recipient_phone, 4) = '0101'
                                                         THEN '张先生' ELSE '李女士' END
                 WHERE id IN (:parcels) AND NULLIF(TRIM(recipient_name), '') IS NULL
-                """).param("parcels", parcels).update();
-        jdbc.sql("""
-                UPDATE delivery_result SET proof_url = '/demo-proof/signoff-sample'
-                WHERE parcel_id IN (:parcels) AND kind = 'DELIVERED_TO_RECIPIENT'
-                  AND NULLIF(TRIM(proof_url), '') IS NULL
                 """).param("parcels", parcels).update();
 
         var ready = jdbc.sql("""
