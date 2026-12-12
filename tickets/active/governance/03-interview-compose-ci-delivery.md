@@ -51,3 +51,6 @@ Linux Compose 能无个人密钥验证登录、造数、真实查件和确定性
 - **浏览器实证** 本机 Edge 独立会话，1440×900 调度登录后为最新批次 8 票发 8 次单票查询，模拟结算呈现与实际待返站状态冲突的虚假签收罚款。390×844 收件人走标准 OTP，打开 `000726080001`，SSE 返回 HTTP 200、按北京时间显示实际当面交接、`holderKind=RECIPIENT`、`actualDelivery.kind=DELIVERED_TO_RECIPIENT`、`degraded=false`。首次快捷登录成功但脚本正则过窄，已改为断言返回的具体事实；一次快速重复启动在登录阶段超时。
 - **离线模拟** 在 AI 镜像内 `--network none` 调用 `run_mode(cases, None)`，现有夹具 120/120，仅移除 pickup 工具不提供的 `actualDelivery` 后 108/120，失败为 actual-home 与 actual-locker 各 6 题。未改评测文件或报告。
 - **外部依赖** 镜像构建实际拉取依赖。客服使用规则模式，未调用外部模型。基线证据不能替代变更后真库、联调、浏览器及独立审查。
+
+- **返站与关趟基线** 独立演示库 HTTP 实测：关趟先返回 409 且冲突含 `000726080003`。操作员收回后，MySQL `stage / holder_kind / DELIVERY_FAILED 数 / STATION_RETURN_RECEIVED 数` 从 `PENDING_STATION_RETURN / WORKER / 1 / 0` 变为 `STATION_RETURNED / NETWORK / 1 / 1`。调度待返站 total 从 2 变 1。同键同请求返回完全相同的 200 响应，同键改运单与新键重复均 409。其余未结件另行实际收回或装车回库后，关趟 200 CLOSED。基线仅 HTTP 验证返站变更，浏览器及跨网点负例仍需 E 的验收版本验证。
+- **结算写入口基线** 实际通过 API 计提 `000726080001` 2.40，用独立合成运单 `000726080007` 执行 -3.00 扣减及 +3.00 冲正。审批以同键重放返回同一流水；MySQL 只含三条相应记录，扣减金额仍为 -3.00，冲正指向扣减流水。基线结算页面仍使用内置模拟数据。
