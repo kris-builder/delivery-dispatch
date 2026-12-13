@@ -69,3 +69,9 @@ node web/tests/station-return.e2e.mjs
 
 - **偏离原 Spec 的改动** 无。
 - **需晋升的长期规则** 无。
+
+## 第三批集成浏览器复验
+
+- E 独立审查 20c950b9，e683922..32ab78f，PASS。扫码用键盘 Enter 后缀模拟，未接真实扫码枪。
+- 合入追溯与真结算后，`node web/tests/station-return.e2e.mjs` 在隔离栈 5534 和新 MySQL 卷退出 0。保留概览详情、让操作员收回 003、原地刷新，待返站数 2 → 1 → 0。详情包含实际交接和「第 1 次 · 联系不上收件人」，关联流水为空。收录 Playwright + Edge 三种视口、4 个业务角色与异网点负例，`pageErrors=[]`。证据在本机 `E:/delivery-dispatch/logs/interview-final/results.json`，可用本票复跑命令重建。
+- 已将 5534 重置为新空库演示场景，并生成 8 票与结算样例。SQL 复核 003 为张先生、待返站。直接按 README 首屏演示即可。场景配置为集成工作树内 `.env.demo-3930b63b295d`。凭据仅在本机配置文件。
