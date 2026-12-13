@@ -87,7 +87,7 @@ function formatTime(value: string) {
           <dd>{{ pendingAreaReasons[result.pendingAreaReason] }}</dd>
         </template>
       </dl>
-      <ParcelTracePanel v-if="result.parcelId" :parcel-id="result.parcelId" @session-expired="emit('session-expired')" />
+      <ParcelTracePanel v-if="result.parcelId" :parcel-id="result.parcelId" @session-expired="emit('sessionExpired')" />
       <EtaPanel v-if="result.parcelId" :key="result.parcelId" :parcel-id="result.parcelId"
         @session-expired="emit('sessionExpired')" />
       <TripPositionPanel :key="'position-' + result.parcelId" :parcel-id="result.parcelId"
