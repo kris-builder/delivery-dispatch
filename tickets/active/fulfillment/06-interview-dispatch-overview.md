@@ -60,3 +60,44 @@
 - `staff/parcels` 现有 `status` 返回值和筛选行为已有客户端依赖。用独立履约阶段或展示状态与筛选表达“已收回”等新口径；旧筛选的 `IN_STATION` 当前也匹配 `STATION_RETURNED`，新口径应能分别下钻。
 - 概览与列表共用服务端查询判定。驿站备好沿用现行有效授权、交接轮次与备货事件的核对。待返站以 `parcel.stage` 和当前保管为准。保证时间轴与当前状态各自表达历史和事实。
 - 今日入站计有效实收，无效或撤销扫描不计；今日签收计确已完成交付（含驿站自取），同票去重；待办按当前全量存量。保管方来自真实 holder 字段，受现有网点/岗位约束。
+
+## 第二批 C · 独立逐票保管与异常追溯
+
+- **切片状态** `dev-complete`。既有 C 的整体状态和接线验收沿用上文。
+- **Source Branch / Source Commit** `codex/interview-trace` / `10977fb8d159b662f3157b1c23e3ec897acb2754`，基线 `153d88f`。
+- **Changed Files** `ParcelTraceController.java`、`ParcelTrace.java`、`ParcelTraceHttpTests.java`、`ParcelTracePanel.vue`、`parcel-trace.browser.mjs` 及所属 Spec 的「员工逐票保管与异常追溯」。
+- **业务结果** 打开任一已获授权的运单详情时可按需查询当前保管、实物交接双方、失败原因、异常责任及处理单位和动作。授权只展示有现行记录支持的对象；当前保管、交接和异常均来自已提交数据。保管及责任对象用结构化角色与业务 ID 表示。
+
+### 真实 MySQL 与 HTTP 证据
+
+- MySQL 8.4.13 Testcontainers，从空库执行 V28 及前置迁移。四个测试类各用独立库及 Spring Boot 随机端口，业务数据和账号为合成夹具。
+- 以本网点调度、操作员及配送员操作合成票 `000726081810`。从真实入站、计划发布、领件、登记联系不上，到操作员逐票确认收回，追溯先返回网点保管及领件授权，再返回配送员保管、一次失败及一条实物交接，收回后返回网点保管和第二条实物交接，原失败记录保留。签名改址请求产生 `OPEN` 异常和 `WEBHOOK_RECEIVED` 动作，验证处理单位、空责任方及地址脱敏。返站和异常动作的时间与库内原始列一致，响应带 `+08:00`。
+- 对合成票 `000726081812`、`000726081813` 走真实分拨发布、司机确认、网点装车和驿站验收。接收票的保管及授权对象指向实际取件点；破损拒收票仍由司机保管，记录同一司机及网点责任、处理单位及 `STATION_ARRIVAL_REJECTED`，应答无验收自由文本。
+- 刚入站票 `000726081811` 的三个历史数组为空，本网点调度和操作员得到相同响应。其他网点用实际存在的票 ID 返回与不存在 ID 同形的 `404 PARCEL_NOT_FOUND`，驿站站长及配送员为 `403`，匿名为 `401`。成功响应为 `Cache-Control: no-store`。
+
+### 浏览器模拟证据与复跑
+
+- Edge 独立组件挂载，拦截 HTTP 并提供合成响应。390px 和 1366px 检查面板呈现，窄屏断言无横向溢出。六次请求依次覆盖首屏记录、慢请求、切票空态、503、重试成功、401。旧请求刻意忽略取消并最后到达，当前票仍保持空态，会话失效仅上报一次。日志 `%TEMP%/delivery-c-trace-browser.log`，截图 `%TEMP%/delivery-parcel-trace-mXaFdC/trace-390.png` 和 `trace-1366.png`。
+
+~~~powershell
+# 在对应目录运行前加载共享本地工具
+. E:/delivery-dispatch/scripts/use-local-tools.ps1
+
+# delivery/
+.\mvnw.cmd -o -B -ntp '-Dtest=ParcelTraceHttpTests,DispatchOverviewTests,CourierTripClosureHttpTests,StationPickupClosureHttpTests' package
+
+# web/
+npm.cmd ci
+node --test tests/*.test.*
+npm.cmd run build
+node tests/parcel-trace.browser.mjs 'E:/delivery-dispatch/logs/ui-acceptance-tools/node_modules/playwright/index.mjs'
+
+# 仓库根目录
+node scripts/sync-doc-toc.mjs --check
+git diff --check
+~~~
+
+- **Tests / Test Results** 最终 Maven 退出码 0，18 项通过，含新增追溯用例 3 项，后端打包成功。日志 `%TEMP%/delivery-c-trace-final-java.log`。前端 52 项、类型检查及构建、Edge 模拟用例均通过，退出码 0。前端日志 `%TEMP%/delivery-c-trace-web-test.log`、`%TEMP%/delivery-c-trace-web-build.log`。文档目录和暂存差异检查通过。
+- **首轮验证修正** 第一次定向运行时，合成配送员账号继承了首登改密限制，领件返回 `403 PASSWORD_CHANGE_REQUIRED`，命令退出码 1。只修正测试账号夹具并保留既有断言。日志 `%TEMP%/delivery-c-trace-first-java.log`。
+- **接线交接** 在运单详情挂载 `<ParcelTracePanel :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />`，并导入组件。接线后可在演示库打开 `000726080003`，核对失败原因和当前保管方，再由其他网点会话复验直接查询拒绝。
+- **Unverified Items** 共享抽屉挂载后的浏览器与真实 API 联调、独立审查、CI 及本人现场复验待协调者执行。
