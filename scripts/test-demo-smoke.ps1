@@ -1,12 +1,20 @@
 # Loaded by demo.ps1 only for -Action Smoke.
 
+function Get-SmokeImageTags {
+    foreach ($service in 'backend', 'ai', 'web') {
+        $tag = "${ProjectName}-${service}:latest"
+        $match = @(docker image ls -q --filter "reference=$tag" 2>$null)
+        if ($LASTEXITCODE -ne 0) { throw '无法列出演示镜像。' }
+        if ($match.Count) { $tag }
+    }
+}
+
 function Assert-SmokeProjectEmpty($Containers) {
     $networks = @(docker network ls -q --filter "label=com.docker.compose.project=$ProjectName" 2>$null)
     if ($LASTEXITCODE -ne 0) { throw '无法列出演示网络。' }
     $volumes = @(docker volume ls -q --filter "label=com.docker.compose.project=$ProjectName" 2>$null)
     if ($LASTEXITCODE -ne 0) { throw '无法列出演示卷。' }
-    $images = @(docker image ls -q --filter "reference=${ProjectName}-*" 2>$null)
-    if ($LASTEXITCODE -ne 0) { throw '无法列出演示镜像。' }
+    $images = @(Get-SmokeImageTags)
     if ($Containers.Count -or $networks.Count -or $volumes.Count -or $images.Count) {
         Write-Host "项目 $ProjectName 已有资源，请为冒烟选择新项目名。"
         throw '冒烟项目必须为空。'
@@ -49,10 +57,18 @@ function Remove-SmokeProject($Config) {
     $null = @(Get-DemoContainers)
     Assert-DemoVolume $Config
     $compose = $Config.Compose
-    $cleanup = @(docker compose @compose down --volumes --rmi local --timeout 10 2>&1 | ForEach-Object { "$_" })
+    $cleanup = @(docker compose @compose down --volumes --timeout 10 2>&1 | ForEach-Object { "$_" })
     if ($LASTEXITCODE -ne 0) {
         Write-SmokeLogSummary '清理' $cleanup
         throw "项目 $ProjectName 清理失败。"
+    }
+    $tags = @(Get-SmokeImageTags)
+    if ($tags.Count) {
+        $cleanup = @(docker image rm @tags 2>&1 | ForEach-Object { "$_" })
+        if ($LASTEXITCODE -ne 0) {
+            Write-SmokeLogSummary '镜像标签清理' $cleanup
+            throw "项目 $ProjectName 的镜像标签清理失败。"
+        }
     }
     Assert-SmokeProjectEmpty @(Get-DemoContainers)
     Write-Host "已清理隔离项目 $ProjectName 的容器、网络、卷及镜像标签。"

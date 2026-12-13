@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 param(
     [ValidateRange(1, 65535)] [int]$ApiPort,
     [string]$EnvFile,

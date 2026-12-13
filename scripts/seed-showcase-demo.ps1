@@ -99,21 +99,25 @@ function Invoke-ShowcaseSeed {
             [string]$Method,
             [string]$Path,
             $Body = $null,
-            [string]$IdempotencyKey = ''
+            [string]$IdempotencyKey = '',
+            [ValidatePattern('^[0-9]+$')][string]$ResourceId,
+            [string]$Query = ''
         )
         $headers = @{}
         if ($Method -ne 'Get') {
-            $csrf = Invoke-RestMethod "$api/auth/csrf" -WebSession $Session -TimeoutSec 15
+            $csrf = Invoke-Api -Session $Session -Method Get -Path '/auth/csrf'
             $headers[$csrf.headerName] = $csrf.token
         }
         if ($IdempotencyKey) {
             $headers['Idempotency-Key'] = $IdempotencyKey
         }
         $params = @{
-            Uri        = "$api$Path"
+            Uri        = $api + $Path.Replace('{id}', $ResourceId) + $Query
             Method     = $Method
             WebSession = $Session
             Headers    = $headers
+            NoProxy    = $true
+            MaximumRedirection = 0
             TimeoutSec = 15
         }
         if ($null -ne $Body) {
@@ -124,11 +128,10 @@ function Invoke-ShowcaseSeed {
             Invoke-RestMethod @params
         } catch {
             $status = $_.Exception.Response.StatusCode.value__
-            if ($status) {
-                $requestId = $_.Exception.Response.Headers | Where-Object Key -EQ 'X-Request-Id'
-                throw "$Method $Path 返回 HTTP $status（请求 $($requestId.Value)）。"
-            }
-            throw "$Method $Path 请求失败，请检查服务健康与连接。"
+            $failure = if ($status) { "$Method $Path 返回 HTTP $status。" } else { "$Method $Path 未收到 HTTP 响应。" }
+            # Smoke captures the information stream while keeping request and response errors private.
+            Write-Host $failure
+            throw $failure
         }
     }
 
@@ -171,7 +174,7 @@ function Invoke-ShowcaseSeed {
     $westArea = $areas | Where-Object code -eq 'WEST' | Select-Object -First 1
     if (!$eastArea -or !$westArea) { throw '未找到江岸东/西片区。' }
 
-    $existingRules = (Invoke-Api -Session $dispatcher -Method Get -Path '/staff/area-rules?pageSize=100').items
+    $existingRules = (Invoke-Api -Session $dispatcher -Method Get -Path '/staff/area-rules' -Query '?pageSize=100').items
     $desiredRules = @(
         @{ street = '解放大道'; community = '万科城';     areaId = $eastArea.id }
         @{ street = '中山大道'; community = '天地御江苑'; areaId = $eastArea.id }
@@ -206,7 +209,7 @@ function Invoke-ShowcaseSeed {
 
     Write-Host "[4/7] 操作员扫码实收全批次 8 票..." -ForegroundColor Cyan
     foreach ($p in $parcels) {
-        $null = Invoke-Api -Session $operator -Method Post -Path "/staff/inbound-batches/$($batch.id)/receipts" `
+        $null = Invoke-Api -Session $operator -Method Post -Path '/staff/inbound-batches/{id}/receipts' -ResourceId $batch.id `
             -Body @{ waybillNo = $p.waybillNo } -IdempotencyKey "showcase-in-$($p.waybillNo)"
     }
 
@@ -236,7 +239,8 @@ function Invoke-ShowcaseSeed {
 
     Write-Host "[6/7] 调度员生成配送草案并发布前 6 票（保留 2 票为待派草案）..." -ForegroundColor Cyan
     $atIso = $beijingNow.ToString('yyyy-MM-ddTHH:mm:ss+08:00')
-    $shifts = (Invoke-Api -Session $dispatcher -Method Get -Path "/staff/delivery-plans/eligible-shifts?at=$([Uri]::EscapeDataString($atIso))").items
+    $shifts = (Invoke-Api -Session $dispatcher -Method Get -Path '/staff/delivery-plans/eligible-shifts' `
+        -Query "?at=$([Uri]::EscapeDataString($atIso))").items
     $shift = $shifts | Where-Object code -eq 'SHOWCASE' | Select-Object -First 1
     if (!$shift) { throw "未查到当前北京时间 ($atIso) 有效班次。" }
 
@@ -255,7 +259,7 @@ function Invoke-ShowcaseSeed {
     if (@($releaseItems).Count -ne $toReleaseWaybills.Count -or $allDraftItems.Count -ne $parcels.Count) {
         throw '草案票数与预期不同。请查看演示场景状态。'
     }
-    $null = Invoke-Api -Session $dispatcher -Method Post -Path "/staff/delivery-plans/$($draft.id)/releases" -Body @{
+    $null = Invoke-Api -Session $dispatcher -Method Post -Path '/staff/delivery-plans/{id}/releases' -ResourceId $draft.id -Body @{
         expectedVersion = $draft.version
         items           = @($releaseItems)
     } -IdempotencyKey "showcase-release-$($draft.id)"
@@ -271,18 +275,18 @@ function Invoke-ShowcaseSeed {
 
     # 000726080001 -> 已签收
     $null = Invoke-Api -Session $courier -Method Post `
-        -Path "/staff/parcels/$($pickedByWaybill['000726080001'])/delivery-results" `
+        -Path '/staff/parcels/{id}/delivery-results' -ResourceId $pickedByWaybill['000726080001'] `
         -IdempotencyKey 'showcase-deliver-000726080001'
 
     # 000726080003 -> 投递失败待返站 (联系不上)
     $null = Invoke-Api -Session $courier -Method Post `
-        -Path "/staff/parcels/$($pickedByWaybill['000726080003'])/delivery-attempts" `
+        -Path '/staff/parcels/{id}/delivery-attempts' -ResourceId $pickedByWaybill['000726080003'] `
         -Body @{ reasonCode = 'RECIPIENT_UNREACHABLE' } `
         -IdempotencyKey 'showcase-fail-000726080003'
 
     # 000726080004 -> 投递失败待返站 (门禁/小区受限)
     $null = Invoke-Api -Session $courier -Method Post `
-        -Path "/staff/parcels/$($pickedByWaybill['000726080004'])/delivery-attempts" `
+        -Path '/staff/parcels/{id}/delivery-attempts' -ResourceId $pickedByWaybill['000726080004'] `
         -Body @{ reasonCode = 'ACCESS_BLOCKED' } `
         -IdempotencyKey 'showcase-fail-000726080004'
 

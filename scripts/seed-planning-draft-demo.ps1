@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 param(
     [ValidateRange(1, 65535)] [int]$ApiPort = 8093,
     [Parameter(Mandatory)] [PSCredential]$Dispatcher,
@@ -8,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $api = "http://127.0.0.1:$ApiPort/api/v1"
 
 function Invoke-DemoPost($session, [string]$path, $body, [string]$key) {
-    $csrf = Invoke-RestMethod "$api/auth/csrf" -WebSession $session
+    $csrf = Invoke-RestMethod "$api/auth/csrf" -WebSession $session -NoProxy
     $headers = @{ $csrf.headerName = $csrf.token }
     if ($key) {
         $headers['Idempotency-Key'] = $key
@@ -16,6 +17,7 @@ function Invoke-DemoPost($session, [string]$path, $body, [string]$key) {
     $request = @{
         WebSession = $session
         Method = 'Post'
+        NoProxy = $true
         Headers = $headers
         ContentType = 'application/json; charset=utf-8'
         Body = [Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Depth 8))
@@ -37,7 +39,7 @@ function Open-DemoSession($credential) {
 
 $dispatcherSession = Open-DemoSession $Dispatcher
 $operatorSession = Open-DemoSession $Operator
-$area = (Invoke-RestMethod "$api/staff/areas" -WebSession $dispatcherSession).items |
+$area = (Invoke-RestMethod "$api/staff/areas" -WebSession $dispatcherSession -NoProxy).items |
     Where-Object code -eq 'EAST'
 if (!$area) {
     throw '查不到东片区。请确认已启动江岸演示网点。'
@@ -45,7 +47,7 @@ if (!$area) {
 
 $street = '演示东路'
 $community = '草案样例小区'
-$rules = (Invoke-RestMethod "$api/staff/area-rules?pageSize=100" -WebSession $dispatcherSession).items
+$rules = (Invoke-RestMethod "$api/staff/area-rules?pageSize=100" -WebSession $dispatcherSession -NoProxy).items
 $rule = $rules | Where-Object { $_.street -ceq $street -and $_.community -ceq $community }
 if (!$rule) {
     $null = Invoke-DemoPost $dispatcherSession '/staff/area-rules' @{
@@ -69,4 +71,4 @@ foreach ($waybill in @('000726030001', '000726030002')) {
         waybillNo = $waybill
     } "planning-03-$waybill"
 }
-Invoke-RestMethod "$api/staff/inbound-batches/$($batch.id)" -WebSession $dispatcherSession
+Invoke-RestMethod "$api/staff/inbound-batches/$($batch.id)" -WebSession $dispatcherSession -NoProxy

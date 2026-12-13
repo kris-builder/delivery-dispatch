@@ -23,7 +23,7 @@ Linux Compose 能无个人密钥验证登录、造数、真实查件和确定性
 ## 验收记录
 
 - **Source Branch / Source Commit**：`codex/interview-f-ci` / `0293538d3d3bc72745ff6ae7446105c197c9a490`。
-- **Changed Files**：`.github/workflows/ci.yml`、`scripts/demo.ps1`、`scripts/test-demo-smoke.ps1`、`compose.demo.yaml`、三处 `.dockerignore`、`ai-agent-service/eval/run_eval.py`、`README.md` 及本票。
+- **Changed Files**：`.github/workflows/ci.yml`、`scripts/demo.ps1`、`scripts/test-demo-smoke.ps1`、`compose.demo.yaml`、三处 `.dockerignore`、`ai-agent-service/eval/run_eval.py`、`README.md` 及本票。集中返修只修改 `scripts/test-demo-smoke.ps1`、`scripts/seed-showcase-demo.ps1`、`scripts/seed-planning-draft-demo.ps1`、`scripts/seed-settlement-demo.ps1` 与本票。
 - **Tests / Test Results（开发自检）**：
   - Windows PowerShell 7.6.9，Docker Desktop Linux Engine 29.8.2、Compose 5.5.1。运行 `pwsh -NoProfile -File scripts/demo.ps1 -Action Smoke -ProjectName delivery-interview-f -WebPort 5533`，退出 0。五服务健康，Flyway 建表后运单表 0 行，经 nginx 员工登录并装载 8 票，逐票查询 MySQL 确认初始里程碑。收件人挑战 202，OTP 读回、登录、清单、详情与客服均 200；`000726080001` 实际当面交付，查件与客服交接时间一致，`degraded=false`。脚本汇报容器、网络、卷与三张镜像标签已清理。本机日志为 `%TEMP%/delivery-interview-f-windows-smoke.log`。
   - WSL Ubuntu 26.04.1 在大小写敏感的 Linux 文件系统展开 Git 的 LF 文件，经 Linux Docker CLI 与本机 Docker Desktop Engine 启动真栈，PowerShell 7.4.13 使用 .NET invariant 模式。首轮业务断言通过，PowerShell 对隐藏文件的删除返回 1。改用按路径删除后，在 `bash -o pipefail` 下以 CI 同款 `pwsh -NoProfile -File scripts/demo.ps1 -Action Smoke -WebPort 5533` 复跑，退出 0。两轮 Linux 都经宿主回环的 nginx 完成 8 票、OTP、查件和规则客服。复跑使用随机项目，注入的合成 Compose 与模型变量未覆盖临时配置，客服仍为 `deterministic`。确认容器、网络、卷、项目镜像标签和临时配置均已清理，初次遗留配置也已移除。本机日志为 `%TEMP%/delivery-interview-f-linux-ci-smoke.log`。GitHub 使用 Ubuntu 24.04 托管 runner 的 Docker 与 PowerShell，依赖缓存和冷启动时间需在托管 runner 取证。
@@ -31,13 +31,18 @@ Linux Compose 能无个人密钥验证登录、造数、真实查件和确定性
   - 按 README 在本机复跑 `-Action Up`、`-Action Check` 与 `scripts/seed-settlement-demo.ps1 -ApiPort 5533 -DemoPassword <当前合成配置密码>`，使用 `delivery-interview-f` 与独立配置，均成功。经 nginx 查得 `000726080001` 计提 2.40 CNY，`000726080007` 扣减 −3.00 CNY、冲正 +3.00 CNY，冲正的 `refLedgerId` 等于扣减 ID。复验项目随后清理。本机日志为 `%TEMP%/delivery-interview-f-readme-smoke.log`。
   - 在 `ai-agent-service/` 以 `LLM_ENABLED=0` 执行 `python -m pytest` 与 `python eval/run_eval.py --mode offline --output-dir <新临时目录>`，均退出 0。61 项 Python 测试通过，确定性评测 120/120，模型调用 0。生成的 Markdown 仅末尾一个换行，段间未见连续两个空行。
   - `actionlint -color=false .github/workflows/ci.yml`（1.7.9）、`node scripts/sync-doc-toc.mjs --check`、`git diff --check` 均退出 0。CI 后端 verify 与 Compose 构建统一使用仓库 Maven Wrapper（3.10.1）；GitHub 后端 Job 会输出实际版本。
-- **Unverified Items / Blockers**：GitHub Ubuntu 24.04 四个 Job、JaCoCo CI 产物、独立审查、C/D/E 集成浏览器回归、E 实际截图、最终批次结果及用户亲测待协调者验证。真实扫码枪、承运商、高德、RocketMQ、XXL-JOB 和真实外部模型仍需对应环境。
+- **Unverified Items / Blockers**：GitHub Ubuntu 24.04 四个 Job、JaCoCo CI 产物、独立复审、C/D/E 集成浏览器回归、E 实际截图、最终批次结果及用户亲测待协调者验证。真实扫码枪、承运商、高德、RocketMQ、XXL-JOB 和真实外部模型仍需对应环境。
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**：
-- **复审结论**：
+- **审查者与基线**：协调者转达独立审查发现，集中返修基线为 `a0a7dba`。
+- **有效发现**：员工造数、草案造数和派费造数的回环 HTTP 调用需要显式绕过代理；镜像前缀匹配会把名称相近的其他项目标签误判为冲突；员工造数请求失败时，冒烟报告缺少路径和状态。
+- **返修与定向证据（开发自检）**：
+  - 三个造数脚本的登录、CSRF 和业务请求均显式使用 `-NoProxy`。草案、派费脚本用本机 HTTP 夹具，在 `HTTP_PROXY` 已设置、`NO_PROXY` 未设置的进程内完成各自流程，代理接收 0 次。相关脚本的 PowerShell 语法解析通过。
+  - Windows Docker Desktop 上设置 `HTTP_PROXY` 指向实际监听的本机 HTTP 代理，移除 `NO_PROXY`。未加 `-NoProxy` 的回环对照请求实际进入代理并收到 502。运行 `pwsh -NoProfile -File scripts/demo.ps1 -Action Smoke -ProjectName delivery-interview-f -WebPort 5533`，复跑退出 0。代理只收到对照请求；五服务健康、空库 0 行、员工登录与 8 票造数、收件人 OTP、查件与规则客服均通过。首轮 Docker Hub 授权连接超时，复跑沿用工作站的 HTTPS 代理处理镜像获取。冒烟日志为 `%TEMP%/delivery-f-review-proxy-smoke.log`。
+  - 镜像冲突检测、删除与复核都使用 `<项目>-backend:latest`、`<项目>-ai:latest`、`<项目>-web:latest`。预置准确 Web 标签时，脚本退出 1 并保留该标签；移除对照标签后，真栈正常完成并清除三张镜像标签、容器、网络、卷和临时配置。名称仅前缀相同的对照镜像标签保留到测试单独移除。
+  - 对真实本机 HTTP 夹具强制触发 CSRF 403、员工登录 401 和实收 409。复用冒烟的错误流静默调用，三个失败分别输出 `Get /auth/csrf`、`Post /employee-auth/login`、`Post /staff/inbound-batches/{id}/receipts` 及实际 HTTP 状态。夹具的密码、响应体、请求 ID 响应头和动态资源 ID 均未进入日志。
+- **复审结论**：待独立复核。既有 Windows、Linux、Python 和前端证据沿用，本轮只补脚本受影响的验证。
 
 ## 交接摘要
 
