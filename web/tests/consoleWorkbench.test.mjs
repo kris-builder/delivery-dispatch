@@ -424,7 +424,7 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
 test('概览刷新重查当前运单，子面板重新加载并保留结算展开，忽略切单和关闭后的响应', async t => {
   const panel = setupPanel('DispatchOverviewPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} }, './api': api,
-    './SettlementLedgerPanel.vue': {}, './EtaPanel.vue': {}, './TripPositionPanel.vue': {},
+    './SettlementLedgerPanel.vue': {}, './ParcelTracePanel.vue': {}, './EtaPanel.vue': {}, './TripPositionPanel.vue': {},
     './dispatchOverview': loadModule('dispatchOverview', { './api': api }),
     './parcelBoard': loadModule('parcelBoard', { './api': api }), './stationTime': loadModule('stationTime'),
   })
