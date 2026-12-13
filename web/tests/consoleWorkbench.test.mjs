@@ -330,7 +330,7 @@ test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t
   const parcelBoard = loadModule('parcelBoard', { './api': api })
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
-    './api': api, './EtaPanel.vue': {}, './TripPositionPanel.vue': {}, './SettlementLedgerPanel.vue': {},
+    './api': api, './EtaPanel.vue': {}, './TripPositionPanel.vue': {}, './SettlementLedgerPanel.vue': {}, './ParcelTracePanel.vue': {},
     './etaApi': { batchStaffEstimates },
     './stationTime': { createStationTime }, './parcelBoard': parcelBoard,
   })
@@ -389,7 +389,7 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
   }
   const panel = setupPanel('DispatchOverviewPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} }, './api': api,
-    './SettlementLedgerPanel.vue': {},
+    './SettlementLedgerPanel.vue': {}, './ParcelTracePanel.vue': {},
     './dispatchOverview': loadModule('dispatchOverview', { './api': api }),
     './EtaPanel.vue': {}, './TripPositionPanel.vue': {},
     './parcelBoard': loadModule('parcelBoard', { './api': api }), './stationTime': loadModule('stationTime'),
@@ -424,7 +424,7 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
 test('指标下钻沿用服务器返回的业务日，查询失败不渲染空列表', async t => {
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
-    './api': api, './EtaPanel.vue': {}, './TripPositionPanel.vue': {}, './SettlementLedgerPanel.vue': {},
+    './api': api, './EtaPanel.vue': {}, './TripPositionPanel.vue': {}, './SettlementLedgerPanel.vue': {}, './ParcelTracePanel.vue': {},
     './etaApi': { batchStaffEstimates },
     './stationTime': loadModule('stationTime'), './parcelBoard': loadModule('parcelBoard', { './api': api }),
   }, { initialFilter: { activity: 'DELIVERED', businessDate: '2026-12-11' } })
