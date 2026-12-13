@@ -10,14 +10,14 @@ function Invoke-ShowcaseSeed {
     $compose = $Config.Compose
     $batchNo = 'SHOWCASE-JA-2026-01'
     $parcels = @(
-        @{ waybillNo = '000726080001'; recipientPhone = '+8610000000101'; street = '解放大道'; community = '万科城';     address = '张先生 · 武汉市江岸区解放大道1288号 万科城3栋902室';     stage = 'DELIVERED'; holder = 'RECIPIENT'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED,COURIER_PICKED_UP,DELIVERED_TO_RECIPIENT' }
-        @{ waybillNo = '000726080002'; recipientPhone = '+8610000000101'; street = '中山大道'; community = '天地御江苑'; address = '张先生 · 武汉市江岸区中山大道1515号 天地御江苑2栋1601室'; stage = 'OUT_FOR_DELIVERY'; holder = 'WORKER'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED,COURIER_PICKED_UP' }
-        @{ waybillNo = '000726080003'; recipientPhone = '+8610000000101'; street = '解放大道'; community = '万科城';     address = '张先生 · 武汉市江岸区解放大道1288号 万科城5栋403室';     stage = 'PENDING_STATION_RETURN'; holder = 'WORKER'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED,COURIER_PICKED_UP,DELIVERY_FAILED' }
-        @{ waybillNo = '000726080004'; recipientPhone = '+8610000000102'; street = '中山大道'; community = '天地御江苑'; address = '李女士 · 武汉市江岸区中山大道1515号 天地御江苑6栋1104室'; stage = 'PENDING_STATION_RETURN'; holder = 'WORKER'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED,COURIER_PICKED_UP,DELIVERY_FAILED' }
-        @{ waybillNo = '000726080005'; recipientPhone = '+8610000000101'; street = '解放大道'; community = '万科城';     address = '张先生 · 武汉市江岸区解放大道1288号 万科城1栋2201室';   stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED'; released = $true }
-        @{ waybillNo = '000726080006'; recipientPhone = '+8610000000102'; street = '中山大道'; community = '天地御江苑'; address = '李女士 · 武汉市江岸区中山大道1515号 天地御江苑1栋802室';  stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED'; released = $true }
-        @{ waybillNo = '000726080007'; recipientPhone = '+8610000000101'; street = '解放大道'; community = '万科城';     address = '张先生 · 武汉市江岸区解放大道1288号 万科城8栋501室';     stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED' }
-        @{ waybillNo = '000726080008'; recipientPhone = '+8610000000102'; street = '黄浦大街'; community = '百步亭花园'; address = '李女士 · 武汉市江岸区黄浦大街266号 百步亭花园温馨苑4栋301室'; stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED' }
+        @{ waybillNo = '000726080001'; recipientPhone = '+8610000000101'; street = '解放大道'; community = '万科城';     recipientName = '张先生'; address = '武汉市江岸区解放大道1288号 万科城3栋902室';     stage = 'DELIVERED'; holder = 'RECIPIENT'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED,COURIER_PICKED_UP,DELIVERED_TO_RECIPIENT' }
+        @{ waybillNo = '000726080002'; recipientPhone = '+8610000000101'; street = '中山大道'; community = '天地御江苑'; recipientName = '张先生'; address = '武汉市江岸区中山大道1515号 天地御江苑2栋1601室'; stage = 'OUT_FOR_DELIVERY'; holder = 'WORKER'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED,COURIER_PICKED_UP' }
+        @{ waybillNo = '000726080003'; recipientPhone = '+8610000000101'; street = '解放大道'; community = '万科城';     recipientName = '张先生'; address = '武汉市江岸区解放大道1288号 万科城5栋403室';     stage = 'PENDING_STATION_RETURN'; holder = 'WORKER'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED,COURIER_PICKED_UP,DELIVERY_FAILED' }
+        @{ waybillNo = '000726080004'; recipientPhone = '+8610000000102'; street = '中山大道'; community = '天地御江苑'; recipientName = '李女士'; address = '武汉市江岸区中山大道1515号 天地御江苑6栋1104室'; stage = 'PENDING_STATION_RETURN'; holder = 'WORKER'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED,COURIER_PICKED_UP,DELIVERY_FAILED' }
+        @{ waybillNo = '000726080005'; recipientPhone = '+8610000000101'; street = '解放大道'; community = '万科城';     recipientName = '张先生'; address = '武汉市江岸区解放大道1288号 万科城1栋2201室';   stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED'; released = $true }
+        @{ waybillNo = '000726080006'; recipientPhone = '+8610000000102'; street = '中山大道'; community = '天地御江苑'; recipientName = '李女士'; address = '武汉市江岸区中山大道1515号 天地御江苑1栋802室';  stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED'; released = $true }
+        @{ waybillNo = '000726080007'; recipientPhone = '+8610000000101'; street = '解放大道'; community = '万科城';     recipientName = '张先生'; address = '武汉市江岸区解放大道1288号 万科城8栋501室';     stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED' }
+        @{ waybillNo = '000726080008'; recipientPhone = '+8610000000102'; street = '黄浦大街'; community = '百步亭花园'; recipientName = '李女士'; address = '武汉市江岸区黄浦大街266号 百步亭花园温馨苑4栋301室'; stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED' }
     )
     $waybillList = ($parcels | ForEach-Object { "'$($_.waybillNo)'" }) -join ', '
 
@@ -196,6 +196,7 @@ function Invoke-ShowcaseSeed {
             @{
                 waybillNo      = $_.waybillNo
                 recipientPhone = $_.recipientPhone
+                recipientName  = $_.recipientName
                 street         = $_.street
                 community      = $_.community
                 address        = $_.address
