@@ -46,7 +46,7 @@ export const DEMO_ROLES: DemoRole[] = [
 ]
 
 export type StatusTone = 'blue' | 'orange' | 'red' | 'green'
-export type FulfillmentStage = 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'PENDING_STATION_RETURN' | 'AT_PICKUP_STATION' | 'DELIVERED'
+export type FulfillmentStage = 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'PENDING_STATION_RETURN' | 'STATION_RETURNED' | 'AT_PICKUP_STATION' | 'DELIVERED'
 
 export interface StatusBadgeMeta {
   stage: FulfillmentStage
@@ -64,6 +64,8 @@ export function classifyFromEventType(eventType: string | null | undefined): Sta
       return { stage: 'DELIVERED', label: '已签收', tone: 'green' }
     case 'DELIVERY_FAILED':
       return { stage: 'PENDING_STATION_RETURN', label: '派送异常', tone: 'red' }
+    case 'STATION_RETURN_RECEIVED':
+      return { stage: 'STATION_RETURNED', label: '网点已收回', tone: 'blue' }
     case 'COURIER_PICKED_UP':
       return { stage: 'OUT_FOR_DELIVERY', label: '派送中', tone: 'orange' }
     default:

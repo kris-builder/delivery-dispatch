@@ -144,10 +144,11 @@ const stepper = computed(() => {
   const type = heroEvent.value?.eventType
   const failed = type === 'DELIVERY_FAILED'
   let current = detail.value?.timeline.length ? 1 : 0
-  if (type === 'COURIER_PICKED_UP' || type === 'STATION_PICKUP_READY' || failed) current = 2
+  if (type === 'COURIER_PICKED_UP' || type === 'STATION_PICKUP_READY' || type === 'STATION_RETURN_RECEIVED' || failed) current = 2
   if (type === 'DELIVERED_TO_RECIPIENT' || type === 'STATION_PICKED_UP') current = 3
   return labels.map((label, index) => ({
-    label: failed && index === 2 && !station ? '派送异常' : label,
+    label: index === 2 && type === 'STATION_RETURN_RECEIVED' ? '网点已收回'
+      : failed && index === 2 && !station ? '派送异常' : label,
     state: index < current ? 'done' : index === current ? (failed ? 'failed' : 'current') : 'todo',
   }))
 })
@@ -172,6 +173,7 @@ const parcelGroups = computed(() => {
     { key: 'OUT_FOR_DELIVERY', label: '派送中', tone: 'orange', items: [] },
     { key: 'IN_STATION', label: '运输中', tone: 'blue', items: [] },
     { key: 'PENDING_STATION_RETURN', label: '异常', tone: 'red', items: [] },
+    { key: 'STATION_RETURNED', label: '网点已收回', tone: 'blue', items: [] },
     { key: 'DELIVERED', label: '已签收', tone: 'green', items: [] },
   ]
   for (const parcel of parcels.value?.items ?? []) {
