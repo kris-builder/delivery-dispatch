@@ -18,6 +18,12 @@ pwsh -File scripts/demo.ps1
 
 演示使用合成账号、运单、地址、验证码和凭证。客服默认按真实履约事实合成规则答案，无需个人模型密钥。 [复验与恢复](#容器化演示) · [当前进度与验收](docs/ROADMAP.md#当前阶段与开工入口) · [技术架构](docs/ARCHITECTURE.md#当前有效决策)
 
+### 浏览器实测截图
+
+| 调度待办与配送失败 | 网点收回与收件人客服 | 结算冲正 |
+| --- | --- | --- |
+| [调度待返站](docs/screenshots/11-return-dispatch.png) · [配送员待返站](docs/screenshots/12-return-courier.png) | [网点扫码收回](docs/screenshots/13-return-received.png) · [收回后客服答复](docs/screenshots/14-return-support.png) | [冲正及原流水](docs/screenshots/15-settlement-reversal.png) |
+
 ## 从这里开始
 
 | 你想做什么 | 打开哪份 |
