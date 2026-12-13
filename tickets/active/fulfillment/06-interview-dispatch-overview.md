@@ -2,7 +2,7 @@
 
 **所属 Spec** [fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md](../../../docs/specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md)
 
-**状态** `dev-complete`（独立 API、共享页面接线与隔离栈验收完成）
+**状态** `batch-verified`（共享入口及真实返站流程已联调）
 
 **前置依赖 / Worktree** 第二批；后端查询和独立组件可先在隔离工作树准备，共用页面在第一批集成后接线，C 先于改 App.vue 的 D。 初始产品基线 `93d8149`。
 
