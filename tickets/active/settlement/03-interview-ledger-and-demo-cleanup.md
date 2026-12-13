@@ -66,3 +66,10 @@
 - `ledger` 支持 `workerId/startDate/endDate/page/pageSize`，`summary` 支持相同业务范围但不含分页，`reconcile/diffs` 独立用 `businessDate/page/pageSize`。
 - 从任意运单定位流水需要精确运单过滤。现有 ledger/summary 无此入参，允许增量添加可选 `waybillNo`，复用网点/岗位及精确大小写语义，保持无参数旧契约。数据库完成所有筛选与汇总。
 - 对 `000726080003` 禁止用任何金额或签收争议假设填充页面或造数。追加流水及冲正必须用另一个合成样例走已有写接口。
+
+## 第二批集成验证
+
+- C 概览独立审查 PASS，追溯独立审查通过并要求完成页面联调。追溯已接入概览查件、调度运单台与操作员查件。浏览器确认运单 003 返站后保留投递失败原因和实际交接记录。追溯 API 与网点权限由真实 HTTP 和 MySQL 测试覆盖。
+- D 采用不同执行线程的 Codex 复核。自动审批阻止了本次向 Antigravity 发送上下文。初审发现概览原地刷新后详情滞后，修复后定向复核通过。结构化合成收件人经原入站清单 API 写入新演示场景，旧卷保留。
+- 集成 Java 定向命令包含 DispatchOverviewTests、ParcelTraceHttpTests、SettlementServiceTests、CourierTripClosureHttpTests、ShowcaseAccessTests、ShowcaseDefaultsTests、RecipientAiSupportTests。退出 0，32 项通过；新增跨网点对账差异断言后 SettlementServiceTests 单独通过。集成前端测试 53 项通过，类型检查和构建退出 0。
+- 建议 PR 标题为 feat(fulfillment) 打通运单履约追溯与真实结算。按票展示实际交接、异常处理与资金流水。
