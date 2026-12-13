@@ -301,6 +301,12 @@ try {
     const node = overview.locator('.v-node').filter({ hasText: event })
     assert.match(await node.locator('time').getAttribute('datetime'), /\+08:00$/)
   }
+  const trace = overview.getByRole('region', { name: '保管与异常追溯' })
+  await trace.getByRole('heading', { name: '交接记录' }).waitFor()
+  await trace.getByText('联系不上收件人', { exact: true }).waitFor()
+  await button(overview, '结算流水').click()
+  await overview.getByText('筛选范围内暂无结算流水。', { exact: true }).waitFor()
+  await button(overview, '结算流水').click()
   await capture(dispatcher, '07-dispatch-returned-1366')
 
   await courier.getByTestId('refresh-btn').click()
