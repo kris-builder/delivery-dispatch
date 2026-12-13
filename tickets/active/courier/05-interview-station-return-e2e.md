@@ -2,7 +2,7 @@
 
 **所属 Spec** [courier/0001-trip-delivery-workbench.md](../../../docs/specs/courier/0001-trip-delivery-workbench.md)
 
-**状态** `dev-complete`
+**状态** `batch-verified`
 
 **前置依赖 / Worktree** A、C、D，收件人查件与问答依赖 B。产品基线 `93d8149`，本票开工基线 `e683922`。
 

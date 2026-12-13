@@ -2,7 +2,7 @@
 
 **所属 Spec** [fulfillment/0002-exception-ownership-and-recovery.md](../../../docs/specs/fulfillment/0002-exception-ownership-and-recovery.md)
 
-**状态** `dev-complete`
+**状态** `batch-verified`
 
 **前置依赖 / Worktree** C 的调度概览和分页运单已接线。D 在集成基线上接入共享页面，沿用现有 Controller 与追加式台账契约。初始产品基线 `93d8149`。
 

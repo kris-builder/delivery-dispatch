@@ -2,7 +2,7 @@
 
 **所属 Spec** [identity/0002-recipient-accounts-and-access.md](../../../docs/specs/identity/0002-recipient-accounts-and-access.md)
 
-**状态** `dev-complete`
+**状态** `batch-verified`
 
 **前置依赖 / Worktree** 最新 main。与 B 并行。A 负责 Compose、Java 演示身份及前端登录，B 负责 Python 模型配置和客服。 初始产品基线 `93d8149`。
 

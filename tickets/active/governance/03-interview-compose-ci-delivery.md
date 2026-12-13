@@ -2,7 +2,7 @@
 
 **所属 Spec** [courier/0001-trip-delivery-workbench.md](../../../docs/specs/courier/0001-trip-delivery-workbench.md)
 
-**状态** `in-progress`
+**状态** `batch-verified`
 
 **前置依赖 / Worktree** F 先以 `e683922`（A–D 接口已集成）在独立工作树实现 CI 与演示文档。E 浏览器回归、D 导航与 C 追溯由协调者合批。初始产品基线 `93d8149`。
 
@@ -66,3 +66,21 @@ Linux Compose 能无个人密钥验证登录、造数、真实查件和确定性
 
 - **返站与关趟基线** 独立演示库 HTTP 实测：关趟先返回 409 且冲突含 `000726080003`。操作员收回后，MySQL `stage / holder_kind / DELIVERY_FAILED 数 / STATION_RETURN_RECEIVED 数` 从 `PENDING_STATION_RETURN / WORKER / 1 / 0` 变为 `STATION_RETURNED / NETWORK / 1 / 1`。调度待返站 total 从 2 变 1。同键同请求返回完全相同的 200 响应，同键改运单与新键重复均 409。其余未结件另行实际收回或装车回库后，关趟 200 CLOSED。基线仅 HTTP 验证返站变更，浏览器及跨网点负例仍需 E 的验收版本验证。
 - **结算写入口基线** 实际通过 API 计提 `000726080001` 2.40，用独立合成运单 `000726080007` 执行 -3.00 扣减及 +3.00 冲正。审批以同键重放返回同一流水；MySQL 只含三条相应记录，扣减金额仍为 -3.00，冲正指向扣减流水。基线结算页面仍使用内置模拟数据。
+
+## 第三批集成验收
+
+- 最新 GitHub main 与开发起点一致，均为 `93d81494f6a4548fb0c5026e27040c306a4a5455`。验收分支 `codex/interview-integration`。实际文件以 `git diff --name-status main..codex/interview-integration` 和各原票 Changed Files 为准。
+- 真实运行使用 MySQL 8.4.13、Redis、Java、Python 规则服务和 nginx。Edge 从独立新库执行返站回归，原地刷新保留已打开的详情和结算。待返站 2 → 1 → 0，跨网点 404，未结件关趟 409，同键重试未重复写入，最后关趟 200。详见 [E 原票](../courier/05-interview-station-return-e2e.md)。
+- 本机隔离演示已重置为可操作的起始状态，端口 5534，配置 `.env.demo-3930b63b295d`。`pwsh -NoProfile -File scripts/demo.ps1 -Action Check -ProjectName delivery-interview-final -EnvFile .env.demo-3930b63b295d` 退出 0。真库共有 8 票，003 的结构化收件人是张先生且仍待返站。真实写入口生成 001 派费 +2.40，007 扣减 -3.00 与冲正 +3.00，冲正引用原流水 2。无关联的 003 展示空流水。
+- 真实 Java HTTP/MySQL 定向回归 32 项通过，第一批跨服务集成另有 15 项。结算补充对账断言后定向 1 项通过。最后前端 53 项通过，类型检查、生产构建、目录行号检查及 Git 空白检查通过。
+- Python 测试 61 项通过，确定性评测 120/120。真实跨进程联调使用规则模式。模型超时、非法排序、工具拒绝与浏览器丢回包由注入复现，外部模型质量、人工盲评、真实短信和实体扫码枪待验证。
+- Linux PowerShell + Linux 文件系统 + Docker 真栈冒烟已在 F 工作树执行。GitHub 托管 CI、JaCoCo 产物及主干全量验收等待 PR 流程。执行人自测、独立审查和本地批次验证详见各票。
+- 建议 PR 标题为 feat(demo) 打通逐票追溯、返站演示和真栈验证。任选一票可核对保管责任、异常处理和关联流水。
+
+## G 专项实验计划
+
+- Java 性能可用固定合成数据、相同 JMeter 参数，关联慢请求和数据库操作。预热后测端点 P95、P99、错误率及落库数，再对单一瓶颈前后对照。
+- Java 可靠性可在隔离环境暂停 Redis 或 AI 服务，观测主流程、降级、积压和恢复后是否重写。真实 RocketMQ、XXL-JOB 单独联调。
+- AI 应用可用未见口语题和规则基线进行人工盲评，逐题对照事实依据、下一步、延迟和成本。
+- 可观测性可对照同一时间窗的请求延迟、队列、降级率和待返站量，避免在指标标签里放运单号或手机号。
+- F 独立复审 27fb5590 通过。最终集成版设置不可达的宿主 HTTP_PROXY 后再执行 `pwsh -NoProfile -File scripts/demo.ps1 -Action Smoke -WebPort 5535`，真实 nginx 登录、8 票装载、OTP、查件、客服均通过，退出 0，仅清理本次冒烟项目。

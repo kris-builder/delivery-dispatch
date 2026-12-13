@@ -2,7 +2,7 @@
 
 **所属 Spec** [tracking/0002-recipient-ai-support.md](../../../docs/specs/tracking/0002-recipient-ai-support.md)
 
-**状态** `dev-complete`
+**状态** `batch-verified`
 
 **前置依赖 / Worktree** 最新 main。与 A 可并行；B 负责 Python 模型配置，只改收件端客服组件，A 负责登录和 Compose。 初始产品基线 `93d8149`。
 
