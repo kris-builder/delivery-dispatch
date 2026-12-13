@@ -145,6 +145,8 @@ class SettlementServiceTests {
             expect(401, anonymous.get(base + "ledger?waybillNo=00Ab"));
             var diffs = expect(200, dispatcher.get(base + "reconcile/diffs?businessDate=" + yesterday + "&pageSize=1"));
             assertEquals("COMPENSATED", diffs.path("items").get(0).path("status").asText());
+            assertEquals(0, expect(200, otherSite.get(base + "reconcile/diffs?businessDate=" + yesterday))
+                    .path("total").asInt());
             expect(403, courier.get(base + "reconcile/diffs?businessDate=" + yesterday));
         }
     }

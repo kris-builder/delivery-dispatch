@@ -421,6 +421,75 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
   assert.equal(fetch.mock.callCount(), 3)
 })
 
+test('概览刷新重查当前运单，子面板重新加载并保留结算展开，忽略切单和关闭后的响应', async t => {
+  const panel = setupPanel('DispatchOverviewPanel.vue', {
+    vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} }, './api': api,
+    './SettlementLedgerPanel.vue': {}, './EtaPanel.vue': {}, './TripPositionPanel.vue': {},
+    './dispatchOverview': loadModule('dispatchOverview', { './api': api }),
+    './parcelBoard': loadModule('parcelBoard', { './api': api }), './stationTime': loadModule('stationTime'),
+  })
+  const overview = { asOf: '2026-12-12T11:30:00+08:00', businessDate: '2026-12-12', current: [], today: [], workQueue: [] }
+  const parcel = (waybillNo, displayState) => ({
+    parcelId: waybillNo, waybillNo, displayState, status: 'RECEIVED', events: [],
+  })
+  const requests = []
+  t.mock.method(globalThis, 'fetch', (path, { signal }) => {
+    if (path === '/api/v1/staff/dashboard/overview') return Promise.resolve(json(overview))
+    return new Promise(resolve => requests.push({ path, signal, resolve }))
+  })
+  const render = () => renderTemplate('DispatchOverviewPanel.vue', panel, {
+    SettlementLedgerPanel: { props: ['waybillNo'], template: '<p>结算 {{ waybillNo }}</p>' },
+    EtaPanel: { template: '<p>估时子面板</p>' },
+    TripPositionPanel: { template: '<p>配送进度子面板</p>' },
+  })
+
+  // 从已有详情开始，避开首次点击定位焦点所需的浏览器 DOM。
+  panel.selectedWaybill.value = '0007'
+  panel.detail.value = parcel('0007', 'OUT_FOR_DELIVERY')
+  panel.showSettlement.value = true
+  const opened = await render()
+  assert.match(opened, /结算 0007/)
+  assert.match(opened, /配送进度子面板/)
+  const refresh = panel.refreshOverview()
+  assert.match(requests[0].path, /waybillNo=0007$/)
+  const loading = await render()
+  assert.match(loading, /正在查件/)
+  assert.doesNotMatch(loading, /结算 0007|估时子面板|配送进度子面板/)
+  requests[0].resolve(json({ detail: '查件超时' }, 503))
+  await refresh
+  const failed = await render()
+  assert.match(failed, /查件超时/)
+  assert.match(failed, /重试查件/)
+  assert.equal(panel.showSettlement.value, true)
+
+  const retry = panel.loadDetail(panel.selectedWaybill.value)
+  requests[1].resolve(json(parcel('0007', 'DELIVERED')))
+  await retry
+  const recovered = await render()
+  assert.match(recovered, /结算 0007/)
+  assert.match(recovered, /估时子面板/)
+  assert.doesNotMatch(recovered, /查件超时|配送进度子面板/)
+
+  const lateRefresh = panel.refreshOverview()
+  const openAnother = panel.openDetail('0008')
+  assert.equal(requests[2].signal.aborted, true)
+  requests[3].resolve(json(parcel('0008', 'STATION_RETURNED')))
+  await openAnother
+  requests[2].resolve(json({ detail: '已过期的错误' }, 503))
+  await lateRefresh
+  assert.equal(panel.detail.value.waybillNo, '0008')
+  assert.equal(panel.showSettlement.value, false)
+  assert.equal(panel.detailError.value, '')
+
+  const closedRefresh = panel.refreshOverview()
+  panel.closeDetail()
+  assert.equal(requests[4].signal.aborted, true)
+  requests[4].resolve(json(parcel('0008', 'STATION_RETURNED')))
+  await closedRefresh
+  assert.equal(panel.detail.value, null)
+  assert.doesNotMatch(await render(), /关闭详情/)
+})
+
 test('指标下钻沿用服务器返回的业务日，查询失败不渲染空列表', async t => {
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },

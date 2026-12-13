@@ -42,9 +42,11 @@
 
 ## Review 发现
 
-- **审查者与基线**：
-- **有效发现**：
-- **复审结论**：
+- **审查基线** `78c93ef`。
+- **有效发现** 中等。概览刷新只更新指标与待办，已打开的运单详情与结算、估时、配送进度子面板仍展示旧数据。
+- **开发返修** 刷新同时重查已选运单，保留结算展开状态。详情加载结束后按当前履约状态重新挂载对应子面板。查件失败可原地重试，切单、关闭或会话失效时取消过期请求。真实 MySQL HTTP 测试补充对账差异跨网点为空的断言。
+- **返修验证** `node --test tests/*.test.*` 53 项通过，`npm run build` 通过。命令 `.\mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dtest=SettlementServiceTests' test` 退出 0，真实 MySQL 测试 1 项通过。日志为 `%TEMP%/d-ledger-review-web.log`、`%TEMP%/d-ledger-review-build.log` 和 `%TEMP%/d-ledger-review-java.log`。
+- **复审结论** 待协调者批次验证。
 
 ## 交接摘要
 

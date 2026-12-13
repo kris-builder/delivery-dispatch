@@ -33,6 +33,16 @@ const nextAction = {
   QUARANTINED: '核对异常并跟进处理',
 }
 
+function sessionExpired() {
+  overviewRequest?.abort()
+  detailRequest?.abort()
+  loading.value = false
+  detailLoading.value = false
+  overview.value = null
+  detail.value = null
+  emit('session-expired')
+}
+
 async function loadOverview() {
   overviewRequest?.abort()
   const request = overviewRequest = new AbortController()
@@ -44,8 +54,7 @@ async function loadOverview() {
   } catch (reason) {
     if (request.signal.aborted) return
     if (reason instanceof ApiError && reason.status === 401) {
-      overview.value = null
-      emit('session-expired')
+      sessionExpired()
     } else {
       error.value = reason instanceof ApiError ? reason.message : '请重试。'
     }
@@ -54,26 +63,35 @@ async function loadOverview() {
   }
 }
 
-async function openDetail(value: string) {
+function refreshOverview() {
+  const current = selectedWaybill.value
+  return Promise.all([loadOverview(), current ? loadDetail(current) : undefined])
+}
+
+function openDetail(value: string) {
   const trimmed = value.trim()
   if (!trimmed) return
   if (!selectedWaybill.value && document.activeElement instanceof HTMLElement) {
     detailTrigger = document.activeElement
   }
+  if (selectedWaybill.value !== trimmed) showSettlement.value = false
+  selectedWaybill.value = trimmed
+  void nextTick(() => closeButton.value?.focus())
+  return loadDetail(trimmed)
+}
+
+async function loadDetail(waybillNo: string) {
   detailRequest?.abort()
   const request = detailRequest = new AbortController()
-  selectedWaybill.value = trimmed
   detailLoading.value = true
   detailError.value = ''
   detail.value = null
-  showSettlement.value = false
-  void nextTick(() => closeButton.value?.focus())
   try {
-    const parcel = await getStaffParcel(trimmed, request.signal)
+    const parcel = await getStaffParcel(waybillNo, request.signal)
     if (!request.signal.aborted) detail.value = parcel
   } catch (reason) {
     if (request.signal.aborted) return
-    if (reason instanceof ApiError && reason.status === 401) emit('session-expired')
+    if (reason instanceof ApiError && reason.status === 401) sessionExpired()
     else detailError.value = reason instanceof ApiError ? reason.message : '读取运单详情失败，请重试。'
   } finally {
     if (!request.signal.aborted) detailLoading.value = false
@@ -99,7 +117,7 @@ onUnmounted(() => {
   <section class="panel dispatch-overview" aria-label="调度概览">
     <header class="overview-header">
       <h1>调度概览</h1>
-      <button type="button" :disabled="loading" @click="loadOverview">刷新</button>
+      <button type="button" :disabled="loading" @click="refreshOverview">刷新</button>
     </header>
     <form class="waybill-search" @submit.prevent="openDetail(waybill)">
       <input v-model="waybill" type="search" aria-label="完整运单号" maxlength="64" placeholder="输入完整运单号" required />
@@ -162,7 +180,10 @@ onUnmounted(() => {
           <button ref="closeButton" type="button" @click="closeDetail">关闭详情</button>
         </header>
         <p v-if="detailLoading" role="status">正在查件…</p>
-        <p v-else-if="detailError" class="error" role="alert">{{ detailError }}</p>
+        <template v-else-if="detailError">
+          <p class="error" role="alert">{{ detailError }}</p>
+          <button type="button" @click="loadDetail(selectedWaybill)">重试查件</button>
+        </template>
         <template v-else-if="detail">
           <p>{{ displayMeta(detail.displayState).label }} · {{ holderLabel(detail.holder) }}</p>
           <button type="button" :aria-expanded="showSettlement" @click="showSettlement = !showSettlement">结算流水</button>
