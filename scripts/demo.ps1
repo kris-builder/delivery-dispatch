@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Up', 'Check', 'Reset')] [string]$Action = 'Up',
+    [ValidateSet('Up', 'Check', 'Reset', 'Smoke')] [string]$Action = 'Up',
     [ValidatePattern('^delivery-interview-[a-z0-9-]{1,32}$')] [string]$ProjectName = 'delivery-interview-a',
     [string]$EnvFile = '.env.demo',
     [ValidateRange(1, 65535)] [int]$WebPort,
@@ -8,6 +8,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$smoke = $Action -eq 'Smoke'
+if ($smoke -and !$PSBoundParameters.ContainsKey('ProjectName')) {
+    $ProjectName = "delivery-interview-smoke-$([Guid]::NewGuid().ToString('N').Substring(0, 12))"
+}
+if ($smoke -and !$PSBoundParameters.ContainsKey('EnvFile')) { $EnvFile = ".env.demo-$ProjectName" }
 $root = Split-Path -Parent $PSScriptRoot
 $composeFile = Join-Path $root 'compose.demo.yaml'
 $envPath = [IO.Path]::GetFullPath($EnvFile, $root)
@@ -16,12 +21,17 @@ if ([IO.Path]::GetDirectoryName($envPath) -ne $root -or [IO.Path]::GetFileName($
 }
 if ($SetupOnly -and $Action -ne 'Up') { throw '-SetupOnly 仅适用于 Up。' }
 . (Join-Path $PSScriptRoot 'seed-showcase-demo.ps1')
+if ($smoke) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    . (Join-Path $PSScriptRoot 'test-demo-smoke.ps1')
+}
 
 function New-DemoSecret {
     [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
 }
 
-function New-DemoConfig([string]$Path, [string]$Instance, [int]$Port) {
+function New-DemoConfig([string]$Path, [string]$Instance, [int]$Port, [switch]$Offline) {
+    $llmEnabled = if ($Offline) { '0' } else { '1' }
     $configuration = @"
 DEMO_INSTANCE=$Instance
 MYSQL_DATABASE=delivery_demo_$Instance
@@ -33,11 +43,16 @@ AI_SUPPORT_SCOPE_SECRET=$(New-DemoSecret)
 DELIVERY_DEMO_TEMPORARY_PASSWORD=$(New-DemoSecret)
 DELIVERY_API_DOCS_ENABLED=true
 WEB_HOST_PORT=$Port
+LLM_ENABLED=$llmEnabled
 LLM_API_KEY=
 LLM_MODEL=
 LLM_PROXY=
 "@
-    $file = [IO.File]::Open($Path, [IO.FileMode]::CreateNew)
+    $options = [IO.FileStreamOptions]::new()
+    $options.Mode = [IO.FileMode]::CreateNew
+    $options.Access = [IO.FileAccess]::Write
+    if (!$IsWindows) { $options.UnixCreateMode = [IO.UnixFileMode]'UserRead, UserWrite' }
+    $file = [IO.File]::Open($Path, $options)
     try {
         $bytes = [Text.Encoding]::UTF8.GetBytes($configuration + [Environment]::NewLine)
         $file.Write($bytes, 0, $bytes.Length)
@@ -96,14 +111,15 @@ function Read-DemoConfig([string]$Path) {
 }
 
 function Get-DemoContainers {
-    $ids = @(docker ps -aq --filter "label=com.docker.compose.project=$projectName")
+    $ids = @(docker ps -aq --filter "label=com.docker.compose.project=$projectName" 2>$null)
     if ($LASTEXITCODE -ne 0) { throw 'Docker 无法列出当前演示容器。' }
+    $pathComparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
     foreach ($id in $ids) {
-        $inspection = docker inspect $id | ConvertFrom-Json
+        $inspection = docker inspect $id 2>$null | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0) { throw "无法检查演示容器 $id。" }
         $labels = $inspection.Config.Labels
-        if ($labels.'com.docker.compose.project.working_dir' -ne $root -or
-            $labels.'com.docker.compose.project.config_files' -ne $composeFile) {
+        if (![string]::Equals($labels.'com.docker.compose.project.working_dir', $root, $pathComparison) -or
+            ![string]::Equals($labels.'com.docker.compose.project.config_files', $composeFile, $pathComparison)) {
             throw "项目 $projectName 已被另一工作树或 Compose 文件占用。"
         }
         $inspection
@@ -142,18 +158,41 @@ function Start-Demo($Config) {
     if ($LASTEXITCODE -ne 0) { throw '无法读取 Compose 服务健康状态。' }
 }
 
+# Smoke owns its resources for the lifetime of this invocation.
+$smokeConfig = $null
+$smokeEnvCreated = $false
+$smokePhase = '隔离检查'
 # Serialize setup and seed in this worktree. The open handle is released even on failure.
 $lock = [IO.File]::Open((Join-Path $root '.env.demo.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 $overrides = @{}
 try {
     # Compose gives process variables priority over --env-file. Keep this stack on its own file.
-    foreach ($name in @('DEMO_INSTANCE', 'MYSQL_DATABASE', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_ROOT_PASSWORD',
+    $overrideNames = @('DEMO_INSTANCE', 'MYSQL_DATABASE', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_ROOT_PASSWORD',
             'INTERNAL_SERVICE_TOKEN', 'AI_SUPPORT_SCOPE_SECRET', 'DELIVERY_DEMO_TEMPORARY_PASSWORD',
-            'DELIVERY_API_DOCS_ENABLED', 'WEB_HOST_PORT', 'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL', 'LLM_PROXY', 'NPM_REGISTRY')) {
+            'DELIVERY_API_DOCS_ENABLED', 'WEB_HOST_PORT', 'LLM_ENABLED', 'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL', 'LLM_PROXY', 'NPM_REGISTRY')
+    if ($smoke) { $overrideNames += @(Get-ChildItem Env:COMPOSE_* | ForEach-Object Name) }
+    foreach ($name in $overrideNames) {
         $overrides[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
         Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
     }
     $running = @(Get-DemoContainers)
+    if ($smoke) {
+        Assert-SmokeProjectEmpty $running
+        $smokePhase = '生成临时配置'
+        if (Test-Path -LiteralPath $envPath) {
+            Write-Host '临时配置路径已被占用，请选择新的 -EnvFile。'
+            throw '冒烟需要新配置。'
+        }
+        $port = if ($WebPort) { $WebPort } else { 5533 }
+        $id = (New-DemoSecret).Substring(0, 12)
+        New-DemoConfig $envPath $id $port -Offline
+        $smokeEnvCreated = $true
+        $config = Read-DemoConfig $envPath
+        Assert-DemoVolume $config
+        $smokeConfig = $config
+        Invoke-DemoSmoke $config
+        return
+    }
     if (!(Test-Path -LiteralPath $envPath)) {
         if ($Action -ne 'Up' -or $running.Count -gt 0) {
             throw '缺少已有演示的配置文件，请用 -EnvFile 指定当前项目使用的文件。'
@@ -203,11 +242,23 @@ try {
         if (!$SetupOnly) { Invoke-ShowcaseSeed $config }
     }
     if ($Action -ne 'Reset') { Write-Host "演示入口 http://127.0.0.1:$($config.Port)" }
+} catch {
+    if (!$smoke) { throw }
+    if ($smokeConfig) { Write-SmokeDiagnostics $smokeConfig }
+    throw "Compose 冒烟失败（$smokePhase）。"
 } finally {
-    foreach ($name in $overrides.Keys) {
-        if ($null -ne $overrides[$name]) {
-            [Environment]::SetEnvironmentVariable($name, $overrides[$name], 'Process')
+    try {
+        if ($smokeConfig) { Remove-SmokeProject $smokeConfig }
+    } finally {
+        try {
+            if ($smokeEnvCreated) { [IO.File]::Delete($envPath) }
+        } finally {
+            foreach ($name in $overrides.Keys) {
+                if ($null -ne $overrides[$name]) {
+                    [Environment]::SetEnvironmentVariable($name, $overrides[$name], 'Process')
+                }
+            }
+            $lock.Dispose()
         }
     }
-    $lock.Dispose()
 }

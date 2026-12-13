@@ -30,11 +30,8 @@ jobs:
           cache-dependency-path: delivery/pom.xml
       - name: Test and build backend
         run: |
-          if command -v mvn >/dev/null 2>&1; then
-            mvn -B -ntp -Duser.timezone=Asia/Shanghai -Dspring.test.context.cache.maxSize=1 verify
-          else
-            bash ./mvnw -B -ntp -Duser.timezone=Asia/Shanghai -Dspring.test.context.cache.maxSize=1 verify
-          fi
+          bash ./mvnw --version
+          bash ./mvnw -B -ntp -Duser.timezone=Asia/Shanghai -Dspring.test.context.cache.maxSize=1 verify
       - name: Upload coverage report
         uses: actions/upload-artifact@v4
         with:
@@ -64,7 +61,7 @@ jobs:
       - name: Run unit tests
         run: python -m pytest
       - name: Run offline evaluation
-        run: python eval/run_eval.py
+        run: python eval/run_eval.py --mode offline
 
   frontend:
     name: Frontend
@@ -89,3 +86,23 @@ jobs:
         run: node --test tests/*.test.*
       - name: Type-check and build frontend
         run: npm run build
+
+  compose-smoke:
+    name: Linux Compose Smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and smoke-test an isolated demo
+        shell: bash
+        run: |
+          docker compose version
+          pwsh --version
+          pwsh -NoProfile -File scripts/demo.ps1 -Action Smoke -WebPort 5533 2>&1 | tee "$RUNNER_TEMP/compose-smoke.log"
+      - name: Upload sanitized smoke diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-smoke-diagnostics
+          path: ${{ runner.temp }}/compose-smoke.log
+          if-no-files-found: warn

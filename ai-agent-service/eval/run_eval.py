@@ -213,7 +213,7 @@ def write_reports(directory: Path, metadata: dict, report: dict) -> None:
             rows.extend(["", "### 失败用例", ""])
             rows.extend(f"- {case}" for case in data["failures"])
         rows.append("")
-    (directory / "report.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    (directory / "report.md").write_text("\n".join(rows).rstrip("\n") + "\n", encoding="utf-8")
 
 
 def main() -> bool:

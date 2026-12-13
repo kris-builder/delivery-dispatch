@@ -1,6 +1,22 @@
 # 快递末端派件网点运营管理系统
 
-网点负责入站分拣、直派、分拨和异常跟进。下属驿站负责本站实物验收、保管、备货和自取核销。现已完成网点直派 MVP、阶段 2 · 驿站轻量协作、阶段 3 · 基础动态 ETA、阶段 4 · 履约收口、阶段 5 · Redis 治理与在途位置（V24）、阶段 6 · Outbox/RocketMQ 滞留预警与派费对账补偿（V26）、阶段 7 · 工程治理底座与本地 JMeter 压测验收（V27）及阶段 8 · AI 智能客服（Java 逐票鉴权 Facade/Sentinel 5s 降级 + Python FastAPI/LangGraph + 120 用例离线 Eval）。全路线图阶段已交付收官。 [当前进度与验收](docs/ROADMAP.md#当前阶段与开工入口) · [技术架构](docs/ARCHITECTURE.md#当前有效决策)
+面向快递末端网点的调度员、配送员和收货操作员，覆盖入站分拣、派送、驿站交接与异常跟进，收件人可查件和询问客服。投递失败后，包裹仍由配送员保管。网点操作员扫码确认实际收回，系统才转移保管并更新调度待办、配送趟次和收件人轨迹。
+
+## 启动并演示一票返站
+
+安装 PowerShell 7.4+ 和支持 `up --wait` 的 Docker Compose，在仓库根目录运行。首次构建需联网拉取镜像和依赖。
+
+```powershell
+pwsh -File scripts/demo.ps1
+```
+
+打开 [127.0.0.1:5517](http://127.0.0.1:5517)。员工选择登录页的演示角色，手输脚本生成的 `.env.demo` 中的 `DELIVERY_DEMO_TEMPORARY_PASSWORD`。用独立浏览器会话切换角色，或退出后再登录。
+
+1. **配送员小陈**打开本趟，查看联系不上、已登记失败的 `000726080003`。点击「结束今日派送」，系统提示仍有待处理运单。也可用同趟仍在途的 `000726080002` 实际登记一次投递失败。
+2. **江岸调度员**在「调度概览」打开待返站运单。**网点操作员**进入「返站收回」，扫入或手输 `000726080003` 并确认。
+3. 刷新调度概览，待返站少一票。**收件人张先生**在收件人入口通过演示验证码登录，打开同一运单，核对网点收回记录并询问「这票现在由谁保管？」。本趟其余未结件也完成处置后，配送员即可关趟。
+
+演示使用合成账号、运单、地址、验证码和凭证。客服默认按真实履约事实合成规则答案，无需个人模型密钥。 [复验与恢复](#容器化演示) · [当前进度与验收](docs/ROADMAP.md#当前阶段与开工入口) · [技术架构](docs/ARCHITECTURE.md#当前有效决策)
 
 ## 从这里开始
 
@@ -87,7 +103,7 @@ Set-Location delivery
 
 > 突刺前/后治理指标快照显示 `settlement:query` 放行 `100` 次（`passedCount: 300 -> 400`）、精准限流 `200` 次（`blockedCount: 200 -> 400`、`degradedCount = 0`），全部 `429` 均返回标准 Problem JSON `code = "RATE_LIMITED"` 且零 `5xx` 异常。
 
-## 阶段 8 AI 智能客服与 120 用例离线 Eval 报告
+## 阶段 8 AI 智能客服与历史离线 Eval 报告
 
 - **架构与安全护栏（80% Java 核心 + 20% 独立 Python 服务）**：
   - **Java 侧（`delivery/`）**：`AiSupportFacadeService` 与 `AiSupportInternalFacadeController` 在 `REPEATABLE_READ` 只读事务下校验 `X-Internal-Service-Token` 与 HMAC-SHA256 签名的 `X-Parcel-Scope-Token`，严格剥离收件人完整地址、手机号、取件码与原始凭证；`AiSupportGateway` 通过 `crossLanguageExecutor` + Java 21 `HttpClient` 透传 `X-Trace-Id`，接入 Sentinel `ai:support` 5s 超时熔断降级，任何超时、异常或服务下线均平滑返回 `HTTP 200` 与服务端确定性生成的人工核实摘要（`manualSupport`）。
@@ -115,20 +131,33 @@ Set-Location delivery
 
 ## 容器化演示
 
-需要 PowerShell 7.4+ 和 Docker Compose v2。首次构建需联网获取镜像和依赖。从仓库根目录运行：
+从仓库根目录执行已启动场景检查，或复跑 CI 使用的独立冒烟。
 
 ```powershell
-pwsh -File scripts/demo.ps1
 pwsh -File scripts/demo.ps1 -Action Check
+pwsh -File scripts/demo.ps1 -Action Smoke -WebPort 5533
 ```
 
 脚本首次生成独立的 `.env.demo`、随机凭据、MySQL 库和数据卷。同一配置可重复运行。Compose 项目为 `delivery-interview-a`，MySQL、Redis、Java 和 Python 仅在容器网络内开放，Web 默认监听 [127.0.0.1:5517](http://127.0.0.1:5517)。首次装载前可加 `-SetupOnly` 检查五个服务的健康状态。Web 端口冲突时，初次运行可指定 `-WebPort 5527`，已有配置可编辑其中的 `WEB_HOST_PORT` 后重跑。
+
+冒烟使用随机项目名、临时随机配置和空 MySQL 卷，等待五个服务健康，经 nginx 校验员工登录与造数、收件人 OTP 登录、查件和规则客服。使用空闲端口，结束后自动清理本次项目。CI 失败时可下载 `compose-smoke-diagnostics`，其中记录步骤、HTTP 状态和脱敏后的服务日志分类。
+
+浏览器复验时，记录操作员扫码前后的调度待办数、收件人轨迹，以及关趟被拦截时提示的未结运单。Compose 冒烟的查件样例为已签收的 `000726080001`。其结果记录在 CI 或本机冒烟日志，返站操作以对应批次的浏览器与数据库验收记录为准。
 
 - 在员工登录页选择江岸调度员、配送员小陈或网点操作员，再手输 `.env.demo` 中的 `DELIVERY_DEMO_TEMPORARY_PASSWORD`。数据库中的账号密码保留在对应场景里。初始化后请保留配置文件。已有账号凭据不匹配时，使用原配置或建立新场景。
 - 在收件人页以张先生和李女士分别登录。并行演示使用普通窗口和无痕窗口。可查看张先生的 `000726080001` 签收记录，点击「查看签收凭证」打开合成样例，再从本票详情发起 AI 客服问答。默认使用规则客服，首次启动无需模型密钥。启用可选模型时，在专用配置文件同时填写 `LLM_API_KEY` 和 `LLM_MODEL`，按需配置 `LLM_PROXY`。
 - 状态检查逐票核对入站、有效实收、约定、草案和履约事件。001 已签收，002 在途，003 和 004 待返站，005 和 006 已发布待领，007 和 008 留在草案。路由、入站、实收、发布、领件、妥投和失败登记走真实业务 API。上门约定与签收样例链接由种子脚本写入合成库。北京时间跨日会创建当天的演示班次，前一天的待领授权按原规则过期，重跑保留已发生的操作。
 - 若要演示结算，装载运单后运行 `pwsh -File scripts/seed-settlement-demo.ps1 -EnvFile .env.demo`。脚本通过现有结算入口为 001 计提派费，为 007 追加合成扣减和申诉冲正。调度员可在「运单」中打开任意一票并选「结算流水」核对金额和原流水 ID，在「结算与冲正」查看筛选汇总及对账差异。返站和隔离待办从调度概览进入对应运单列表。 [调度概览截图](docs/screenshots/02-dispatcher-overview.png)
 - 演示 Swagger 入口为 [API 文档](http://127.0.0.1:5517/api-docs.html)。`/api/v1/system/metrics` 和 `/api/v1/system/prometheus` 需要网点调度员会话。
+
+如需一起复验派费，在演示场景已装载后运行以下命令，再用调度员账号进入「结算与冲正」，查询 `000726080007` 的扣减和冲正。将配置文件名和端口替换为当前场景使用的值。
+
+```powershell
+$credentialLine = Select-String -LiteralPath .env.demo -Pattern '^DELIVERY_DEMO_TEMPORARY_PASSWORD='
+$demoPassword = ($credentialLine.Line -split '=', 2)[1]
+& ./scripts/seed-settlement-demo.ps1 -ApiPort 5517 -DemoPassword $demoPassword
+Remove-Variable credentialLine, demoPassword
+```
 
 造数中断时先运行 `-Action Check` 查看逐票状态。已有部分装载的场景会停止写入，可用以下命令创建一个新的隔离库和卷。命令会显示切换目标和保留的旧卷，也会输出接续使用的新配置文件名。
 
@@ -144,5 +173,5 @@ pwsh -File scripts/demo.ps1 -Action Check -EnvFile .env.demo-<场景ID>
 
 完整合成场景使用上面的 Compose 演示。源码联调可沿用「本地开工冒烟」的 Java 和 Vite 命令。需要运行 Python 客服时，向 Java 和 Python 提供同一随机 `INTERNAL_SERVICE_TOKEN`，向 Java 提供另一独立随机 `AI_SUPPORT_SCOPE_SECRET`，再设置 `AI_SUPPORT_ENABLED=true`。两个凭据均至少 32 字符。Python 启动命令和可选模型配置见 [AI 客服说明](ai-agent-service/README.md)。
 
-- **离线验收命令**：Java 后端 `.\mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' verify`（202 项）；Python AI `.\.venv\Scripts\python.exe -m pytest`（26 项）与 `.\.venv\Scripts\python.exe eval\run_eval.py`（120 用例）；前端 `node --test tests/*.test.*`（49 项）与 `npm run build`。
+- **离线验收命令**：Java 后端 `.\mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' verify`，Linux CI 使用同仓库的 `bash ./mvnw`；Python AI `python -m pytest` 与 `python eval/run_eval.py --mode offline`；前端 `node --test tests/*.test.*` 与 `npm run build`。测试数量以当次报告为准。 [CI 工作流](.github/workflows/ci.yml)
 - **已知边界（真实外部联调保留项）**：真实硬件扫码枪、真实承运商签名密钥、高德实网、外部 RocketMQ Broker / XXL-JOB 管理端以及生产大模型 API Key 需在接入真实环境后补充联调。
