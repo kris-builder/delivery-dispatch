@@ -2,6 +2,7 @@
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError } from './api'
 import EtaPanel from './EtaPanel.vue'
+import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
 import TripPositionPanel from './TripPositionPanel.vue'
 import { activityLabel, elapsedLabel, getDispatchOverview, type DispatchOverview } from './dispatchOverview'
 import { actorLabel, displayMeta, eventTitle, getStaffParcel, holderLabel, type ParcelFilter, type StaffParcel } from './parcelBoard'
@@ -20,6 +21,7 @@ const selectedWaybill = ref('')
 const detailLoading = ref(false)
 const detailError = ref('')
 const detail = ref<StaffParcel | null>(null)
+const showSettlement = ref(false)
 const closeButton = ref<HTMLButtonElement | null>(null)
 let overviewRequest: AbortController | undefined
 let detailRequest: AbortController | undefined
@@ -63,6 +65,7 @@ async function openDetail(value: string) {
   detailLoading.value = true
   detailError.value = ''
   detail.value = null
+  showSettlement.value = false
   void nextTick(() => closeButton.value?.focus())
   try {
     const parcel = await getStaffParcel(trimmed, request.signal)
@@ -161,6 +164,9 @@ onUnmounted(() => {
         <p v-else-if="detailError" class="error" role="alert">{{ detailError }}</p>
         <template v-else-if="detail">
           <p>{{ displayMeta(detail.displayState).label }} · {{ holderLabel(detail.holder) }}</p>
+          <button type="button" :aria-expanded="showSettlement" @click="showSettlement = !showSettlement">结算流水</button>
+          <SettlementLedgerPanel v-if="showSettlement" :key="detail.parcelId" :waybill-no="detail.waybillNo"
+            @session-expired="emit('session-expired')" />
           <EtaPanel v-if="detail.displayState === 'OUT_FOR_DELIVERY' || detail.displayState === 'DELIVERED'"
             :key="detail.parcelId" :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
           <TripPositionPanel v-if="detail.displayState === 'OUT_FOR_DELIVERY'" :key="detail.parcelId"

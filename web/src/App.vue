@@ -9,8 +9,6 @@ import StationQueryPanel from './StationQueryPanel.vue'
 import InboundBatchPanel from './InboundBatchPanel.vue'
 import WaybillLookupPanel from './WaybillLookupPanel.vue'
 import AreaRulePanel from './AreaRulePanel.vue'
-import ExceptionPoolPanel from './ExceptionPoolPanel.vue'
-import HitlDeskPanel from './HitlDeskPanel.vue'
 import CourierWorkbenchPanel from './CourierWorkbenchPanel.vue'
 import StationReturnPanel from './StationReturnPanel.vue'
 import NetworkTransferPanel from './NetworkTransferPanel.vue'
@@ -64,7 +62,7 @@ const passwordInput = ref<HTMLInputElement | null>(null)
 const temporaryPassword = ref('')
 const newPassword = ref('')
 
-const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'transfers' | 'settlement' | 'tickets'>('overview')
+const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'transfers' | 'settlement'>('overview')
 const boardFilter = ref<ParcelFilter>()
 function gotoConsole(view: typeof consoleView.value, filter?: ParcelFilter) {
   boardFilter.value = filter
@@ -402,7 +400,6 @@ async function logout() {
               <button type="button" :aria-current="consoleView === 'inbound' ? 'page' : undefined" @click="gotoConsole('inbound')">入站批次</button>
               <button type="button" :aria-current="consoleView === 'transfers' ? 'page' : undefined" @click="gotoConsole('transfers')">驿站交接</button>
               <button type="button" :aria-current="consoleView === 'settlement' ? 'page' : undefined" @click="gotoConsole('settlement')">结算与冲正</button>
-              <button type="button" :aria-current="consoleView === 'tickets' ? 'page' : undefined" @click="gotoConsole('tickets')">客服工单</button>
             </nav>
             <div class="side-actions">
               <a class="cta-btn" href="./planning-draft.html">打开配送草案 →</a>
@@ -465,18 +462,7 @@ async function logout() {
                 <h2>结算与冲正</h2>
                 <p class="muted">不可变派费流水、扣罚申诉与冲正追溯</p>
               </header>
-              <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" />
-            </section>
-
-            <section v-else class="console-group" id="console-hitl">
-              <header class="group-head">
-                <h2>客服工单</h2>
-                <p class="muted">异常工单池 + 三栏人机协同坐席</p>
-              </header>
-              <div class="group-grid">
-                <ExceptionPoolPanel :key="`pool-${employee.employeeId}`" />
-                <HitlDeskPanel :key="`hitl-${employee.employeeId}`" />
-              </div>
+              <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" @session-expired="sessionExpired" />
             </section>
           </div>
         </div>

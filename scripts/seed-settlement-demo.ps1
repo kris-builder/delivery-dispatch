@@ -1,9 +1,24 @@
 param(
-    [Parameter(Mandatory)] [ValidateRange(1, 65535)] [int]$ApiPort,
-    [string]$DemoPassword = $(if ($env:DELIVERY_DEMO_TEMPORARY_PASSWORD) { $env:DELIVERY_DEMO_TEMPORARY_PASSWORD } else { 'Demo1234!' })
+    [ValidateRange(1, 65535)] [int]$ApiPort,
+    [string]$EnvFile,
+    [string]$DemoPassword
 )
 
 $ErrorActionPreference = 'Stop'
+if ($EnvFile) {
+    $config = ConvertFrom-StringData (Get-Content -LiteralPath $EnvFile -Encoding utf8 -Raw)
+    $configuredPort = 0
+    if (![int]::TryParse($config.WEB_HOST_PORT, [ref]$configuredPort) -or
+        $configuredPort -lt 1 -or $configuredPort -gt 65535 -or
+        ($ApiPort -and $ApiPort -ne $configuredPort) -or
+        !$config.DELIVERY_DEMO_TEMPORARY_PASSWORD -or $PSBoundParameters.ContainsKey('DemoPassword')) {
+        throw '请使用 demo.ps1 生成的场景配置。端口须与配置一致，密码由配置读取。'
+    }
+    $ApiPort = $configuredPort
+    $DemoPassword = $config.DELIVERY_DEMO_TEMPORARY_PASSWORD
+}
+if (!$ApiPort) { throw '请指定 -EnvFile 或 -ApiPort。' }
+if (!$DemoPassword) { $DemoPassword = $env:DELIVERY_DEMO_TEMPORARY_PASSWORD ?? 'Demo1234!' }
 $api = "http://127.0.0.1:$ApiPort/api/v1"
 
 function Submit-Api($Session, [string]$Path, [hashtable]$Body, [string]$OperationKey) {
@@ -17,7 +32,7 @@ function Submit-Api($Session, [string]$Path, [hashtable]$Body, [string]$Operatio
         -Body ([Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress)))
 }
 
-# Run after the showcase parcels have been loaded in the isolated demo environment.
+# 先通过 demo.ps1 装载合成运单。
 $dispatcher = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
 $courier = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
 $dispatcherInfo = Submit-Api $dispatcher '/employee-auth/login' @{ loginName = 'dispatcher-zhou'; password = $DemoPassword }

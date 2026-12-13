@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError } from './api'
 import EtaPanel from './EtaPanel.vue'
+import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
 import TripPositionPanel from './TripPositionPanel.vue'
 import { batchStaffEstimates, type EtaEstimate } from './etaApi'
 import { createStationTime } from './stationTime'
@@ -28,6 +29,7 @@ const error = ref('')
 type StateSelection = DisplayState | 'all'
 const bucket = ref<StateSelection>(props.initialFilter?.displayState ?? 'all')
 const detail = ref<BoardRow | null>(null)
+const detailView = ref<'tracking' | 'settlement'>('tracking')
 const query = ref('')
 const area = ref('')
 const activity = ref<ParcelActivity | ''>(props.initialFilter?.activity ?? '')
@@ -154,6 +156,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 async function openDetail(row: BoardRow) {
+  detailView.value = 'tracking'
   detail.value = row
   await nextTick()
   closeBtn.value?.focus()
@@ -247,7 +250,7 @@ onUnmounted(() => {
               tabindex="0"
               :class="{ selected: detail?.parcelId === row.parcelId }"
               @click="openDetail(row)"
-              @keydown.enter="openDetail(row)"
+              @keydown.enter.prevent="openDetail(row)"
             >
               <td><code class="waybill-code" translate="no">{{ row.waybillNo }}</code></td>
               <td>{{ row.parcel.recipientName || '—' }}<br v-if="row.parcel.maskedPhone" />{{ row.parcel.maskedPhone }}</td>
@@ -272,7 +275,11 @@ onUnmounted(() => {
             <strong translate="no">{{ detail.waybillNo }}</strong>
             <button type="button" ref="closeBtn" aria-label="关闭详情" @click="closeDetail">✕</button>
           </header>
-          <template v-if="detail">
+          <div class="drawer-views" role="group" aria-label="运单详情内容">
+            <button type="button" :aria-pressed="detailView === 'tracking'" @click="detailView = 'tracking'">履约详情</button>
+            <button type="button" :aria-pressed="detailView === 'settlement'" @click="detailView = 'settlement'">结算流水</button>
+          </div>
+          <template v-if="detailView === 'tracking'">
             <p class="detail-meta">入站状态：{{ detail.inboundLabel }}</p>
             <p class="detail-meta">当前保管方：{{ holderLabel(detail.parcel.holder) }}</p>
             <p class="detail-meta">片区：{{ detail.areaName }}</p>
@@ -285,24 +292,28 @@ onUnmounted(() => {
               :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
             <EtaPanel v-if="detail.bucket === 'DELIVERED'" :key="detail.parcelId" :parcel-id="detail.parcelId"
               @session-expired="emit('session-expired')" />
-            <h3 class="panel-title">物流详情</h3>
-            <p v-if="!detail.parcel.events.length" class="empty-state">暂无履约事件。</p>
-            <ol v-else class="v-timeline" aria-label="物流详情（北京时间）">
-              <li v-for="(event, index) in [...detail.parcel.events].reverse()" :key="index" class="v-node"
-                  :class="{ latest: index === 0, done: index > 0 }">
-                <span class="v-dot" aria-hidden="true" />
-                <div class="v-content">
-                  <div class="v-head">
-                    <strong>{{ eventTitle(event.type) }}</strong>
-                    <span v-if="index === 0" class="badge badge--blue">最新</span>
+            <slot name="parcel-trace" :parcel-id="detail.parcelId" :waybill-no="detail.waybillNo">
+              <h3 class="panel-title">物流详情</h3>
+              <p v-if="!detail.parcel.events.length" class="empty-state">暂无履约事件。</p>
+              <ol v-else class="v-timeline" aria-label="物流详情（北京时间）">
+                <li v-for="(event, index) in [...detail.parcel.events].reverse()" :key="index" class="v-node"
+                    :class="{ latest: index === 0, done: index > 0 }">
+                  <span class="v-dot" aria-hidden="true" />
+                  <div class="v-content">
+                    <div class="v-head">
+                      <strong>{{ eventTitle(event.type) }}</strong>
+                      <span v-if="index === 0" class="badge badge--blue">最新</span>
+                    </div>
+                    <p v-if="event.actorName || event.actorRole" class="detail-meta">{{ actorLabel(event.actorName, event.actorRole) }}</p>
+                    <time :datetime="event.occurredAt">{{ stationTime.format(event.occurredAt) }}</time>
                   </div>
-                  <p v-if="event.actorName || event.actorRole" class="detail-meta">{{ actorLabel(event.actorName, event.actorRole) }}</p>
-                  <time :datetime="event.occurredAt">{{ stationTime.format(event.occurredAt) }}</time>
-                </div>
-              </li>
-            </ol>
-            <p class="tz-note">所有节点均按北京时间（UTC+08:00）展示。</p>
+                </li>
+              </ol>
+              <p class="tz-note">所有节点均按北京时间（UTC+08:00）展示。</p>
+            </slot>
           </template>
+          <SettlementLedgerPanel v-else :key="detail.parcelId" :waybill-no="detail.waybillNo"
+            @session-expired="emit('session-expired')" />
         </aside>
       </div>
     </div>
@@ -399,6 +410,12 @@ onUnmounted(() => {
   animation: board-fade var(--dur-enter, 240ms) var(--ease-out, ease-out);
 }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.drawer-views { display: flex; gap: 8px; margin-bottom: 12px; }
+.drawer-views button[aria-pressed="true"] {
+  background: var(--c-blue-soft);
+  color: var(--c-brand-strong);
+  font-weight: 600;
+}
 @media (max-width: 920px) {
   .board-layout, .board-layout.with-detail { grid-template-columns: 1fr; }
   .board-buckets { grid-auto-flow: column; grid-auto-columns: max-content; overflow-x: auto; }

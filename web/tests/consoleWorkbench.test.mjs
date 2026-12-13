@@ -98,6 +98,7 @@ test('运单视图为状态桶 + 主表 + 侧滑详情结构', () => {
   assert.match(template, /aria-label="搜索运单号或收件地址"/)
   assert.match(template, /with-detail/)
   assert.match(template, /aria-sort/)
+  assert.match(template, /@keydown\.enter\.prevent="openDetail\(row\)"/)
 })
 
 test('工作台当前页排序时无更新时间沉底', () => {
@@ -329,7 +330,8 @@ test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t
   const parcelBoard = loadModule('parcelBoard', { './api': api })
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
-    './api': api, './EtaPanel.vue': {}, './TripPositionPanel.vue': {}, './etaApi': { batchStaffEstimates },
+    './api': api, './EtaPanel.vue': {}, './TripPositionPanel.vue': {}, './SettlementLedgerPanel.vue': {},
+    './etaApi': { batchStaffEstimates },
     './stationTime': { createStationTime }, './parcelBoard': parcelBoard,
   })
   const latestAt = '2026-12-08T18:00:00+08:00'
@@ -365,6 +367,15 @@ test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t
   assert.match(panel.etaLabel(row), /18:00.*18:30/)
   await panel.openDetail(row)
   assert.equal(panel.detail.value.parcel.events[0].actorName, '陈**')
+  assert.equal(panel.detailView.value, 'tracking')
+  panel.detailView.value = 'settlement'
+  const html = await renderTemplate('ParcelBoardPanel.vue', panel, {
+    SettlementLedgerPanel: { props: ['waybillNo'], template: '<p>结算范围 {{ waybillNo }}</p>' },
+  })
+  assert.match(html, /结算范围 000007/)
+  assert.doesNotMatch(html, /物流详情（北京时间）/)
+  await panel.openDetail(row)
+  assert.equal(panel.detailView.value, 'tracking')
   assert.equal(fetch.mock.callCount(), 2)
 })
 
@@ -378,6 +389,7 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
   }
   const panel = setupPanel('DispatchOverviewPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} }, './api': api,
+    './SettlementLedgerPanel.vue': {},
     './dispatchOverview': loadModule('dispatchOverview', { './api': api }),
     './EtaPanel.vue': {}, './TripPositionPanel.vue': {},
     './parcelBoard': loadModule('parcelBoard', { './api': api }), './stationTime': loadModule('stationTime'),
@@ -412,7 +424,8 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
 test('指标下钻沿用服务器返回的业务日，查询失败不渲染空列表', async t => {
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
-    './api': api, './EtaPanel.vue': {}, './TripPositionPanel.vue': {}, './etaApi': { batchStaffEstimates },
+    './api': api, './EtaPanel.vue': {}, './TripPositionPanel.vue': {}, './SettlementLedgerPanel.vue': {},
+    './etaApi': { batchStaffEstimates },
     './stationTime': loadModule('stationTime'), './parcelBoard': loadModule('parcelBoard', { './api': api }),
   }, { initialFilter: { activity: 'DELIVERED', businessDate: '2026-12-11' } })
   const fetch = t.mock.method(globalThis, 'fetch', async () => json({ detail: '运单查询超时' }, 503))
@@ -441,5 +454,7 @@ test('调度概览透传服务器下钻筛选，演示入口仍受可用性控�
   assert.doesNotMatch(source, /loadOverview|\.slice\(0, 30\)|signRate|stale24/)
   const side = template.split('<nav class="side-nav"')[1]?.split('</nav>')[0]
   assert.match(side ?? '', /<button type="button"[^>]*>运单<\/button>/)
+  assert.doesNotMatch(side ?? '', /客服工单/)
+  assert.match(template, /<SettlementLedgerPanel[^>]+@session-expired="sessionExpired"/)
   assert.doesNotMatch(side ?? '', /<a href="#console-/)
 })

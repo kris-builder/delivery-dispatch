@@ -90,16 +90,15 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
 
 <template>
   <section class="panel settlement" aria-label="派费结算与冲正台账">
-    <h2>派费结算与冲正台账</h2>
-    <form class="settle-filters" @submit.prevent="applyLedgerFilters">
-      <label v-if="waybillNo === undefined">运单号<input v-model="draft.waybillNo" maxlength="64" placeholder="精确匹配" /></label>
-      <p v-else>运单 <strong class="mono">{{ waybillNo }}</strong></p>
+    <h2 v-if="waybillNo === undefined">派费结算与冲正台账</h2>
+    <form v-if="waybillNo === undefined" class="settle-filters" @submit.prevent="applyLedgerFilters">
+      <label>运单号<input v-model="draft.waybillNo" maxlength="64" placeholder="精确匹配" /></label>
       <label>配送员 ID<input v-model="draft.workerId" inputmode="numeric" pattern="[0-9]+" /></label>
       <label>开始日期<input v-model="draft.startDate" type="date" /></label>
       <label>结束日期<input v-model="draft.endDate" type="date" /></label>
       <button type="submit">查询台账</button>
     </form>
-    <p class="muted">业务日期按北京时间。日期留空时，按运单查全部历史，台账总览查当天。</p>
+    <p v-if="waybillNo === undefined" class="muted">业务日期按北京时间。日期留空时，按运单查全部历史，台账总览查当天。</p>
 
     <section aria-label="结算汇总">
       <h3>筛选范围汇总</h3>
@@ -119,6 +118,19 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
       <p v-if="ledgerStatus" role="status">{{ ledgerStatus }}</p>
       <template v-else-if="ledger">
         <p v-if="!ledger.items.length" role="status">筛选范围内暂无结算流水。</p>
+        <ul v-else-if="waybillNo !== undefined" class="parcel-ledger">
+          <li v-for="row in ledger.items" :key="row.id">
+            <div class="parcel-entry-head">
+              <strong>{{ name(row.bizType) }}</strong>
+              <strong class="mono">{{ money(row.amount, row.currency) }}</strong>
+            </div>
+            <div class="muted">{{ row.businessDate }} · 配送员 {{ row.accountId }}</div>
+            <div>流水 <code>{{ row.id }}</code></div>
+            <div v-if="row.refLedgerId">原流水 <code>{{ row.refLedgerId }}</code></div>
+            <div v-if="row.sourceEventId">来源事件 <code>{{ row.sourceEventId }}</code></div>
+            <div v-if="row.remark">{{ row.remark }}</div>
+          </li>
+        </ul>
         <div v-else class="table-wrap">
           <table class="settle-table">
             <thead>
@@ -193,6 +205,9 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
 .settle-metric { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-surface-2); }
 .settle-metric span { font-size: 12px; color: var(--c-muted); }
 .settle-metric strong, .mono { font-family: var(--font-mono); }
+.parcel-ledger { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.parcel-ledger li { padding: 10px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.parcel-entry-head { display: flex; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; }
 .table-wrap { overflow-x: auto; }
 .settle-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .settle-table th, .settle-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--c-border); white-space: nowrap; }
