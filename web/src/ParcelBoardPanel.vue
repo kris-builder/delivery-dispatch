@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError } from './api'
 import EtaPanel from './EtaPanel.vue'
+import ParcelTracePanel from './ParcelTracePanel.vue'
 import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
 import TripPositionPanel from './TripPositionPanel.vue'
 import { batchStaffEstimates, type EtaEstimate } from './etaApi'
@@ -292,6 +293,7 @@ onUnmounted(() => {
               :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
             <EtaPanel v-if="detail.bucket === 'DELIVERED'" :key="detail.parcelId" :parcel-id="detail.parcelId"
               @session-expired="emit('session-expired')" />
+            <ParcelTracePanel :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
             <slot name="parcel-trace" :parcel-id="detail.parcelId" :waybill-no="detail.waybillNo">
               <h3 class="panel-title">物流详情</h3>
               <p v-if="!detail.parcel.events.length" class="empty-state">暂无履约事件。</p>

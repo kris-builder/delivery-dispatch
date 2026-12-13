@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import EtaPanel from './EtaPanel.vue'
+import ParcelTracePanel from './ParcelTracePanel.vue'
 import TripPositionPanel from './TripPositionPanel.vue'
 import { ApiError } from './api'
 import { actorLabel, displayMeta, eventTitle, getStaffParcel, holderLabel, type StaffParcel } from './parcelBoard'
@@ -86,6 +87,7 @@ function formatTime(value: string) {
           <dd>{{ pendingAreaReasons[result.pendingAreaReason] }}</dd>
         </template>
       </dl>
+      <ParcelTracePanel v-if="result.parcelId" :parcel-id="result.parcelId" @session-expired="emit('session-expired')" />
       <EtaPanel v-if="result.parcelId" :key="result.parcelId" :parcel-id="result.parcelId"
         @session-expired="emit('sessionExpired')" />
       <TripPositionPanel :key="'position-' + result.parcelId" :parcel-id="result.parcelId"
