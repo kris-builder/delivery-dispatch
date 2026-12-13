@@ -211,6 +211,13 @@ try {
   await button(overview, /^待返站\s+1$/).click()
   await dispatcher.getByRole('row').filter({ hasText: target }).getByText('待返站', { exact: true }).waitFor()
 
+  await button(dispatcher, '调度概览').click()
+  await field(overview, '完整运单号').fill(target)
+  await button(overview, '查件').click()
+  await overview.getByText(/^待返站 · /).waitFor()
+  await button(overview, '结算流水').click()
+  await overview.getByText('筛选范围内暂无结算流水。', { exact: true }).waitFor()
+
   await recipient.addInitScript(() => {
     const fetch = window.fetch.bind(window)
     window.fetch = async (...args) => {
@@ -290,12 +297,9 @@ try {
   assert.equal(snapshot('after-retries'), committed)
 
   await dispatcher.setViewportSize({ width: 1366, height: 768 })
-  await dispatcher.reload()
-  const pendingZero = button(overview, /^待返站\s+0$/)
-  await pendingZero.waitFor()
   await assertPending(0)
-  await field(overview, '完整运单号').fill(target)
-  await button(overview, '查件').click()
+  await button(overview, /^待返站\s+0$/).waitFor()
+  await overview.getByText('筛选范围内暂无结算流水。', { exact: true }).waitFor()
   await overview.getByText(/^已收回 · /).waitFor()
   for (const event of ['网点已收回问题件', '本次派送未成功']) {
     const node = overview.locator('.v-node').filter({ hasText: event })
@@ -304,8 +308,6 @@ try {
   const trace = overview.getByRole('region', { name: '保管与异常追溯' })
   await trace.getByRole('heading', { name: '交接记录' }).waitFor()
   await trace.getByText('第 1 次 · 联系不上收件人', { exact: true }).waitFor()
-  await button(overview, '结算流水').click()
-  await overview.getByText('筛选范围内暂无结算流水。', { exact: true }).waitFor()
   await button(overview, '结算流水').click()
   await capture(dispatcher, '07-dispatch-returned-1366')
 
