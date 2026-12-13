@@ -22,12 +22,12 @@ if (!$DemoPassword) { $DemoPassword = $env:DELIVERY_DEMO_TEMPORARY_PASSWORD ?? '
 $api = "http://127.0.0.1:$ApiPort/api/v1"
 
 function Submit-Api($Session, [string]$Path, [hashtable]$Body, [string]$OperationKey) {
-    $csrf = Invoke-RestMethod "$api/auth/csrf" -WebSession $Session -TimeoutSec 15
+    $csrf = Invoke-RestMethod "$api/auth/csrf" -WebSession $Session -NoProxy -TimeoutSec 15
     $headers = @{ $csrf.headerName = $csrf.token }
     if ($OperationKey) {
         $headers['Idempotency-Key'] = $OperationKey
     }
-    Invoke-RestMethod "$api$Path" -Method Post -WebSession $Session -Headers $headers `
+    Invoke-RestMethod "$api$Path" -Method Post -WebSession $Session -NoProxy -Headers $headers `
         -ContentType 'application/json; charset=utf-8' -TimeoutSec 15 `
         -Body ([Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress)))
 }
