@@ -7,11 +7,12 @@ const props = defineProps<{
   batchId: string
   quarantineId: string
   missingLabel: boolean
+  damaged: boolean
   batches: { id: string; sourceBatchNo: string }[]
 }>()
 const emit = defineEmits<{ cancel: []; reviewed: []; sessionExpired: [] }>()
 const stationTime = createStationTime()
-const decision = ref<'RELEASE' | 'RETURN'>('RELEASE')
+const decision = ref<'RELEASE' | 'RETURN' | 'WRITEOFF'>(props.damaged ? 'RETURN' : 'RELEASE')
 const targetBatchId = ref('')
 const waybillNo = ref('')
 const identityConfirmed = ref(false)
@@ -68,8 +69,9 @@ async function submit() {
       <legend>上游核对</legend>
       <label>核对结果
         <select v-model="decision">
-          <option value="RELEASE">本站应收，放行入站</option>
-          <option value="RETURN">错发，已交回上游</option>
+          <option v-if="!damaged" value="RELEASE">本站应收，放行入站</option>
+          <option value="RETURN">{{ damaged ? '破损件已交回上游' : '错发，已交回上游' }}</option>
+          <option v-if="damaged" value="WRITEOFF">报损处置已完成</option>
         </select>
       </label>
       <template v-if="decision === 'RELEASE'">
@@ -88,13 +90,16 @@ async function submit() {
           <input v-model="identityConfirmed" type="checkbox" required> 已核对运单与现场实物为同一件
         </label>
       </template>
-      <label>上游核实依据 <input v-model="evidence" maxlength="500" required></label>
+      <label>{{ decision === 'RELEASE' ? '上游核实依据' : '处置说明或凭证' }}
+        <input v-model="evidence" maxlength="500" required>
+      </label>
       <label>核实时间（北京时间，留空使用当前时间）
         <input v-model="verifiedAt" type="datetime-local">
       </label>
     </fieldset>
     <div class="review-actions">
-      <button :disabled="saving">{{ attempt ? '重试原核对' : decision === 'RELEASE' ? '确认放行' : '确认已交回' }}</button>
+      <button :disabled="saving">{{ attempt ? '重试原核对' : decision === 'RELEASE' ? '确认放行'
+        : decision === 'WRITEOFF' ? '确认报损结案' : '确认已交回' }}</button>
       <button v-if="!attempt" type="button" @click="emit('cancel')">取消</button>
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>

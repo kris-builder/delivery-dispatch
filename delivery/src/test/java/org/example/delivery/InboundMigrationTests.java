@@ -66,7 +66,17 @@ class InboundMigrationTests {
                 FROM inbound_receipt WHERE id = 9001
                 """).update();
         Flyway.configure().dataSource(dataSource).target("12").load().migrate();
+        Flyway.configure().dataSource(dataSource).target("28").load().migrate();
+        jdbc.sql("""
+                INSERT INTO area_rule (network_id, street, community, area_id, updated_by)
+                SELECT network_id, '迁移测试路', '迁移测试小区', id, :operator FROM delivery_area WHERE id = :area
+                """).param("operator", operatorId).param("area", areaId).update();
         Flyway.configure().dataSource(dataSource).load().migrate();
+        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '29' AND success = 1")
+                .query(Integer.class).single());
+        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM area_rule WHERE street = '迁移测试路' AND area_id = :area")
+                .param("area", areaId).query(Integer.class).single());
+        assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM area_grid_rule").query(Integer.class).single());
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM delivery_agreement").query(Integer.class).single());
         assertEquals(priorReceipt, jdbc.sql(receiptState).query(String.class).single());
         assertEquals(1, jdbc.sql("""

@@ -57,7 +57,7 @@ class AreaRuleController {
         return rules.change(context(employee), employee.accountId(), id, areaId(input.areaId()), input.active());
     }
 
-    private static long areaId(String id) {
+    static long areaId(String id) {
         try {
             long areaId = Long.parseLong(id);
             if (areaId > 0) return areaId;
@@ -67,7 +67,7 @@ class AreaRuleController {
         throw new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请选择有效的片区标识。");
     }
 
-    private static StaffContext context(EmployeePrincipal employee) {
+    static StaffContext context(EmployeePrincipal employee) {
         return new StaffContext(employee.unitId(), employee.role());
     }
 

@@ -76,7 +76,12 @@ class InboundController {
     ResponseEntity<InboundReceipts.Receipt> scan(@AuthenticationPrincipal EmployeePrincipal employee,
                                                  @PathVariable long batchId, @RequestBody ScanInput input,
                                                  @RequestHeader("Idempotency-Key") String key) {
-        var operation = receipts.scan(employee, batchId, input.waybillNo(), input.brandCode(), input.brandPayload(), key);
+        JsonNode confirm = input.quarantineIfUnlisted();
+        if (confirm != null && !confirm.isNull() && !confirm.isBoolean()) {
+            throw InboundBatches.invalid("是否隔离清单外包裹必须为布尔值。");
+        }
+        var operation = receipts.scan(employee, batchId, input.waybillNo(), input.brandCode(), input.brandPayload(),
+                confirm != null && confirm.asBoolean(), key, quarantines::registerFromScan);
         var result = operation.result();
         return operation.status() == 201
                 ? ResponseEntity.created(URI.create("/api/v1/staff/inbound-receipts/" + result.receiptId())).body(result)
@@ -165,5 +170,5 @@ class InboundController {
 
     record HomeStagingDetail(String batchId, List<HomeStagingCandidates.Candidate> candidates) {}
     record AssignmentInput(long areaId) {}
-    record ScanInput(JsonNode waybillNo, JsonNode brandCode, JsonNode brandPayload) {}
+    record ScanInput(JsonNode waybillNo, JsonNode brandCode, JsonNode brandPayload, JsonNode quarantineIfUnlisted) {}
 }

@@ -41,8 +41,11 @@ class InboundReceipts {
     private static final RowMapper<Receipt> RECEIPT_MAPPER = (row, index) -> {
         String areaId = row.getString("address_area_id");
         String reason = row.getString("pending_area_reason");
-        String status = "QUARANTINED".equals(row.getString("stage")) ? "QUARANTINED"
-                : areaId == null ? "PENDING_AREA" : "RECEIVED";
+        String stage = row.getString("stage");
+        String status = switch (stage) {
+            case "QUARANTINED", "RETURNED_UPSTREAM", "DAMAGED_CLOSED" -> stage;
+            default -> areaId == null ? "PENDING_AREA" : "RECEIVED";
+        };
         return new Receipt(status, row.getString("id"), row.getString("batch_id"),
                 row.getString("waybill_no"), BeijingTime.fromDatabase(row.getObject("received_at", LocalDateTime.class)),
                 row.getString("received_by"), areaId == null ? null : new ReceiptArea(areaId, row.getString("address_area_name")),
@@ -74,31 +77,54 @@ class InboundReceipts {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Operation scan(EmployeePrincipal employee, long batchId, JsonNode waybillNo, JsonNode brandCode,
-                          JsonNode brandPayload, String key) {
+                          JsonNode brandPayload, boolean quarantineIfUnlisted, String key,
+                          UnlistedRegistration registerUnlisted) {
         requireOperator(employee);
         OperationReceipts.requireOperationKey(key);
         batches.requireBatch(employee.unitId(), batchId);
-        var input = waybills.parse(waybillNo, brandCode, brandPayload);
-        String waybill = input.waybillNo();
-        // Preserve operation receipts hashed before branded scans were introduced.
-        byte[] hash = OperationReceipts.hash(input.brandCode() == null
-                ? (batchId + "\n" + waybill).getBytes(StandardCharsets.UTF_8)
-                : json.writeValueAsBytes(new BrandedScan(batchId, input)));
-        var operation = operations.reserveOperation(employee.accountId(), COMMAND, key, hash);
-        if (operation.result() != null) {
+        String waybill = InboundBatches.requiredText(waybillNo, 64, "运单号");
+        boolean hasBrandData = BrandWaybillAdapterFactory.hasBrandCode(brandCode)
+                || (brandPayload != null && !brandPayload.isNull());
+        // Keep existing strict scan hashes. Confirmation is a different request with its own idempotency key.
+        byte[] hash = OperationReceipts.hash(quarantineIfUnlisted
+                ? json.writeValueAsBytes(new ConfirmedScan(batchId, waybill, brandCode, brandPayload))
+                : (batchId + "\n" + waybill).getBytes(StandardCharsets.UTF_8));
+        boolean deferredHash = hasBrandData && !quarantineIfUnlisted;
+        var operation = deferredHash
+                ? operations.reserveOperationForDeferredHash(employee.accountId(), COMMAND, key)
+                : operations.reserveOperation(employee.accountId(), COMMAND, key, hash);
+        if (!deferredHash && operation.result() != null) {
             return json.readValue(operation.result(), Operation.class);
         }
-        var parcel = lockParcel(employee.unitId(), waybill).orElseThrow(InboundReceipts::unlisted);
-        var active = activeReceipt(parcel.id());
-        if (active.isEmpty() && "QUARANTINED".equals(parcel.stage())) {
-            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "WAYBILL_QUARANTINED", "此件已暂存，等待上游核对。");
+        var parcel = lockParcel(employee.unitId(), waybill).orElse(null);
+        if (parcel == null && !quarantineIfUnlisted) {
+            throw unlisted();
         }
+        Waybill input = hasBrandData ? waybills.parse(waybill, brandCode, brandPayload,
+                parcel == null ? null : parcel.metadata().brandCode()) : null;
+        if (deferredHash) {
+            operations.bindOrVerifyHash(operation, input.brandCode() == null ? hash
+                    : OperationReceipts.hash(json.writeValueAsBytes(new BrandedScan(batchId, input))));
+            if (operation.result() != null) {
+                return json.readValue(operation.result(), Operation.class);
+            }
+        }
+        var active = parcel == null ? Optional.<Receipt>empty() : activeReceipt(parcel.id());
         LocalDateTime now = BeijingTime.now();
         Operation response;
         if (active.isPresent()) {
-            parcel.metadata().merge(input);
+            if (input != null) {
+                parcel.metadata().merge(input);
+            }
             response = new Operation(200, active.get().asDuplicate());
+        } else if (quarantineIfUnlisted && (parcel == null || !isExpected(parcel.id()))) {
+            var quarantine = registerUnlisted.register(employee, batchId, waybill, parcel, input, operation.id(), now);
+            response = new Operation(200, new Receipt("QUARANTINED", null, Long.toString(batchId), waybill,
+                    null, null, null, null, false, null, quarantine));
         } else {
+            if ("QUARANTINED".equals(parcel.stage())) {
+                throw new ApiProblems.Failure(HttpStatus.CONFLICT, "WAYBILL_QUARANTINED", "此件已暂存，等待上游核对。");
+            }
             response = new Operation(201, createReceipt(employee, batchId, parcel, waybill, operation.id(), now,
                     Action.RECEIVE, employee.accountId(), input));
         }
@@ -144,8 +170,7 @@ class InboundReceipts {
 
     Receipt createReceipt(EmployeePrincipal employee, long batch, LockedParcel parcel, String waybill, long operation,
                           LocalDateTime now, Action action, long creditedEmployee) {
-        return createReceipt(employee, batch, parcel, waybill, operation, now, action, creditedEmployee,
-                new Waybill(waybill, null, null));
+        return createReceipt(employee, batch, parcel, waybill, operation, now, action, creditedEmployee, null);
     }
 
     private Receipt createReceipt(EmployeePrincipal employee, long batch, LockedParcel locked, String waybill,
@@ -158,9 +183,9 @@ class InboundReceipts {
                         row.getString("recipient_phone"), row.getString("recipient_name"), row.getString("street"), row.getString("community"),
                         row.getString("address"))).optional().orElseThrow(() -> wrongBatch(parcel));
         String nextStage = ParcelStateMachine.advance(locked.stage(), action);
-        var metadata = locked.metadata().merge(input);
+        var metadata = input == null ? locked.metadata() : locked.metadata().merge(input);
         boolean damaged = action == Action.QUARANTINE;
-        Match match = damaged ? null : matchAddress(employee.unitId(), expected);
+        Match match = damaged ? null : matchArea(employee.unitId(), metadata, expected);
         Long areaId = match == null || match.area() == null ? null : match.area().id();
         String name = areaId == null ? null : match.area().name();
         PendingReason pending = match == null ? null : match.pendingReason();
@@ -245,13 +270,10 @@ class InboundReceipts {
                 .param("event", event).param("now", now).update();
     }
 
-    private Match matchAddress(long network, ExpectedAddress address) {
-        if (address.street() == null || address.community() == null) {
-            return new Match(null, PendingReason.MISSING_ADDRESS);
-        }
+    private Match matchArea(long network, Metadata metadata, ExpectedAddress address) {
         return matcher.orElseThrow(() -> new ApiProblems.Failure(HttpStatus.SERVICE_UNAVAILABLE,
                         "DEPENDENCY_UNAVAILABLE", "片区匹配服务尚未就绪，请稍后用原操作重试。"))
-                .match(network, address.street(), address.community());
+                .match(network, metadata.brandCode(), metadata.gridCode(), address.street(), address.community());
     }
 
     boolean isExpected(long parcel) {
@@ -282,14 +304,26 @@ class InboundReceipts {
 
     private record ExpectedAddress(String phone, String name, String street, String community, String address) {}
     private record BrandedScan(long batchId, Waybill waybill) {}
+    private record ConfirmedScan(long batchId, String waybillNo, JsonNode brandCode, JsonNode brandPayload) {}
+    interface UnlistedRegistration {
+        InboundQuarantines.Quarantine register(EmployeePrincipal employee, long batch, String waybill,
+                                               LockedParcel parcel, Waybill input, long operation, LocalDateTime now);
+    }
     record LockedParcel(long id, String stage, Metadata metadata, long version) {}
     record Operation(int status, Receipt result) {}
     record ReceiptArea(String id, String name) {}
     record Receipt(String status, String receiptId, String batchId, String waybillNo, OffsetDateTime receivedAt,
                    String receivedBy, ReceiptArea area, PendingReason pendingAreaReason, boolean voided,
-                   @JsonInclude(JsonInclude.Include.NON_NULL) String parcelVersion) {
+                   @JsonInclude(JsonInclude.Include.NON_NULL) String parcelVersion,
+                   @JsonInclude(JsonInclude.Include.NON_NULL) InboundQuarantines.Quarantine quarantine) {
+        Receipt(String status, String receiptId, String batchId, String waybillNo, OffsetDateTime receivedAt,
+                String receivedBy, ReceiptArea area, PendingReason pendingAreaReason, boolean voided, String parcelVersion) {
+            this(status, receiptId, batchId, waybillNo, receivedAt, receivedBy, area, pendingAreaReason,
+                    voided, parcelVersion, null);
+        }
+
         Receipt asDuplicate() {
-            if ("QUARANTINED".equals(status)) return this;
+            if (!"RECEIVED".equals(status) && !"PENDING_AREA".equals(status)) return this;
             return new Receipt("ALREADY_RECEIVED", receiptId, batchId, waybillNo, receivedAt,
                     receivedBy, area, pendingAreaReason, voided, parcelVersion);
         }

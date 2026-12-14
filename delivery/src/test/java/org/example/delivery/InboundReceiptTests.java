@@ -22,6 +22,8 @@ import org.example.delivery.time.BeijingTime;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -382,6 +384,8 @@ class InboundReceiptTests {
                     SELECT c.employee_id FROM sort_credit c WHERE c.receipt_id = :receipt
                     """).param("receipt", released.path("receiptId").asText()).query(String.class).single());
             var wrong = reportUnlisted(operator, originBatch, "00098004");
+            assertEquals("INBOUND_REVIEW_BLOCKED", expect(409, dispatcher.post(review(originBatch, wrong.path("id").asText()),
+                    Map.of("decision", "WRITEOFF", "evidence", "清单外件"), csrf, "review-wrong-writeoff")).path("code").asText());
             var returned = expect(200, dispatcher.post(review(originBatch, wrong.path("id").asText()),
                     Map.of("decision", "RETURN", "evidence", "核实错发并交回承运方"), csrf, "review-return"));
             assertEquals("RETURNED", returned.path("status").asText());
@@ -420,6 +424,68 @@ class InboundReceiptTests {
             expect(409, dispatcher.post(review(batch, another.path("id").asText()), payload, csrf, "review-identity-duplicate"));
             assertEquals(2, countForBatch("inbound_receipt", batch));
             assertEquals(1, countForBatch("sort_credit", batch));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "RETURN, RETURNED, RETURNED_UPSTREAM, INBOUND_RETURNED_UPSTREAM",
+        "WRITEOFF, DAMAGED_CLOSED, DAMAGED_CLOSED, INBOUND_DAMAGE_CLOSED"
+    })
+    void closesDamagedQuarantineWithoutReleasingOrCountingAnotherReceipt(
+            String decision, String quarantineStatus, String stage, String event) throws Exception {
+        String waybill = "DAMAGE-" + decision;
+        String batch = importBatch("CLOSE-" + waybill, List.of(line(waybill, "东")));
+        try (var operator = login(port, "operator-xu"); var dispatcher = login(port, "dispatcher-zhou")) {
+            var q = expect(200, operator.post(quarantine(batch),
+                    Map.of("kind", "DAMAGED", "waybillNo", waybill, "note", "物品破损"),
+                    operator.csrf(), "report-" + waybill));
+            String id = q.path("id").asText();
+            String originalReceipt = jdbc.sql("SELECT receipt_id FROM inbound_quarantine WHERE id = :id")
+                    .param("id", id).query(String.class).single();
+            String path = review(batch, id);
+            var csrf = dispatcher.csrf();
+            expect(400, dispatcher.post(path, Map.of("decision", decision, "evidence", " "), csrf, "no-proof-" + waybill));
+            assertEquals("INBOUND_REVIEW_BLOCKED", expect(409, dispatcher.post(path,
+                    Map.of("decision", "RELEASE", "identityConfirmed", true, "targetBatchId", batch, "evidence", "已核实"),
+                    csrf, "no-release-" + waybill)).path("code").asText());
+            var input = Map.of("decision", decision, "evidence", "已完成处置，凭证 " + waybill);
+            expect(403, operator.post(path, input, operator.csrf(), "operator-" + waybill));
+            String key = "close-" + waybill;
+            var closed = expect(200, dispatcher.post(path, input, csrf, key));
+            assertEquals(closed, expect(200, dispatcher.post(path, input, csrf, key)));
+            assertEquals(closed, expect(200, dispatcher.post(path, input, csrf, key + "-retry")));
+            assertEquals("INBOUND_REVIEW_BLOCKED", expect(409, dispatcher.post(path,
+                    Map.of("decision", decision, "evidence", "另一份凭证"), csrf, key + "-changed")).path("code").asText());
+            assertEquals(quarantineStatus, closed.path("status").asText());
+            assertEquals(originalReceipt, closed.path("receiptId").asText());
+            assertEquals(input.get("evidence"), closed.path("evidence").asText());
+            assertEquals(expect(200, dispatcher.get("/auth/session")).path("employeeId"), closed.path("reviewedBy"));
+            assertEquals(ZoneOffset.ofHours(8), OffsetDateTime.parse(closed.path("reviewedAt").asText()).getOffset());
+
+            var detail = expect(200, dispatcher.get(BATCHES + "/" + batch));
+            assertEquals(quarantineStatus, detail.path("quarantines").get(0).path("status").asText());
+            assertEquals(q.path("reportedBy"), detail.path("quarantines").get(0).path("reportedBy"));
+            assertEquals(closed, detail.path("quarantineReviews").get(0));
+            assertEquals(stage, expect(200, operator.get(lookup(waybill))).path("status").asText());
+            var rescan = expect(200, operator.post(scan(batch), body(waybill), operator.csrf(), "rescan-" + waybill));
+            assertEquals(stage, rescan.path("status").asText());
+            assertEquals(originalReceipt, rescan.path("receiptId").asText());
+            assertEquals("WAYBILL_ALREADY_RECEIVED", expect(409, operator.post(quarantine(batch),
+                    Map.of("kind", "DAMAGED", "waybillNo", waybill, "note", "重复破损登记"),
+                    operator.csrf(), "reregister-" + waybill)).path("code").asText());
+            assertEquals(1, countForBatch("inbound_receipt", batch));
+            assertEquals(0, countForBatch("sort_credit", batch));
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM inbound_quarantine_review r
+                    JOIN inbound_quarantine q ON q.id = r.quarantine_id
+                    JOIN parcel p ON p.id = r.parcel_id
+                    JOIN parcel_event e ON e.parcel_id = p.id AND e.operation_receipt_id = r.operation_receipt_id
+                    WHERE q.id = :id AND q.active_parcel_id IS NULL AND p.stage = :stage
+                      AND p.holder_kind IS NULL AND p.holder_unit_id IS NULL
+                      AND e.event_type = :event AND e.actor_employee_id = r.reviewed_by
+                      AND e.occurred_at = r.reviewed_at AND e.details ->> '$.quarantineId' = :id
+                    """).param("id", id).param("stage", stage).param("event", event).query(Integer.class).single());
         }
     }
 
@@ -937,6 +1003,86 @@ class InboundReceiptTests {
             assertEquals("MISSING_ADDRESS", missing.path("pendingAreaReason").asText());
             assertEquals(1, countForBatch("inbound_receipt", id));
             assertEquals(0, countForBatch("sort_credit", id));
+        }
+    }
+
+    @Test
+    void quarantinesOnlyAfterConfirmedScanAndReplaysTheCommittedResult() throws Exception {
+        String batch = importBatch("SCAN-UNLISTED", List.of(line("00051001", "东")));
+        importBatch("SCAN-UNLISTED-OTHER", List.of(line("00051002", "东")));
+        String waybill = "00051003";
+        var confirmed = Map.of("waybillNo", waybill, "quarantineIfUnlisted", true);
+        try (var operator = login(port, "operator-xu"); var foreign = login(port, "operator-foreign-test")) {
+            var csrf = operator.csrf();
+            var strict = Map.of("waybillNo", waybill, "quarantineIfUnlisted", false);
+            assertEquals("WAYBILL_NOT_EXPECTED", expect(409, operator.post(scan(batch), strict, csrf,
+                    "scan-unlisted-strict")).path("code").asText());
+            expect(404, foreign.post(scan(batch), confirmed, foreign.csrf(), "scan-unlisted-foreign"));
+            assertEquals("INBOUND_BATCH_MISMATCH", expect(409, operator.post(scan(batch),
+                    Map.of("waybillNo", "00051002", "quarantineIfUnlisted", true), csrf,
+                    "scan-unlisted-wrong-batch")).path("code").asText());
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM parcel WHERE waybill_no = :waybill")
+                    .param("waybill", waybill).query(Integer.class).single());
+            var result = expect(200, operator.post(scan(batch), confirmed, csrf, "scan-unlisted-confirm"));
+            assertEquals("QUARANTINED", result.path("status").asText());
+            assertEquals(waybill, result.path("waybillNo").asText());
+            var quarantine = result.path("quarantine");
+            assertEquals("UNLISTED", quarantine.path("kind").asText());
+            assertEquals("UPSTREAM_REVIEW", quarantine.path("status").asText());
+            assertEquals(result, expect(200, operator.post(scan(batch), confirmed, csrf, "scan-unlisted-confirm")));
+            assertEquals(result, expect(200, operator.post(scan(batch), confirmed, csrf, "scan-unlisted-repeat")));
+            expect(409, operator.post(scan(batch), strict, csrf, "scan-unlisted-confirm"));
+            assertEquals(result, expect(200, operator.get("/operations/INBOUND_RECEIPT/scan-unlisted-confirm")).path("result"));
+
+            var detail = expect(200, operator.get(BATCHES + "/" + batch));
+            assertEquals(1, detail.path("quarantines").size());
+            assertEquals(quarantine, detail.path("quarantines").get(0));
+            assertEquals(1, detail.path("expectedCount").asInt());
+            assertEquals(0, detail.path("receivedCount").asInt());
+            assertEquals(0, detail.path("sortCreditCount").asInt());
+            assertEquals("QUARANTINED", jdbc.sql("SELECT stage FROM parcel WHERE waybill_no = :waybill")
+                    .param("waybill", waybill).query(String.class).single());
+            expect(201, operator.post(scan(batch), Map.of("waybillNo", "00051001", "quarantineIfUnlisted", true),
+                    csrf, "scan-confirmed-expected"));
+        }
+    }
+
+    @Test
+    void serializesConfirmedUnlistedScanAndConcurrentManifestImportOnOneParcel() throws Exception {
+        String batch = importBatch("SCAN-QUARANTINE-RACE", List.of(line("00052001", "东")));
+        String waybill = "00052002";
+        try (var operator = login(port, "operator-xu"); var dispatcher = login(port, "dispatcher-zhou");
+             var threads = Executors.newFixedThreadPool(2)) {
+            var scanCsrf = operator.csrf();
+            var importCsrf = dispatcher.csrf();
+            var start = new CountDownLatch(1);
+            var scan = threads.submit(() -> {
+                start.await();
+                return operator.post(scan(batch), Map.of("waybillNo", waybill, "quarantineIfUnlisted", true),
+                        scanCsrf, "scan-unlisted-import-race");
+            });
+            var concurrentImport = threads.submit(() -> {
+                start.await();
+                return dispatcher.post(BATCHES, manifest("SCAN-QUARANTINE-RACE-EXPECTED", List.of(line(waybill, "东"))),
+                        importCsrf);
+            });
+            start.countDown();
+            var imported = expect(201, concurrentImport.get(15, TimeUnit.SECONDS));
+            var response = scan.get(15, TimeUnit.SECONDS);
+            boolean quarantined = response.statusCode() == 200;
+            if (quarantined) {
+                assertEquals("QUARANTINED", expect(200, response).path("status").asText());
+                assertEquals("WAYBILL_QUARANTINED", expect(409, operator.post(scan(imported.path("id").asText()),
+                        body(waybill), scanCsrf, "scan-after-race")).path("code").asText());
+            } else {
+                assertEquals("INBOUND_BATCH_MISMATCH", expect(409, response).path("code").asText());
+            }
+            assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM parcel WHERE waybill_no = :waybill")
+                    .param("waybill", waybill).query(Integer.class).single());
+            assertEquals(1, imported.path("expectedCount").asInt());
+            var detail = expect(200, operator.get(BATCHES + "/" + batch));
+            assertEquals(quarantined ? 1 : 0, detail.path("quarantines").size());
+            assertEquals(0, detail.path("receivedCount").asInt());
         }
     }
 
