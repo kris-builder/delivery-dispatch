@@ -31,6 +31,19 @@ class BrandWaybillAdapterFactoryTests {
     @Test
     void defaultsForLegacyRequests() {
         assertEquals(new Waybill("000a", null, null), brands.parse(read("\"000a\""), null, null));
+        assertEquals(new Waybill("01234567890123", null, null),
+                brands.parse(read("\"01234567890123\""), null, null));
+        assertEquals(new Waybill("SFUNKNOWN", null, null), brands.parse(read("\"SFUNKNOWN\""), null, null));
+    }
+
+    @Test
+    void infersBrandsFromRecognizableWaybillsAndKeepsOriginalCase() {
+        assertEquals(new Waybill("sf0123456789012", "SF", null),
+                brands.parse(read("\"sf0123456789012\""), null, null));
+        assertEquals(new Waybill("ZTO01234567890123", "ZTO", "09-HB-b2"),
+                brands.parse(read("\"ZTO01234567890123\""), read("\" \""), read("""
+                        {"routingSegments":["09","HB","b2"]}
+                        """)));
     }
 
     @Test

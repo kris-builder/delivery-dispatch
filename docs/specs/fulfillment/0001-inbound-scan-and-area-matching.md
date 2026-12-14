@@ -47,6 +47,24 @@ Status: ready-for-agent
 
 履约用可信网点调用 `InboundAreaMatcher.match(networkId, street, community)`。去除首尾空白后按完整字段精确匹配，成功返回片区 ID 和名称。地址不全返回 `MISSING_ADDRESS`，没有启用规则返回 `NO_EFFECTIVE_RULE`，规则的目标片区不可用返回 `MATCH_UNCONFIRMED`。数据库异常沿调用链交给入站事务处理，调用方用原扫码操作重试。人工补分和更正可调用 `AreaRules.findActiveArea(networkId, areaId)` 验证目标片区。修改规则影响后续匹配，已实收包裹保留原分区。
 
+## 清单外扫码接口
+
+网点操作员通过 `POST /api/v1/staff/inbound-batches/{batchId}/receipts` 扫码。请求可选布尔字段 `quarantineIfUnlisted`，默认 `false`。本网点应到清单均未列入该件时，普通扫码返回 `409 WAYBILL_NOT_EXPECTED`。扫码页保留当前运单，员工确认现场实物后以新 `Idempotency-Key` 提交 `quarantineIfUnlisted: true`。
+
+确认登记返回 `200`，响应的 `status` 为 `QUARANTINED`，`quarantine` 包含 `UNLISTED` 隔离记录及其 `UPSTREAM_REVIEW` 状态。此操作不生成实收记录或分拣计件。超时后使用同一键和原请求重试，扫码页成功后刷新批次隔离明细。已实收件沿用原扫码结果。若清单先于隔离登记提交，所选批次的应到件走实收，其他批次的应到件返回 `409 INBOUND_BATCH_MISMATCH`。若隔离先提交，后续清单导入沿用同一包裹并保留待核隔离。
+
+## 入站隔离复核接口
+
+网点调度通过 `POST /api/v1/staff/inbound-batches/{batchId}/quarantines/{quarantineId}/reviews` 复核本网点隔离记录，写请求校验员工会话、CSRF 和 `Idempotency-Key`。请求提交 `decision`、必填非空的 `evidence`（处置说明或凭证，最多 500 字符），可选 `verifiedAt` 使用 `+08:00`，省略时记录当前北京时间。
+
+| 裁决 | 适用范围与结果 |
+| --- | --- |
+| `RELEASE` | 缺单号或清单外暂存件核实后放行，仍需 `identityConfirmed: true`、`targetBatchId`，缺单号时须提供真实 `waybillNo`。破损件提交此裁决返回 `409 INBOUND_REVIEW_BLOCKED`。 |
+| `RETURN` | 已交回上游后登记，隔离记录为 `RETURNED`。有对应包裹时更新为 `RETURNED_UPSTREAM`，追加 `INBOUND_RETURNED_UPSTREAM`。 |
+| `WRITEOFF` | 仅用于报损处置已完成的破损隔离件。隔离及包裹状态均为 `DAMAGED_CLOSED`，追加 `INBOUND_DAMAGE_CLOSED`，包裹结束履约。 |
+
+破损件退回或报损时解除网点保管，保留初次破损实收与报告人，另外记录处置人、核实时间、复核时间和依据。重复提交相同裁决及内容返回原结果。结案破损件换键复扫返回原实收及当前处置状态。
+
 ## 测试决定
 
 沿用 Spring Boot 和 MySQL Testcontainers 测试骨架。通过规则维护、扫码和查件的业务入口验收，核对返回结果和已提交数据。并发与回滚用真实 MySQL 验证，测试数据统一使用合成地址和账号。
@@ -58,6 +76,7 @@ Status: ready-for-agent
 | B 在原批次核对完成后才到，员工重复扫描 B | 原批次当前实收变为 2，当前未收清单移除 B。历史保留核对时 B 未收以及后来实际收到的时间，B 只产生一笔有效实收。 |
 | 上游到货时 A 外包装破损，另有一件缺失单号 | A 同时保留原运单实收与破损记录，缺单号件按临时异常编号隔离并可后续关联；两件均保留上游交接待核记录。 |
 | 调度查到缺单号件的真实运单后放行，操作员重复提交关联 | 调度的核对、关联和放行可查，原异常记录保留，实收不重复计数。无授权操作员无法放行。 |
+| 调度核对有实收的破损隔离件并提交退回或报损 | 有处置依据才可结案。保留原实收，无新增计件，包裹终态与处置事件一致，重试只保留一笔结案。 |
 | 外包装破损的两票分别选择退回和继续送，另有一票确认内件破损 | 两票进入待退回，一票带照片和当面验收标记继续流转，三票的沟通与异常证据均可查。 |
 | A 已入站，扫描没有匹配规则的 B，人工补到西区，再扫一次 A | 实收为 2，已分区为 2，待分区为 0。A 只有一笔入站记录，B 保留首次入站时间和人工补分记录。 |
 | 扫描模拟资料查无地址或缺街道、小区的运单 | 仍可查到本站实收及待分区原因。人工选取本站有效片区后，可以按运单查当前片区。 |

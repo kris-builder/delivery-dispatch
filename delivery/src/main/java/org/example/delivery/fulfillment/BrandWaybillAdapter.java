@@ -7,6 +7,10 @@ import tools.jackson.databind.JsonNode;
 public interface BrandWaybillAdapter {
     String brandCode();
 
+    default boolean matchesWaybillNo(String waybillNo) {
+        return false;
+    }
+
     String parseGridCode(JsonNode payload);
 
     record Waybill(String waybillNo, String brandCode, String gridCode) {}

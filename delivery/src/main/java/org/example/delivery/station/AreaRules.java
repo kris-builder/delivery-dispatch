@@ -1,8 +1,10 @@
 package org.example.delivery.station;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 import org.example.delivery.fulfillment.InboundAreaMatcher;
 import org.example.delivery.station.StationQueries.Page;
@@ -23,6 +25,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Fallback
 @Transactional(readOnly = true)
 public class AreaRules implements InboundAreaMatcher {
+    private static final Pattern ADDRESS_WHITESPACE = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
+    private static final Pattern COMMUNITY_SUFFIX = Pattern.compile("(?:小区|第?[0-9０-９零〇一二三四五六七八九十百]+期)+$");
     private static final String RULES = """
             SELECT r.id, r.street, r.community, r.area_id, a.name AS area_name, a.active AS area_active, r.active
             FROM area_rule r
@@ -40,15 +44,17 @@ public class AreaRules implements InboundAreaMatcher {
     private final JdbcClient jdbc;
 
     private final ReadCache cache;
+    private final AreaGridRules grids;
 
-    AreaRules(JdbcClient jdbc, ReadCache cache) {
+    AreaRules(JdbcClient jdbc, ReadCache cache, AreaGridRules grids) {
         this.cache = cache;
         this.jdbc = jdbc;
+        this.grids = grids;
     }
 
     public Page<Rule> list(StaffContext staff, int page, int pageSize) {
-        String scope = staff == null ? null : cache.scope("areas:" + staff.unitId());
         StationAccess.requireNetworkStaff(jdbc, staff, true);
+        String scope = cache.scope("areas:" + staff.unitId());
         return cache.read(scope, "rules:" + page + ":" + pageSize, new TypeReference<Page<Rule>>() {},
                 () -> Optional.of(loadRules(staff, page, pageSize)), result -> result.items().isEmpty()).orElseThrow();
     }
@@ -64,8 +70,8 @@ public class AreaRules implements InboundAreaMatcher {
     }
 
     public Rule get(StaffContext staff, long id) {
-        String scope = staff == null ? null : cache.scope("areas:" + staff.unitId());
         StationAccess.requireNetworkStaff(jdbc, staff, true);
+        String scope = cache.scope("areas:" + staff.unitId());
         return cache.read(scope, "rule:" + id, new TypeReference<Rule>() {},
                 () -> findRule(staff.unitId(), id), rule -> false).orElseThrow(AreaRules::ruleNotFound);
     }
@@ -75,7 +81,7 @@ public class AreaRules implements InboundAreaMatcher {
         StationAccess.requireNetworkStaff(jdbc, staff, true);
         String streetKey = addressPart(street);
         String communityKey = addressPart(community);
-        requireActiveArea(staff.unitId(), areaId);
+        StationAccess.requireActiveArea(jdbc, staff.unitId(), areaId);
         var key = new GeneratedKeyHolder();
         try {
             jdbc.sql("""
@@ -99,7 +105,7 @@ public class AreaRules implements InboundAreaMatcher {
                 """).param("network", staff.unitId()).param("id", ruleId).query(Long.class).optional()
                 .orElseThrow(AreaRules::ruleNotFound);
         if (active || oldArea != areaId) {
-            requireActiveArea(staff.unitId(), areaId);
+            StationAccess.requireActiveArea(jdbc, staff.unitId(), areaId);
         }
         jdbc.sql("""
                 UPDATE area_rule SET area_id = :area, active = :active, updated_by = :actor
@@ -117,20 +123,73 @@ public class AreaRules implements InboundAreaMatcher {
     }
 
     @Override
-    public Match match(long networkId, String street, String community) {
-        if (street == null || street.isBlank() || community == null || community.isBlank()) {
+    public Match match(long networkId, String brandCode, String gridCode, String street, String community) {
+        String grid = gridCode == null ? "" : gridCode.strip();
+        String scope = cache.scope("areas:" + networkId);
+        if (!grid.isEmpty()) {
+            var mapped = grids.match(networkId, scope, brandCode, grid);
+            if (mapped.isPresent()) {
+                var live = findActiveArea(networkId, mapped.get().id())
+                        .or(() -> grids.loadMatch(networkId, brandCode, grid));
+                if (live.isPresent()) {
+                    return new Match(live.get(), null);
+                }
+            }
+        }
+        String streetKey = removeAddressWhitespace(street);
+        String communityKey = normalizeCommunity(community);
+        if (streetKey.isEmpty() || communityKey.isEmpty()) {
             return new Match(null, PendingReason.MISSING_ADDRESS);
         }
-        return jdbc.sql("""
-                SELECT a.id, a.name FROM area_rule r
-                LEFT JOIN delivery_area a ON a.id = r.area_id AND a.network_id = r.network_id AND a.active = TRUE
-                WHERE r.network_id = :network AND r.active = TRUE AND r.street = :street AND r.community = :community
-                """).param("network", networkId).param("street", street.strip()).param("community", community.strip())
-                .query((row, index) -> {
-                    Long areaId = row.getObject("id", Long.class);
-                    return areaId == null ? new Match(null, PendingReason.MATCH_UNCONFIRMED)
-                            : new Match(new Area(areaId, row.getString("name")), null);
-                }).optional().orElseGet(() -> new Match(null, PendingReason.NO_EFFECTIVE_RULE));
+        String key = "address-match:" + streetKey.length() + ":" + streetKey + communityKey;
+        var matched = cache.read(scope, key, new TypeReference<Match>() {},
+                () -> Optional.of(matchAddress(networkId, streetKey, communityKey)),
+                candidate -> candidate.area() == null).orElseThrow();
+        if (matched.area() == null) {
+            return matched;
+        }
+        // A target may have been disabled outside the rule maintenance endpoints.
+        return findActiveArea(networkId, matched.area().id()).map(area -> new Match(area, null))
+                .orElseGet(() -> matchAddress(networkId, streetKey, communityKey));
+    }
+
+    private Match matchAddress(long network, String street, String community) {
+        var rules = jdbc.sql("""
+                SELECT r.community, a.id, a.name, a.active AS area_active
+                FROM area_rule r JOIN delivery_area a ON a.id = r.area_id AND a.network_id = r.network_id
+                WHERE r.network_id = :network AND r.active = TRUE
+                  AND REGEXP_REPLACE(r.street, '[[:space:]]+', '') COLLATE utf8mb4_0900_bin = :street
+                """).param("network", network).param("street", street)
+                .query((row, index) -> new AddressCandidate(row.getString("community"), row.getBoolean("area_active")
+                        ? new Area(row.getLong("id"), row.getString("name")) : null)).list();
+        var communityAreas = new HashSet<Area>();
+        var streetAreas = new HashSet<Area>();
+        boolean knownCommunity = false;
+        for (var rule : rules) {
+            boolean sameCommunity = community.equals(normalizeCommunity(rule.community()));
+            knownCommunity |= sameCommunity;
+            if (rule.area() != null) {
+                streetAreas.add(rule.area());
+                if (sameCommunity) {
+                    communityAreas.add(rule.area());
+                }
+            }
+        }
+        if (communityAreas.size() == 1) {
+            return new Match(communityAreas.iterator().next(), null);
+        }
+        if (streetAreas.size() == 1) {
+            return new Match(streetAreas.iterator().next(), null);
+        }
+        return new Match(null, knownCommunity ? PendingReason.MATCH_UNCONFIRMED : PendingReason.NO_EFFECTIVE_RULE);
+    }
+
+    private static String removeAddressWhitespace(String value) {
+        return value == null ? "" : ADDRESS_WHITESPACE.matcher(value).replaceAll("");
+    }
+
+    private static String normalizeCommunity(String value) {
+        return COMMUNITY_SUFFIX.matcher(removeAddressWhitespace(value)).replaceFirst("");
     }
 
     private Rule readRule(long network, long id) {
@@ -140,12 +199,6 @@ public class AreaRules implements InboundAreaMatcher {
     private Optional<Rule> findRule(long network, long id) {
         return jdbc.sql(RULES + " AND r.id = :id").param("network", network).param("id", id)
                 .query(RULE_MAPPER).optional();
-    }
-
-    private void requireActiveArea(long network, long areaId) {
-        jdbc.sql(ACTIVE_AREA + " FOR SHARE").param("network", network).param("area", areaId)
-                .query((row, index) -> row.getLong("id")).optional().orElseThrow(() ->
-                        new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_AREA", "请选择本网点启用的片区。"));
     }
 
     private static String addressPart(String value) {
@@ -161,4 +214,5 @@ public class AreaRules implements InboundAreaMatcher {
 
     public record Rule(String id, String street, String community, String areaId, String areaName,
                        boolean areaActive, boolean active) {}
+    private record AddressCandidate(String community, Area area) {}
 }

@@ -19,6 +19,7 @@ const INBOUND_LABEL: Record<string, string> = {
   RECEIVED: '已入站',
   QUARANTINED: '隔离中',
   RETURNED_UPSTREAM: '已退回上游',
+  DAMAGED_CLOSED: '已报损结案',
 }
 
 const rows = ref<BoardRow[]>([])

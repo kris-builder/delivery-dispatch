@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.example.delivery.fulfillment.BrandWaybillAdapter.Metadata;
 import org.example.delivery.fulfillment.BrandWaybillAdapter.Waybill;
@@ -169,12 +170,12 @@ class InboundBatches {
                 """).param("unit", unit).param("waybill", parcel.waybillNo()).param("phone", parcel.recipientPhone()).param("name", parcel.recipientName())
                 .param("street", parcel.street()).param("community", parcel.community()).param("address", parcel.address())
                 .param("now", now).update();
-        if (parcel.brandCode() != null) {
+        if (parcel.brandCode() != null || parcel.inferredBrandCode() != null) {
             // The upsert holds the parcel row lock even when the waybill was imported earlier.
             var stored = jdbc.sql("SELECT brand_code, grid_code FROM parcel WHERE network_id = :unit AND waybill_no = :waybill")
                     .param("unit", unit).param("waybill", parcel.waybillNo())
                     .query((row, index) -> new Metadata(row.getString("brand_code"), row.getString("grid_code"))).single();
-            var merged = stored.merge(new Waybill(parcel.waybillNo(), parcel.brandCode(), parcel.gridCode()));
+            var merged = stored.merge(parcel.metadataAgainst(stored));
             if (!stored.equals(merged)) {
                 jdbc.sql("""
                         UPDATE parcel SET brand_code = :brand, grid_code = :grid
@@ -199,13 +200,15 @@ class InboundBatches {
         var seen = new HashSet<String>();
         return lines.stream().map(line -> {
             var waybill = waybills.parse(line.waybillNo(), line.brandCode(), line.brandPayload());
+            boolean explicitBrand = BrandWaybillAdapterFactory.hasBrandCode(line.brandCode());
             if (!seen.add(waybill.waybillNo())) {
                 throw invalid("同一清单含重复运单号，请核对上游明细。");
             }
             return new SourceParcel(waybill.waybillNo(), optionalText(line.recipientPhone(), 20, "收件联系方式"),
                     optionalText(line.street(), 128, "街道"), optionalText(line.community(), 128, "小区"),
-                    optionalText(line.address(), 255, "地址"), waybill.brandCode(), waybill.gridCode(),
-                    optionalText(line.recipientName(), 64, "收件人姓名"));
+                    optionalText(line.address(), 255, "地址"), explicitBrand ? waybill.brandCode() : null,
+                    waybill.gridCode(), optionalText(line.recipientName(), 64, "收件人姓名"),
+                    explicitBrand ? null : waybill.brandCode());
         }).sorted(Comparator.comparing(SourceParcel::waybillNo)).toList();
     }
 
@@ -219,11 +222,20 @@ class InboundBatches {
     record Manifest(JsonNode targetNetworkCode, JsonNode sourceBatchNo, List<ManifestLine> parcels) {}
     record ManifestLine(JsonNode waybillNo, JsonNode recipientPhone, JsonNode street, JsonNode community,
                         JsonNode address, JsonNode brandCode, JsonNode brandPayload, JsonNode recipientName) {}
-    // Omit unset additions so persisted fingerprints from legacy manifests still replay.
+    // Fingerprint source fields, excluding brand metadata derived solely from the waybill number.
     private record SourceParcel(String waybillNo, String recipientPhone, String street, String community, String address,
                                 @JsonInclude(JsonInclude.Include.NON_NULL) String brandCode,
                                 @JsonInclude(JsonInclude.Include.NON_NULL) String gridCode,
-                                @JsonInclude(JsonInclude.Include.NON_NULL) String recipientName) {}
+                                @JsonInclude(JsonInclude.Include.NON_NULL) String recipientName,
+                                @JsonIgnore String inferredBrandCode) {
+        Waybill metadataAgainst(Metadata stored) {
+            String brand = brandCode;
+            if (brand == null && (stored.brandCode() == null || gridCode != null)) {
+                brand = inferredBrandCode;
+            }
+            return new Waybill(waybillNo, brand, gridCode);
+        }
+    }
     private record StoredManifest(long id, byte[] fingerprint) {}
     private record ReceiptCounts(long received, long assigned, long pending, long sortCredits) {}
     record ExpectedLine(String waybillNo, String street, String community) {}

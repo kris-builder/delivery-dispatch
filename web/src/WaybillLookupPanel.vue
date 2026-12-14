@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import EtaPanel from './EtaPanel.vue'
 import TripPositionPanel from './TripPositionPanel.vue'
 import { ApiError } from './api'
@@ -15,13 +15,21 @@ const loading = ref(false)
 const error = ref('')
 const statuses = {
   EXPECTED: '仅应到', PENDING_AREA: '已实收待补分', RECEIVED: '已实收已分区',
-  QUARANTINED: '隔离待核', RETURNED_UPSTREAM: '已交回上游',
+  QUARANTINED: '隔离待核', RETURNED_UPSTREAM: '已交回上游', DAMAGED_CLOSED: '已报损结案',
 }
+const badge = computed(() => {
+  const status = result.value?.status
+  if (status === 'DAMAGED_CLOSED' || status === 'RETURNED_UPSTREAM') {
+    return { label: statuses[status], tone: 'red' }
+  }
+  return classifyFromEventType(result.value?.events.at(-1)?.type)
+})
 const eventNames: Record<string, string> = {
   INBOUND_RECEIVED: '入站实收',
   MANUAL_AREA_ASSIGNED: '人工补分',
   INBOUND_QUARANTINED: '破损实收隔离',
   INBOUND_RETURNED_UPSTREAM: '交回上游',
+  INBOUND_DAMAGE_CLOSED: '破损报损结案',
   HOME_PICKUP_AUTHORIZED: '已发布领件授权',
   COURIER_PICKED_UP: '配送员已领件',
   COURIER_LOAD_RETURNED: '配送员装车回库',
@@ -86,10 +94,8 @@ function formatTime(value: string) {
     <div v-if="result" class="lookup-result" aria-live="polite">
       <div class="result-head">
         <code>{{ result.waybillNo }}</code>
-        <span class="badge" :class="`badge--${classifyFromEventType(result.events.at(-1)?.type).tone}`">
-          {{ classifyFromEventType(result.events.at(-1)?.type).label }}
-        </span>
-        <span class="sub-status">{{ statuses[result.status] }}</span>
+        <span class="badge" :class="`badge--${badge.tone}`">{{ badge.label }}</span>
+        <span v-if="statuses[result.status] !== badge.label" class="sub-status">{{ statuses[result.status] }}</span>
       </div>
       <dl>
         <dt>收件人</dt>

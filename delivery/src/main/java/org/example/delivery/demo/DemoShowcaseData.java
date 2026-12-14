@@ -5,6 +5,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 
 import org.example.delivery.fulfillment.StationPickupCodes;
+import org.example.delivery.redis.ReadCache;
 import org.example.delivery.time.BeijingTime;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -33,13 +34,15 @@ class DemoShowcaseData {
     private final StationPickupCodes codes;
     private final JdbcClient jdbc;
     private final PasswordEncoder passwords;
+    private final ReadCache cache;
     private final String demoPassword;
 
-    DemoShowcaseData(JdbcClient jdbc, PasswordEncoder passwords, StationPickupCodes codes,
+    DemoShowcaseData(JdbcClient jdbc, PasswordEncoder passwords, StationPickupCodes codes, ReadCache cache,
                      @Value("${delivery.demo.temporary-password:${DELIVERY_DEMO_TEMPORARY_PASSWORD:Demo1234!}}") String demoPassword) {
         this.jdbc = jdbc;
         this.codes = codes;
         this.passwords = passwords;
+        this.cache = cache;
         this.demoPassword = demoPassword;
     }
 
@@ -103,7 +106,27 @@ class DemoShowcaseData {
                 VALUES ('+8610000000101'), ('+8610000000102')
                 ON DUPLICATE KEY UPDATE normalized_phone = recipient_account.normalized_phone
                 """).update();
+        seedGridRules();
         backfillParcels();
+    }
+
+    private void seedGridRules() {
+        jdbc.sql("SELECT id FROM org_unit WHERE code = 'JIANGAN-DEMO' AND kind = 'NETWORK' AND active = TRUE")
+                .query(Long.class).optional().ifPresent(network -> {
+                    jdbc.sql("""
+                            INSERT INTO area_grid_rule (network_id, brand_code, grid_code, area_id, updated_by)
+                            SELECT a.network_id, sample.brand, sample.grid, a.id, e.id
+                            FROM delivery_area a
+                            JOIN employee_account e ON e.unit_id = a.network_id AND e.login_name = 'dispatcher-zhou'
+                            JOIN (
+                                SELECT 'SF' AS brand, '03' AS grid, 'EAST' AS area_code
+                                UNION ALL SELECT 'ZTO', '05', 'WEST'
+                            ) sample ON a.code = sample.area_code
+                            WHERE a.network_id = :network AND a.active = TRUE
+                            ON DUPLICATE KEY UPDATE id = area_grid_rule.id
+                            """).param("network", network).update();
+                    cache.invalidateAfterCommit("areas:" + network);
+                });
     }
 
     private void backfillParcels() {
