@@ -64,12 +64,13 @@ class AmapDirectionsSentinelTests {
             var maps = context.getBean(AmapDirections.class);
             var points = List.of(new Coordinates(114.30, 30.58), new Coordinates(114.31, 30.59));
 
-            server.mode.set(Mode.TIMEOUT);
+            server.mode.set(Mode.SERVER_ERROR);
             for (int i = 0; i < 3; i++) {
                 assertNull(maps.route(points));
             }
             assertEquals(3, server.hits.get());
 
+            server.mode.set(Mode.TIMEOUT);
             long started = System.nanoTime();
             assertNull(maps.route(points));
             assertNull(maps.address(points.getFirst()));
@@ -120,7 +121,7 @@ class AmapDirectionsSentinelTests {
         return context;
     }
 
-    private enum Mode { OK, TIMEOUT }
+    private enum Mode { OK, SERVER_ERROR, TIMEOUT }
 
     private static final class StubAmapServer implements AutoCloseable {
         final AtomicInteger hits = new AtomicInteger();
@@ -132,6 +133,11 @@ class AmapDirectionsSentinelTests {
             server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
             server.createContext("/", exchange -> {
                 hits.incrementAndGet();
+                if (mode.get() == Mode.SERVER_ERROR) {
+                    exchange.sendResponseHeaders(500, -1);
+                    exchange.close();
+                    return;
+                }
                 if (mode.get() == Mode.TIMEOUT) {
                     try {
                         Thread.sleep(1500);
