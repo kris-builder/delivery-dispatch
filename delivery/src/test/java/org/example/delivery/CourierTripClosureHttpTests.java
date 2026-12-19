@@ -65,6 +65,7 @@ class CourierTripClosureHttpTests {
     @Autowired JdbcClient jdbc;
     @Autowired DataSource dataSource;
     @Autowired HoldClosureResponse timeout;
+    @Autowired org.example.delivery.messaging.MqDedupStore messageConsumer;
 
     private final AtomicInteger seq = new AtomicInteger(1);
     private String jianganShiftId;
@@ -140,17 +141,39 @@ class CourierTripClosureHttpTests {
                     .filter(item -> deliveredWaybill.equals(item.path("waybillNo").asText()))
                     .findFirst().orElseThrow().path("homeAddress").asText();
             assertFalse(expectedAddress.isBlank());
-            var delivered = expect(200, chen.post(success + "/delivery-results", Map.of(),
+            var delivered = expect(200, chen.post(success + "/delivery-results", Map.of("signType", "FAMILY"),
                     chen.csrf(), "result-success"));
+            assertEquals("FAMILY", delivered.path("signType").asText());
             assertEquals("RECIPIENT", delivered.path("holderKind").asText());
             assertTrue(delivered.path("occurredAt").asText().endsWith("+08:00"));
-            assertEquals(delivered, expect(200, chen.post(success + "/delivery-results", Map.of(),
+            assertEquals(delivered, expect(200, chen.post(success + "/delivery-results", Map.of("signType", "FAMILY"),
                     chen.csrf(), "result-success")));
+            long outboxId = jdbc.sql("""
+                    SELECT id FROM outbox_event WHERE parcel_id=:parcel AND event_type='PARCEL_DELIVERED'
+                    """).param("parcel", successPickup.path("parcelId").asLong()).query(Long.class).single();
+            var message = new org.example.delivery.messaging.OutboxMessage(outboxId, Long.parseLong(delivered.path("originUnitId").asText()),
+                    successPickup.path("parcelId").asLong(), deliveredWaybill, "PARCEL_DELIVERED",
+                    "fulfillment-events", deliveredWaybill, "{}");
+            assertEquals(org.example.delivery.messaging.RocketMqTransport.Result.DONE, messageConsumer.consume(message));
+            assertEquals(org.example.delivery.messaging.RocketMqTransport.Result.DONE, messageConsumer.consume(message));
+            var manualFee = expect(200, dispatcher.post("/staff/settlement/accrue",
+                    Map.of("waybillNo", deliveredWaybill), dispatcher.csrf(), "settlement-after-sign"));
+            assertEquals("1.50", manualFee.path("amount").asText());
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM settlement_ledger WHERE parcel_id=:parcel AND biz_type='DELIVERY_FEE'
+                    """).param("parcel", successPickup.path("parcelId").asLong()).query(Integer.class).single());
+            assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, chen.post(success + "/delivery-results",
+                    Map.of("signType", "GUARD"), chen.csrf(), "result-success")).path("code").asText());
+            assertEquals("FAMILY", jdbc.sql("""
+                    SELECT JSON_UNQUOTE(JSON_EXTRACT(e.details, '$.signType')) FROM parcel_event e
+                    JOIN delivery_result r ON r.event_id=e.id WHERE r.parcel_id=:parcel
+                    """).param("parcel", successPickup.path("parcelId").asLong()).query(String.class).single());
 
             jdbc.sql("""
-                    SELECT kind, destination_snapshot, completed_at FROM delivery_result WHERE parcel_id = :parcel
+                    SELECT kind, destination_snapshot, completed_at, sign_type FROM delivery_result WHERE parcel_id = :parcel
                     """).param("parcel", successPickup.path("parcelId").asLong()).query((row, index) -> {
                 assertEquals("DELIVERED_TO_RECIPIENT", row.getString("kind"));
+                assertEquals("FAMILY", row.getString("sign_type"));
                 assertEquals(expectedAddress, row.getString("destination_snapshot"));
                 assertEquals(OffsetDateTime.parse(delivered.path("occurredAt").asText()).toLocalDateTime(),
                         row.getObject("completed_at", LocalDateTime.class));
@@ -1053,7 +1076,7 @@ class CourierTripClosureHttpTests {
             assertEquals("INVALID_REQUEST", mixedFailure.at("/failed/0/code").asText());
             assertEquals(mixedFailure, expect(200, chen.post(failures, failureBatch, chen.csrf())));
             var items = ids.reversed().stream()
-                    .map(id -> Map.of("clientEventId", "s4-sign-" + id, "parcelId", id)).toList();
+                    .map(id -> Map.of("clientEventId", "s4-sign-" + id, "parcelId", id, "signType", "GUARD")).toList();
             var leftCsrf = chen.csrf();
             var rightCsrf = otherSession.csrf();
             var start = new CountDownLatch(1);
@@ -1073,7 +1096,7 @@ class CourierTripClosureHttpTests {
             assertEquals("PARCEL_STATE_CONFLICT", mixed.at("/failed/0/code").asText());
             assertEquals(9, jdbc.sql("""
                     SELECT COUNT(*) FROM delivery_result r JOIN parcel p ON p.id = r.parcel_id
-                    WHERE p.waybill_no IN (:waybills)
+                    WHERE p.waybill_no IN (:waybills) AND r.sign_type = 'GUARD'
                     """).param("waybills", waybills).query(Integer.class).single());
             assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM delivery_attempt WHERE parcel_id = :id")
                     .param("id", ids.getLast()).query(Integer.class).single());

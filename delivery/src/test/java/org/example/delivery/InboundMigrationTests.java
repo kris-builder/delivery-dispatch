@@ -74,6 +74,14 @@ class InboundMigrationTests {
         Flyway.configure().dataSource(dataSource).load().migrate();
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '29' AND success = 1")
                 .query(Integer.class).single());
+        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '30' AND success = 1")
+                .query(Integer.class).single());
+        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '31' AND success = 1")
+                .query(Integer.class).single());
+        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '32' AND success = 1")
+                .query(Integer.class).single());
+        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '33' AND success = 1")
+                .query(Integer.class).single());
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM area_rule WHERE street = '迁移测试路' AND area_id = :area")
                 .param("area", areaId).query(Integer.class).single());
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM area_grid_rule").query(Integer.class).single());

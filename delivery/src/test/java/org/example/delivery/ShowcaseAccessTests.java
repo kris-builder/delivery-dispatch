@@ -96,6 +96,14 @@ class ShowcaseAccessTests {
         }
     }
 
+    @Test
+    void showcaseTransferDriverUsesConfiguredDemoPassword() throws Exception {
+        try (var driver = new AuthHttpClient(port)) {
+            expect(200, driver.login("demo-transfer-driver", "Test-Showcase-001"));
+            expect(200, driver.get("/staff/transfer-driver/batches"));
+        }
+    }
+
     private String issue(AuthHttpClient browser, String phone) throws Exception {
         var response = expect(202, browser.post("/recipient-auth/otp-challenges", Map.of("phone", phone), browser.csrf()));
         assertFalse(response.has("code"));

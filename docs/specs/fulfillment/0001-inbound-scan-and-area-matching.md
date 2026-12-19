@@ -47,6 +47,12 @@ Status: ready-for-agent
 
 履约用可信网点调用 `InboundAreaMatcher.match(networkId, street, community)`。去除首尾空白后按完整字段精确匹配，成功返回片区 ID 和名称。地址不全返回 `MISSING_ADDRESS`，没有启用规则返回 `NO_EFFECTIVE_RULE`，规则的目标片区不可用返回 `MATCH_UNCONFIRMED`。数据库异常沿调用链交给入站事务处理，调用方用原扫码操作重试。人工补分和更正可调用 `AreaRules.findActiveArea(networkId, areaId)` 验证目标片区。修改规则影响后续匹配，已实收包裹保留原分区。
 
+## 入站自动直派
+
+普通实收、隔离放行或人工补分确定有效片区后，若当前配送约定为已确认上门，且片区的固定快递员正处于本网点当天有效的 `ON_DUTY` 班次，入站事务直接创建该快递员的领件授权，授权有效至班次结束。授权通过 `parcel_authorization.auto_operation_id` 追溯到入站操作，计划发布则沿用 `release_id`。快递员仍须扫码确认实际领件。缺少固定快递员、请假、存在待处理拦截或无有效班次时保留规划台入口。当前有效的自动授权不进入草案候选，授权过期或快递员已不在岗的件可由调度重新安排。
+
+片区承运模式为 `DIRECT` 或 `PICKUP_STATION`。驿站包干片区以有效配送约定中明确选择的驿站为优先承接点，否则使用片区绑定的合作驿站。入站后按该目标驿站及本网点启用的转运司机创建待发批次，双人交接和驿站上架按同一承接点核验。原配送约定保持不变。无启用转运司机或存在拦截时保留网点库存，待后续处理。
+
 ## 清单外扫码接口
 
 网点操作员通过 `POST /api/v1/staff/inbound-batches/{batchId}/receipts` 扫码。请求可选布尔字段 `quarantineIfUnlisted`，默认 `false`。本网点应到清单均未列入该件时，普通扫码返回 `409 WAYBILL_NOT_EXPECTED`。扫码页保留当前运单，员工确认现场实物后以新 `Idempotency-Key` 提交 `quarantineIfUnlisted: true`。

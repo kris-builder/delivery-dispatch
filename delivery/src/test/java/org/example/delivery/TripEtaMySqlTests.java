@@ -29,6 +29,7 @@ import org.example.delivery.web.ApiProblems;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -240,6 +241,67 @@ class TripEtaMySqlTests {
     }
 
     @Test
+    void pickupWithoutRouteImmediatelyServesRecipientAndStaffEstimates() throws Exception {
+        var f = fixture();
+        long target = parcel(f);
+        var now = BeijingTime.now();
+        String phone = "+8610000000101";
+        long event = jdbc.sql("SELECT received_event_id FROM trip_parcel WHERE parcel_id=:parcel")
+                .param("parcel", target).query(Long.class).single();
+        jdbc.sql("DELETE FROM trip_parcel WHERE parcel_id=:parcel").param("parcel", target).update();
+        jdbc.sql("UPDATE parcel_event SET event_type='INBOUND_RECEIVED' WHERE id=:event").param("event", event).update();
+        jdbc.sql("""
+                UPDATE parcel SET stage='IN_STATION', holder_kind='NETWORK', holder_unit_id=:unit,
+                    holder_worker_id=NULL, recipient_phone=:phone WHERE id=:parcel
+                """).param("unit", f.courier().unitId()).param("phone", phone.substring(3)).param("parcel", target).update();
+        long batch = id(jdbc.sql("""
+                INSERT INTO inbound_batch(network_id,source_system,source_batch_no,source_fingerprint,imported_by,imported_at)
+                VALUES (:unit,'SYNTHETIC',:number,UNHEX(SHA2('eta',256)),:actor,:now)
+                """).param("unit", f.courier().unitId()).param("number", "ETA-" + UUID.randomUUID())
+                .param("actor", f.operator().accountId()).param("now", now));
+        jdbc.sql("""
+                INSERT INTO inbound_receipt(batch_id,parcel_id,scan_event_id,received_by,received_at,matched_area_id)
+                VALUES (:batch,:parcel,:event,:actor,:now,:area)
+                """).param("batch", batch).param("parcel", target).param("event", event)
+                .param("actor", f.operator().accountId()).param("now", now).param("area", f.area()).update();
+        jdbc.sql("INSERT INTO shift_member(shift_id,worker_id,duty_status) VALUES (:shift,:worker,'ON_DUTY')")
+                .param("shift", f.shift()).param("worker", f.courier().workerId()).update();
+        jdbc.sql("""
+                INSERT INTO parcel_authorization(parcel_id,kind,status,unit_id,authorized_worker_id,shift_id,auto_operation_id,valid_until)
+                VALUES (:parcel,'HOME_PICKUP','ACTIVE',:unit,:worker,:shift,:operation,:until)
+                """).param("parcel", target).param("unit", f.courier().unitId()).param("worker", f.courier().workerId())
+                .param("shift", f.shift()).param("operation", f.operation()).param("until", now.plusMinutes(30)).update();
+        String waybill = jdbc.sql("SELECT waybill_no FROM parcel WHERE id=:parcel")
+                .param("parcel", target).query(String.class).single();
+        try (var courier = browserFor(f.courier()); var staff = browserFor(f.operator());
+             var recipient = new AuthHttpClient(port)) {
+            loginRecipient(recipient, phone);
+            expect(201, courier.post("/staff/me/pickups", Map.of("waybillNo", waybill), courier.csrf(), "eta-auto-pickup"));
+            var estimate = expect(200, staff.get("/staff/parcels/" + target + "/route-estimate"));
+            var ownerEstimate = expect(200, recipient.get("/me/parcels/" + target)).path("eta");
+            assertEquals("AVAILABLE", estimate.path("availabilityStatus").asText());
+            assertEquals("AVAILABLE", ownerEstimate.path("availabilityStatus").asText());
+            assertEquals(0, estimate.path("remainingStops").asInt());
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM trip_stop WHERE trip_id=:trip")
+                    .param("trip", f.trip()).query(Integer.class).single());
+        }
+    }
+
+    @Test
+    void manualRouteWithoutHistoryReturnsRoughEstimate() throws Exception {
+        var f = fixture();
+        long target = parcel(f);
+        routes.confirm(f.courier(), f.trip(), 0, List.of(stop(target)), "manual-without-history");
+        try (var staff = browserFor(f.operator())) {
+            var estimate = expect(200, staff.get("/staff/parcels/" + target + "/route-estimate"));
+            assertEquals("AVAILABLE", estimate.path("availabilityStatus").asText());
+            assertEquals("DEFAULT", estimate.path("fallbackLevel").asText());
+            assertEquals("1", estimate.path("routeVersion").asText());
+            assertTrue(estimate.path("etaFrom").asText().endsWith("+08:00"));
+        }
+    }
+
+    @Test
     void httpSharesCurrentEstimateAndRejectsForeignReadsWithoutWrites() throws Exception {
         String phone = "+8610000000101";
         var f = fixture();
@@ -258,7 +320,9 @@ class TripEtaMySqlTests {
             String internal = "/staff/parcels/" + target + "/route-estimate";
             String personal = "/me/parcels/" + target;
             var empty = expect(200, staff.get(internal));
-            assertEquals("UNAVAILABLE", empty.path("availabilityStatus").asText());
+            assertEquals("AVAILABLE", empty.path("availabilityStatus").asText());
+            assertTrue(empty.path("etaFrom").asText().endsWith("+08:00"));
+            assertEquals("AVAILABLE", expect(200, owner.get(personal)).path("eta").path("availabilityStatus").asText());
             var initialRoute = expect(200, courier.get(order));
             assertEquals("0", initialRoute.path("routeVersion").asText());
             assertEquals(2, initialRoute.path("unassigned").size());
@@ -407,6 +471,11 @@ class TripEtaMySqlTests {
         var browser = new AuthHttpClient(port);
         expect(200, browser.login(login, password));
         return browser;
+    }
+
+    @BeforeEach
+    void clearRecipientChallenges() {
+        jdbc.sql("DELETE FROM recipient_login_challenge").update();
     }
 
     private void loginRecipient(AuthHttpClient browser, String phone) throws Exception {

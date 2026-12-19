@@ -36,6 +36,12 @@ final class AuthHttpClient implements AutoCloseable {
         return post(path, input, csrf, operationKey, Duration.ofSeconds(10));
     }
 
+    HttpResponse<String> postWithoutBody(String path, JsonNode csrf, String operationKey) throws Exception {
+        return send(HttpRequest.newBuilder(URI.create(base + path))
+                .header(csrf.path("headerName").asText(), csrf.path("token").asText())
+                .header("Idempotency-Key", operationKey).POST(HttpRequest.BodyPublishers.noBody()));
+    }
+
     HttpResponse<String> post(String path, Map<String, ?> input, JsonNode csrf, String operationKey, Duration timeout)
             throws Exception {
         return write("POST", path, input, csrf, operationKey, timeout);

@@ -223,8 +223,9 @@ class IndustryAlignmentTests {
              var outsider = new AuthHttpClient(port)) {
             String station = jdbc.sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A'").query(String.class).single();
             String base = "/staff/pickup-stations/" + station;
-            String point = expect(201, dispatcher.post("/staff/pickup-stations", Map.of("stationId", station,
-                    "areaId", area(), "address", "S9 驿站测试地址"), dispatcher.csrf())).path("pickupPointId").asText();
+            String point = jdbc.sql("SELECT id FROM pickup_point WHERE site_unit_id=:station AND active ORDER BY id LIMIT 1")
+                    .param("station", station).query(String.class).single();
+            jdbc.sql("UPDATE pickup_point SET address='S9 驿站测试地址' WHERE id=:point").param("point", point).update();
             String anotherPoint = Long.toString(insert(jdbc.sql("""
                     INSERT INTO pickup_point (network_id, site_unit_id, area_id, kind, name, address)
                     SELECT network_id, site_unit_id, area_id, kind, name, 'S9 同站另一测试地址'

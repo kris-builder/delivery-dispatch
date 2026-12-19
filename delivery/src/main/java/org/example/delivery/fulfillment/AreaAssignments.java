@@ -108,6 +108,7 @@ class AreaAssignments {
 
     private Assignment applyAssignment(EmployeePrincipal employee, long parcelId, long areaId, Parcel parcel,
                                        long receipt, long operation, LocalDateTime now) {
+        receipts.lockAuthorization(parcelId);
         var area = rules.findActiveArea(employee.unitId(), areaId).orElseThrow(() ->
                 new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_AREA", "请选择本网点启用的片区。"));
         jdbc.sql("""
@@ -122,6 +123,9 @@ class AreaAssignments {
         details.put("areaName", area.name());
         long event = receipts.writeEvent(employee, parcelId, operation, now, EVENT, details);
         receipts.insertSortCredit(employee, receipt, event, now);
+        long batch = jdbc.sql("SELECT batch_id FROM inbound_receipt WHERE id = :receipt")
+                .param("receipt", receipt).query(Long.class).single();
+        receipts.authorizeRegularCourier(employee, batch, parcelId, operation, now);
         return new Assignment(parcel.waybillNo(), new ReceiptArea(Long.toString(area.id()), area.name()),
                 BeijingTime.fromDatabase(now), Long.toString(employee.accountId()));
     }

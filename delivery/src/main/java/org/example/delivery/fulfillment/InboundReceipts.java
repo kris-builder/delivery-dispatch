@@ -21,6 +21,7 @@ import org.example.delivery.redis.ReadCache;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -61,10 +62,13 @@ class InboundReceipts {
     private final InboundBatches batches;
     private final BrandWaybillAdapterFactory waybills;
     private final Optional<InboundAreaMatcher> matcher;
+    private final HomePickupAuthorizations homePickups;
+    private final ContractedStations contractedStations;
 
     InboundReceipts(JdbcClient jdbc, ObjectMapper json, InboundBatches batches,
                     Optional<InboundAreaMatcher> matcher, OperationReceipts operations,
-                    BrandWaybillAdapterFactory waybills, ReadCache cache, OutboxEventService outbox) {
+                    BrandWaybillAdapterFactory waybills, ReadCache cache, OutboxEventService outbox,
+                    @Lazy HomePickupAuthorizations homePickups, ContractedStations contractedStations) {
         this.outbox = outbox;
         this.cache = cache;
         this.jdbc = jdbc;
@@ -73,6 +77,8 @@ class InboundReceipts {
         this.batches = batches;
         this.matcher = matcher;
         this.waybills = waybills;
+        this.homePickups = homePickups;
+        this.contractedStations = contractedStations;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -163,6 +169,16 @@ class InboundReceipts {
                         new Metadata(row.getString("brand_code"), row.getString("grid_code")), row.getLong("version"))).optional();
     }
 
+    void authorizeRegularCourier(EmployeePrincipal employee, long batch, long parcel, long operation, LocalDateTime now) {
+        contractedStations.route(employee, parcel, operation, now);
+        homePickups.authorizeRegularCourier(employee, batch, parcel, operation, now);
+    }
+
+    void lockAuthorization(long parcel) {
+        jdbc.sql("SELECT parcel_id FROM parcel_authorization WHERE parcel_id = :parcel FOR UPDATE")
+                .param("parcel", parcel).query(Long.class).optional();
+    }
+
     Optional<Receipt> activeReceipt(long parcel) {
         return jdbc.sql(RECEIPTS + " WHERE r.active_parcel_id = :parcel")
                 .param("parcel", parcel).query(RECEIPT_MAPPER).optional();
@@ -176,6 +192,7 @@ class InboundReceipts {
     private Receipt createReceipt(EmployeePrincipal employee, long batch, LockedParcel locked, String waybill,
                                   long operation, LocalDateTime now, Action action, long creditedEmployee, Waybill input) {
         long parcel = locked.id();
+        if (action != Action.QUARANTINE) lockAuthorization(parcel);
         ExpectedAddress expected = jdbc.sql("""
                 SELECT recipient_phone, recipient_name, street, community, address FROM inbound_expected
                 WHERE batch_id = :batch AND parcel_id = :parcel
@@ -214,6 +231,7 @@ class InboundReceipts {
         long receipt = Objects.requireNonNull(receiptKey.getKey()).longValue();
         if (areaId != null) {
             insertSortCredit(employee.unitId(), creditedEmployee, receipt, event, now);
+            if (action == Action.RECEIVE) authorizeRegularCourier(employee, batch, parcel, operation, now);
         }
         if (!damaged) {
             outbox.append(employee.unitId(), parcel, waybill, event, "PARCEL_INBOUND_RECEIVED", 0);

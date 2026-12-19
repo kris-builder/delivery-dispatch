@@ -1149,6 +1149,27 @@ for (const reason of [null, 'ACCESS_BLOCKED']) {
   })
 }
 
+test('签收选择门卫代收时携带签收类型', async () => {
+  const item = { parcelId: '101', waybillNo: '000726070091', stage: 'OUT_FOR_DELIVERY' }
+  const posts = []
+  const panel = loadPanel({
+    async requestJson(path) {
+      return path.startsWith('/staff/me/pickup-items')
+        ? { items: [], page: 1, total: 0 }
+        : { trip: { tripId: '95', pickedUpCount: 1, items: [item], processedItems: [] } }
+    },
+    async postJson(path, body, options) {
+      posts.push({ path, body, key: options.operationKey })
+      return { waybillNo: item.waybillNo }
+    },
+  })
+  await panel.loadAll()
+  panel.signTypes.value[item.parcelId] = 'GUARD'
+  panel.startDelivery(item, null)
+  await flushAsync()
+  assert.deepEqual(posts[0].body, { signType: 'GUARD' })
+})
+
 test('投递登记冲突后收起表单并在后台刷新当前趟次', async () => {
   const item = { parcelId: '101', waybillNo: '000726070091', stage: 'OUT_FOR_DELIVERY' }
   const trip = { tripId: '95', pickedUpCount: 1, items: [item], processedItems: [] }

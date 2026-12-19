@@ -15,6 +15,15 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 @Transactional(propagation = Propagation.MANDATORY)
 public class HomePickupAuthorizations {
+    static final String CURRENT_AUTO_AUTHORIZATION = """
+            pa.auto_operation_id IS NOT NULL AND pa.status = 'ACTIVE'
+            AND pa.valid_until > :now
+            AND EXISTS (
+                SELECT 1 FROM shift_member m JOIN worker_profile w ON w.id = m.worker_id
+                WHERE m.shift_id = pa.shift_id AND m.worker_id = pa.authorized_worker_id
+                    AND m.duty_status = 'ON_DUTY' AND w.active
+            )
+            """;
     private final JdbcClient jdbc;
     private final HomeStagingCandidates candidates;
     private final InboundReceipts events;
@@ -40,8 +49,12 @@ public class HomePickupAuthorizations {
         if (intercepts.hasOpenIntercept(parcel)) {
             throw conflict(waybill, "有外部拦截待处理。");
         }
-        if (jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :parcel FOR UPDATE")
-                .param("parcel", parcel).query(String.class).optional().filter(status -> !"REVOKED".equals(status)).isPresent()) {
+        if (jdbc.sql("""
+                SELECT pa.parcel_id FROM parcel_authorization pa
+                WHERE pa.parcel_id = :parcel AND pa.status <> 'REVOKED'
+                    AND (pa.auto_operation_id IS NULL OR pa.status <> 'ACTIVE' OR (
+                """ + CURRENT_AUTO_AUTHORIZATION + ")) FOR UPDATE OF pa")
+                .param("parcel", parcel).param("now", BeijingTime.now()).query(Long.class).optional().isPresent()) {
             throw conflict(waybill, "已有领件授权。");
         }
         var candidate = candidates.lockConfirmed(unit, batch, parcel)
@@ -55,20 +68,84 @@ public class HomePickupAuthorizations {
 
     public long authorize(EmployeePrincipal employee, long parcel, long worker, long shift, long release,
                            long operation, LocalDateTime now, LocalDateTime validUntil) {
+        return authorize(employee, parcel, worker, shift, release, operation, now, validUntil, false);
+    }
+
+    void authorizeRegularCourier(EmployeePrincipal employee, long batch, long parcel, long operation, LocalDateTime now) {
+        // The caller holds the parcel lock. Check the authorization before locking read dependencies.
+        if (jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :parcel FOR UPDATE")
+                .param("parcel", parcel).query(String.class).optional().filter(s -> !"REVOKED".equals(s)).isPresent()) {
+            return;
+        }
+        long unit = employee.unitId();
+        var candidate = candidates.lockConfirmed(unit, batch, parcel);
+        if (candidate.isEmpty() || intercepts.hasOpenIntercept(parcel)) return;
+        var worker = jdbc.sql("SELECT worker_id FROM area_duty WHERE area_id = :area FOR SHARE")
+                .param("area", candidate.get().area().id()).query(Long.class).optional();
+        if (worker.isEmpty()) return;
+        long workerId = worker.get();
+        if (jdbc.sql("""
+                SELECT id FROM worker_profile WHERE id = :worker AND unit_id = :unit
+                    AND active AND kind = 'NETWORK_COURIER' FOR UPDATE
+                """).param("worker", workerId).param("unit", unit).query(Long.class).optional().isEmpty()) return;
+        boolean hasUsableShift = jdbc.sql("""
+                SELECT EXISTS(SELECT 1 FROM shift_member m JOIN duty_shift s ON s.id=m.shift_id
+                    WHERE m.worker_id=:worker AND m.duty_status='ON_DUTY'
+                      AND s.unit_id=:unit AND s.service_date=:day AND s.ends_at>:now)
+                """).param("worker", workerId).param("unit", unit).param("day", now.toLocalDate())
+                .param("now", now)
+                .query(Boolean.class).single();
+        boolean onLeave = jdbc.sql("""
+                SELECT EXISTS(SELECT 1 FROM shift_member m JOIN duty_shift s ON s.id=m.shift_id
+                    WHERE m.worker_id=:worker AND s.unit_id=:unit AND s.service_date=:day AND m.duty_status='ON_LEAVE')
+                """).param("worker", workerId).param("unit", unit).param("day", now.toLocalDate())
+                .query(Boolean.class).single();
+        if (onLeave) return;
+        if (!hasUsableShift) {
+            LocalDateTime startsAt = now.toLocalDate().atStartOfDay();
+            LocalDateTime endsAt = now.toLocalDate().plusDays(1).atStartOfDay();
+            jdbc.sql("""
+                    INSERT INTO duty_shift(unit_id,service_date,code,starts_at,ends_at)
+                    VALUES (:unit,:day,'DEFAULT',:start,:end) ON DUPLICATE KEY UPDATE id=duty_shift.id
+                    """).param("unit", unit).param("day", now.toLocalDate()).param("start", startsAt).param("end", endsAt).update();
+            long defaultShift = jdbc.sql("""
+                    SELECT id FROM duty_shift WHERE unit_id=:unit AND service_date=:day AND code='DEFAULT' FOR UPDATE
+                    """).param("unit", unit).param("day", now.toLocalDate()).query(Long.class).single();
+            jdbc.sql("""
+                    INSERT INTO shift_member(shift_id,worker_id,duty_status)
+                    VALUES (:shift,:worker,'ON_DUTY') ON DUPLICATE KEY UPDATE worker_id=shift_member.worker_id
+                    """).param("shift", defaultShift).param("worker", workerId).update();
+        }
+        var shift = jdbc.sql("""
+                SELECT s.id, s.ends_at FROM duty_shift s
+                JOIN shift_member m ON m.shift_id = s.id AND m.worker_id = :worker AND m.duty_status = 'ON_DUTY'
+                WHERE s.unit_id = :unit AND s.service_date = :day AND s.ends_at > :now
+                ORDER BY s.starts_at, s.ends_at, s.id LIMIT 1 FOR SHARE OF s, m
+                """).param("worker", workerId).param("unit", unit).param("day", now.toLocalDate()).param("now", now)
+                .query((row, i) -> new ActiveShift(row.getLong(1), row.getObject(2, LocalDateTime.class))).optional();
+        shift.filter(s -> BeijingTime.now().isBefore(s.endsAt())).ifPresent(s ->
+                authorize(employee, parcel, workerId, s.id(), null, operation, now, s.endsAt(), true));
+    }
+
+    private long authorize(EmployeePrincipal employee, long parcel, long worker, long shift, Long release,
+                           long operation, LocalDateTime now, LocalDateTime validUntil, boolean automatic) {
         jdbc.sql("""
                 INSERT INTO parcel_authorization
-                    (parcel_id, kind, status, unit_id, authorized_worker_id, shift_id, release_id, valid_until)
-                VALUES (:parcel, 'HOME_PICKUP', 'ACTIVE', :unit, :worker, :shift, :release, :until)
+                    (parcel_id, kind, status, unit_id, authorized_worker_id, shift_id, release_id, auto_operation_id, valid_until)
+                VALUES (:parcel, 'HOME_PICKUP', 'ACTIVE', :unit, :worker, :shift, :release, :autoOperation, :until)
                 ON DUPLICATE KEY UPDATE kind = 'HOME_PICKUP', status = 'ACTIVE', unit_id = :unit,
                     authorized_worker_id = :worker, shift_id = :shift, release_id = :release, valid_until = :until,
-                    target_unit_id = NULL, transfer_item_id = NULL, version = parcel_authorization.version + 1
+                    auto_operation_id = :autoOperation, target_unit_id = NULL, transfer_item_id = NULL,
+                    version = parcel_authorization.version + 1
                 """).param("parcel", parcel).param("unit", employee.unitId()).param("worker", worker)
-                .param("shift", shift).param("release", release).param("until", validUntil).update();
+                .param("shift", shift).param("release", release).param("autoOperation", automatic ? operation : null)
+                .param("until", validUntil).update();
         var details = json.createObjectNode()
-                .put("releaseId", Long.toString(release))
                 .put("authorizedWorkerId", Long.toString(worker))
                 .put("shiftId", Long.toString(shift))
                 .put("validUntil", BeijingTime.fromDatabase(validUntil).toString());
+        if (automatic) details.put("autoOperationId", Long.toString(operation));
+        else details.put("releaseId", Long.toString(release));
         return events.writeEvent(employee, parcel, operation, now, "HOME_PICKUP_AUTHORIZED", details);
     }
 
@@ -105,4 +182,5 @@ public class HomePickupAuthorizations {
 
     public record Snapshot(long parcelVersion, String areaId, String agreementId, String agreementVersion) {}
     private record PlanAuthorization(String status, long releaseId) {}
+    private record ActiveShift(long id, LocalDateTime endsAt) {}
 }

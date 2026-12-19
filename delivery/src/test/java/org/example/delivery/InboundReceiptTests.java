@@ -166,11 +166,14 @@ class InboundReceiptTests {
             expect(200, operator.post(assignment(parcelId(pending)), Map.of("areaId", west),
                     csrf, "home-manual-" + pending));
             var after = expect(200, operator.get(path)).path("candidates");
-            assertEquals(List.of(eligible, pending),
+            assertEquals(List.of(eligible),
                     after.findValues("waybillNo").stream().map(value -> value.asText()).toList());
-            assertEquals(west, after.get(1).path("area").path("id").asText());
-            assertEquals(jdbc.sql("SELECT version FROM parcel WHERE id = :parcel").param("parcel", parcelId(pending))
-                    .query(String.class).single(), after.get(1).path("parcelVersion").asText());
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM parcel p JOIN parcel_authorization a ON a.parcel_id=p.id
+                    JOIN area_duty d ON d.area_id=p.address_area_id AND d.worker_id=a.authorized_worker_id
+                    WHERE p.id=:parcel AND p.address_area_id=:area AND a.kind='HOME_PICKUP'
+                      AND a.status='ACTIVE' AND a.auto_operation_id IS NOT NULL
+                    """).param("parcel", parcelId(pending)).param("area", west).query(Integer.class).single());
             assertEquals("INBOUND_BATCH_NOT_FOUND", expect(404, foreign.get(path)).path("code").asText());
             expect(403, sorter.get(path));
         }
@@ -193,9 +196,9 @@ class InboundReceiptTests {
              var other = login(port, "operator-local-test"); var threads = Executors.newFixedThreadPool(2)) {
             var csrf = operator.csrf();
             String east = areaId("JIANGAN-DEMO", "EAST");
-            insertHomeAgreement("000726030001", east);
             insertHomeAgreement("000726030002", east);
             expect(201, operator.post(scan(batch), body("000726030001"), csrf, "quarantine-normal"));
+            insertHomeAgreement("000726030001", east);
             var damage = Map.of("kind", "DAMAGED", "waybillNo", "000726030002", "note", "外箱破损",
                     "evidenceRef", "到货照片 A");
             var otherCsrf = other.csrf();

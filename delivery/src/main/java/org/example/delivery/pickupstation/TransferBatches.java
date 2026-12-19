@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.TreeMap;
 
 import org.example.delivery.fulfillment.ExternalIntercepts;
+import org.example.delivery.fulfillment.ContractedStations;
 import org.example.delivery.governance.TraceContext;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
@@ -30,15 +31,17 @@ class TransferBatches {
     private final ObjectMapper json;
     private final ExternalIntercepts intercepts;
     private final ReadCache cache;
+    private final ContractedStations contractedStations;
 
     TransferBatches(JdbcClient jdbc, TransferRoster roster, OperationReceipts operations, ObjectMapper json,
-                    ExternalIntercepts intercepts, ReadCache cache) {
+                    ExternalIntercepts intercepts, ReadCache cache, ContractedStations contractedStations) {
         this.cache = cache;
         this.jdbc = jdbc;
         this.roster = roster;
         this.operations = operations;
         this.json = json;
         this.intercepts = intercepts;
+        this.contractedStations = contractedStations;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -76,10 +79,7 @@ class TransferBatches {
             if (intercepts.hasOpenIntercept(parcel)) {
                 throw conflict(waybill, "有外部拦截待处理。");
             }
-            long point = jdbc.sql("""
-                    SELECT pickup_point_id FROM delivery_agreement
-                    WHERE active_parcel_id = :id AND method = 'PICKUP' FOR SHARE
-                    """).param("id", parcel).query(Long.class).optional()
+            long point = contractedStations.point(parcel)
                     .orElseThrow(() -> conflict(waybill, "当前约定未确认在驿站自取。"));
             roster.requireStationPoint(unit, request.targetUnitId(), point);
         }
@@ -110,6 +110,8 @@ class TransferBatches {
                 SELECT EXISTS (
                     SELECT 1 FROM parcel p JOIN org_unit s ON s.id = :station AND s.parent_id = :unit
                     WHERE p.network_id = :unit AND p.waybill_no = :waybill AND p.preference_home_only
+                      AND NOT EXISTS (SELECT 1 FROM delivery_area a WHERE a.id=p.address_area_id
+                          AND a.fulfillment_mode='PICKUP_STATION')
                       AND s.kind = 'PICKUP_STATION' AND s.active
                 )
                 """).param("unit", unit).param("station", station).param("waybill", waybill)
@@ -118,8 +120,11 @@ class TransferBatches {
         }
         return jdbc.sql("""
                 SELECT p.id, p.waybill_no, p.version FROM parcel p
-                JOIN delivery_agreement a ON a.active_parcel_id=p.id AND a.method='PICKUP'
-                JOIN pickup_point pt ON pt.id=a.pickup_point_id AND pt.site_unit_id=:station
+                LEFT JOIN delivery_agreement a ON a.active_parcel_id=p.id
+                LEFT JOIN delivery_area assigned ON assigned.id=p.address_area_id
+                JOIN pickup_point pt ON pt.id=COALESCE(CASE WHEN a.method='PICKUP' THEN a.pickup_point_id END,
+                    CASE WHEN assigned.fulfillment_mode='PICKUP_STATION' THEN assigned.contracted_point_id END)
+                    AND pt.site_unit_id=:station
                 JOIN org_unit s ON s.id=pt.site_unit_id AND s.parent_id=:unit AND s.kind='PICKUP_STATION' AND s.active
                 JOIN delivery_area da ON da.id=pt.area_id AND da.network_id=:unit AND da.active
                 WHERE p.network_id=:unit AND p.waybill_no=:waybill AND p.stage='IN_STATION'
@@ -138,7 +143,9 @@ class TransferBatches {
 
     private String lockParcel(long unit, long parcel, long version) {
         var current = jdbc.sql("""
-                SELECT waybill_no, version, stage, holder_kind, holder_unit_id, holder_worker_id, holder_point_id, preference_home_only
+                SELECT waybill_no, version, stage, holder_kind, holder_unit_id, holder_worker_id, holder_point_id,
+                       preference_home_only AND NOT EXISTS (SELECT 1 FROM delivery_area a
+                           WHERE a.id=parcel.address_area_id AND a.fulfillment_mode='PICKUP_STATION') AS preference_home_only
                 FROM parcel WHERE id = :id AND network_id = :unit FOR UPDATE
                 """).param("id", parcel).param("unit", unit).query((row, index) -> new Parcel(
                 row.getString("waybill_no"), row.getLong("version"), row.getString("stage"),
@@ -184,7 +191,8 @@ class TransferBatches {
                 VALUES (:parcel, 'STATION_TRANSFER', 'ACTIVE', :unit, :driver, :target, :item)
                 ON DUPLICATE KEY UPDATE kind = 'STATION_TRANSFER', status = 'ACTIVE', unit_id = :unit,
                     authorized_worker_id = :driver, target_unit_id = :target, transfer_item_id = :item,
-                    shift_id = NULL, release_id = NULL, valid_until = NULL, version = parcel_authorization.version + 1
+                    shift_id = NULL, release_id = NULL, auto_operation_id = NULL, valid_until = NULL,
+                    version = parcel_authorization.version + 1
                 """).param("parcel", parcel).param("unit", employee.unitId()).param("driver", request.driverId())
                 .param("target", request.targetUnitId()).param("item", item).update();
         var details = json.createObjectNode().put("batchId", Long.toString(batch))

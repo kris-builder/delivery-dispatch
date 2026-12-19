@@ -80,6 +80,29 @@ public class SettlementLedgerService {
         });
     }
 
+    public void accrueDeliveredParcel(long network, long parcelId, String waybill) {
+        locked(waybill, () -> {
+            var found = jdbc.sql("SELECT id FROM parcel WHERE network_id=:network AND waybill_no=:waybill FOR UPDATE")
+                    .param("network", network).param("waybill", waybill).query(Long.class).optional();
+            if (found.isEmpty() || found.get() != parcelId) return null;
+            long parcel = found.get();
+            var fact = jdbc.sql(DELIVERY_SOURCE + " AND p.id = :parcel AND p.stage = 'DELIVERED'")
+                    .param("network", network).param("parcel", parcel).query(Fact.class).optional();
+            if (fact.isEmpty()) return null;
+            var delivered = fact.get();
+            paid(network, delivered).orElseGet(() -> append(network, parcel, waybill, delivered.fromWorkerId(),
+                    "DELIVERY_FEE", defaultFee, delivered.completedAt().toLocalDate(), null,
+                    delivered.eventId(), null, null));
+            jdbc.sql("""
+                    UPDATE settlement_reconcile_diff SET status='IGNORED', resolved_at=:now
+                    WHERE network_id=:network AND parcel_id=:parcel AND waybill_no=:waybill
+                      AND diff_type='MISSING_DELIVERY_FEE' AND status='OPEN'
+                    """).param("network", network).param("parcel", parcel).param("waybill", waybill)
+                    .param("now", BeijingTime.now()).update();
+            return null;
+        });
+    }
+
     public Entry recordPenalty(EmployeePrincipal employee, String waybill, long worker, BigDecimal amount,
             String remark, String key) {
         long network = dispatcher(employee);

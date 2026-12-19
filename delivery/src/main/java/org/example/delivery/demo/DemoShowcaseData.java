@@ -43,6 +43,7 @@ class DemoShowcaseData {
     public void prepareShowcase() {
         prepareShift(BeijingTime.now().toLocalDate());
         seedGridRules();
+        seedContractedArea();
         backfillParcels();
     }
 
@@ -76,6 +77,28 @@ class DemoShowcaseData {
                 """)
                 .param("serviceDate", day)
                 .update();
+    }
+
+    private void seedContractedArea() {
+        jdbc.sql("""
+                INSERT INTO pickup_point(network_id, site_unit_id, area_id, kind, name, address)
+                SELECT a.network_id, s.id, a.id, 'PICKUP_STATION', '演示合作驿站', '演示西区'
+                FROM delivery_area a JOIN org_unit u ON u.id=a.network_id AND u.code='JIANGAN-DEMO'
+                JOIN org_unit s ON s.parent_id=u.id AND s.code='PICKUP-DEMO-A' AND s.active
+                WHERE a.code='WEST' AND NOT EXISTS (
+                    SELECT 1 FROM pickup_point p WHERE p.network_id=u.id AND p.site_unit_id=s.id
+                        AND p.area_id=a.id AND p.active)
+                """).update();
+        jdbc.sql("""
+                UPDATE delivery_area a JOIN org_unit u ON u.id=a.network_id AND u.code='JIANGAN-DEMO'
+                SET a.fulfillment_mode='PICKUP_STATION',
+                    a.contracted_point_id=(SELECT MIN(p.id) FROM pickup_point p
+                        JOIN org_unit s ON s.id=p.site_unit_id AND s.code='PICKUP-DEMO-A' AND s.active
+                        WHERE p.network_id=a.network_id AND p.area_id=a.id AND p.active AND p.kind='PICKUP_STATION')
+                WHERE a.code='WEST' AND EXISTS (SELECT 1 FROM pickup_point p
+                    JOIN org_unit s ON s.id=p.site_unit_id AND s.code='PICKUP-DEMO-A' AND s.active
+                    WHERE p.network_id=a.network_id AND p.area_id=a.id AND p.active AND p.kind='PICKUP_STATION')
+                """).update();
     }
 
     private void seedGridRules() {

@@ -94,9 +94,10 @@ public class RouteEstimates {
             return Map.of();
         }
         var estimates = eta.currentForAuthorizedParcels(authorizedParcelIds);
+        var defaults = eta.defaultEstimates(authorizedParcelIds.stream().filter(id -> !estimates.containsKey(id)).toList());
         var result = new HashMap<Long, EstimateView>();
         authorizedParcelIds.forEach(id -> {
-            var value = estimates.get(id);
+            var value = estimates.getOrDefault(id, defaults.get(id));
             result.put(id, value == null ? UNAVAILABLE : baseline(value, true));
         });
         return result;
@@ -142,9 +143,10 @@ public class RouteEstimates {
     private EstimateView estimate(long parcelId, String stage, boolean staff) {
         if ("OUT_FOR_DELIVERY".equals(stage)) {
             var current = eta.currentForAuthorizedParcel(parcelId);
+            if (current.isEmpty()) current = java.util.Optional.ofNullable(eta.defaultEstimates(List.of(parcelId)).get(parcelId));
             if (current.isPresent()) {
                 var value = current.orElseThrow();
-                if (value.from() != null) {
+                if (value.from() != null && !value.basis().path("defaultOrder").asBoolean()) {
                     var road = presence.etaRoadSignal(value.networkId(), parcelId);
                     var now = BeijingTime.fromDatabase(BeijingTime.now());
                     var enhanced = EnhancedEta.predict(now, value.tripId(), value.routeVersion(),
@@ -172,6 +174,15 @@ public class RouteEstimates {
     }
 
     private static EstimateView baseline(TripEta.Estimate value, boolean staff) {
+        if (value.from() == null) {
+            long legs = value.remainingStops() + 1L;
+            ObjectNode basis = staff ? (ObjectNode) value.basis().deepCopy() : null;
+            if (basis != null) basis.put("lowerSecondsPerLeg", 300).put("upperSecondsPerLeg", 600);
+            var now = BeijingTime.fromDatabase(BeijingTime.now());
+            return new EstimateView(value.remainingStops(), now, Long.toString(value.routeVersion()),
+                    now.plusSeconds(300 * legs), now.plusSeconds(600 * legs),
+                    "AVAILABLE", "DEFAULT", basis);
+        }
         return new EstimateView(Integer.valueOf(value.remainingStops()), value.calculatedAt(),
                 Long.toString(value.routeVersion()), value.from(), value.until(), value.status(),
                 value.fallbackLevel(), staff ? value.basis() : null);

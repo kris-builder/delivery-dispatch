@@ -12,7 +12,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -22,6 +22,7 @@ public class MqDedupStore {
     private final FulfillmentEventConsumer fulfillment;
     private final RetentionAlertConsumer retention;
     private final TransactionTemplate projection;
+    private final TransactionTemplate processing;
 
     MqDedupStore(JdbcClient jdbc, FulfillmentEventConsumer fulfillment, RetentionAlertConsumer retention,
                  PlatformTransactionManager transactions) {
@@ -30,10 +31,28 @@ public class MqDedupStore {
         this.retention = retention;
         projection = new TransactionTemplate(transactions);
         projection.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+        processing = new TransactionTemplate(transactions);
+        processing.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        processing.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Result consume(OutboxMessage message) {
+        var prior = jdbc.sql("SELECT consume_status FROM mq_consume_dedup WHERE biz_key=:key")
+                .param("key", message.key()).query(String.class).optional();
+        if (prior.filter("DONE"::equals).isPresent()) return DONE;
+        if (prior.filter("DLQ"::equals).isPresent()) return DLQ;
+        RuntimeException accrualFailure = null;
+        try {
+            fulfillment.accrue(message);
+        } catch (RuntimeException failure) {
+            accrualFailure = failure;
+        }
+        RuntimeException failure = accrualFailure;
+        return processing.execute(status -> consumeInTransaction(message, failure));
+    }
+
+    private Result consumeInTransaction(OutboxMessage message, RuntimeException accrualFailure) {
         try (var trace = TraceContext.bind(message.traceId())) {
             var now = BeijingTime.now();
             // A duplicate takes an exclusive lock up front, avoiding shared-to-exclusive lock upgrades.
@@ -54,7 +73,10 @@ public class MqDedupStore {
             // The row lock guards in-flight work. Only committed failures leave PROCESSING rows.
             int attempt = state.attempts() + 1;
             try {
-                projection.executeWithoutResult(ignored -> project(message));
+                projection.executeWithoutResult(ignored -> {
+                    if (accrualFailure != null) throw accrualFailure;
+                    project(message);
+                });
             } catch (RuntimeException failure) {
                 record(message.key(), attempt >= 3 ? "DLQ" : "PROCESSING", attempt, failure.getClass().getSimpleName());
                 return attempt >= 3 ? DLQ : RETRY;
@@ -64,7 +86,7 @@ public class MqDedupStore {
         }
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void replay(long network, long id) {
         var message = jdbc.sql("""
                 SELECT o.* FROM mq_consume_dedup d JOIN outbox_event o ON d.biz_key = CONCAT('outbox:', o.id)
@@ -72,6 +94,16 @@ public class MqDedupStore {
                 """).param("id", id).param("network", network).query(OutboxMessage::read).optional()
                 .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND,
                         "RESOURCE_NOT_FOUND", "未查到该消息。"));
+        String current = jdbc.sql("SELECT consume_status FROM mq_consume_dedup WHERE id=:id")
+                .param("id", id).query(String.class).single();
+        if (!"DLQ".equals(current)) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "MESSAGE_NOT_IN_DLQ", "仅可重放死信消息。");
+        }
+        fulfillment.accrue(message);
+        processing.executeWithoutResult(ignored -> replayInTransaction(message));
+    }
+
+    private void replayInTransaction(OutboxMessage message) {
         try (var trace = TraceContext.bind(message.traceId())) {
             var state = lock(message.key());
             if (!"DLQ".equals(state.status())) {

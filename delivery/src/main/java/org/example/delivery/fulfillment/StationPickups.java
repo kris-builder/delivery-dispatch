@@ -42,9 +42,10 @@ public class StationPickups {
     private final TransferCustody custody;
     private final ObjectMapper json;
     private final StationPickupCodes codes;
+    private final ContractedStations contractedStations;
 
     StationPickups(JdbcClient jdbc, TransferRoster roster, OperationReceipts operations, InboundReceipts events,
-                   TransferCustody custody, ObjectMapper json, StationPickupCodes codes) {
+                   TransferCustody custody, ObjectMapper json, StationPickupCodes codes, ContractedStations contractedStations) {
         this.jdbc = jdbc;
         this.roster = roster;
         this.operations = operations;
@@ -52,6 +53,7 @@ public class StationPickups {
         this.custody = custody;
         this.json = json;
         this.codes = codes;
+        this.contractedStations = contractedStations;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -120,10 +122,7 @@ public class StationPickups {
                 """).param("parcel", parcel.id()).query((row, index) -> new Authorization(row.getString("status"),
                 row.getString("kind"), row.getLong("unit_id"), row.getLong("target_unit_id"),
                 row.getLong("transfer_item_id"))).optional();
-        Long agreedPoint = jdbc.sql("""
-                SELECT pickup_point_id FROM delivery_agreement WHERE active_parcel_id=:parcel AND method='PICKUP' FOR SHARE
-                """).param("parcel", parcel.id()).query((row, index) -> row.getObject(1, Long.class))
-                .optional().orElse(null);
+        Long agreedPoint = contractedStations.point(parcel.id()).orElse(null);
         if (action == Action.SHELVE) {
             codes.lockStation(actor.networkId(), station);
         }

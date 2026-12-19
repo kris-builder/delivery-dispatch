@@ -37,10 +37,80 @@ class TransferReceivingHttpTests {
     @Autowired JdbcClient jdbc;
 
     @Test
+    void contractedHomeParcelIsAutomaticallyTransferredAndShelved() throws Exception {
+        for (String account : List.of("dispatcher-zhou", "operator-xu", "station-leader-b")) activateIfNeeded(account);
+        String network = value("SELECT id FROM org_unit WHERE code='JIANGAN-DEMO'");
+        String station = value("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-B'");
+        String area = value("SELECT id FROM delivery_area WHERE network_id=" + network + " AND code='WEST'");
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu");
+             var leader = login(port, "station-leader-b")) {
+            String point = expect(201, dispatcher.post("/staff/pickup-stations",
+                    Map.of("stationId", station, "areaId", area, "address", "包干测试驿站"), dispatcher.csrf()))
+                    .path("pickupPointId").asText();
+            driver(dispatcher, "contract-driver", network);
+            jdbc.sql("UPDATE delivery_area SET fulfillment_mode='PICKUP_STATION', contracted_point_id=:point WHERE id=:area")
+                    .param("point", point).param("area", area).update();
+            jdbc.sql("""
+                    INSERT INTO area_rule(network_id,street,community,area_id,updated_by)
+                    SELECT :network,'江岸配送街','西区直派小区',:area,id FROM employee_account
+                    WHERE login_name='dispatcher-zhou'
+                    ON DUPLICATE KEY UPDATE area_id=:area,active=TRUE
+                    """).param("network", network).param("area", area).update();
+            String waybill = "CONTRACT-HOME-001";
+            String inbound = expect(201, dispatcher.post("/staff/inbound-batches", manifest("CONTRACT-HOME",
+                    List.of(Map.of("waybillNo", waybill, "street", "江岸配送街", "community", "西区直派小区"))),
+                    dispatcher.csrf())).path("id").asText();
+            DraftPlanHttpTests.confirmHome(jdbc, waybill);
+            String receipts = "/staff/inbound-batches/" + inbound + "/receipts";
+            var scan = Map.of("waybillNo", waybill);
+            var received = concurrentReplay(operator, receipts, scan, "contract-scan", 201);
+            var duplicate = expect(200, operator.post(receipts, scan, operator.csrf(), "contract-scan-new-key"));
+            assertEquals("ALREADY_RECEIVED", duplicate.path("status").asText());
+            assertEquals(received.path("receiptId"), duplicate.path("receiptId"));
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id
+                    WHERE p.waybill_no=:waybill AND e.event_type='STATION_TRANSFER_AUTHORIZED'
+                    """).param("waybill", waybill).query(Integer.class).single());
+            String transfer = value("""
+                    SELECT b.id FROM transfer_batch b JOIN transfer_item i ON i.batch_id=b.id
+                    JOIN parcel p ON p.id=i.parcel_id WHERE p.waybill_no='CONTRACT-HOME-001'
+                    """);
+            assertEquals("HOME", value("""
+                    SELECT a.method FROM delivery_agreement a JOIN parcel p ON p.id=a.parcel_id
+                    WHERE p.waybill_no='CONTRACT-HOME-001' AND a.superseded_at IS NULL
+                    """));
+            String assignedDriver = value("""
+                    SELECT e.login_name FROM transfer_batch b JOIN employee_account e ON e.worker_id=b.driver_id
+                    WHERE b.id=
+                    """ + transfer);
+            try (var driver = login(port, assignedDriver)) {
+                String driverPath = WORKBENCH + "/" + transfer;
+                String staffPath = BATCHES + "/" + transfer;
+                var load = request("0", List.of(line("SEND", waybill)));
+                expect(200, operator.post(staffPath + "/loads",
+                        commit(load, confirm(driver, driverPath, "load", load, "contract-load-confirm")),
+                        operator.csrf(), "contract-load"));
+                var arrival = request("1", List.of(line("RECEIVE", waybill)));
+                expect(200, leader.post(staffPath + "/receipts",
+                        commit(arrival, confirm(driver, driverPath, "arrival", arrival, "contract-arrival-confirm")),
+                        leader.csrf(), "contract-arrival"));
+                assertEquals(point, value("SELECT holder_point_id FROM parcel WHERE waybill_no='CONTRACT-HOME-001'"));
+                String stationPath = "/staff/pickup-stations/" + station;
+                var shelving = expect(200, leader.post(stationPath + "/shelvings",
+                        Map.of("waybillNo", waybill, "shelf", "A01"), leader.csrf(), "contract-shelve"));
+                expect(200, leader.post(stationPath + "/pickup-confirmations",
+                        Map.of("waybillNo", waybill, "pickupCode", shelving.path("pickupCode").asText()),
+                        leader.csrf(), "contract-pickup"));
+                assertEquals("DELIVERED", value("SELECT stage FROM parcel WHERE waybill_no='CONTRACT-HOME-001'"));
+            }
+        }
+    }
+
+    @Test
     void twoPartyHandoverRecordsOnlyActualCustodyAndReplaysAtomically() throws Exception {
         for (String account : List.of("dispatcher-zhou", "dispatcher-other", "station-leader-a", "station-leader-b",
                 "operator-xu")) {
-            activate(port, account);
+            activateIfNeeded(account);
         }
         String network = value("SELECT id FROM org_unit WHERE code = 'JIANGAN-DEMO'");
         String station = value("SELECT id FROM org_unit WHERE code = 'PICKUP-DEMO-A'");
@@ -126,7 +196,7 @@ class TransferReceivingHttpTests {
                 } finally {
                     jdbc.sql("ALTER TABLE exception_action DROP CHECK fail_transfer_receipt").update();
                 }
-                var result = concurrentReplay(leader, staff + "/receipts", receiving);
+                var result = concurrentReplay(leader, staff + "/receipts", receiving, "receive", 200);
                 assertEquals(result, expect(200, leader.post(staff + "/receipts", receiving, leader.csrf(), "receive")));
                 assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, leader.post(staff + "/receipts",
                         commit(request("1", lines.subList(1, lines.size())), arrivalConfirm),
@@ -187,17 +257,23 @@ class TransferReceivingHttpTests {
         }
     }
 
-    private static JsonNode concurrentReplay(AuthHttpClient leader, String path, Map<String, ?> body) throws Exception {
-        var csrf = leader.csrf();
+    private void activateIfNeeded(String account) throws Exception {
+        if (jdbc.sql("SELECT must_change_password FROM employee_account WHERE login_name=:account")
+                .param("account", account).query(Boolean.class).single()) activate(port, account);
+    }
+
+    private static JsonNode concurrentReplay(AuthHttpClient client, String path, Map<String, ?> body, String key,
+                                             int status) throws Exception {
+        var csrf = client.csrf();
         var start = new CountDownLatch(1);
         try (var pool = Executors.newFixedThreadPool(2)) {
             var first = pool.submit(() -> {
                 start.await();
-                return expect(200, leader.post(path, body, csrf, "receive"));
+                return expect(status, client.post(path, body, csrf, key));
             });
             var second = pool.submit(() -> {
                 start.await();
-                return expect(200, leader.post(path, body, csrf, "receive"));
+                return expect(status, client.post(path, body, csrf, key));
             });
             start.countDown();
             var result = first.get(15, TimeUnit.SECONDS);

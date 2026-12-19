@@ -1,15 +1,24 @@
 package org.example.delivery.messaging;
 
 import org.example.delivery.time.BeijingTime;
+import org.example.delivery.settlement.SettlementLedgerService;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
 @Component
 class FulfillmentEventConsumer {
     private final JdbcClient jdbc;
+    private final SettlementLedgerService ledger;
 
-    FulfillmentEventConsumer(JdbcClient jdbc) {
+    FulfillmentEventConsumer(JdbcClient jdbc, SettlementLedgerService ledger) {
         this.jdbc = jdbc;
+        this.ledger = ledger;
+    }
+
+    void accrue(OutboxMessage message) {
+        if ("PARCEL_DELIVERED".equals(message.type()) && "fulfillment-events".equals(message.topic())) {
+            ledger.accrueDeliveredParcel(message.networkId(), message.parcelId(), message.waybillNo());
+        }
     }
 
     void consume(OutboxMessage message, ParcelSnapshot parcel) {
