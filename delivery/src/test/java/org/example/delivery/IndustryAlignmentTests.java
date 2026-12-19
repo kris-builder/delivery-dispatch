@@ -57,6 +57,7 @@ class IndustryAlignmentTests {
     @DynamicPropertySource
     static void demoSettings(DynamicPropertyRegistry properties) {
         properties.add("delivery.recipient.demo-inbox", () -> inbox.toString());
+        properties.add("delivery.proof-root", () -> inbox.resolve("proofs").toString());
     }
 
     @BeforeEach
@@ -158,6 +159,31 @@ class IndustryAlignmentTests {
             assertEquals("周小小", received.path("recipientName").asText());
             assertEquals("PENDING_AREA", received.path("status").asText());
             assertEquals("NETWORK_OPERATOR", received.at("/events/0/actorRole").asText());
+        }
+    }
+
+    @Test
+    void servesOnlyTheCurrentRecipientsParcelScopedProof() throws Exception {
+        String own = parcel("S9-PROOF", PHONE.substring(3), "DELIVERED", "JIANGAN-DEMO");
+        long event = event(own, "DELIVERED_TO_RECIPIENT", "courier-chen");
+        jdbc.sql("""
+                INSERT INTO delivery_result (parcel_id, event_id, kind, proof_url, completed_at)
+                VALUES (:id, :event, 'DELIVERED_TO_RECIPIENT', 'photos/sign.jpg', NOW(6))
+                """).param("id", own).param("event", event).update();
+        String path = "/me/parcels/" + own;
+        try (var owner = new AuthHttpClient(port); var outsider = new AuthHttpClient(port)) {
+            recipient(owner, PHONE);
+            recipient(outsider, OTHER_PHONE);
+            expect(404, owner.get(path + "/proof"));
+            Files.writeString(Files.createDirectories(inbox.resolve("proofs").resolve(own).resolve("photos"))
+                    .resolve("sign.jpg"), "synthetic-proof");
+            var detail = expect(200, owner.get(path));
+            assertEquals("/api/v1" + path + "/proof", detail.at("/actualDelivery/proofUrl").asText());
+            assertFalse(detail.toString().contains("photos/sign.jpg"));
+            var response = owner.get(path + "/proof");
+            assertEquals(200, response.statusCode());
+            assertEquals("synthetic-proof", response.body());
+            expect(404, outsider.get(path + "/proof"));
         }
     }
 

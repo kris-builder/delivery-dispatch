@@ -4,9 +4,10 @@ import { ApiError, postJson, requestJson } from './api'
 import { pendingAreaReasons, type PendingAreaReason } from './inboundAreaReasons'
 import AreaAssignmentPanel from './AreaAssignmentPanel.vue'
 import SortCreditsPanel from './SortCreditsPanel.vue'
+import WaybillLookupPanel from './WaybillLookupPanel.vue'
 import QuarantineReviewPanel from './QuarantineReviewPanel.vue'
 import { createStationTime } from './stationTime'
-import demo from '../../fixtures/mvp.json'
+
 
 interface BatchSummary {
   id: string
@@ -19,7 +20,7 @@ interface BatchDetail extends BatchSummary {
   assignedCount: number
   pendingAreaCount: number
   sortCreditCount: number
-  expected: { waybillNo: string; street: string | null; community: string | null }[]
+  expected: { waybillNo: string; street: string | null; community: string | null; progress: string }[]
   quarantines: Quarantine[]
   quarantineReviews: QuarantineReview[]
 }
@@ -66,7 +67,7 @@ interface QuarantineDraft {
   physicalConfirmed: boolean
 }
 
-const props = defineProps<{ dispatcher: boolean; mobile?: boolean }>()
+const props = defineProps<{ dispatcher: boolean; mobile?: boolean; showcase?: boolean; accountScope?: string }>()
 const emit = defineEmits<{ sessionExpired: []; credited: [] }>()
 const root = '/staff/inbound-batches'
 const batches = ref<BatchSummary[]>([])
@@ -140,6 +141,7 @@ async function run(action: () => Promise<void>) {
 onMounted(() => run(loadBatches))
 
 function loadSelected() {
+  traced.value = ''
   detail.value = null
   history.value = []
   quarantineMessage.value = ''
@@ -148,19 +150,38 @@ function loadSelected() {
   })
 }
 
-function importDemo() {
+const traced = ref('')
+const retryKey = props.accountScope ? 'inbound-live:' + props.accountScope : ''
+const liveRequest = ref(retryKey ? sessionStorage.getItem(retryKey) ?? '' : '')
+function clearLiveRequest() {
+  liveRequest.value = ''
+  if (retryKey) sessionStorage.removeItem(retryKey)
+}
+const progressLabels: Record<string, string> = {
+  EXPECTED: '待实收', PENDING_AREA: '待补分', IN_STATION: '在站待安排', READY: '待领件',
+  OUT_FOR_DELIVERY: '派送中', DELIVERED: '已签收', PENDING_STATION_RETURN: '待返站',
+  STATION_RETURNED: '网点已收回', IN_TRANSFER: '转运中', AT_PICKUP_STATION: '驿站保管',
+  QUARANTINED: '已隔离', RETURNED_UPSTREAM: '已退回', DAMAGED_CLOSED: '破损结案',
+}
+function countStage(stage: string) {
+  return detail.value?.expected.filter(line => line.progress === stage).length ?? 0
+}
+
+function createLiveBatch() {
+  if (loading.value) return
+  liveRequest.value ||= Array.from(crypto.getRandomValues(new Uint32Array(2)),
+    value => String(value % 1000000).padStart(6, '0')).join('')
   return run(async () => {
-    const batch = await postJson<BatchDetail>(root, {
-      targetNetworkCode: demo.organization.code,
-      sourceBatchNo: demo.inboundBatch.code,
-      parcels: demo.inboundBatch.parcels.map(parcel => ({
-        waybillNo: parcel.waybillNo,
-        street: parcel.street,
-        community: parcel.community,
-        recipientPhone: demo.recipients.find(recipient => recipient.code === parcel.recipient)?.phone,
-      })),
-    })
+    if (retryKey) sessionStorage.setItem(retryKey, liveRequest.value)
+    const batch = await postJson<BatchDetail>(`${root}/live`, { requestId: liveRequest.value })
+      .catch(reason => {
+        if (reason instanceof ApiError && reason.status === 409) clearLiveRequest()
+        throw reason
+      })
+    clearLiveRequest()
+    traced.value = ''
     selected.value = batch.id
+    detail.value = batch
     await loadBatches()
   })
 }
@@ -340,7 +361,10 @@ async function saveQuarantine() {
   <section class="panel inbound" :class="{ mobile }">
     <div class="inbound-header">
       <h2>网点入站</h2>
-      <button v-if="dispatcher" :disabled="loading" type="button" @click="importDemo">导入江岸合成清单</button>
+      <button type="button" :disabled="loading || batchLocked" @click="run(loadBatches)">刷新批次</button>
+      <button v-if="dispatcher && showcase" class="primary" :disabled="loading" type="button" @click="createLiveBatch">
+        {{ liveRequest ? '重试本次预报' : '接收新预报（3 票）' }}
+      </button>
     </div>
     <label v-if="batches.length">
       应到批次
@@ -356,8 +380,37 @@ async function saveQuarantine() {
         <p>实收 <strong>{{ detail.receivedCount }}</strong></p>
         <p v-if="!mobile">已分区 <strong>{{ detail.assignedCount }}</strong></p>
         <p>待分区 <strong>{{ detail.pendingAreaCount }}</strong></p>
-        <p v-if="!mobile">计件工资 <strong>{{ detail.sortCreditCount }}</strong></p>
+        <p v-if="!mobile">有效分拣 <strong>{{ detail.sortCreditCount }}</strong></p>
       </div>
+      <section v-if="dispatcher || (showcase && detail.sourceBatchNo.startsWith('LIVE-'))" class="batch-progress">
+        <div class="batch-headline">
+          <strong>本批已签收 {{ countStage('DELIVERED') }} / {{ detail.expectedCount }}</strong>
+          <code v-if="showcase && detail.sourceBatchNo.startsWith('LIVE-')">{{ detail.sourceBatchNo }}</code>
+        </div>
+        <progress :value="countStage('DELIVERED')" :max="detail.expectedCount" aria-label="本批已签收"></progress>
+        <div>待领件 {{ countStage('READY') }} · 派送中 {{ countStage('OUT_FOR_DELIVERY') }} · 待返站 {{ countStage('PENDING_STATION_RETURN') }}</div>
+        <template v-if="showcase && detail.sourceBatchNo.startsWith('LIVE-')">
+          <p v-if="detail.pendingAreaCount" class="batch-tip">第三票地址待核实。确认后请在「补分与返站」补分至东片区。</p>
+          <p v-else-if="detail.receivedCount < detail.expectedCount" class="muted">合成预报已确认上门。开始扫码后可点选运单模拟扫码，也可手输单号回车。</p>
+          <p v-else-if="countStage('DELIVERED') === detail.expectedCount" class="batch-complete">本批全部签收，可按运单核对交付方式。</p>
+        </template>
+        <ul v-if="showcase && detail.sourceBatchNo.startsWith('LIVE-')" class="batch-lines">
+          <li v-for="line in detail.expected" :key="line.waybillNo">
+            <code>{{ line.waybillNo }}</code>
+            <span>{{ progressLabels[line.progress] ?? '待核实' }}</span>
+            <button v-if="dispatcher" type="button" @click="traced = traced === line.waybillNo ? '' : line.waybillNo">
+              {{ traced === line.waybillNo ? '收起追溯' : '逐票追溯' }}
+            </button>
+            <button v-if="!dispatcher && scanning" type="button" :disabled="sending || !!blocked || !!queue.length"
+              @click="waybill = line.waybillNo; queueScan()">扫码</button>
+          </li>
+        </ul>
+      </section>
+      <p v-if="dispatcher && countStage('IN_STATION')" class="muted">
+        本批有 {{ countStage('IN_STATION') }} 票在站待安排。请核对配送约定、片区和在岗人员，必要时进入调度计划。
+      </p>
+      <WaybillLookupPanel v-if="dispatcher && traced" :key="traced" :initial-waybill="traced"
+                          @session-expired="emit('sessionExpired')" />
       <!-- 手机端：扫完即大字高亮目标片区/格口 -->
       <div v-if="mobile && history.length" class="scan-display" :class="{ rejected: history[0].errorCode }" aria-live="polite">
         <code>{{ history[0].waybill }}</code>
@@ -469,11 +522,15 @@ async function saveQuarantine() {
           </li>
         </ul>
       </details>
-      <details v-if="!mobile" class="inbound-expected">
+      <details v-if="!mobile && !(showcase && detail.sourceBatchNo.startsWith('LIVE-'))" class="inbound-expected">
         <summary>应到明细</summary>
         <ul class="expected-lines">
           <li v-for="line in detail.expected" :key="line.waybillNo">
             <code>{{ line.waybillNo }}</code>
+            <span>{{ progressLabels[line.progress] ?? '待核实' }}</span>
+            <button v-if="dispatcher" type="button" @click="traced = traced === line.waybillNo ? '' : line.waybillNo">
+              {{ traced === line.waybillNo ? '收起追溯' : '逐票追溯' }}
+            </button>
             <span>{{ [line.street, line.community].filter(Boolean).join(' ') || '缺地址' }}</span>
           </li>
         </ul>
@@ -495,6 +552,16 @@ async function saveQuarantine() {
 </template>
 
 <style scoped>
+.batch-progress { display:grid; gap:8px; padding:12px; border:1px solid var(--c-border); border-radius:10px; font-size:14px; }
+.batch-headline { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; }
+.batch-headline code { font-size:12px; color:var(--c-muted); }
+.batch-tip, .batch-complete { margin:0; padding:8px 10px; border-radius:6px; line-height:1.55; }
+.batch-tip { background:#fff4db; color:#874009; }
+.batch-complete { background:#e7f6ee; color:#135e48; }
+.batch-progress progress { width:100%; height:8px; accent-color:#167458; }
+.batch-lines { display:grid; list-style:none; padding:0; margin:0; gap:6px; }
+.batch-lines li { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:6px 0; border-top:1px solid var(--c-border); }
+.batch-lines code { flex:1; font-weight:600; }
 .inbound, .inbound-detail { display: grid; gap: 12px; }
 .inbound-header, .inbound-totals { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
 .inbound-header { justify-content: space-between; }

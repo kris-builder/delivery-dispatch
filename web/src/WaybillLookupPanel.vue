@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import EtaPanel from './EtaPanel.vue'
 import ParcelTracePanel from './ParcelTracePanel.vue'
 import TripPositionPanel from './TripPositionPanel.vue'
@@ -9,7 +9,9 @@ import { pendingAreaReasons } from './inboundAreaReasons'
 import { BEIJING_ZONE } from './stationTime'
 
 const emit = defineEmits<{ sessionExpired: [] }>()
-const waybillNo = ref('')
+const props = defineProps<{ initialWaybill?: string }>()
+const waybillNo = ref(props.initialWaybill ?? '')
+onMounted(() => { if (props.initialWaybill) void lookup() })
 const result = ref<StaffParcel | null>(null)
 const loading = ref(false)
 const error = ref('')

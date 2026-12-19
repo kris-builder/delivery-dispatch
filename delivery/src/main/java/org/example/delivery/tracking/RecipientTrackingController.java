@@ -42,6 +42,18 @@ class RecipientTrackingController {
         return missingParcel();
     }
 
+    @GetMapping("/api/v1/me/parcels/{parcelId}/proof")
+    ResponseEntity<?> proof(@AuthenticationPrincipal RecipientPrincipal recipient, @PathVariable long parcelId) {
+        var file = parcels.detail(recipient.normalizedPhone(), parcelId)
+                .map(RecipientParcels.Detail::actualDelivery)
+                .flatMap(actual -> parcels.proofFile(parcelId, actual.proofKey()));
+        if (file.isEmpty()) return missingParcel();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .header("Content-Disposition", "attachment; filename=delivery-proof")
+                .body(new org.springframework.core.io.FileSystemResource(file.get()));
+    }
+
     @GetMapping("/api/v1/me/parcels/{parcelId}/pickup-code")
     ResponseEntity<?> pickupCode(@AuthenticationPrincipal RecipientPrincipal recipient, @PathVariable long parcelId) {
         var code = parcels.pickupCode(recipient.normalizedPhone(), parcelId);

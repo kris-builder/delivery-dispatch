@@ -73,7 +73,8 @@ class CourierController {
     CourierDelivery.Result deliver(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long parcelId,
                                    @RequestBody(required = false) DeliveryResultInput input,
                                    @RequestHeader("Idempotency-Key") String key) {
-        return delivery.deliver(employee, parcelId, input == null ? null : input.signType(), key);
+        return delivery.deliver(employee, parcelId, input == null ? null : input.signType(),
+                input == null ? null : input.proofUrl(), key);
     }
 
     @PostMapping("/staff/parcels/{parcelId}/delivery-attempts")
@@ -114,6 +115,6 @@ class CourierController {
     record PickupInput(JsonNode waybillNo, JsonNode expectedAuthorizationVersion) {}
     record LoadReturnInput(JsonNode waybillNo) {}
     record DeliveryAttemptInput(JsonNode reasonCode) {}
-    record DeliveryResultInput(JsonNode signType) {}
+    record DeliveryResultInput(JsonNode signType, JsonNode proofUrl) {}
     record TripClosureInput(JsonNode expectedVersion) {}
 }

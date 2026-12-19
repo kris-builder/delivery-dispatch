@@ -78,6 +78,7 @@ test('清单外扫码在当前页确认，超时后复用隔离键并刷新批�
     },
     './inboundAreaReasons': { pendingAreaReasons: {} },
     './AreaAssignmentPanel.vue': { default: component },
+    './WaybillLookupPanel.vue': { default: component },
     './SortCreditsPanel.vue': { default: component },
     './QuarantineReviewPanel.vue': { default: component },
     './stationTime': { createStationTime: () => ({}) },
@@ -382,8 +383,12 @@ test('驿站核销保留原运单扫码请求，选填取件码时保留前导�
   assert.equal(panel.pickupCode.value, '')
   panel.waybill.value = '000008'
   await panel.submit()
+  assert.equal(bodies.length, 1)
+  panel.manualVerified.value = true
+  await panel.submit()
+  assert.equal(panel.manualVerified.value, false)
   assert.deepEqual(bodies, [
-    { waybillNo: '000007', pickupCode: '000031' }, { waybillNo: '000008' },
+    { waybillNo: '000007', pickupCode: '000031' }, { waybillNo: '000008', manualVerified: true },
   ])
 })
 

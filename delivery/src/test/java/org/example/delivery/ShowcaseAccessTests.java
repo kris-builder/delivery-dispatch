@@ -31,6 +31,61 @@ class ShowcaseAccessTests {
     }
 
     @Test
+    void liveBatchStartsEmptyAndRetryDoesNotRecreateAgreements() throws Exception {
+        try (var dispatcher = new AuthHttpClient(port); var operator = new AuthHttpClient(port)) {
+            expect(200, dispatcher.login("dispatcher-zhou", "Test-Showcase-001"));
+            expect(200, operator.login("operator-xu", "Test-Showcase-001"));
+            String path = "/staff/inbound-batches/live";
+            var request = Map.of("requestId", "012345678901");
+            expect(403, operator.post(path, request, operator.csrf()));
+            var batch = expect(201, dispatcher.post(path, request, dispatcher.csrf()));
+            assertEquals(3, batch.path("expectedCount").asInt());
+            assertEquals(0, batch.path("receivedCount").asInt(-1));
+            String id = batch.path("id").asText();
+            assertEquals(id, expect(200, dispatcher.post(path, request, dispatcher.csrf())).path("id").asText());
+            assertEquals(3, jdbc.sql("""
+                    SELECT COUNT(*) FROM inbound_expected e JOIN delivery_agreement a ON a.active_parcel_id=e.parcel_id
+                    WHERE e.batch_id=:id AND a.method='HOME'
+                    """).param("id", id).query(Integer.class).single());
+            var lines = batch.path("expected");
+            String receipts = "/staff/inbound-batches/" + id + "/receipts";
+            for (int i=0; i<3; i++) {
+                var input = Map.of("waybillNo", lines.get(i).path("waybillNo").asText());
+                expect(201, operator.post(receipts, input, operator.csrf(), "live-" + i));
+                if (i == 0) expect(200, operator.post(receipts, input, operator.csrf(), "live-duplicate"));
+            }
+            var progress = expect(200, dispatcher.get("/staff/inbound-batches/" + id));
+            assertEquals(3, progress.path("receivedCount").asInt());
+            assertEquals(2, progress.path("sortCreditCount").asInt());
+            assertEquals(1, progress.path("pendingAreaCount").asInt());
+            assertEquals("READY", progress.path("expected").get(0).path("progress").asText());
+            assertEquals("PENDING_AREA", progress.path("expected").get(2).path("progress").asText());
+            long area = jdbc.sql("SELECT address_area_id FROM parcel WHERE waybill_no=:bill")
+                    .param("bill", lines.get(0).path("waybillNo").asText()).query(Long.class).single();
+            try {
+                jdbc.sql("UPDATE delivery_area SET active=FALSE WHERE id=:area").param("area", area).update();
+                var blocked = expect(200, dispatcher.get("/staff/inbound-batches/" + id));
+                assertEquals("IN_STATION", blocked.path("expected").get(0).path("progress").asText());
+            } finally {
+                jdbc.sql("UPDATE delivery_area SET active=TRUE WHERE id=:area").param("area", area).update();
+            }
+            long worker = jdbc.sql("""
+                    SELECT authorized_worker_id FROM parcel_authorization a JOIN parcel p ON p.id=a.parcel_id
+                    WHERE p.waybill_no=:bill
+                    """).param("bill", lines.get(0).path("waybillNo").asText()).query(Long.class).single();
+            try {
+                jdbc.sql("UPDATE worker_profile SET active=FALSE WHERE id=:worker").param("worker", worker).update();
+                var unavailable = expect(200, dispatcher.get("/staff/inbound-batches/" + id));
+                assertEquals("IN_STATION", unavailable.path("expected").get(0).path("progress").asText());
+            } finally {
+                jdbc.sql("UPDATE worker_profile SET active=TRUE WHERE id=:worker").param("worker", worker).update();
+            }
+            assertNotEquals(id, expect(201, dispatcher.post(path, Map.of("requestId", "012345678902"),
+                    dispatcher.csrf())).path("id").asText());
+        }
+    }
+
+    @Test
     void onlyIssuingBrowserCanReadAndUseItsCurrentChallenge() throws Exception {
         try (var first = new AuthHttpClient(port); var second = new AuthHttpClient(port);
              var outsider = new AuthHttpClient(port)) {

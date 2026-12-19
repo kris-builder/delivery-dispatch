@@ -199,7 +199,9 @@ class StationPickupClosureHttpTests {
                         WHERE e.status='OPEN' AND a.action_type='HOME_DELIVERY_REQUESTED' AND a.acted_at IS NOT NULL
                         """));
 
-                var pickup = Map.of("waybillNo", "000A");
+                assertEquals("MANUAL_VERIFICATION_REQUIRED", expect(400, leader.post(site + "/pickup-confirmations",
+                        Map.of("waybillNo", "000A"), leader.csrf(), "manual-unchecked")).path("code").asText());
+                var pickup = Map.of("waybillNo", "000A", "manualVerified", true);
                 var picked = expect(200, leader.post(site + "/pickup-confirmations", pickup, leader.csrf(), "pickup"));
                 assertEquals(picked, expect(200, leader.post(site + "/pickup-confirmations", pickup, leader.csrf(), "pickup")));
                 assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, leader.post(site + "/pickup-confirmations",

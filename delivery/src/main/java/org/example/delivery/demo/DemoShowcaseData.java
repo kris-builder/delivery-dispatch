@@ -42,6 +42,14 @@ class DemoShowcaseData {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void prepareShowcase() {
         prepareShift(BeijingTime.now().toLocalDate());
+        jdbc.sql("""
+                INSERT INTO area_rule(network_id,street,community,area_id,updated_by)
+                SELECT a.network_id,'演示东路','江岸示范小区',a.id,e.id FROM delivery_area a
+                JOIN org_unit u ON u.id=a.network_id AND u.code='JIANGAN-DEMO'
+                JOIN employee_account e ON e.unit_id=u.id AND e.login_name='dispatcher-zhou'
+                WHERE a.code='EAST' AND a.active
+                ON DUPLICATE KEY UPDATE id=area_rule.id
+                """).update();
         seedGridRules();
         seedContractedArea();
         backfillParcels();

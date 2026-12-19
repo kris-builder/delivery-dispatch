@@ -163,6 +163,18 @@ class InboundReceiptTests {
                     .param("parcel", parcelId(eligible)).query(String.class).single(),
                     candidate.path("agreement").path("id").asText());
 
+            // Automatic pickup requires a real on-duty member at the time of assignment.
+            var day = BeijingTime.now().toLocalDate();
+            jdbc.sql("""
+                    INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
+                    SELECT network_id, :day, 'ASSIGN-WEST', :start, :end FROM delivery_area WHERE id=:area
+                    """).param("day", day).param("start", day.atStartOfDay()).param("end", day.plusDays(1).atStartOfDay())
+                    .param("area", west).update();
+            jdbc.sql("""
+                    INSERT INTO shift_member (shift_id, worker_id, duty_status)
+                    SELECT s.id, d.worker_id, 'ON_DUTY' FROM duty_shift s JOIN delivery_area a ON s.unit_id=a.network_id
+                    JOIN area_duty d ON d.area_id=a.id WHERE a.id=:area AND s.code='ASSIGN-WEST'
+                    """).param("area", west).update();
             expect(200, operator.post(assignment(parcelId(pending)), Map.of("areaId", west),
                     csrf, "home-manual-" + pending));
             var after = expect(200, operator.get(path)).path("candidates");

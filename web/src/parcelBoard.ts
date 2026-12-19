@@ -137,7 +137,7 @@ export const EVENT_TITLES: Record<string, string> = {
   HOME_PICKUP_AUTHORIZED: '已授权配送员领件派送',
   COURIER_PICKED_UP: '快递员已取件，正在派送',
   DELIVERY_FAILED: '本次派送未成功',
-  DELIVERED_TO_RECIPIENT: '收件人已签收',
+  DELIVERED_TO_RECIPIENT: '已签收',
   COURIER_LOAD_RETURNED: '配送员已回交网点',
   STATION_RETURN_RECEIVED: '网点已收回问题件',
   STATION_TRANSFER_SENT: '已发往驿站',

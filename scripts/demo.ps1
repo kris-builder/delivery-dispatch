@@ -19,7 +19,7 @@ $envPath = [IO.Path]::GetFullPath($EnvFile, $root)
 if ([IO.Path]::GetDirectoryName($envPath) -ne $root -or [IO.Path]::GetFileName($envPath) -notmatch '^\.env\.demo(?:-[a-z0-9-]+)?$') {
     throw '请在此工作树根目录使用 .env.demo 或 .env.demo-<名称>。'
 }
-if ($SetupOnly -and $Action -ne 'Up') { throw '-SetupOnly 仅适用于 Up。' }
+if ($SetupOnly -and $smoke) { throw 'Smoke 需要验证历史场景，请去掉 -SetupOnly。' }
 . (Join-Path $PSScriptRoot 'seed-showcase-demo.ps1')
 if ($smoke) {
     $PSNativeCommandUseErrorActionPreference = $false
@@ -216,7 +216,7 @@ try {
             $container = $running | Where-Object { $_.Config.Labels.'com.docker.compose.service' -eq $service }
             if ($container.State.Health.Status -ne 'healthy') { throw "服务 $service 未就绪。" }
         }
-        Invoke-ShowcaseSeed $config -CheckOnly
+        if (!$SetupOnly) { Invoke-ShowcaseSeed $config -CheckOnly }
     } elseif ($Action -eq 'Reset') {
         Assert-DemoTarget $config $running
         $id = (New-DemoSecret).Substring(0, 12)
@@ -229,7 +229,7 @@ try {
         Assert-DemoVolume $newConfig
         Write-Host "后续使用 -EnvFile .env.demo-$id 检查或运行新场景。"
         Start-Demo $newConfig
-        Invoke-ShowcaseSeed $newConfig
+        if (!$SetupOnly) { Invoke-ShowcaseSeed $newConfig }
     } else {
         if ($running.Count -gt 0) {
             # Up may rebind Web, but changing the data volume requires an explicit Reset.

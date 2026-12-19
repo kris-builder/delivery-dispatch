@@ -158,7 +158,7 @@ const NODE_TITLES: Record<string, string> = {
   INBOUND_RECEIVED: '包裹到达派送网点',
   COURIER_PICKED_UP: '快递员已取件，正在派送',
   DELIVERY_FAILED: '本次派送未成功',
-  DELIVERED_TO_RECIPIENT: '收件人已签收',
+  DELIVERED_TO_RECIPIENT: '已签收',
   STATION_PICKUP_READY: '驿站已备好，待取件',
   STATION_PICKED_UP: '已在驿站领取',
 }

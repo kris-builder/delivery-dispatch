@@ -85,16 +85,26 @@ class InboundBatches {
                         row.getLong("expected_count"), row.getLong("received_count"))).list();
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public BatchDetail detail(EmployeePrincipal employee, long batchId) {
         requireNetworkStaff(employee, false);
         String source = requireBatch(employee.unitId(), batchId);
         var lines = jdbc.sql("""
-                SELECT p.waybill_no, e.street, e.community
+                SELECT p.waybill_no, e.street, e.community,
+                    CASE WHEN r.id IS NULL THEN 'EXPECTED'
+                         WHEN p.stage='IN_STATION' AND p.address_area_id IS NULL THEN 'PENDING_AREA'
+                         WHEN eligible.parcel_id IS NOT NULL THEN 'READY'
+                         ELSE p.stage END AS progress
                 FROM inbound_expected e JOIN parcel p ON p.id = e.parcel_id
-                WHERE e.batch_id = :batch ORDER BY p.waybill_no
-                """).param("batch", batchId).query((row, index) -> new ExpectedLine(row.getString("waybill_no"),
-                row.getString("street"), row.getString("community"))).list();
+                LEFT JOIN inbound_receipt r ON r.active_parcel_id=p.id AND r.batch_id=e.batch_id
+                LEFT JOIN (SELECT a.parcel_id
+                """ + CourierPickups.ELIGIBLE_PICKUPS + """
+                    AND r.batch_id=:batch
+                ) eligible ON eligible.parcel_id=p.id
+                WHERE e.batch_id = :batch AND p.network_id=:unit ORDER BY p.waybill_no
+                """).param("batch", batchId).param("now", BeijingTime.now()).param("unit", employee.unitId())
+                .query((row, index) -> new ExpectedLine(row.getString("waybill_no"),
+                row.getString("street"), row.getString("community"), row.getString("progress"))).list();
         var counts = jdbc.sql("""
                 SELECT COUNT(*) AS received_count, COUNT(p.address_area_id) AS assigned_count,
                        COUNT(CASE WHEN p.stage = 'IN_STATION' AND p.address_area_id IS NULL
@@ -238,7 +248,7 @@ class InboundBatches {
     }
     private record StoredManifest(long id, byte[] fingerprint) {}
     private record ReceiptCounts(long received, long assigned, long pending, long sortCredits) {}
-    record ExpectedLine(String waybillNo, String street, String community) {}
+    record ExpectedLine(String waybillNo, String street, String community, String progress) {}
     record BatchSummary(String id, String sourceBatchNo, long expectedCount, long receivedCount) {}
     record BatchDetail(String id, String sourceBatchNo, long expectedCount, long receivedCount,
                        long assignedCount, long pendingAreaCount, long sortCreditCount, List<ExpectedLine> expected,

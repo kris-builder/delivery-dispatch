@@ -1346,7 +1346,7 @@ class CourierPickupHttpTests {
     }
 
     @Test
-    void authorizesRegularCourierWithoutAnyManuallyScheduledShift() throws Exception {
+    void skipsAutomaticAuthorizationWithoutAnyManuallyScheduledShift() throws Exception {
         String waybill = "000726059906";
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
             String batch = expect(201, dispatcher.post(BATCHES, Map.of(
@@ -1361,17 +1361,12 @@ class CourierPickupHttpTests {
             try {
                 expect(201, operator.post(BATCHES + "/" + batch + "/receipts", Map.of("waybillNo", waybill),
                         operator.csrf(), "auto-home-default"));
-                assertEquals(1, jdbc.sql("""
+                assertEquals(0, jdbc.sql("""
                         SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id=a.parcel_id
-                        JOIN duty_shift s ON s.id=a.shift_id WHERE p.waybill_no=:waybill AND s.code='DEFAULT'
+                        WHERE p.waybill_no=:waybill
                         AND a.status='ACTIVE'
                         """).param("waybill", waybill).query(Integer.class).single());
             } finally {
-                jdbc.sql("""
-                    DELETE m FROM shift_member m JOIN duty_shift s ON s.id=m.shift_id
-                    JOIN worker_profile w ON w.id=m.worker_id
-                    WHERE s.code='DEFAULT' AND w.worker_no='courier-chen'
-                    """).update();
                 jdbc.sql("""
                     INSERT INTO shift_member(shift_id,worker_id,duty_status)
                         SELECT :shift,id,'ON_DUTY' FROM worker_profile WHERE worker_no='courier-chen'
@@ -1381,7 +1376,7 @@ class CourierPickupHttpTests {
     }
 
     @Test
-    void authorizesRegularCourierWhenEarlierShiftHasEnded() throws Exception {
+    void skipsAutomaticAuthorizationWhenEarlierShiftHasEnded() throws Exception {
         String waybill = "000726059914";
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
             String batch = expect(201, dispatcher.post(BATCHES, Map.of(
@@ -1396,25 +1391,20 @@ class CourierPickupHttpTests {
                         .param("end", BeijingTime.now().minusMinutes(1)).param("id", jianganShiftId).update();
                 expect(201, operator.post(BATCHES + "/" + batch + "/receipts",
                         Map.of("waybillNo", waybill), operator.csrf(), "auto-home-ended"));
-                assertEquals(1, jdbc.sql("""
+                assertEquals(0, jdbc.sql("""
                         SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id=a.parcel_id
-                        JOIN duty_shift s ON s.id=a.shift_id WHERE p.waybill_no=:waybill AND s.code='DEFAULT'
+                        WHERE p.waybill_no=:waybill
                         AND a.status='ACTIVE'
                         """).param("waybill", waybill).query(Integer.class).single());
             } finally {
                 jdbc.sql("UPDATE duty_shift SET ends_at=:end WHERE id=:id")
                         .param("end", originalEnd).param("id", jianganShiftId).update();
-                jdbc.sql("""
-                        DELETE m FROM shift_member m JOIN duty_shift s ON s.id=m.shift_id
-                        JOIN worker_profile w ON w.id=m.worker_id
-                        WHERE s.code='DEFAULT' AND w.worker_no='courier-chen'
-                        """).update();
             }
         }
     }
 
     @Test
-    void authorizesRegularCourierBeforeShiftStarts() throws Exception {
+    void skipsAutomaticAuthorizationBeforeShiftStarts() throws Exception {
         String waybill = "000726059905";
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
             String batch = expect(201, dispatcher.post(BATCHES, Map.of(
@@ -1429,10 +1419,10 @@ class CourierPickupHttpTests {
                         .param("start", BeijingTime.now().plusMinutes(1)).param("id", jianganShiftId).update();
                 expect(201, operator.post(BATCHES + "/" + batch + "/receipts", Map.of("waybillNo", waybill),
                         operator.csrf(), "auto-home-before-shift"));
-                assertEquals(1, jdbc.sql("""
+                assertEquals(0, jdbc.sql("""
                         SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id = a.parcel_id
-                        WHERE p.waybill_no = :waybill AND a.shift_id = :shift AND a.status = 'ACTIVE'
-                        """).param("waybill", waybill).param("shift", jianganShiftId).query(Integer.class).single());
+                        WHERE p.waybill_no = :waybill AND a.status = 'ACTIVE'
+                        """).param("waybill", waybill).query(Integer.class).single());
             } finally {
                 jdbc.sql("UPDATE duty_shift SET starts_at = :start WHERE id = :id")
                         .param("start", originalStart).param("id", jianganShiftId).update();

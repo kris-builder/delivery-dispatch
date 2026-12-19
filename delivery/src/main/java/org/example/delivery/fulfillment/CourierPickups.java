@@ -30,18 +30,19 @@ public class CourierPickups {
     private static final String EVENT_LOAD_RETURNED = "COURIER_LOAD_RETURNED";
     private static final String CONFLICT_UNSETTLED_IN_TRIP = "UNSETTLED_IN_TRIP";
 
-    private static final String PENDING_FILTER = """
+    static final String ELIGIBLE_PICKUPS = """
             FROM parcel_authorization a
             JOIN parcel p ON p.id = a.parcel_id
             JOIN delivery_area area ON area.id = p.address_area_id AND area.network_id = :unit AND area.active = TRUE
+            JOIN worker_profile w ON w.id=a.authorized_worker_id AND w.unit_id=:unit AND w.active=TRUE
+                                  AND w.kind='NETWORK_COURIER'
             JOIN duty_shift s ON s.id = a.shift_id AND s.unit_id = :unit
-            JOIN shift_member m ON m.shift_id = s.id AND m.worker_id = :worker AND m.duty_status = 'ON_DUTY'
+            JOIN shift_member m ON m.shift_id = s.id AND m.worker_id = a.authorized_worker_id AND m.duty_status = 'ON_DUTY'
             JOIN inbound_receipt r ON r.active_parcel_id = p.id
             JOIN delivery_agreement ag ON ag.active_parcel_id = p.id AND ag.method = 'HOME'
             WHERE a.kind = 'HOME_PICKUP'
               AND a.status = 'ACTIVE'
               AND a.unit_id = :unit
-              AND a.authorized_worker_id = :worker
               AND a.valid_until > :now
               AND s.starts_at <= :now
               AND :now < s.ends_at
@@ -57,13 +58,15 @@ public class CourierPickups {
                   SELECT 1
                   FROM delivery_trip t
                   JOIN trip_parcel tp ON tp.trip_id = t.id
-                  WHERE t.active_worker_id = :worker
+                  WHERE t.active_worker_id = a.authorized_worker_id
                     AND t.origin_unit_id = :unit
                     AND t.status = 'OPEN'
                     AND tp.parcel_id = p.id
                     AND tp.outcome = 'LOAD_RETURNED'
               )
             """;
+
+    private static final String PENDING_FILTER = ELIGIBLE_PICKUPS + " AND a.authorized_worker_id = :worker ";
 
     private final OutboxEventService outbox;
     private final JdbcClient jdbc;

@@ -10,6 +10,7 @@ import java.util.Optional;
 import org.example.delivery.station.TransferRoster;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -33,9 +34,13 @@ public class StationPickupCodes {
 
     private final JdbcClient jdbc;
     private final SecureRandom random = new SecureRandom();
+    private final long ttlHours;
 
-    StationPickupCodes(JdbcClient jdbc) {
+    StationPickupCodes(JdbcClient jdbc,
+                       @Value("${delivery.pickup.code-ttl-hours:72}") long ttlHours) {
         this.jdbc = jdbc;
+        if (ttlHours < 1) throw new IllegalArgumentException("取件码有效期必须为正数");
+        this.ttlHours = ttlHours;
     }
 
     // Acquire before taking shared roster locks. Same station is the namespace for code-only scans.
@@ -68,10 +73,17 @@ public class StationPickupCodes {
     }
 
     Optional<String> waybillForCode(long network, long station, String code) {
+        // Keep ACTIVE_CODES unfiltered for collision checks; apply TTL only when resolving a credential for pickup.
         // LIMIT 2 leaves a corrupt or ambiguous credential unusable.
+        var cutoff = BeijingTime.now().minusHours(ttlHours);
         var matches = stationQuery("SELECT DISTINCT p.waybill_no ", network, station,
-                " AND r.pickup_code = :code LIMIT 2").param("code", code).query(String.class).list();
+                " AND r.pickup_code = :code AND r.completed_at > :cutoff LIMIT 2")
+                .param("code", code).param("cutoff", cutoff).query(String.class).list();
         return matches.size() == 1 ? Optional.of(matches.getFirst()) : Optional.empty();
+    }
+
+    boolean isExpired(LocalDateTime completedAt) {
+        return completedAt == null || !completedAt.isAfter(BeijingTime.now().minusHours(ttlHours));
     }
 
     private JdbcClient.StatementSpec stationQuery(String select, long network, long station, String suffix) {
@@ -84,7 +96,8 @@ public class StationPickupCodes {
         return jdbc.sql("""
                 SELECT p.id, p.waybill_no, r.pickup_code, COALESCE(r.point_name_snapshot, pt.name) AS station_name,
                        COALESCE(r.destination_snapshot, pt.address) AS station_address, r.completed_at
-                """ + ACTIVE_CODES + " AND p.id = :parcel ORDER BY r.id DESC LIMIT 1")
+                """ + ACTIVE_CODES + " AND p.id = :parcel AND r.completed_at > :cutoff ORDER BY r.id DESC LIMIT 1")
+                .param("cutoff", BeijingTime.now().minusHours(ttlHours))
                 .param("parcel", parcelId).query((row, index) -> new Credential(row.getString("id"),
                         row.getString("waybill_no"), row.getString("pickup_code"), row.getString("station_name"),
                         row.getString("station_address"),

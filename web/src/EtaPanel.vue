@@ -18,6 +18,11 @@ const failed = ref(false)
 const estimate = computed(() => props.parcelId ? staff.value : props.estimate)
 const actual = computed(() => props.parcelId ? staff.value?.actualDelivery : props.actualDelivery)
 const sampleProofPath = '/demo-proof/signoff-sample'
+const handover = computed(() => {
+  if (actual.value?.kind !== 'DELIVERED_TO_RECIPIENT') return '实际去向'
+  const sign = actual.value.signType
+  return sign && ({ SELF: '本人签收', FAMILY: '家人代收', GUARD: '门卫或物业代收' })[sign] || '已签收'
+})
 const rawProofLink = computed(() => deliveryProofLink(actual.value?.proofUrl))
 const showSample = ref(false)
 const proofLink = computed(() => rawProofLink.value === sampleProofPath && !showSample.value ? null : rawProofLink.value)
@@ -69,10 +74,11 @@ defineExpose({ refresh })
     <div v-if="actual">
       <strong>实际交付</strong>
       <p><time :datetime="actual.deliveredAt">{{ format(actual.deliveredAt) }}</time>（北京时间）</p>
-      <p>{{ actual.kind === 'DELIVERED_TO_RECIPIENT' ? '已交给收件人' : '实际去向' }}<span v-if="actual.destination"> · {{ actual.destination }}</span></p>
+      <p>{{ handover }}<span v-if="actual.destination"> · {{ actual.destination }}</span></p>
       <p v-if="proofLink">
         <a :href="proofLink" target="_blank" rel="noopener noreferrer">查看签收凭证</a>
       </p>
+      <p v-else-if="actual.proofRegistered">签收凭证已登记，请联系网点核验原件。</p>
     </div>
     <div v-else>
       <strong>预计送达</strong>

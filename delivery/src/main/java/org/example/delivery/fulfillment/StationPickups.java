@@ -1,5 +1,6 @@
 package org.example.delivery.fulfillment;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -15,6 +16,8 @@ import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -43,9 +46,11 @@ public class StationPickups {
     private final ObjectMapper json;
     private final StationPickupCodes codes;
     private final ContractedStations contractedStations;
+    private final PickupCodeAttempts attempts;
 
     StationPickups(JdbcClient jdbc, TransferRoster roster, OperationReceipts operations, InboundReceipts events,
-                   TransferCustody custody, ObjectMapper json, StationPickupCodes codes, ContractedStations contractedStations) {
+                   TransferCustody custody, ObjectMapper json, StationPickupCodes codes,
+                   ContractedStations contractedStations, PickupCodeAttempts attempts) {
         this.jdbc = jdbc;
         this.roster = roster;
         this.operations = operations;
@@ -54,6 +59,7 @@ public class StationPickups {
         this.json = json;
         this.codes = codes;
         this.contractedStations = contractedStations;
+        this.attempts = attempts;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -70,31 +76,36 @@ public class StationPickups {
                 .param("network", actor.networkId()).param("station", station).param("waybill", waybill)
                 .param("status", status).query(Long.class).single();
         var items = jdbc.sql("""
-                SELECT p.id, p.waybill_no, pt.id AS point_id, p.stage, r.pickup_reference, r.pickup_code,
+                SELECT p.id, p.waybill_no, pt.id AS point_id, p.stage, r.pickup_reference, r.pickup_code, r.completed_at,
                     CASE WHEN r.id IS NULL THEN 'RECEIVED' ELSE 'READY' END AS pickup_status
                 """ + INVENTORY + filter + " ORDER BY p.id DESC LIMIT :limit OFFSET :offset")
                 .param("network", actor.networkId()).param("station", station).param("waybill", waybill)
                 .param("status", status).param("limit", pageSize).param("offset", (long) (page - 1) * pageSize)
                 .query((row, index) -> new InventoryItem(row.getString("id"), row.getString("waybill_no"),
                         row.getString("point_id"), row.getString("stage"), row.getString("pickup_status"),
-                        row.getString("pickup_reference"), row.getString("pickup_code"))).list();
+                        row.getString("pickup_reference"),
+                        codes.isExpired(row.getObject("completed_at", LocalDateTime.class)) ? null : row.getString("pickup_code"))).list();
         return new Page(items, page, pageSize, total);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result record(EmployeePrincipal actor, long station, JsonNode scannedWaybill, String note,
                          String key, Action action) {
-        return record(actor, station, scannedWaybill, note, key, action, null);
+        return record(actor, station, scannedWaybill, note, key, action, null, false);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result record(EmployeePrincipal actor, long station, JsonNode scannedWaybill, String note,
-                         String key, Action action, String pickupCode) {
+                         String key, Action action, String pickupCode, boolean manualVerified) {
         requireStation(actor, station, action == Action.SHELVE);
         boolean hasWaybill = scannedWaybill != null && !scannedWaybill.isNull();
         if ((hasWaybill && !scannedWaybill.isTextual()) || (!hasWaybill && pickupCode == null)) throw invalid();
         String requestedWaybill = hasWaybill ? text(scannedWaybill.asText(), 64) : null;
-        if (pickupCode != null && !pickupCode.matches("[0-9]{6}")) throw codeMismatch();
+        if (pickupCode != null && !pickupCode.matches("[0-9]{6}")) {
+            attempts.requireNotLocked(actor.networkId(), station, actor.accountId());
+            attempts.recordFailure(actor.networkId(), station, actor.accountId());
+            throw codeMismatch();
+        }
         String detail = text(note, action == Action.SHELVE ? 128 : 500);
         if (action == Action.REQUEST_HOME && detail == null) throw invalid();
         OperationReceipts.requireOperationKey(key);
@@ -105,8 +116,20 @@ public class StationPickups {
             roster.requireStationPoint(actor.networkId(), station, Long.parseLong(prior.pickupPointId()));
             return prior;
         }
+        if (action == Action.PICKUP && pickupCode != null) {
+            attempts.reserve(actor.networkId(), station, actor.accountId());
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    attempts.finish(actor.networkId(), station, actor.accountId(), status == STATUS_COMMITTED);
+                }
+            });
+        }
         String waybill = requestedWaybill == null
-                ? codes.waybillForCode(actor.networkId(), station, pickupCode).orElseThrow(StationPickups::codeMismatch)
+                ? codes.waybillForCode(actor.networkId(), station, pickupCode).orElseThrow(() -> {
+                    attempts.recordFailure(actor.networkId(), station, actor.accountId());
+                    return codeMismatch();
+                })
                 : requestedWaybill;
         var parcel = jdbc.sql("""
                 SELECT id, holder_point_id, stage, holder_kind FROM parcel
@@ -115,7 +138,13 @@ public class StationPickups {
                 .query((row, index) -> new Parcel(row.getLong("id"), row.getObject("holder_point_id", Long.class),
                         row.getString("stage"), row.getString("holder_kind"))).optional()
                 .filter(p -> "PICKUP_STATION".equals(p.holder()) && p.point() != null)
-                .orElseThrow(() -> requestedWaybill == null ? codeMismatch() : TransferRoster.notFound());
+                .orElseThrow(() -> {
+                    if (requestedWaybill == null) {
+                        attempts.recordFailure(actor.networkId(), station, actor.accountId());
+                        return codeMismatch();
+                    }
+                    return TransferRoster.notFound();
+                });
         var authorization = jdbc.sql("""
                 SELECT status, kind, unit_id, target_unit_id, transfer_item_id
                 FROM parcel_authorization WHERE parcel_id=:parcel FOR UPDATE
@@ -145,18 +174,29 @@ public class StationPickups {
                         row.getString("address"), row.getString("condition_code")))
                 .optional().orElseThrow(StationPickups::conflict);
         var ready = jdbc.sql("""
-                SELECT pickup_code FROM delivery_result WHERE parcel_id=:parcel AND kind=:ready AND actual_point_id=:point
+                SELECT pickup_code, completed_at FROM delivery_result WHERE parcel_id=:parcel AND kind=:ready AND actual_point_id=:point
                     AND event_id > :received ORDER BY id DESC LIMIT 1
                 """).param("parcel", parcel.id()).param("ready", READY).param("point", parcel.point())
-                .param("received", receipt.event()).query((row, index) -> new Ready(row.getString("pickup_code"))).optional();
-        if (pickupCode != null && ready.filter(r -> pickupCode.equals(r.code())).isEmpty()) {
+                .param("received", receipt.event())
+                .query((row, index) -> new Ready(row.getString("pickup_code"),
+                        row.getObject("completed_at", LocalDateTime.class))).optional();
+        if (pickupCode != null && ready.filter(r -> pickupCode.equals(r.code()) && !codes.isExpired(r.completedAt())).isEmpty()) {
+            attempts.recordFailure(actor.networkId(), station, actor.accountId());
             throw codeMismatch();
         }
         if ((action == Action.SHELVE) == ready.isPresent()) throw conflict();
 
+        if (action == Action.PICKUP && pickupCode == null && !manualVerified) {
+            throw new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "MANUAL_VERIFICATION_REQUIRED",
+                    "请核对运单和收件人手机号后确认人工核验，或使用取件码。");
+        }
+
         String issuedCode = action == Action.SHELVE ? codes.availableCode(actor.networkId(), station) : null;
         var now = BeijingTime.now();
         var details = json.createObjectNode().put("pickupPointId", parcel.point().toString());
+        if (action == Action.PICKUP) {
+            details.put("verificationMethod", pickupCode == null ? "MANUAL_WAYBILL_PHONE" : "PICKUP_CODE");
+        }
         long fact;
         if (action == Action.REQUEST_HOME) {
             var existing = jdbc.sql("""
@@ -238,7 +278,7 @@ public class StationPickups {
 
     private record Request(long station, String waybill, String detail,
                            @JsonInclude(JsonInclude.Include.NON_NULL) String pickupCode) {}
-    private record Ready(String code) {}
+    private record Ready(String code, LocalDateTime completedAt) {}
     private record Parcel(long id, Long point, String stage, String holder) {}
     private record Authorization(String status, String kind, long network, long station, long item) {}
     private record Receipt(long event, String name, String address, String condition) {}

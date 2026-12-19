@@ -20,6 +20,8 @@ export type ActualDelivery = {
   deliveredAt: string
   kind: string
   destination: string | null
+  signType?: 'SELF' | 'FAMILY' | 'GUARD' | null
+  proofRegistered?: boolean
   proofUrl?: string | null
 }
 

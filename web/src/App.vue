@@ -270,7 +270,7 @@ async function logout() {
     </template>
     <SortCreditsPanel :key="`credits-${employee.employeeId}`" :revision="operatorCredits" @session-expired="sessionExpired" />
     <div id="op-scan">
-      <InboundBatchPanel ref="operatorInbound" :key="`inbound-${employee.employeeId}`" :dispatcher="false" mobile
+      <InboundBatchPanel ref="operatorInbound" :key="`inbound-${employee.employeeId}`" :dispatcher="false" :showcase="showcase" mobile
                          @credited="operatorCredits++" @session-expired="sessionExpired" />
     </div>
     <details id="op-aux" class="panel op-details">
@@ -430,7 +430,7 @@ async function logout() {
                   <InboundBatchPanel
                     id="console-inbound"
                     :key="`inbound-${employee.employeeId}`"
-                    :dispatcher="true"
+                    :dispatcher="true" :showcase="showcase" :account-scope="`${employee.unitId}:${employee.employeeId}`"
                     @session-expired="sessionExpired"
                   />
                   <AreaRulePanel

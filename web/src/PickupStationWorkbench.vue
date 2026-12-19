@@ -17,6 +17,7 @@ const waybill = ref('')
 const scanInput = ref<HTMLInputElement | null>(null)
 const action = ref<Action>('shelvings')
 const pickupCode = ref('')
+const manualVerified = ref(false)
 const shelf = ref('')
 const reason = ref('')
 const actionLabels = {
@@ -41,13 +42,18 @@ onMounted(() => refresh())
 async function submit() {
   let saved = false
   await run(async () => {
-    const data: { waybillNo: string; pickupCode?: string; shelf?: string; reason?: string } = { waybillNo: waybill.value.trim() }
+    const data: { waybillNo: string; pickupCode?: string; manualVerified?: boolean; shelf?: string; reason?: string } = { waybillNo: waybill.value.trim() }
     if (action.value === 'shelvings' && shelf.value.trim()) data.shelf = shelf.value.trim()
-    if (action.value === 'pickup-confirmations' && pickupCode.value.trim()) data.pickupCode = pickupCode.value.trim()
+    if (action.value === 'pickup-confirmations') {
+      if (pickupCode.value.trim()) data.pickupCode = pickupCode.value.trim()
+      else if (manualVerified.value) data.manualVerified = true
+      else throw new Error('请填写取件码或确认已完成当面核验。')
+    }
     if (action.value === 'home-delivery-requests') data.reason = reason.value.trim()
     await write(`${base}/${action.value}`, data)
     saved = true
     status.value = `${data.waybillNo} · ${actionLabels[action.value]}已登记。`
+    manualVerified.value = false
     waybill.value = reason.value = pickupCode.value = ''
     await load(1)
   })
@@ -101,13 +107,16 @@ async function submit() {
       <form @submit.prevent="submit">
         <fieldset :disabled="busy">
           <label v-if="leader">扫码操作
-            <select v-model="action">
+            <select v-model="action" @change="manualVerified = false; pickupCode = ''">
               <option v-for="(label, value) in actionLabels" :key="value" :value="value">{{ label }}</option>
             </select>
           </label>
-          <label>本站实物运单 <input ref="scanInput" v-model="waybill" maxlength="64" required></label>
-          <label v-if="action === 'pickup-confirmations'">取件码（选填）
-            <input v-model.trim="pickupCode" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="off">
+          <label>本站实物运单 <input ref="scanInput" v-model="waybill" @input="manualVerified = false" maxlength="64" required></label>
+          <label v-if="action === 'pickup-confirmations'">取件码
+            <input v-model.trim="pickupCode" @input="manualVerified = false" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="off">
+          </label>
+          <label v-if="action === 'pickup-confirmations' && !pickupCode">
+            <input v-model="manualVerified" type="checkbox" required>已当面核验运单和收件人手机号
           </label>
           <label v-if="action === 'shelvings'">货架位置（选填） <input v-model="shelf" maxlength="128"></label>
           <label v-if="action === 'home-delivery-requests'">收件人诉求 <input v-model="reason" maxlength="500" required></label>
