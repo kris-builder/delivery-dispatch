@@ -14,10 +14,10 @@
 
 ## 验收记录
 
-开发前已跑既有工作树的 PickupCodeTtlAndProofTests、PickupCodeAttemptsTests、ProdSafetyCheckTests、GovernanceTests，10 项通过。现场批次改造后，Java 新增及修改的回归涵盖零实收、重放、停用片区、有效班次、核销与凭证。首轮误用 Spring 上下文缓存 2 使部分测试复用账号，修正为 CI 的 1。其后补齐真实在岗排班夹具、兼容旧客服 JSON 和独立测试库对应的 Redis 缓存前缀。完整验证以 PR 最新运行结果为准。
+开发前已跑既有工作树的 PickupCodeTtlAndProofTests、PickupCodeAttemptsTests、ProdSafetyCheckTests、GovernanceTests，10 项通过。现场批次改造后，Java 新增及修改的回归涵盖零实收、重放、停用片区、有效班次、核销与凭证。首轮误用 Spring 上下文缓存 2 使部分测试复用账号，修正为 CI 的 1。其后补齐真实在岗排班夹具、兼容旧客服 JSON 和独立测试库对应的 Redis 缓存前缀。最终核销、领件及凭证相关 6 个测试类共 39 项通过。全量本地验证发现旧跨模块断言仍要求「已送达」，已同步核对 SELF 和「本人签收」。完整验证以 PR 最新运行结果为准。
 
 - 前端 `node --test 'tests/*.test.*'` 55 项及 `npm run build` 通过。客服 pytest 62 项和离线合成回归 120/120 通过。文档目录检查通过。
-- 独立 Compose 使用 `-SetupOnly`，不装载历史订单。Edge 执行 `node web/tests/live-batch.e2e.mjs`，两批 LIVE-095382214473、LIVE-698049707191 从预报 0 实收到三张签收回执。首批模拟提交后丢响应，刷新重试得到原批。重复扫码、人工补分、三票领取、2/3 关趟拒绝、3/3 关趟成功、末票重发、调度追溯、张先生可见家人代收及看不到李女士运单均通过。
+- 独立 Compose 使用 `-SetupOnly`，不装载历史订单。Edge 执行 `node web/tests/live-batch.e2e.mjs`，两批 LIVE-520978730036、LIVE-937349589540 从预报 0 实收到三张签收回执。首批模拟提交后丢响应，刷新重试得到原批。重复扫码、人工补分、三票领取、2/3 关趟拒绝、3/3 关趟成功、末票重发、调度追溯、张先生可见家人代收及看不到李女士运单均通过。
 - 测试通过 MySQL 只读查询核对每批 3 条有效分拣、3 票各 1 笔派费共 4.50 元。分拣记录与派费不等同工资。截图保存在本地 logs/live-batch-screens，环境、密码和日志不提交。
 - 未验实际扫码枪、外部模型、短信、生产部署和外部消息中间件。核验额度限单 JVM。取件码以外的站长人工交接保留，依赖现场核验。
 
