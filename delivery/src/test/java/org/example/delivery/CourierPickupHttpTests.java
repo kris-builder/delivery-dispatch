@@ -1231,6 +1231,303 @@ class CourierPickupHttpTests {
         }
     }
 
+    @Test
+    void calculatesDefaultEtaAfterPickupWithoutManualStopOrder() throws Exception {
+        closeOpenTrips();
+        var parcels = List.of(
+                Map.of("waybillNo", "000726059921", "street", "江岸配送街", "community", "东区直派小区"),
+                Map.of("waybillNo", "000726059922", "street", "江岸配送街", "community", "东区直派小区"));
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, parcels);
+        try (var courier = login(port, "courier-chen-acc"); var operator = login(port, "operator-xu")) {
+            var first = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059921"),
+                    courier.csrf(), "eta-default-first"));
+            String firstPath = "/staff/parcels/" + first.path("parcelId").asText() + "/route-estimate";
+            assertEquals("AVAILABLE", expect(200, operator.get(firstPath)).path("availabilityStatus").asText());
+            var second = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059922"),
+                    courier.csrf(), "eta-default-second"));
+            var estimate = expect(200, operator.get("/staff/parcels/" + second.path("parcelId").asText() + "/route-estimate"));
+            assertEquals("AVAILABLE", estimate.path("availabilityStatus").asText());
+            assertEquals(1, estimate.path("remainingStops").asInt());
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM trip_stop WHERE trip_id=:trip")
+                    .param("trip", first.path("tripId").asText()).query(Integer.class).single());
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    @Test
+    void retainsEmptyCurrentTripAndClosesItWhenNextShiftStarts() throws Exception {
+        closeOpenTrips();
+        var parcels = List.of(
+                Map.of("waybillNo", "000726059911", "street", "江岸配送街", "community", "东区直派小区"),
+                Map.of("waybillNo", "000726059912", "street", "江岸配送街", "community", "东区直派小区"),
+                Map.of("waybillNo", "000726059913", "street", "江岸配送街", "community", "东区直派小区"));
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, parcels);
+        String nextShift = createActiveShift("JIANGAN-DEMO", "PICKUP-NEXT-EMPTY", List.of("courier-chen"));
+        jdbc.sql("""
+                UPDATE parcel_authorization a JOIN parcel p ON p.id=a.parcel_id SET a.shift_id=:shift
+                WHERE p.waybill_no='000726059913'
+                """).param("shift", nextShift).update();
+        try (var courier = login(port, "courier-chen-acc")) {
+            var first = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059911"),
+                    courier.csrf(), "empty-shift-first"));
+            expect(200, courier.post("/staff/parcels/" + first.path("parcelId").asText() + "/delivery-results",
+                    Map.of(), courier.csrf(), "empty-shift-deliver-first"));
+            var second = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059912"),
+                    courier.csrf(), "empty-shift-second"));
+            assertEquals(first.path("tripId"), second.path("tripId"));
+            expect(200, courier.post("/staff/parcels/" + second.path("parcelId").asText() + "/delivery-results",
+                    Map.of(), courier.csrf(), "empty-shift-deliver-second"));
+            var next = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059913"),
+                    courier.csrf(), "empty-shift-next"));
+            assertNotEquals(first.path("tripId"), next.path("tripId"));
+            assertEquals("CLOSED", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")
+                    .param("id", first.path("tripId").asText()).query(String.class).single());
+        } finally {
+            closeOpenTrips();
+            jdbc.sql("DELETE FROM shift_member WHERE shift_id=:shift").param("shift", nextShift).update();
+        }
+    }
+
+    @Test
+    void acceptsNextShiftWhilePreviousTripStillHasUnsettledParcel() throws Exception {
+        closeOpenTrips();
+        var parcels = List.of(
+                Map.of("waybillNo", "000726059907", "street", "江岸配送街", "community", "东区直派小区"),
+                Map.of("waybillNo", "000726059908", "street", "江岸配送街", "community", "东区直派小区"));
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, parcels);
+        String nextShift = createActiveShift("JIANGAN-DEMO", "PICKUP-NEXT-SHIFT", List.of("courier-chen"));
+        jdbc.sql("""
+                UPDATE parcel_authorization a JOIN parcel p ON p.id=a.parcel_id
+                SET a.shift_id=:shift WHERE p.waybill_no='000726059908'
+                """).param("shift", nextShift).update();
+        try (var courier = login(port, "courier-chen-acc")) {
+            var first = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059907"),
+                    courier.csrf(), "rollover-old"));
+            var second = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059908"),
+                    courier.csrf(), "rollover-new"));
+            assertNotEquals(first.path("tripId"), second.path("tripId"));
+            assertEquals("WORKER", jdbc.sql("SELECT holder_kind FROM parcel WHERE waybill_no='000726059907'")
+                    .query(String.class).single());
+            assertTrue(expect(200, courier.get(CURRENT_TRIP)).path("trip").path("items").findValues("waybillNo")
+                    .stream().anyMatch(no -> "000726059907".equals(no.asText())));
+            String oldTrip = first.path("tripId").asText();
+            long oldVersion = jdbc.sql("SELECT version FROM delivery_trip WHERE id=:id AND status='ROLLED_OVER'")
+                    .param("id", oldTrip).query(Long.class).single();
+            var blocked = expect(409, courier.post("/staff/delivery-trips/" + oldTrip + "/closures",
+                    Map.of("expectedVersion", Long.toString(oldVersion)), courier.csrf(), "rollover-close-blocked"));
+            assertEquals("TRIP_UNSETTLED_PARCELS", blocked.path("code").asText());
+            assertEquals(1, blocked.path("conflicts").size());
+            assertEquals(first.path("parcelId").asText(), blocked.at("/conflicts/0/parcelId").asText());
+            assertEquals("000726059907", blocked.at("/conflicts/0/waybillNo").asText());
+            assertEquals("UNSETTLED_IN_TRIP", blocked.at("/conflicts/0/reason").asText());
+            try (var operator = login(port, "operator-xu")) {
+                var estimate = expect(200, operator.get("/staff/parcels/" + first.path("parcelId").asText()
+                        + "/route-estimate"));
+                assertEquals("AVAILABLE", estimate.path("availabilityStatus").asText());
+                assertEquals("DEFAULT", estimate.path("fallbackLevel").asText());
+            }
+            expect(200, courier.post("/staff/parcels/" + first.path("parcelId").asText() + "/delivery-results",
+                    Map.of(), courier.csrf(), "rollover-old-deliver"));
+            assertEquals("CLOSED", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")
+                    .param("id", first.path("tripId").asText()).query(String.class).single());
+            var defaultSign = expect(200, courier.postWithoutBody(
+                    "/staff/parcels/" + second.path("parcelId").asText() + "/delivery-results",
+                    courier.csrf(), "rollover-new-deliver"));
+            assertEquals("SELF", defaultSign.path("signType").asText());
+            assertEquals("SELF", jdbc.sql("SELECT sign_type FROM delivery_result WHERE parcel_id=:parcel")
+                    .param("parcel", second.path("parcelId").asText()).query(String.class).single());
+            assertEquals("OPEN", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")
+                    .param("id", second.path("tripId").asText()).query(String.class).single());
+        } finally {
+            closeOpenTrips();
+            jdbc.sql("DELETE FROM shift_member WHERE shift_id=:shift").param("shift", nextShift).update();
+        }
+    }
+
+    @Test
+    void authorizesRegularCourierWithoutAnyManuallyScheduledShift() throws Exception {
+        String waybill = "000726059906";
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
+            String batch = expect(201, dispatcher.post(BATCHES, Map.of(
+                    "targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", "AUTO-HOME-DEFAULT-SHIFT",
+                    "parcels", List.of(Map.of("waybillNo", waybill, "street", "江岸配送街",
+                            "community", "东区直派小区"))), dispatcher.csrf())).path("id").asText();
+            DraftPlanHttpTests.confirmHome(jdbc, waybill);
+            jdbc.sql("""
+                    DELETE m FROM shift_member m JOIN worker_profile w ON w.id=m.worker_id
+                    JOIN duty_shift s ON s.id=m.shift_id WHERE w.worker_no='courier-chen' AND s.id=:shift
+                    """).param("shift", jianganShiftId).update();
+            try {
+                expect(201, operator.post(BATCHES + "/" + batch + "/receipts", Map.of("waybillNo", waybill),
+                        operator.csrf(), "auto-home-default"));
+                assertEquals(1, jdbc.sql("""
+                        SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id=a.parcel_id
+                        JOIN duty_shift s ON s.id=a.shift_id WHERE p.waybill_no=:waybill AND s.code='DEFAULT'
+                        AND a.status='ACTIVE'
+                        """).param("waybill", waybill).query(Integer.class).single());
+            } finally {
+                jdbc.sql("""
+                    DELETE m FROM shift_member m JOIN duty_shift s ON s.id=m.shift_id
+                    JOIN worker_profile w ON w.id=m.worker_id
+                    WHERE s.code='DEFAULT' AND w.worker_no='courier-chen'
+                    """).update();
+                jdbc.sql("""
+                    INSERT INTO shift_member(shift_id,worker_id,duty_status)
+                        SELECT :shift,id,'ON_DUTY' FROM worker_profile WHERE worker_no='courier-chen'
+                        """).param("shift", jianganShiftId).update();
+            }
+        }
+    }
+
+    @Test
+    void authorizesRegularCourierWhenEarlierShiftHasEnded() throws Exception {
+        String waybill = "000726059914";
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
+            String batch = expect(201, dispatcher.post(BATCHES, Map.of(
+                    "targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", "AUTO-HOME-ENDED-SHIFT",
+                    "parcels", List.of(Map.of("waybillNo", waybill, "street", "江岸配送街",
+                            "community", "东区直派小区"))), dispatcher.csrf())).path("id").asText();
+            DraftPlanHttpTests.confirmHome(jdbc, waybill);
+            var originalEnd = jdbc.sql("SELECT ends_at FROM duty_shift WHERE id=:id")
+                    .param("id", jianganShiftId).query(LocalDateTime.class).single();
+            try {
+                jdbc.sql("UPDATE duty_shift SET ends_at=:end WHERE id=:id")
+                        .param("end", BeijingTime.now().minusMinutes(1)).param("id", jianganShiftId).update();
+                expect(201, operator.post(BATCHES + "/" + batch + "/receipts",
+                        Map.of("waybillNo", waybill), operator.csrf(), "auto-home-ended"));
+                assertEquals(1, jdbc.sql("""
+                        SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id=a.parcel_id
+                        JOIN duty_shift s ON s.id=a.shift_id WHERE p.waybill_no=:waybill AND s.code='DEFAULT'
+                        AND a.status='ACTIVE'
+                        """).param("waybill", waybill).query(Integer.class).single());
+            } finally {
+                jdbc.sql("UPDATE duty_shift SET ends_at=:end WHERE id=:id")
+                        .param("end", originalEnd).param("id", jianganShiftId).update();
+                jdbc.sql("""
+                        DELETE m FROM shift_member m JOIN duty_shift s ON s.id=m.shift_id
+                        JOIN worker_profile w ON w.id=m.worker_id
+                        WHERE s.code='DEFAULT' AND w.worker_no='courier-chen'
+                        """).update();
+            }
+        }
+    }
+
+    @Test
+    void authorizesRegularCourierBeforeShiftStarts() throws Exception {
+        String waybill = "000726059905";
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
+            String batch = expect(201, dispatcher.post(BATCHES, Map.of(
+                    "targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", "AUTO-HOME-BEFORE-SHIFT",
+                    "parcels", List.of(Map.of("waybillNo", waybill, "street", "江岸配送街",
+                            "community", "东区直派小区"))), dispatcher.csrf())).path("id").asText();
+            DraftPlanHttpTests.confirmHome(jdbc, waybill);
+            var originalStart = jdbc.sql("SELECT starts_at FROM duty_shift WHERE id = :id")
+                    .param("id", jianganShiftId).query(java.time.LocalDateTime.class).single();
+            try {
+                jdbc.sql("UPDATE duty_shift SET starts_at = :start WHERE id = :id")
+                        .param("start", BeijingTime.now().plusMinutes(1)).param("id", jianganShiftId).update();
+                expect(201, operator.post(BATCHES + "/" + batch + "/receipts", Map.of("waybillNo", waybill),
+                        operator.csrf(), "auto-home-before-shift"));
+                assertEquals(1, jdbc.sql("""
+                        SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id = a.parcel_id
+                        WHERE p.waybill_no = :waybill AND a.shift_id = :shift AND a.status = 'ACTIVE'
+                        """).param("waybill", waybill).param("shift", jianganShiftId).query(Integer.class).single());
+            } finally {
+                jdbc.sql("UPDATE duty_shift SET starts_at = :start WHERE id = :id")
+                        .param("start", originalStart).param("id", jianganShiftId).update();
+            }
+        }
+    }
+
+    @Test
+    void receivesAndAuthorizesOnlyTheOnDutyRegularCourierWithoutPlanRelease() throws Exception {
+        closeOpenTrips();
+        String duty = "000726059901";
+        String leave = "000726059902";
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu");
+             var courier = login(port, "courier-chen-acc")) {
+            String batch = expect(201, dispatcher.post(BATCHES, Map.of(
+                    "targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", "AUTO-HOME-PICKUP",
+                    "parcels", List.of(duty, leave).stream().map(no -> Map.of("waybillNo", no,
+                            "street", "江岸配送街", "community", "东区直派小区")).toList()),
+                    dispatcher.csrf())).path("id").asText();
+            DraftPlanHttpTests.confirmHome(jdbc, duty);
+            DraftPlanHttpTests.confirmHome(jdbc, leave);
+            String path = BATCHES + "/" + batch + "/receipts";
+            long releases = count("plan_release");
+            expect(201, operator.post(path, Map.of("waybillNo", duty), operator.csrf(), "auto-home-duty"));
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id = a.parcel_id
+                    JOIN operation_receipt o ON o.id = a.auto_operation_id
+                    WHERE p.waybill_no = :waybill AND a.release_id IS NULL AND o.operation_key = 'auto-home-duty'
+                    """).param("waybill", duty).query(Integer.class).single());
+            expect(201, courier.post(PICKUPS, Map.of("waybillNo", duty), courier.csrf(), "auto-home-pickup"));
+            try {
+                setRegularCourierDuty("ON_LEAVE");
+                expect(201, operator.post(path, Map.of("waybillNo", leave), operator.csrf(), "auto-home-leave"));
+                assertEquals(0, jdbc.sql("""
+                        SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id = a.parcel_id
+                        WHERE p.waybill_no = :waybill
+                        """).param("waybill", leave).query(Integer.class).single());
+                var draft = expect(201, dispatcher.post(PLANS, Map.of("batchId", batch, "shiftId", jianganShiftId,
+                        "at", BeijingTime.fromDatabase(BeijingTime.now()).toString()), dispatcher.csrf()));
+                assertTrue(draft.findValues("pendingReason").stream()
+                        .anyMatch(reason -> "REGULAR_WORKER_UNAVAILABLE".equals(reason.asText())));
+            } finally {
+                setRegularCourierDuty("ON_DUTY");
+                closeOpenTrips();
+            }
+            assertEquals(releases, count("plan_release"));
+        }
+    }
+
+    @Test
+    void authorizesAfterManualAreaAssignmentAndQuarantineRelease() throws Exception {
+        String manual = "000726059903";
+        String released = "000726059904";
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu");
+             var courier = login(port, "courier-chen-acc")) {
+            String batch = expect(201, dispatcher.post(BATCHES, Map.of(
+                    "targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", "AUTO-HOME-ASSIGNMENTS",
+                    "parcels", List.of(Map.of("waybillNo", manual), Map.of("waybillNo", released,
+                            "street", "江岸配送街", "community", "东区直派小区"))), dispatcher.csrf())).path("id").asText();
+            DraftPlanHttpTests.confirmHome(jdbc, manual);
+            DraftPlanHttpTests.confirmHome(jdbc, released);
+            var receipt = expect(201, operator.post(BATCHES + "/" + batch + "/receipts",
+                    Map.of("waybillNo", manual), operator.csrf(), "auto-home-unassigned"));
+            assertEquals("PENDING_AREA", receipt.path("status").asText());
+            String parcel = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = :waybill")
+                    .param("waybill", manual).query(String.class).single();
+            String east = jdbc.sql("""
+                    SELECT a.id FROM delivery_area a JOIN org_unit u ON u.id = a.network_id
+                    WHERE u.code = 'JIANGAN-DEMO' AND a.code = 'EAST'
+                    """).query(String.class).single();
+            expect(200, operator.post("/staff/parcels/" + parcel + "/area-assignments",
+                    Map.of("areaId", east), operator.csrf(), "auto-home-manual"));
+            String quarantines = BATCHES + "/" + batch + "/quarantines";
+            var hold = expect(200, operator.post(quarantines, Map.of("kind", "MISSING_LABEL", "note", "面单不清"),
+                    operator.csrf(), "auto-home-hold"));
+            expect(200, dispatcher.post(quarantines + "/" + hold.path("id").asText() + "/reviews",
+                    Map.of("decision", "RELEASE", "identityConfirmed", true, "targetBatchId", batch,
+                            "evidence", "上游已核实", "waybillNo", released), dispatcher.csrf(), "auto-home-release"));
+            var waybills = expect(200, courier.get(PICKUP_ITEMS)).path("items").findValues("waybillNo")
+                    .stream().map(JsonNode::asText).toList();
+            assertTrue(waybills.containsAll(List.of(manual, released)));
+            jdbc.sql("""
+                    UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id
+                    SET a.status = 'REVOKED' WHERE p.waybill_no IN (:manual, :released)
+                    """).param("manual", manual).param("released", released).update();
+        }
+    }
+
+    private void setRegularCourierDuty(String status) {
+        jdbc.sql("""
+                UPDATE shift_member m JOIN worker_profile w ON w.id = m.worker_id
+                SET m.duty_status = :status WHERE m.shift_id = :shift AND w.worker_no = 'courier-chen'
+                """).param("status", status).param("shift", jianganShiftId).update();
+    }
+
     private void closeOpenTrips() {
         jdbc.sql("UPDATE delivery_trip SET status = 'CLOSED', closed_at = :now WHERE status = 'OPEN'")
                 .param("now", BeijingTime.now()).update();

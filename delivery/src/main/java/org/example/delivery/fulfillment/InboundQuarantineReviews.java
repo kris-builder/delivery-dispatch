@@ -108,8 +108,10 @@ class InboundQuarantineReviews {
         // The dispatcher records the verification and receipt. The on-site operator retains the sorting credit.
         var receipt = receipts.createReceipt(employee, targetBatch, parcel, waybill, operation, now, action,
                 pending.reportedBy());
-        return record(employee, id, request, "RELEASED", parcel.id(), waybill,
+        var review = record(employee, id, request, "RELEASED", parcel.id(), waybill,
                 Long.parseLong(receipt.receiptId()), operation, now);
+        if (receipt.area() != null) receipts.authorizeRegularCourier(employee, targetBatch, parcel.id(), operation, now);
+        return review;
     }
 
     private void supplementExpected(long targetBatch, long parcel, Verified request, LocalDateTime now) {

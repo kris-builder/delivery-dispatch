@@ -79,6 +79,7 @@ defineExpose({ refresh })
       <p v-if="estimate?.availabilityStatus === 'AVAILABLE' && estimate.etaFrom && estimate.etaUntil">
         <time :datetime="estimate.etaFrom">{{ format(estimate.etaFrom) }}</time>
         至 <time :datetime="estimate.etaUntil">{{ format(estimate.etaUntil) }}</time>（北京时间）
+        <span v-if="estimate.fallbackLevel === 'DEFAULT'"> · 粗略预估</span>
       </p>
       <p v-else-if="failed || refreshError" role="status">暂时无法刷新预计送达时间。</p>
       <p v-else-if="busy && !estimate" role="status">正在读取配送时间…</p>
@@ -87,7 +88,7 @@ defineExpose({ refresh })
         <span v-if="estimate.remainingStops != null">前方 {{ estimate.remainingStops }} 站</span>
         <span v-if="estimate.calculatedAt"> · 更新于 <time :datetime="estimate.calculatedAt">{{ format(estimate.calculatedAt) }}</time>（北京时间）</span>
       </p>
-      <p v-if="estimate?.basis">
+      <p v-if="estimate?.basis && !estimate.basis.defaultOrder">
         路线版本 {{ estimate.routeVersion }} · 第 {{ estimate.basis.stopNo }} 站
         · 同类样本 {{ estimate.basis.narrowSampleCount }} 条，较宽范围样本 {{ estimate.basis.wideSampleCount }} 条
         <span v-if="estimate.fallbackLevel === 'WIDE'"> · 已使用较宽范围</span>

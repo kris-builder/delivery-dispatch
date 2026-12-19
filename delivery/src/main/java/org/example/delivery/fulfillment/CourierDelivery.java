@@ -44,12 +44,24 @@ public class CourierDelivery {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result deliver(EmployeePrincipal employee, long parcelId, String key) {
-        return deliver(employee, parcelId, key, null);
+        return deliver(employee, parcelId, null, key);
     }
 
-    Result deliver(EmployeePrincipal employee, long parcelId, String key, BatchScan scan) {
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Result deliver(EmployeePrincipal employee, long parcelId, JsonNode signType, String key) {
+        return deliver(employee, parcelId, signType, key, null);
+    }
+
+    Result deliver(EmployeePrincipal employee, long parcelId, JsonNode signType, String key, BatchScan scan) {
         long worker = pickups.requireNetworkCourier(employee);
-        return record(employee, worker, parcelId, key, Action.DELIVERED, null, scan);
+        return record(employee, worker, parcelId, key, Action.DELIVERED, normalizeSignType(signType), scan);
+    }
+
+    static String normalizeSignType(JsonNode input) {
+        if (input == null || input.isNull()) return "SELF";
+        String type = InboundBatches.requiredText(input, 32, "签收类型");
+        if (!Set.of("SELF", "FAMILY", "GUARD").contains(type)) throw InboundBatches.invalid("请选择有效的签收类型。");
+        return type;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -89,7 +101,8 @@ public class CourierDelivery {
         }
         OperationReceipts.requireOperationKey(key);
         long unit = employee.unitId();
-        byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new Fingerprint(parcelId, reason)));
+        byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new Fingerprint(parcelId,
+                action == Action.DELIVERED && "SELF".equals(reason) ? null : reason)));
         var operation = scan == null ? operations.reserveOperation(employee.accountId(), action.eventType, key, hash)
                 : scan.reserve(operations, json, employee.accountId());
         if (operation.result() != null) {
@@ -124,8 +137,10 @@ public class CourierDelivery {
             pickups.requireNetworkCourier(employee);
         }
         long tripId = jdbc.sql("""
-                SELECT id FROM delivery_trip WHERE active_worker_id = :worker AND origin_unit_id = :unit FOR UPDATE
-                """).param("worker", worker).param("unit", unit)
+                SELECT t.id FROM delivery_trip t JOIN trip_parcel tp ON tp.trip_id=t.id
+                WHERE tp.active_parcel_id=:parcel AND t.worker_id=:worker AND t.origin_unit_id=:unit
+                    AND t.status IN ('OPEN','ROLLED_OVER') FOR UPDATE OF t
+                """).param("worker", worker).param("unit", unit).param("parcel", parcelId)
                 .query(Long.class).optional().orElseThrow(CourierDelivery::stateConflict);
         long tripParcelId = jdbc.sql("""
                 SELECT id FROM trip_parcel WHERE trip_id = :trip AND active_parcel_id = :parcel FOR UPDATE
@@ -142,7 +157,9 @@ public class CourierDelivery {
         LocalDateTime now = BeijingTime.now();
         var details = json.createObjectNode().put("tripId", Long.toString(tripId))
                 .put("tripParcelId", Long.toString(tripParcelId));
-        if (reason != null) {
+        if (action == Action.DELIVERED) {
+            details.put("signType", reason);
+        } else if (reason != null) {
             details.put("reasonCode", reason);
         }
         long eventId = events.writeEvent(employee, parcelId, operation.id(), now, action.eventType, details);
@@ -171,10 +188,10 @@ public class CourierDelivery {
         } else {
             if (action == Action.DELIVERED) {
                 jdbc.sql("""
-                        INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, completed_at)
-                        VALUES (:parcel, :event, :kind, :address, :now)
+                        INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, completed_at, sign_type)
+                        VALUES (:parcel, :event, :kind, :address, :now, :signType)
                         """).param("parcel", parcelId).param("event", eventId).param("kind", action.eventType)
-                        .param("address", agreement.orElseThrow().homeAddress()).param("now", now).update();
+                        .param("address", agreement.orElseThrow().homeAddress()).param("now", now).param("signType", reason).update();
             }
             jdbc.sql("""
                     INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind, to_unit_id)
@@ -183,12 +200,14 @@ public class CourierDelivery {
                     .param("holder", action.holder).param("unit", holderUnit).update();
             jdbc.sql("UPDATE trip_parcel SET closed_event_id = :event, outcome = :outcome WHERE id = :tripParcel")
                     .param("event", eventId).param("outcome", action.eventType).param("tripParcel", tripParcelId).update();
+            pickups.closeIfSettled(tripId, now);
         }
 
         eta.parcelChanged(tripId, parcelId, now);
         var result = new Result(Long.toString(parcelId), parcel.waybillNo(), Long.toString(tripId),
                 Long.toString(unit), Long.toString(worker), action.eventType, nextStage, action.holder,
-                BeijingTime.fromDatabase(now), reason);
+                BeijingTime.fromDatabase(now), action == Action.DELIVERED ? null : reason,
+                action == Action.DELIVERED ? reason : null);
         operations.completeOperation(operation.id(), result, now);
         outbox.append(unit, parcelId, parcel.waybillNo(), eventId, switch (action) {
             case DELIVERED -> "PARCEL_DELIVERED";
@@ -228,5 +247,5 @@ public class CourierDelivery {
 
     public record Result(String parcelId, String waybillNo, String tripId, String originUnitId, String workerId,
                          String eventType, String parcelStage, String holderKind, OffsetDateTime occurredAt,
-                         String reasonCode) {}
+                         String reasonCode, String signType) {}
 }

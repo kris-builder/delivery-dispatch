@@ -71,9 +71,11 @@ class CourierBatchScans {
                     throw InboundBatches.invalid("包裹标识无效。");
                 }
                 String reason = failure ? InboundBatches.requiredText(item.reasonCode(), 32, "失败原因") : null;
-                var scan = new BatchScan(key, failure ? "FAILURE" : "SIGNOFF", Long.toString(id), null, reason);
+                String signType = failure ? null : CourierDelivery.normalizeSignType(item.signType());
+                var scan = new BatchScan(key, failure ? "FAILURE" : "SIGNOFF", Long.toString(id), null,
+                        failure ? reason : "SELF".equals(signType) ? null : signType);
                 return failure ? delivery.fail(employee, id, item.reasonCode(), key, scan)
-                        : delivery.deliver(employee, id, key, scan);
+                        : delivery.deliver(employee, id, item.signType(), key, scan);
             });
             if (rejection == null) {
                 succeeded.add(key);
@@ -117,9 +119,12 @@ class CourierBatchScans {
                         .param("unit", employee.unitId()).param("waybill", waybill)
                         .query(Long.class).optional().orElseThrow(() -> new ApiProblems.Failure(
                                 HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "未查到可操作的包裹。"));
-                var scan = new BatchScan(event.clientEventId(), action, waybill, time, reason);
+                JsonNode signTypeNode = payload == null ? null : payload.get("signType");
+                String signType = failure ? null : CourierDelivery.normalizeSignType(signTypeNode);
+                var scan = new BatchScan(event.clientEventId(), action, waybill, time,
+                        failure ? reason : "SELF".equals(signType) ? null : signType);
                 yield failure ? delivery.fail(employee, id, reasonNode, event.clientEventId(), scan)
-                        : delivery.deliver(employee, id, event.clientEventId(), scan);
+                        : delivery.deliver(employee, id, signTypeNode, event.clientEventId(), scan);
             }
             default -> throw InboundBatches.invalid("请选择有效的扫码动作。");
         };
@@ -157,7 +162,7 @@ class CourierBatchScans {
     }
 
     record OfflineEvent(String clientEventId, JsonNode waybillNo, String action, String occurredAt, JsonNode payload) {}
-    record DeliveryItem(String clientEventId, String parcelId, JsonNode reasonCode) {}
+    record DeliveryItem(String clientEventId, String parcelId, JsonNode reasonCode, JsonNode signType) {}
     record Rejection(String clientEventId, String code, String message) {}
     record SyncResult(List<String> accepted, List<Rejection> rejected) {}
     record BatchResult(List<String> succeeded, List<Rejection> failed) {}

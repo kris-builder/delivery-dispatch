@@ -27,7 +27,7 @@ public class HomeStagingCandidates {
                     SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = p.id
                 )
             """;
-    private static final String CONFIRMED_AREA = "p.pending_area_reason IS NULL AND area.id IS NOT NULL";
+    private static final String CONFIRMED_AREA = "p.pending_area_reason IS NULL AND area.id IS NOT NULL AND area.fulfillment_mode = 'DIRECT'";
     private static final RowMapper<Candidate> CANDIDATE = (row, index) -> {
         String areaId = row.getString("area_id");
         var area = areaId == null ? null : new Area(areaId, row.getString("area_name"));
@@ -59,8 +59,10 @@ public class HomeStagingCandidates {
 
         String areaFilter = pendingArea
                 ? "p.pending_area_reason IS NOT NULL AND p.address_area_id IS NULL" : CONFIRMED_AREA;
-        return jdbc.sql(CANDIDATES + " AND " + areaFilter + " ORDER BY p.id")
-                .param("batch", batchId).param("unit", unitId).query(CANDIDATE).list();
+        return jdbc.sql(CANDIDATES + " AND " + areaFilter
+                        + " AND NOT EXISTS (SELECT 1 FROM parcel_authorization pa WHERE pa.parcel_id = p.id AND "
+                        + HomePickupAuthorizations.CURRENT_AUTO_AUTHORIZATION + ") ORDER BY p.id")
+                .param("batch", batchId).param("unit", unitId).param("now", BeijingTime.now()).query(CANDIDATE).list();
     }
 
     // The caller already holds this parcel's exclusive lock.

@@ -15,7 +15,7 @@ interface PickupItem {
   parcelId: string
   waybillNo: string
   authorizationVersion: string
-  releaseId: string
+  releaseId: string | null
   shiftId: string
   shiftCode: string
   area: Area
@@ -32,6 +32,7 @@ interface PickupItemPage {
 }
 
 interface TripParcelItem {
+  tripId: string
   tripParcelId: string
   parcelId: string
   waybillNo: string
@@ -43,6 +44,7 @@ interface TripParcelItem {
   receivedEventId: string
   attemptCount: number
   outcome: string | null
+  signType: 'SELF' | 'FAMILY' | 'GUARD' | null
 }
 
 interface TripDetail {
@@ -378,7 +380,8 @@ function simulateIntercept() {
     ?? '000726080002'
   raiseInterceptAlert(target, '上游拦截指令：发件人申请退回，严禁派送，请转入异常退回格口（演示数据）')
 }
-type DeliverySubmission = { parcelId: string; waybillNo: string; reason: FailureReason | null; key: string }
+type DeliverySubmission = { parcelId: string; waybillNo: string; reason: FailureReason | null; key: string; signType: 'SELF' | 'FAMILY' | 'GUARD' }
+const signTypes = ref<Record<string, 'SELF' | 'FAMILY' | 'GUARD'>>({})
 const pendingDelivery = ref<DeliverySubmission | null>(null)
 const tripGroups = computed(() => [
   { key: 'OUT_FOR_DELIVERY', label: '派送中', items: (trip.value?.items ?? []).filter(item => item.stage === 'OUT_FOR_DELIVERY') },
@@ -408,7 +411,7 @@ async function submitDelivery(submission: DeliverySubmission) {
   sendingDelivery.value = true
   deliveryFeedback.value = ''
   try {
-    const result = await recordDelivery(submission.parcelId, submission.reason, submission.key)
+    const result = await recordDelivery(submission.parcelId, submission.reason, submission.key, submission.signType)
     pendingDelivery.value = null
     failureDraft.value = null
     deliveryFeedback.value = `${result.waybillNo} ${submission.reason ? '已登记失败，待返站。' : '已交给收件人。'}`
@@ -440,7 +443,8 @@ async function submitDelivery(submission: DeliverySubmission) {
 
 function startDelivery(item: TripParcelItem, reason: FailureReason | null) {
   if (pendingDelivery.value) return
-  void submitDelivery({ parcelId: item.parcelId, waybillNo: item.waybillNo, reason, key: crypto.randomUUID() })
+  void submitDelivery({ parcelId: item.parcelId, waybillNo: item.waybillNo, reason,
+    signType: signTypes.value[item.parcelId] ?? 'SELF', key: crypto.randomUUID() })
 }
 
 const groupedPending = computed(() => {
@@ -575,7 +579,7 @@ function queueScan() {
     if (!trip.value) return
     scanQueue.value.push({
       mode: 'load_return',
-      tripId: trip.value.tripId,
+      tripId: trip.value.items.find(item => item.waybillNo === value)?.tripId ?? trip.value.tripId,
       waybillNo: value,
       expectedAuthorizationVersion: null,
       key: crypto.randomUUID(),
@@ -1316,6 +1320,9 @@ function goToPage(nextPage: number) {
               :class="item.outcome === 'DELIVERED_TO_RECIPIENT' ? 'badge--green' : 'badge--blue'"
             >
               {{ item.outcome === 'DELIVERED_TO_RECIPIENT' ? '已交给收件人' : '网点已收回' }}
+              <template v-if="item.outcome === 'DELIVERED_TO_RECIPIENT' && item.signType">
+                · {{ { SELF: '本人签收', FAMILY: '家人代收', GUARD: '门卫或物业代收' }[item.signType] }}
+              </template>
             </span>
           </div>
           <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
@@ -1324,6 +1331,13 @@ function goToPage(nextPage: number) {
             · 有效投递尝试 {{ item.attemptCount }} 次
           </p>
           <div v-if="group.key === 'OUT_FOR_DELIVERY' && item.deliveryMethod === 'HOME'" class="mode-actions">
+            <label>签收类型
+              <select v-model="signTypes[item.parcelId]" :disabled="sendingDelivery || !!pendingDelivery">
+                <option :value="undefined">本人签收</option>
+                <option value="FAMILY">家人代收</option>
+                <option value="GUARD">门卫或物业代收</option>
+              </select>
+            </label>
             <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="startDelivery(item, null)">确认交给收件人</button>
             <button type="button" :disabled="sendingDelivery || !!pendingDelivery"
               @click="failureDraft = { parcelId: item.parcelId, reason: '' }">登记投递失败</button>

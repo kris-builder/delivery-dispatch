@@ -37,13 +37,14 @@ class DraftGeneratorTests {
     }
 
     @Test
-    void usesInclusiveStartAndExclusiveEndInBeijingTime() {
+    void permitsSameDayAdvancePlanningAndRejectsPreviousDayAndEndedShifts() {
         var start = DraftPreviewFixture.START;
         var end = DraftPreviewFixture.END;
 
         assertEquals(Instant.parse("2026-11-25T00:00:00Z"), start);
         assertEquals(Instant.parse("2026-11-25T04:00:00Z"), end);
-        assertEquals(60, DraftPreviewFixture.generate(false, start.minusNanos(1)).pending());
+        assertEquals(60, DraftPreviewFixture.generate(false, start.minusSeconds(86400)).pending());
+        assertEquals(60, DraftPreviewFixture.generate(false, start.minusNanos(1)).assigned());
         assertEquals(60, DraftPreviewFixture.generate(false, start).assigned());
         assertEquals(60, DraftPreviewFixture.generate(false, end.minusNanos(1)).assigned());
         assertEquals(60, DraftPreviewFixture.generate(false, end).pending());

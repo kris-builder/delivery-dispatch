@@ -117,6 +117,52 @@ public class TripEta {
                 """).param("trip", tripId).param("now", now).update();
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void pickupChanged(long tripId, LocalDateTime now) {
+        invalidate(tripId, now);
+        events.publishEvent(new RefreshRequested(tripId));
+    }
+
+    // Derive a default order within the authorized read snapshot. Manual routes remain authoritative.
+    Map<Long, Estimate> defaultEstimates(List<Long> parcelIds) {
+        if (parcelIds.isEmpty()) return Map.of();
+        var targets = jdbc.sql("""
+                SELECT ordered.parcel_id, ordered.trip_id, ordered.network_id, ordered.area_id, ordered.route_version,
+                       ordered.stop_index
+                FROM (
+                    SELECT p.id AS parcel_id, t.id AS trip_id, p.network_id, p.address_area_id AS area_id, t.route_version,
+                           ROW_NUMBER() OVER (PARTITION BY t.id
+                               ORDER BY p.address_area_id IS NULL, p.address_area_id, p.waybill_no, p.id) - 1 AS stop_index
+                    FROM delivery_trip t JOIN trip_parcel tp ON tp.trip_id=t.id AND tp.active_parcel_id IS NOT NULL
+                    JOIN parcel p ON p.id=tp.parcel_id AND p.network_id=t.origin_unit_id
+                    WHERE t.status IN ('OPEN', 'ROLLED_OVER') AND p.stage='OUT_FOR_DELIVERY' AND p.holder_kind='WORKER'
+                      AND p.holder_worker_id=t.worker_id
+                      AND t.id IN (SELECT tp2.trip_id FROM trip_parcel tp2 WHERE tp2.active_parcel_id IN (:parcels))
+                      AND NOT EXISTS (SELECT 1 FROM trip_stop s WHERE s.trip_id=t.id AND s.route_version=t.route_version)
+                ) ordered WHERE ordered.parcel_id IN (:parcels)
+                """).param("parcels", parcelIds).query((row, index) -> new DefaultTarget(
+                row.getLong("parcel_id"), row.getLong("trip_id"), row.getLong("network_id"),
+                row.getObject("area_id", Long.class), row.getLong("route_version"), row.getInt("stop_index"))).list();
+        var result = new HashMap<Long, Estimate>();
+        var histories = new HashMap<Long, List<EtaDistribution.Sample>>();
+        var now = BeijingTime.now();
+        for (var target : targets) {
+            var samples = histories.computeIfAbsent(target.tripId(),
+                    id -> history(id, target.networkId(), now, false).stream().map(HistorySample::value).toList());
+            var window = EtaDistribution.estimate(now, target.areaId(), false, target.index(), samples);
+            int lower = window.lowerSeconds() == null ? 300 : window.lowerSeconds();
+            int upper = window.upperSeconds() == null ? 600 : window.upperSeconds();
+            var basis = json.createObjectNode().put("lowerSecondsPerLeg", lower).put("upperSecondsPerLeg", upper)
+                    .put("wideSampleCount", samples.size()).put("defaultOrder", true);
+            long legs = target.index() + 1L;
+            result.put(target.parcelId(), new Estimate(target.version(), BeijingTime.fromDatabase(now), target.index(),
+                    BeijingTime.fromDatabase(now.plusSeconds(lower * legs)),
+                    BeijingTime.fromDatabase(now.plusSeconds(upper * legs)), "AVAILABLE",
+                    window.from() == null ? "DEFAULT" : window.level(), basis, target.tripId(), target.networkId()));
+        }
+        return result;
+    }
+
     // All write callers hold the delivery_trip row before touching ETA tables.
     void replaceEstimates(long tripId, long networkId, long version, LocalDateTime now) {
         invalidate(tripId, now);
@@ -274,6 +320,7 @@ public class TripEta {
     }
 
     private record Target(int stopNo, Long areaId, boolean multiParcel, long parcelId) {}
+    private record DefaultTarget(long parcelId, long tripId, long networkId, Long areaId, long version, int index) {}
     private record Stop(long version, int number, String state) {}
     record RefreshRequested(long tripId) {}
 

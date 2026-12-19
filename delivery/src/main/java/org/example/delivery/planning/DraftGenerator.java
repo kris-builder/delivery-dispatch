@@ -9,6 +9,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.example.delivery.time.BeijingTime;
+
 /** Computes a draft from a single network's batch and shift snapshots. */
 public final class DraftGenerator {
     public Draft generate(Map<String, Area> areas, List<Parcel> batch, Shift shift, Instant at) {
@@ -45,7 +47,9 @@ public final class DraftGenerator {
     }
 
     private static Set<String> onDutyWorkers(Shift shift, Instant at) {
-        if (at.isBefore(shift.startsAt()) || !at.isBefore(shift.endsAt())) {
+        if (!at.isBefore(shift.endsAt()) || (at.isBefore(shift.startsAt())
+                && !BeijingTime.forDatabase(at).toLocalDate()
+                .equals(BeijingTime.forDatabase(shift.startsAt()).toLocalDate()))) {
             return Set.of();
         }
         return shift.members().stream()

@@ -7,8 +7,9 @@ export type EtaEstimate = {
   etaFrom: string | null
   etaUntil: string | null
   availabilityStatus: 'AVAILABLE' | 'UNAVAILABLE'
-  fallbackLevel: 'NARROW' | 'WIDE' | 'UNAVAILABLE' | null
+  fallbackLevel: 'NARROW' | 'WIDE' | 'DEFAULT' | 'UNAVAILABLE' | null
   basis?: {
+    defaultOrder?: boolean
     stopNo: number
     narrowSampleCount: number
     wideSampleCount: number

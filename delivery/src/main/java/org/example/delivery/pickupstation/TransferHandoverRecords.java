@@ -24,6 +24,7 @@ import org.example.delivery.time.BeijingTime;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.example.delivery.fulfillment.ContractedStations;
 
 import static org.example.delivery.pickupstation.TransferHandovers.conflict;
 
@@ -50,10 +51,12 @@ class TransferHandoverRecords {
 
     private final JdbcClient jdbc;
     private final TransferCustody custody;
+    private final ContractedStations contractedStations;
 
-    TransferHandoverRecords(JdbcClient jdbc, TransferCustody custody) {
+    TransferHandoverRecords(JdbcClient jdbc, TransferCustody custody, ContractedStations contractedStations) {
         this.jdbc = jdbc;
         this.custody = custody;
+        this.contractedStations = contractedStations;
     }
 
     Batch batch(long network, long id) {
@@ -141,10 +144,7 @@ class TransferHandoverRecords {
     }
 
     long agreedPoint(long parcel) {
-        return jdbc.sql("""
-                SELECT pickup_point_id FROM delivery_agreement
-                WHERE active_parcel_id=:parcel AND method='PICKUP' FOR SHARE
-                """).param("parcel", parcel).query(Long.class).optional()
+        return contractedStations.point(parcel)
                 .orElseThrow(() -> conflict("当前投递约定未确认在目标驿站自取。"));
     }
 
