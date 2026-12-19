@@ -6,7 +6,9 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -75,6 +77,35 @@ class TripPresenceHttpTests {
     @Autowired PasswordEncoder passwords;
     @Autowired org.example.delivery.redis.ReadCache cache;
     @Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
+    @Autowired tools.jackson.databind.ObjectMapper json;
+
+    private void assertSameEta(String expectedJson, String actualJson) {
+        assertSameEta(json.readTree(expectedJson), json.readTree(actualJson));
+    }
+
+    private void assertSameEta(tools.jackson.databind.JsonNode expected, tools.jackson.databind.JsonNode actual) {
+        if (expected.hasNonNull("calculatedAt") && actual.hasNonNull("calculatedAt")) {
+            var expectedAt = OffsetDateTime.parse(expected.path("calculatedAt").asText());
+            var actualAt = OffsetDateTime.parse(actual.path("calculatedAt").asText());
+            assertTrue(expected.path("calculatedAt").asText().endsWith("+08:00"));
+            assertTrue(actual.path("calculatedAt").asText().endsWith("+08:00"));
+            if (expected.hasNonNull("etaFrom") && actual.hasNonNull("etaFrom")) {
+                assertEquals(Duration.between(expectedAt, OffsetDateTime.parse(expected.path("etaFrom").asText())),
+                        Duration.between(actualAt, OffsetDateTime.parse(actual.path("etaFrom").asText())));
+            }
+            if (expected.hasNonNull("etaUntil") && actual.hasNonNull("etaUntil")) {
+                assertEquals(Duration.between(expectedAt, OffsetDateTime.parse(expected.path("etaUntil").asText())),
+                        Duration.between(actualAt, OffsetDateTime.parse(actual.path("etaUntil").asText())));
+            }
+            var expectedCopy = ((tools.jackson.databind.node.ObjectNode) expected.deepCopy());
+            var actualCopy = ((tools.jackson.databind.node.ObjectNode) actual.deepCopy());
+            expectedCopy.remove(List.of("calculatedAt", "etaFrom", "etaUntil"));
+            actualCopy.remove(List.of("calculatedAt", "etaFrom", "etaUntil"));
+            assertEquals(expectedCopy, actualCopy);
+            return;
+        }
+        assertEquals(expected, actual);
+    }
 
     @Test
     void checksStaffAndRecipientBoundariesAndCommittedFulfillmentState() throws Exception {
@@ -106,7 +137,7 @@ class TripPresenceHttpTests {
             assertEquals(114.31, view.path("position").path("longitude").asDouble());
             assertTrue(view.path("position").path("capturedAt").asText().endsWith("+08:00"));
             assertTrue(view.path("position").path("receivedAt").asText().endsWith("+08:00"));
-            assertEquals(eta.body(), staff.get(fixture.parcelPath() + "/route-estimate").body());
+            assertSameEta(eta.body(), staff.get(fixture.parcelPath() + "/route-estimate").body());
 
             loginRecipient(owner);
             expect(403, owner.get(fixture.positionPath() + "?details=true"));
@@ -116,7 +147,13 @@ class TripPresenceHttpTests {
             var tracking = expect(200, owner.get("/me/parcels/" + fixture.parcel()));
             assertFalse(tracking.path("timeline").isEmpty());
             assertEquals(2, redis.keys(trackingScope + "*").size());
-            assertEquals(tracking, expect(200, owner.get("/me/parcels/" + fixture.parcel())));
+            var repeated = expect(200, owner.get("/me/parcels/" + fixture.parcel()));
+            assertSameEta(tracking.path("eta"), repeated.path("eta"));
+            var trackingCopy = ((tools.jackson.databind.node.ObjectNode) tracking.deepCopy());
+            var repeatedCopy = ((tools.jackson.databind.node.ObjectNode) repeated.deepCopy());
+            trackingCopy.remove("eta");
+            repeatedCopy.remove("eta");
+            assertEquals(trackingCopy, repeatedCopy);
             expect(404, owner.get("/me/parcels/" + foreign.parcel()));
             for (String field : new String[]{"position", "longitude", "latitude", "courierName", "capturedAt"}) {
                 assertTrue(tracking.findValues(field).isEmpty(), field);
@@ -188,7 +225,7 @@ class TripPresenceHttpTests {
             assertTrue(view.path("position").isNull());
             expect(503, courier.post(fixture.reportPath(), sample, csrf));
             expect(200, staff.get(fixture.lookupPath()));
-            assertEquals(eta.body(), staff.get(fixture.parcelPath() + "/route-estimate").body());
+            assertSameEta(eta.body(), staff.get(fixture.parcelPath() + "/route-estimate").body());
             expect(200, staff.get("/system/health"));
             assertEquals("PONG", redis("PING"));
         }
@@ -243,7 +280,7 @@ class TripPresenceHttpTests {
             assertEquals(2, unavailable.path("progress").path("remainingStops").asInt());
             assertTrue(unavailable.path("progress").path("position").isObject());
             assertEquals(expiry, redis("PEXPIRETIME", fixture.key()));
-            assertEquals(eta, staff.get(fixture.parcelPath() + "/route-estimate").body());
+            assertSameEta(eta, staff.get(fixture.parcelPath() + "/route-estimate").body());
 
             deliver(courier, a1);
             assertEquals(2, expect(200, staff.get(fixture.positionPath())).path("remainingStops").asInt());

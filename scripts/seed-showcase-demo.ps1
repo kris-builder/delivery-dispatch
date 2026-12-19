@@ -1,4 +1,4 @@
-# Loaded by demo.ps1 after validating the isolated Compose project, database and Web port.
+﻿# Loaded by demo.ps1 after validating the isolated Compose project, database and Web port.
 if ($MyInvocation.InvocationName -ne '.') {
     throw '请运行 scripts/demo.ps1，先校验演示项目和数据库，再装载合成场景。'
 }
@@ -17,7 +17,7 @@ function Invoke-ShowcaseSeed {
         @{ waybillNo = '000726080005'; recipientPhone = '+8610000000101'; street = '解放大道'; community = '万科城';     recipientName = '张先生'; address = '武汉市江岸区解放大道1288号 万科城1栋2201室';   stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED'; released = $true }
         @{ waybillNo = '000726080006'; recipientPhone = '+8610000000102'; street = '中山大道'; community = '天地御江苑'; recipientName = '李女士'; address = '武汉市江岸区中山大道1515号 天地御江苑1栋802室';  stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED,HOME_PICKUP_AUTHORIZED'; released = $true }
         @{ waybillNo = '000726080007'; recipientPhone = '+8610000000101'; street = '解放大道'; community = '万科城';     recipientName = '张先生'; address = '武汉市江岸区解放大道1288号 万科城8栋501室';     stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED' }
-        @{ waybillNo = '000726080008'; recipientPhone = '+8610000000102'; street = '黄浦大街'; community = '百步亭花园'; recipientName = '李女士'; address = '武汉市江岸区黄浦大街266号 百步亭花园温馨苑4栋301室'; stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED' }
+        @{ waybillNo = '000726080008'; recipientPhone = '+8610000000102'; street = '黄浦大街'; community = '百步亭花园'; recipientName = '李女士'; address = '武汉市江岸区黄浦大街266号 百步亭花园温馨苑4栋301室'; stage = 'IN_STATION'; holder = 'NETWORK'; events = 'INBOUND_RECEIVED,STATION_TRANSFER_AUTHORIZED'; contracted = $true }
     )
     $waybillList = ($parcels | ForEach-Object { "'$($_.waybillNo)'" }) -join ', '
 
@@ -77,7 +77,7 @@ function Invoke-ShowcaseSeed {
                 $advanced += $wb
             }
             if ($owner -ne $parcel.recipientPhone -or $manifested -ne '1' -or $received -ne '1' -or
-                $agreement -ne '1' -or [long]$planned -lt 1 -or ($wb -eq '000726080001' -and $proof -ne '1')) {
+                $agreement -ne '1' -or (!$parcel.contracted -and [long]$planned -lt 1) -or ($wb -eq '000726080001' -and $proof -ne '1')) {
                 $missing += $wb
             }
         }
@@ -256,7 +256,8 @@ function Invoke-ShowcaseSeed {
         @{ parcelId = $_.parcelId; expectedParcelVersion = $_.parcelVersion }
     }
 
-    if (@($releaseItems).Count -ne $toReleaseWaybills.Count -or $allDraftItems.Count -ne $parcels.Count) {
+    $expectedDraftCount = @($parcels | Where-Object { !$_.contracted }).Count
+    if (@($releaseItems).Count -ne $toReleaseWaybills.Count -or $allDraftItems.Count -ne $expectedDraftCount) {
         throw '草案票数与预期不同。请查看演示场景状态。'
     }
     $null = Invoke-Api -Session $dispatcher -Method Post -Path '/staff/delivery-plans/{id}/releases' -ResourceId $draft.id -Body @{

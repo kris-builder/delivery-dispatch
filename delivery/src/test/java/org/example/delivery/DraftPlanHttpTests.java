@@ -540,9 +540,28 @@ class DraftPlanHttpTests {
 
             expect(201, operator.post(BATCHES + "/" + batch + "/receipts", Map.of("waybillNo", waybill),
                     operator.csrf(), "planning-second-manifest"));
-            var plan = expect(201, dispatcher.post(PLANS, input, dispatcher.csrf()));
-            assertEquals(batchNo, plan.path("batchNumber").asText());
-            assertEquals(List.of(waybill), plan.findValues("waybillNo").stream().map(value -> value.asText()).toList());
+            // V30: a pre-confirmed HOME parcel received into an area with an on-duty regular courier is auto-authorized.
+            assertEquals("NO_DRAFT_ITEMS",
+                    expect(409, dispatcher.post(PLANS, input, dispatcher.csrf())).path("code").asText());
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM parcel p JOIN parcel_authorization a ON a.parcel_id = p.id
+                    WHERE p.waybill_no = :waybill AND a.kind = 'HOME_PICKUP'
+                      AND a.status = 'ACTIVE' AND a.auto_operation_id IS NOT NULL
+                    """).param("waybill", waybill).query(Integer.class).single());
+
+            // A parcel received before HOME confirmation enters the draft once confirmed.
+            String manualWaybill = "000007002066";
+            String manualBatchNo = "PLANNING-SECOND-MANUAL";
+            String manualBatch = expect(201, dispatcher.post(BATCHES, manifest(manualBatchNo, List.of(
+                    Map.of("waybillNo", manualWaybill, "street", "演示东路", "community", "草案样例小区"))),
+                    dispatcher.csrf())).path("id").asText();
+            expect(201, operator.post(BATCHES + "/" + manualBatch + "/receipts", Map.of("waybillNo", manualWaybill),
+                    operator.csrf(), "planning-second-manual"));
+            confirmHome(jdbc, manualWaybill);
+            var plan = expect(201, dispatcher.post(PLANS, Map.of("batchId", manualBatch, "shiftId", shiftId, "at", AT),
+                    dispatcher.csrf()));
+            assertEquals(manualBatchNo, plan.path("batchNumber").asText());
+            assertEquals(List.of(manualWaybill), plan.findValues("waybillNo").stream().map(value -> value.asText()).toList());
             assertEquals(1, plan.path("assigned").asInt());
         }
     }
