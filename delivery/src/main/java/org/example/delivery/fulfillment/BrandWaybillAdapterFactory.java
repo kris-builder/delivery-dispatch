@@ -22,15 +22,31 @@ public class BrandWaybillAdapterFactory {
 
     public BrandWaybillAdapter.Waybill parse(JsonNode waybillNo, JsonNode brandCode, JsonNode payload) {
         String waybill = InboundBatches.requiredText(waybillNo, 64, "运单号");
-        BrandWaybillAdapter adapter = resolve(brandCode);
+        return parse(waybill, brandCode, payload, null);
+    }
+
+    BrandWaybillAdapter.Waybill parse(String waybill, JsonNode brandCode, JsonNode payload, String registeredBrand) {
+        BrandWaybillAdapter adapter;
+        if (hasBrandCode(brandCode)) {
+            adapter = resolve(InboundBatches.requiredText(brandCode, 32, "品牌编码").toUpperCase(Locale.ROOT));
+        } else if (registeredBrand != null) {
+            adapter = resolve(registeredBrand);
+        } else {
+            adapter = inferAdapter(waybill);
+        }
         return new BrandWaybillAdapter.Waybill(waybill, adapter.brandCode(), adapter.parseGridCode(payload));
     }
 
-    private BrandWaybillAdapter resolve(JsonNode input) {
-        if (input == null || input.isNull()) {
-            return fallback;
-        }
-        String code = InboundBatches.requiredText(input, 32, "品牌编码").toUpperCase(Locale.ROOT);
+    static boolean hasBrandCode(JsonNode input) {
+        return input != null && !input.isNull() && !(input.isTextual() && input.asText().isBlank());
+    }
+
+    BrandWaybillAdapter inferAdapter(String waybill) {
+        var matches = brands.values().stream().filter(adapter -> adapter.matchesWaybillNo(waybill)).limit(2).toList();
+        return matches.size() == 1 ? matches.getFirst() : fallback;
+    }
+
+    private BrandWaybillAdapter resolve(String code) {
         var adapter = brands.get(code);
         if (adapter == null) {
             throw InboundBatches.invalid("不支持该运单品牌，请核对品牌编码。");

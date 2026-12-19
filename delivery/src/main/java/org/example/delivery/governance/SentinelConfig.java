@@ -35,7 +35,7 @@ public class SentinelConfig implements WebMvcConfigurer {
         var flows = new ArrayList<FlowRule>();
         var breakers = new ArrayList<DegradeRule>();
         for (String resource : List.of("inbound:scan", "tracking:recipient", "webhook:intercept",
-                "settlement:query", "ai:support")) {
+                "settlement:query", "ai:support", "eta:amap")) {
             resources.put(resource, new Counters());
             String prefix = "delivery.sentinel." + resource.replace(':', '-') + ".";
             flows.add(new FlowRule(resource).setGrade(RuleConstant.FLOW_GRADE_QPS)

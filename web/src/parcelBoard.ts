@@ -22,7 +22,7 @@ interface InboundBatch {
 export interface StaffParcel extends ParcelRecipient {
   parcelId: string
   waybillNo: string
-  status: 'EXPECTED' | 'PENDING_AREA' | 'RECEIVED' | 'QUARANTINED' | 'RETURNED_UPSTREAM'
+  status: 'EXPECTED' | 'PENDING_AREA' | 'RECEIVED' | 'QUARANTINED' | 'RETURNED_UPSTREAM' | 'DAMAGED_CLOSED'
   displayState: DisplayState
   holder: Holder | null
   firstReceivedAt: string | null
@@ -88,6 +88,7 @@ const STATES = {
   QUARANTINED: { label: '隔离中', tone: 'red' },
   DELIVERED: { label: '已签收', tone: 'green' },
   RETURNED_UPSTREAM: { label: '已退回上游', tone: 'red' },
+  DAMAGED_CLOSED: { label: '已报损结案', tone: 'red' },
   UNKNOWN: { label: '未知状态', tone: 'red' },
 }
 export type DisplayState = keyof typeof STATES
@@ -148,6 +149,7 @@ export const EVENT_TITLES: Record<string, string> = {
   QUARANTINE_REGISTERED: '异常隔离登记',
   RETURNED_UPSTREAM: '已退回上游',
   INBOUND_RETURNED_UPSTREAM: '已退回上游',
+  INBOUND_DAMAGE_CLOSED: '破损报损结案',
   INBOUND_VOIDED: '入站实收已作废',
 }
 

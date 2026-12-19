@@ -208,6 +208,7 @@ class AiSupportFacadeService {
             case "EXPECTED" -> "待网点入站";
             case "IN_STATION" -> "在网点保管";
             case "QUARANTINED" -> "网点异常件待核实";
+            case "DAMAGED_CLOSED" -> "破损处置已结案";
             case "OUT_FOR_DELIVERY" -> "配送中";
             case "PENDING_STATION_RETURN" -> label("DELIVERY_FAILED");
             case "STATION_RETURNED" -> label("STATION_RETURN_RECEIVED");

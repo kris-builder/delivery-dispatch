@@ -76,3 +76,5 @@ delivery:
       <<: *sentinel-defaults
     ai-support:
       <<: *sentinel-defaults
+    eta-amap:
+      <<: *sentinel-defaults

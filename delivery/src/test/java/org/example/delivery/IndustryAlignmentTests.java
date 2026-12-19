@@ -71,6 +71,20 @@ class IndustryAlignmentTests {
     }
 
     @Test
+    void demoShowcaseSeedsBrandSpecificGridTails() throws Exception {
+        try (var dispatcher = showcaseLogin("dispatcher-zhou")) {
+            var result = expect(200, dispatcher.get("/staff/area-grid-rules"));
+            var mappings = new LinkedHashMap<String, String>();
+            for (var rule : result.path("items")) {
+                assertTrue(rule.path("active").asBoolean());
+                mappings.put(rule.path("brandCode").asText() + ":" + rule.path("gridCode").asText(),
+                        rule.path("areaName").asText());
+            }
+            assertEquals(Map.of("SF:03", "东片区", "ZTO:05", "西片区"), mappings);
+        }
+    }
+
+    @Test
     void paginatesWithinNetworkAndReturnsCurrentEtaWithTheLegacyExactShape() throws Exception {
         try (var dispatcher = showcaseLogin("dispatcher-zhou"); var outsider = login(port, "dispatcher-other");
              var courier = showcaseLogin("courier-chen"); var leader = login(port, "station-leader-a");

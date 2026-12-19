@@ -15,7 +15,7 @@ const loading = ref(false)
 const error = ref('')
 const statuses = {
   EXPECTED: '仅应到', PENDING_AREA: '已实收待补分', RECEIVED: '已实收已分区',
-  QUARANTINED: '隔离待核', RETURNED_UPSTREAM: '已交回上游',
+  QUARANTINED: '隔离待核', RETURNED_UPSTREAM: '已交回上游', DAMAGED_CLOSED: '已报损结案',
 }
 const timeFormatter = new Intl.DateTimeFormat('zh-CN', {
   dateStyle: 'medium', timeStyle: 'medium', timeZone: BEIJING_ZONE,

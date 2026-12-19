@@ -54,7 +54,7 @@ class WaybillLookup {
                     WHEN p.holder_kind = 'WORKER' AND hw.kind = 'NETWORK_COURIER' THEN p.stage
                     ELSE 'UNKNOWN' END
                 WHEN p.stage IN ('EXPECTED', 'IN_STATION', 'STATION_RETURNED', 'OUT_FOR_DELIVERY',
-                                 'IN_TRANSFER', 'QUARANTINED', 'DELIVERED', 'RETURNED_UPSTREAM') THEN p.stage
+                                 'IN_TRANSFER', 'QUARANTINED', 'DELIVERED', 'RETURNED_UPSTREAM', 'DAMAGED_CLOSED') THEN p.stage
                 ELSE 'UNKNOWN'
             END
             """.formatted(READY);
@@ -110,18 +110,19 @@ class WaybillLookup {
             DisplayState.PENDING_STATION_RETURN, DisplayState.STATION_RETURNED, DisplayState.IN_TRANSFER,
             DisplayState.AT_PICKUP_STATION, DisplayState.AWAITING_PICKUP, DisplayState.QUARANTINED);
     private static final Map<String, String> STATUS_FILTERS = Map.ofEntries(
-            Map.entry("EXPECTED", "r.received_at IS NULL AND p.stage NOT IN ('QUARANTINED','RETURNED_UPSTREAM')"),
-            Map.entry("PENDING_AREA", "r.received_at IS NOT NULL AND p.address_area_id IS NULL AND p.stage NOT IN ('QUARANTINED','RETURNED_UPSTREAM')"),
-            Map.entry("RECEIVED", "r.received_at IS NOT NULL AND p.address_area_id IS NOT NULL AND p.stage NOT IN ('QUARANTINED','RETURNED_UPSTREAM')"),
+            Map.entry("EXPECTED", "r.received_at IS NULL AND p.stage NOT IN ('QUARANTINED','RETURNED_UPSTREAM','DAMAGED_CLOSED')"),
+            Map.entry("PENDING_AREA", "r.received_at IS NOT NULL AND p.address_area_id IS NULL AND p.stage NOT IN ('QUARANTINED','RETURNED_UPSTREAM','DAMAGED_CLOSED')"),
+            Map.entry("RECEIVED", "r.received_at IS NOT NULL AND p.address_area_id IS NOT NULL AND p.stage NOT IN ('QUARANTINED','RETURNED_UPSTREAM','DAMAGED_CLOSED')"),
             Map.entry("QUARANTINED", "p.stage = 'QUARANTINED'"),
             Map.entry("RETURNED_UPSTREAM", "p.stage = 'RETURNED_UPSTREAM'"),
+            Map.entry("DAMAGED_CLOSED", "p.stage = 'DAMAGED_CLOSED'"),
             Map.entry("IN_STATION", "p.stage IN ('IN_STATION','STATION_RETURNED')"),
             Map.entry("OUT_FOR_DELIVERY", "p.stage = 'OUT_FOR_DELIVERY'"),
             Map.entry("AT_PICKUP_STATION", "p.stage = 'AT_PICKUP_STATION'"),
             Map.entry("AWAITING_PICKUP", READY),
             Map.entry("DELIVERED", "p.stage = 'DELIVERED'"),
             Map.entry("PENDING_STATION_RETURN", "p.stage = 'PENDING_STATION_RETURN'"),
-            Map.entry("EXCEPTION", "p.stage IN ('QUARANTINED','RETURNED_UPSTREAM')"));
+            Map.entry("EXCEPTION", "p.stage IN ('QUARANTINED','RETURNED_UPSTREAM','DAMAGED_CLOSED')"));
 
     private final JdbcClient jdbc;
     private final RouteEstimates estimates;
@@ -285,7 +286,7 @@ class WaybillLookup {
 
     enum DisplayState {
         EXPECTED, IN_STATION, OUT_FOR_DELIVERY, PENDING_STATION_RETURN, STATION_RETURNED, IN_TRANSFER,
-        AT_PICKUP_STATION, AWAITING_PICKUP, QUARANTINED, DELIVERED, RETURNED_UPSTREAM, UNKNOWN
+        AT_PICKUP_STATION, AWAITING_PICKUP, QUARANTINED, DELIVERED, RETURNED_UPSTREAM, DAMAGED_CLOSED, UNKNOWN
     }
     enum Activity {
         RECEIVED(RECEIVED_DURING_DAY), DELIVERED(DELIVERED_DURING_DAY);
@@ -304,7 +305,7 @@ class WaybillLookup {
     record WorkItem(String waybillNo, DisplayState displayState, Holder holder, String lastEventType,
                     OffsetDateTime lastEventAt) {}
     record Holder(String kind, String name) {}
-    enum Status { EXPECTED, PENDING_AREA, RECEIVED, QUARANTINED, RETURNED_UPSTREAM }
+    enum Status { EXPECTED, PENDING_AREA, RECEIVED, QUARANTINED, RETURNED_UPSTREAM, DAMAGED_CLOSED }
     private record Parcel(long id, String waybillNo, String stage, OffsetDateTime firstReceivedAt, Batch receivedBatch,
                           ReceiptArea area, PendingReason pendingAreaReason, String recipientName, String maskedPhone,
                           String address, DisplayState displayState, Holder holder) {
@@ -312,6 +313,7 @@ class WaybillLookup {
             return switch (stage) {
                 case "QUARANTINED" -> Status.QUARANTINED;
                 case "RETURNED_UPSTREAM" -> Status.RETURNED_UPSTREAM;
+                case "DAMAGED_CLOSED" -> Status.DAMAGED_CLOSED;
                 default -> firstReceivedAt == null ? Status.EXPECTED : area == null ? Status.PENDING_AREA : Status.RECEIVED;
             };
         }

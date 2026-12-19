@@ -3,6 +3,8 @@ package org.example.delivery.fulfillment;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 
+import org.example.delivery.fulfillment.BrandWaybillAdapter.Waybill;
+import org.example.delivery.fulfillment.InboundReceipts.LockedParcel;
 import org.example.delivery.fulfillment.ParcelStateMachine.Action;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
@@ -31,14 +33,16 @@ class InboundQuarantines {
     private final InboundBatches batches;
     private final InboundReceipts receipts;
     private final OperationReceipts operations;
+    private final BrandWaybillAdapterFactory waybills;
 
     InboundQuarantines(JdbcClient jdbc, ObjectMapper json, InboundBatches batches, InboundReceipts receipts,
-                       OperationReceipts operations) {
+                       OperationReceipts operations, BrandWaybillAdapterFactory waybills) {
         this.jdbc = jdbc;
         this.json = json;
         this.batches = batches;
         this.receipts = receipts;
         this.operations = operations;
+        this.waybills = waybills;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -55,24 +59,32 @@ class InboundQuarantines {
         var now = BeijingTime.now();
         Quarantine result = report.kind() == Kind.MISSING_LABEL
                 ? insert(employee, batch, report, null, null, "IN-" + operation.id(), operation.id(), now)
-                : registerKnown(employee, batch, report, operation.id(), now);
+                : registerKnown(employee, batch, report, null, null, operation.id(), now);
         operations.completeOperation(operation.id(), result, now);
         return result;
     }
 
-    private Quarantine registerKnown(EmployeePrincipal employee, long batch, Report report, long operation,
-                                    LocalDateTime now) {
+    Quarantine registerFromScan(EmployeePrincipal employee, long batch, String waybill, LockedParcel parcel,
+                                Waybill input, long operation, LocalDateTime now) {
+        return registerKnown(employee, batch, new Report(Kind.UNLISTED, waybill, "", null), parcel, input, operation, now);
+    }
+
+    private Quarantine registerKnown(EmployeePrincipal employee, long batch, Report report, LockedParcel locked,
+                                    Waybill input, long operation, LocalDateTime now) {
         long unit = employee.unitId();
-        if (report.kind() == Kind.UNLISTED) {
+        if (locked == null && report.kind() == Kind.UNLISTED) {
             // Use the same network/waybill row as import and receipt so the three writers serialize.
             jdbc.sql("""
-                    INSERT INTO parcel (network_id, waybill_no, created_at, updated_at)
-                    VALUES (:unit, :waybill, :now, :now)
+                    INSERT INTO parcel (network_id, waybill_no, brand_code, created_at, updated_at)
+                    VALUES (:unit, :waybill, :brand, :now, :now)
                     ON DUPLICATE KEY UPDATE id = parcel.id
-                    """).param("unit", unit).param("waybill", report.waybill()).param("now", now).update();
+                    """).param("unit", unit).param("waybill", report.waybill())
+                    .param("brand", input != null && input.brandCode() != null ? input.brandCode()
+                            : waybills.inferAdapter(report.waybill()).brandCode()).param("now", now).update();
         }
-        var parcel = receipts.lockParcel(unit, report.waybill()).orElseThrow(() ->
+        var parcel = locked != null ? locked : receipts.lockParcel(unit, report.waybill()).orElseThrow(() ->
                 new ApiProblems.Failure(HttpStatus.CONFLICT, "WAYBILL_NOT_EXPECTED", "请先核对该运单的应到批次。"));
+        var metadata = input == null ? parcel.metadata() : parcel.metadata().merge(input);
         var existing = jdbc.sql("SELECT * FROM inbound_quarantine WHERE active_parcel_id = :parcel")
                 .param("parcel", parcel.id()).query(MAPPER).optional();
         if (existing.isPresent()) {
@@ -81,8 +93,13 @@ class InboundQuarantines {
             }
             return existing.get();
         }
-        if (receipts.activeReceipt(parcel.id()).isPresent()) {
-            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "WAYBILL_ALREADY_RECEIVED", "此件已有实收，请核对现场记录。");
+        var existingReceipt = receipts.activeReceipt(parcel.id());
+        if (existingReceipt.isPresent()) {
+            String status = existingReceipt.get().status();
+            String detail = "RETURNED_UPSTREAM".equals(status) || "DAMAGED_CLOSED".equals(status)
+                    ? "此件的隔离记录已结案，请查看原处置结果。"
+                    : "此件已有实收，请核对现场记录。";
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "WAYBILL_ALREADY_RECEIVED", detail);
         }
 
         if (report.kind() == Kind.DAMAGED) {
@@ -103,9 +120,11 @@ class InboundQuarantines {
         String nextStage = ParcelStateMachine.advance(parcel.stage(), Action.QUARANTINE);
         jdbc.sql("""
                 UPDATE parcel SET stage = :stage, holder_kind = 'NETWORK', holder_unit_id = :unit,
+                                  brand_code = :brand, grid_code = :grid,
                                   version = version + 1, updated_at = :now
                 WHERE id = :parcel
-                """).param("stage", nextStage).param("unit", unit).param("now", now).param("parcel", parcel.id()).update();
+                """).param("stage", nextStage).param("unit", unit).param("brand", metadata.brandCode())
+                .param("grid", metadata.gridCode()).param("now", now).param("parcel", parcel.id()).update();
         return insert(employee, batch, report, parcel.id(), null, null, operation, now);
     }
 

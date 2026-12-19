@@ -13,11 +13,11 @@ import static org.example.delivery.fulfillment.ParcelStateMachine.Stage.*;
 public final class ParcelStateMachine {
     public enum Stage {
         EXPECTED, QUARANTINED, IN_STATION, OUT_FOR_DELIVERY, PENDING_STATION_RETURN,
-        STATION_RETURNED, RETURNED_UPSTREAM, IN_TRANSFER, AT_PICKUP_STATION, DELIVERED
+        STATION_RETURNED, RETURNED_UPSTREAM, DAMAGED_CLOSED, IN_TRANSFER, AT_PICKUP_STATION, DELIVERED
     }
 
     public enum Action {
-        RECEIVE, RECEIVE_EXPECTED, VOID_RECEIPT, QUARANTINE, RELEASE_QUARANTINE, RETURN_UPSTREAM, PICK_UP, RETURN_LOAD,
+        RECEIVE, RECEIVE_EXPECTED, VOID_RECEIPT, QUARANTINE, RELEASE_QUARANTINE, RETURN_UPSTREAM, CLOSE_DAMAGE, PICK_UP, RETURN_LOAD,
         DELIVER, FAIL_DELIVERY, RECEIVE_FAILED_RETURN, SEND_TO_STATION, RECEIVE_AT_STATION,
         RECEIVE_TRANSFER_RETURN, STATION_PICKUP
     }
@@ -65,6 +65,7 @@ public final class ParcelStateMachine {
         transitions.put(Action.QUARANTINE, new Transition(Set.of(EXPECTED, STATION_RETURNED, RETURNED_UPSTREAM), QUARANTINED));
         transitions.put(Action.RELEASE_QUARANTINE, new Transition(Set.of(QUARANTINED), IN_STATION));
         transitions.put(Action.RETURN_UPSTREAM, new Transition(Set.of(QUARANTINED), RETURNED_UPSTREAM));
+        transitions.put(Action.CLOSE_DAMAGE, new Transition(Set.of(QUARANTINED), DAMAGED_CLOSED));
         transitions.put(Action.PICK_UP, new Transition(Set.of(IN_STATION), OUT_FOR_DELIVERY));
         transitions.put(Action.RETURN_LOAD, new Transition(Set.of(OUT_FOR_DELIVERY), IN_STATION));
         transitions.put(Action.DELIVER, new Transition(Set.of(OUT_FOR_DELIVERY), DELIVERED));

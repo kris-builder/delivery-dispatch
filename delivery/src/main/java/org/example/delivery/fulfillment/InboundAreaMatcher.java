@@ -4,7 +4,11 @@ import java.util.Objects;
 
 /** Reads the station-owned rule for this network and verifies that its target is an active area. */
 public interface InboundAreaMatcher {
-    Match match(long networkId, String street, String community);
+    default Match match(long networkId, String street, String community) {
+        return match(networkId, null, null, street, community);
+    }
+
+    Match match(long networkId, String brandCode, String gridCode, String street, String community);
 
     record Area(long id, String name) {
         public Area {

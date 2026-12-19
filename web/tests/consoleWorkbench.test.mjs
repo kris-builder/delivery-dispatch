@@ -55,6 +55,67 @@ function templateOf(filename) {
   return parse(source, { filename }).descriptor.template.content
 }
 
+test('清单外扫码在当前页确认，超时后复用隔离键并刷新批次明细', async () => {
+  const filename = 'InboundBatchPanel.vue'
+  const item = { id: '5', kind: 'UNLISTED', waybillNo: '00051003', status: 'UPSTREAM_REVIEW' }
+  const attempts = []
+  const refreshes = []
+  const component = { render: () => null }
+  const panel = setupPanel(filename, {
+    vue: { ...vue, onMounted: () => {} },
+    './api': {
+      ApiError: api.ApiError,
+      postJson: async (path, body, { operationKey }) => {
+        attempts.push({ path, body, operationKey })
+        if (!body.quarantineIfUnlisted) throw new api.ApiError('清单外', 409, null, 'WAYBILL_NOT_EXPECTED')
+        if (attempts.length === 2) throw new Error('连接超时')
+        return { status: 'QUARANTINED', quarantine: item }
+      },
+      requestJson: async path => {
+        refreshes.push(path)
+        return { id: '7', quarantines: [item], quarantineReviews: [] }
+      },
+    },
+    './inboundAreaReasons': { pendingAreaReasons: {} },
+    './AreaAssignmentPanel.vue': { default: component },
+    './SortCreditsPanel.vue': { default: component },
+    './QuarantineReviewPanel.vue': { default: component },
+    './stationTime': { createStationTime: () => ({}) },
+    '../../fixtures/mvp.json': { default: {} },
+  }, { dispatcher: false })
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  panel.selected.value = '7'
+  panel.startScanning()
+  panel.waybill.value = '00051003'
+  panel.queueScan()
+  await flush()
+  assert.deepEqual(attempts.map(attempt => attempt.body), [{ waybillNo: '00051003' }])
+  assert.equal(panel.awaitingQuarantineConfirmation.value, true)
+  assert.match(templateOf(filename), /该单号不在预报清单中，是否立即转入异常隔离？/)
+
+  panel.confirmUnlisted()
+  await flush()
+  assert.deepEqual(attempts[1].body, { waybillNo: '00051003', quarantineIfUnlisted: true })
+  assert.notEqual(attempts[1].operationKey, attempts[0].operationKey)
+  assert.match(panel.blocked.value, /00051003/)
+  panel.retryScan()
+  await flush()
+  assert.deepEqual(attempts[2], attempts[1])
+  assert.deepEqual(refreshes, ['/staff/inbound-batches/7'])
+  assert.deepEqual(panel.detail.value.quarantines, [item])
+  assert.match(panel.history.value[0].message, /已隔离/)
+  assert.equal(panel.scanning.value, true)
+
+  panel.waybill.value = '00051004'
+  panel.queueScan()
+  await flush()
+  panel.skipUnlisted()
+  await flush()
+  assert.equal(attempts.length, 4)
+  assert.equal(panel.queue.value.length, 0)
+  assert.equal(panel.history.value[0].errorCode, 'WAYBILL_NOT_EXPECTED')
+})
+
 const row = (waybillNo, bucket) => ({
   parcelId: waybillNo,
   waybillNo,
@@ -69,10 +130,11 @@ const row = (waybillNo, bucket) => ({
 })
 
 test('查询展示显式区分保管、履约状态与历史动作', () => {
-  assert.equal(DISPLAY_STATES.length, 12)
+  assert.equal(DISPLAY_STATES.length, 13)
   assert.equal(displayMeta('STATION_RETURNED').label, '已收回')
   assert.equal(displayMeta('AT_PICKUP_STATION').label, '驿站已接收')
   assert.equal(displayMeta('AWAITING_PICKUP').label, '驿站已备好')
+  assert.deepEqual(displayMeta('DAMAGED_CLOSED'), { label: '已报损结案', tone: 'red' })
   assert.equal(displayMeta('UNFAMILIAR_STATE').label, '未知状态')
   assert.equal(displayMeta(undefined).label, '未知状态')
   assert.equal(holderLabel({ kind: 'WORKER', name: '在途配送员' }), '在途配送员')

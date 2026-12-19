@@ -25,9 +25,8 @@ interface BatchDetail extends BatchSummary {
 }
 
 interface Receipt {
-  status: 'RECEIVED' | 'PENDING_AREA' | 'ALREADY_RECEIVED' | 'QUARANTINED'
+  status: 'RECEIVED' | 'PENDING_AREA' | 'ALREADY_RECEIVED' | 'QUARANTINED' | 'RETURNED_UPSTREAM' | 'DAMAGED_CLOSED'
   waybillNo: string
-  receivedBy: string
   area: { id: string; name: string } | null
   pendingAreaReason: PendingAreaReason | null
 }
@@ -35,6 +34,7 @@ interface Receipt {
 interface Scan {
   waybillNo: string
   key: string
+  quarantineKey?: string
 }
 
 const quarantineNames = { DAMAGED: '已识别破损', MISSING_LABEL: '缺单号', UNLISTED: '清单外暂存' }
@@ -48,7 +48,7 @@ interface Quarantine {
   evidenceRef: string | null
   reportedBy: string
   reportedAt: string
-  status: 'UPSTREAM_REVIEW' | 'RELEASED' | 'RETURNED'
+  status: 'UPSTREAM_REVIEW' | 'RELEASED' | 'RETURNED' | 'DAMAGED_CLOSED'
 }
 interface QuarantineReview {
   quarantineId: string
@@ -81,6 +81,7 @@ const waybill = ref('')
 const queue = ref<Scan[]>([])
 const sending = ref(false)
 const blocked = ref('')
+const awaitingQuarantineConfirmation = ref(false)
 const history = ref<{ key: string; waybill: string; message: string; errorCode?: string | null }[]>([])
 const creditRevision = ref(0)
 const stationTime = createStationTime()
@@ -93,7 +94,9 @@ const reviewing = ref<Quarantine | null>(null)
 const batchLocked = computed(() =>
   scanning.value || sending.value || queue.value.length > 0 || !!quarantineDraft.value || !!reviewing.value,
 )
-const quarantineStatuses = { UPSTREAM_REVIEW: '上游交接待核', RELEASED: '已核对放行', RETURNED: '已交回上游' }
+const quarantineStatuses = {
+  UPSTREAM_REVIEW: '上游交接待核', RELEASED: '已核对放行', RETURNED: '已交回上游', DAMAGED_CLOSED: '已报损结案',
+}
 const quarantineRows = computed(() => {
   const reviews = new Map(detail.value?.quarantineReviews.map(review => [review.quarantineId, review]))
   return (detail.value?.quarantines ?? []).map(item => ({ ...item, review: reviews.get(item.id) }))
@@ -173,7 +176,7 @@ function stopScanning() {
 
 function queueScan() {
   const value = waybill.value.trim()
-  if (!value || !scanning.value || quarantineSaving.value) return
+  if (!value || !scanning.value || quarantineSaving.value || awaitingQuarantineConfirmation.value) return
   queue.value.push({ waybillNo: value, key: crypto.randomUUID() })
   waybill.value = ''
   scanInput.value?.focus()
@@ -182,6 +185,8 @@ function queueScan() {
 
 function resultMessage(receipt: Receipt) {
   if (receipt.status === 'QUARANTINED') return '已隔离 · 上游交接待核'
+  if (receipt.status === 'RETURNED_UPSTREAM') return quarantineStatuses.RETURNED
+  if (receipt.status === 'DAMAGED_CLOSED') return quarantineStatuses.DAMAGED_CLOSED
   const area = receipt.area?.name
   if (receipt.status === 'ALREADY_RECEIVED') {
     return area ? `重复扫码 · ${area}` : '重复扫码 · 待补分'
@@ -191,11 +196,12 @@ function resultMessage(receipt: Receipt) {
 }
 
 function addResult(scan: Scan, message: string, errorCode?: string | null) {
-  history.value = [{ key: scan.key, waybill: scan.waybillNo, message, errorCode }, ...history.value].slice(0, 8)
+  history.value = [{ key: scan.key, waybill: scan.waybillNo, message, errorCode },
+    ...history.value.filter(result => result.key !== scan.key)].slice(0, 8)
 }
 
 async function sendQueued() {
-  if (sending.value || blocked.value || !queue.value.length || props.dispatcher) return
+  if (sending.value || blocked.value || awaitingQuarantineConfirmation.value || !queue.value.length || props.dispatcher) return
   sending.value = true
   const path = `${root}/${selected.value}`
   let creditsChanged = false
@@ -204,8 +210,11 @@ async function sendQueued() {
       const scan = queue.value[0]
       let receipt: Receipt
       try {
-        receipt = await postJson<Receipt>(`${path}/receipts`, { waybillNo: scan.waybillNo }, {
-          operationKey: scan.key,
+        const body = scan.quarantineKey
+          ? { waybillNo: scan.waybillNo, quarantineIfUnlisted: true }
+          : { waybillNo: scan.waybillNo }
+        receipt = await postJson<Receipt>(`${path}/receipts`, body, {
+          operationKey: scan.quarantineKey ?? scan.key,
           signal: AbortSignal.timeout(8000),
         })
       } catch (reason) {
@@ -219,6 +228,10 @@ async function sendQueued() {
           return
         }
         addResult(scan, reason.message, reason.code ?? 'REQUEST_FAILED')
+        if (reason.status === 409 && reason.code === 'WAYBILL_NOT_EXPECTED' && !scan.quarantineKey) {
+          awaitingQuarantineConfirmation.value = true
+          return
+        }
         queue.value.shift()
         continue
       }
@@ -239,6 +252,22 @@ async function sendQueued() {
       emit('credited')
     }
   }
+}
+
+function confirmUnlisted() {
+  if (!awaitingQuarantineConfirmation.value || sending.value) return
+  queue.value[0].quarantineKey = crypto.randomUUID()
+  awaitingQuarantineConfirmation.value = false
+  if (scanning.value) scanInput.value?.focus()
+  void sendQueued()
+}
+
+function skipUnlisted() {
+  if (!awaitingQuarantineConfirmation.value || sending.value) return
+  queue.value.shift()
+  awaitingQuarantineConfirmation.value = false
+  if (scanning.value) scanInput.value?.focus()
+  void sendQueued()
 }
 
 function retryScan() {
@@ -339,30 +368,43 @@ async function saveQuarantine() {
         <form v-else class="scan-form" @submit.prevent="queueScan">
           <label>
             扫码或手输运单号
-            <input ref="scanInput" v-model="waybill" maxlength="64" autocomplete="off" spellcheck="false">
+            <input ref="scanInput" v-model="waybill" :readonly="awaitingQuarantineConfirmation"
+                   maxlength="64" autocomplete="off" spellcheck="false">
           </label>
-          <button type="submit" :disabled="quarantineSaving">录入</button>
-          <button type="button" @click="stopScanning">退出扫码</button>
+          <button type="submit" :disabled="quarantineSaving || awaitingQuarantineConfirmation">录入</button>
+          <button type="button" :disabled="awaitingQuarantineConfirmation" @click="stopScanning">退出扫码</button>
         </form>
+        <div v-if="awaitingQuarantineConfirmation" class="quarantine-form">
+          <p role="status"><code>{{ queue[0].waybillNo }}</code> · 该单号不在预报清单中，是否立即转入异常隔离？</p>
+          <div class="quarantine-actions" :class="{ prominent: mobile }">
+            <button type="button" @click="confirmUnlisted">确认隔离</button>
+            <button type="button" @click="skipUnlisted">取消</button>
+          </div>
+        </div>
         <div v-if="blocked" class="scan-retry">
           <p class="error" role="alert">{{ blocked }}</p>
-          <button type="button" :disabled="sending" @click="retryScan">重试原扫码</button>
+          <button type="button" :disabled="sending" @click="retryScan">
+            {{ queue[0]?.quarantineKey ? '重试原隔离' : '重试原扫码' }}
+          </button>
         </div>
         <p v-if="queue.length" role="status">待处理 {{ queue.length }} 件</p>
         <ul v-if="history.length" class="scan-results" aria-live="polite" aria-label="最近扫码结果">
           <li v-for="result in history" :key="result.key" :class="{ error: result.errorCode }">
             <code>{{ result.waybill }}</code>
             <strong>{{ result.message }}</strong>
-            <button v-if="result.errorCode === 'WAYBILL_NOT_EXPECTED'
+            <button v-if="result.errorCode === 'WAYBILL_NOT_EXPECTED' && !awaitingQuarantineConfirmation
                          && !detail.quarantines.some(item => item.waybillNo === result.waybill)" type="button"
-                    :disabled="!!quarantineDraft" @click="beginQuarantine('UNLISTED', result.waybill)">暂存此件</button>
+                    :disabled="sending || queue.length > 0 || !!quarantineDraft"
+                    @click="beginQuarantine('UNLISTED', result.waybill)">暂存此件</button>
             <button v-if="result.errorCode === 'INBOUND_BATCH_MISMATCH' && scanning" type="button"
                     :disabled="sending || queue.length > 0 || !!quarantineDraft" @click="switchBatch">切换批次</button>
           </li>
         </ul>
         <div class="quarantine-actions" :class="{ prominent: mobile }">
-          <button type="button" :disabled="!!quarantineDraft" @click="beginQuarantine('DAMAGED')">登记破损</button>
-          <button type="button" :disabled="!!quarantineDraft" @click="beginQuarantine('MISSING_LABEL')">登记缺单号</button>
+          <button type="button" :disabled="!!quarantineDraft || awaitingQuarantineConfirmation"
+                  @click="beginQuarantine('DAMAGED')">登记破损</button>
+          <button type="button" :disabled="!!quarantineDraft || awaitingQuarantineConfirmation"
+                  @click="beginQuarantine('MISSING_LABEL')">登记缺单号</button>
         </div>
         <form v-if="quarantineDraft" class="quarantine-form" @submit.prevent="saveQuarantine">
           <h3>{{ quarantineNames[quarantineDraft.kind] }}</h3>
@@ -411,13 +453,14 @@ async function saveQuarantine() {
               <p>核实时间 <time :datetime="item.review.verifiedAt">{{ stationTime.format(item.review.verifiedAt) }}</time>
                 · 调度编号 {{ item.review.reviewedBy }}</p>
             </template>
-            <button v-else-if="dispatcher && item.kind !== 'DAMAGED' && item.status === 'UPSTREAM_REVIEW'"
+            <button v-else-if="dispatcher && item.status === 'UPSTREAM_REVIEW'"
                     type="button" :disabled="!!reviewing || loading" @click="reviewing = item">核对处理</button>
             <QuarantineReviewPanel
-              v-if="reviewing?.id === item.id && item.kind !== 'DAMAGED'"
+              v-if="reviewing?.id === item.id"
               :batch-id="detail.id"
               :quarantine-id="item.id"
               :missing-label="item.kind === 'MISSING_LABEL'"
+              :damaged="item.kind === 'DAMAGED'"
               :batches="batches"
               @cancel="reviewing = null"
               @reviewed="refreshAfterReview"

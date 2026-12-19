@@ -56,11 +56,11 @@ class InboundQuarantineReviews {
             return json.readValue(operation.result(), Review.class);
         }
         var pending = jdbc.sql("""
-                SELECT parcel_id, waybill_no, temporary_no, kind, status, reported_by
+                SELECT parcel_id, receipt_id, waybill_no, kind, status, reported_by
                 FROM inbound_quarantine WHERE id = :id AND batch_id = :batch FOR UPDATE
                 """).param("id", id).param("batch", batch)
                 .query((row, index) -> new Pending(row.getObject("parcel_id", Long.class), row.getString("waybill_no"),
-                        row.getString("temporary_no"), Kind.valueOf(row.getString("kind")), row.getString("status"),
+                        row.getObject("receipt_id", Long.class), Kind.valueOf(row.getString("kind")), row.getString("status"),
                         row.getLong("reported_by"))).optional()
                 .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND, "INBOUND_QUARANTINE_NOT_FOUND",
                         "本网点查不到该隔离记录。"));
@@ -68,12 +68,11 @@ class InboundQuarantineReviews {
         Review result;
         if (!"UPSTREAM_REVIEW".equals(pending.status())) {
             result = originalReview(id, hash);
-        } else if (pending.kind() == Kind.DAMAGED) {
-            throw blocked("破损件仍有异常拦截，请走破损处置。");
-        } else if (request.decision() == Decision.RETURN) {
-            result = returnToUpstream(employee, id, pending, request, operation.id(), now);
         } else {
-            result = release(employee, id, pending, request, operation.id(), now);
+            result = switch (request.decision()) {
+                case RELEASE -> release(employee, id, pending, request, operation.id(), now);
+                case RETURN, WRITEOFF -> close(employee, id, pending, request, operation.id(), now);
+            };
         }
         operations.completeOperation(operation.id(), result, now);
         return result;
@@ -81,6 +80,9 @@ class InboundQuarantineReviews {
 
     private Review release(EmployeePrincipal employee, long id, Pending pending, Verified request, long operation,
                            LocalDateTime now) {
+        if (pending.kind() == Kind.DAMAGED) {
+            throw blocked("破损件不可放行入站，请确认退回上游或报损结案。");
+        }
         long unit = employee.unitId();
         long targetBatch = request.targetBatch();
         batches.requireBatch(unit, targetBatch);
@@ -120,24 +122,40 @@ class InboundQuarantineReviews {
                 .param("community", request.community()).param("now", now).update();
     }
 
-    private Review returnToUpstream(EmployeePrincipal employee, long id, Pending pending, Verified request,
-                                    long operation, LocalDateTime now) {
+    private Review close(EmployeePrincipal employee, long id, Pending pending, Verified request,
+                         long operation, LocalDateTime now) {
+        boolean damaged = pending.kind() == Kind.DAMAGED;
+        boolean writeoff = request.decision() == Decision.WRITEOFF;
+        if (writeoff && !damaged) {
+            throw blocked("仅破损隔离件可报损结案。");
+        }
+        if (damaged && (pending.parcelId() == null || pending.receiptId() == null)) {
+            throw blocked("破损记录缺少关联运单或实收，请核对原登记。");
+        }
         if (pending.parcelId() != null) {
             var parcel = receipts.lockParcel(employee.unitId(), pending.waybill()).orElseThrow(() ->
-                    blocked("查不到需要交回的暂存件。"));
-            if (receipts.activeReceipt(parcel.id()).isPresent()) {
-                throw blocked("该件的当前状态不支持交回。");
+                    blocked("查不到待处置的隔离件。"));
+            var activeReceipt = receipts.activeReceipt(parcel.id());
+            boolean receiptMatches = damaged
+                    ? activeReceipt.filter(receipt -> pending.receiptId().toString().equals(receipt.receiptId())).isPresent()
+                    : activeReceipt.isEmpty();
+            if (parcel.id() != pending.parcelId() || !receiptMatches) {
+                throw blocked("隔离件与当前实收记录不一致，请核对。");
             }
-            String nextStage = ParcelStateMachine.advance(parcel.stage(), Action.RETURN_UPSTREAM);
+            var action = writeoff ? Action.CLOSE_DAMAGE : Action.RETURN_UPSTREAM;
+            String nextStage = ParcelStateMachine.advance(parcel.stage(), action);
             jdbc.sql("""
                     UPDATE parcel SET stage = :stage, holder_kind = NULL, holder_unit_id = NULL,
+                                      holder_worker_id = NULL, holder_point_id = NULL,
                                       version = version + 1, updated_at = :now WHERE id = :id
                     """).param("stage", nextStage).param("now", now).param("id", parcel.id()).update();
             var details = json.createObjectNode();
             details.put("quarantineId", Long.toString(id));
-            receipts.writeEvent(employee, parcel.id(), operation, now, "INBOUND_RETURNED_UPSTREAM", details);
+            String event = writeoff ? "INBOUND_DAMAGE_CLOSED" : "INBOUND_RETURNED_UPSTREAM";
+            receipts.writeEvent(employee, parcel.id(), operation, now, event, details);
         }
-        return record(employee, id, request, "RETURNED", pending.parcelId(), pending.waybill(), null, operation, now);
+        String status = writeoff ? "DAMAGED_CLOSED" : "RETURNED";
+        return record(employee, id, request, status, pending.parcelId(), pending.waybill(), pending.receiptId(), operation, now);
     }
 
     private Review record(EmployeePrincipal employee, long id, Verified request, String status,
@@ -172,8 +190,9 @@ class InboundQuarantineReviews {
 
     private static Verified validate(Input input) {
         if (input.decision() == null) throw InboundBatches.invalid("请选择核对结果。");
-        if (input.evidence() == null) throw InboundBatches.invalid("请填写上游核实依据。");
-        String evidence = InboundBatches.requiredText(input.evidence(), 500, "上游核实依据");
+        String evidenceLabel = input.decision() == Decision.RELEASE ? "上游核实依据" : "处置说明或凭证";
+        if (input.evidence() == null) throw InboundBatches.invalid("请填写" + evidenceLabel + "。");
+        String evidence = InboundBatches.requiredText(input.evidence(), 500, evidenceLabel);
         var verifiedAt = input.verifiedAt();
         if (verifiedAt != null && !verifiedAt.getOffset().equals(ZoneOffset.ofHours(8))) {
             throw InboundBatches.invalid("核实时间须使用北京时间（+08:00）。");
@@ -181,8 +200,8 @@ class InboundQuarantineReviews {
         if (verifiedAt != null) {
             verifiedAt = BeijingTime.fromDatabase(BeijingTime.forDatabase(verifiedAt.toInstant()));
         }
-        if (input.decision() == Decision.RETURN) {
-            return new Verified(Decision.RETURN, null, null, evidence, verifiedAt, null, null);
+        if (input.decision() != Decision.RELEASE) {
+            return new Verified(input.decision(), null, null, evidence, verifiedAt, null, null);
         }
         if (!Boolean.TRUE.equals(input.identityConfirmed()) || input.targetBatchId() == null || input.targetBatchId() <= 0) {
             throw InboundBatches.invalid("请确认核对实物身份并选择核实后的批次。");
@@ -201,13 +220,13 @@ class InboundQuarantineReviews {
         return new ApiProblems.Failure(HttpStatus.CONFLICT, "INBOUND_REVIEW_BLOCKED", detail);
     }
 
-    enum Decision { RELEASE, RETURN }
+    enum Decision { RELEASE, RETURN, WRITEOFF }
     record Input(Decision decision, Long targetBatchId, JsonNode waybillNo, Boolean identityConfirmed, String evidence,
                  OffsetDateTime verifiedAt, String street, String community) {}
     private record Verified(Decision decision, Long targetBatch, String waybill, String evidence,
                             OffsetDateTime verifiedAt, String street, String community) {}
     private record Request(long batch, long id, Verified verified) {}
-    private record Pending(Long parcelId, String waybill, String temporaryNo, Kind kind, String status, long reportedBy) {}
+    private record Pending(Long parcelId, String waybill, Long receiptId, Kind kind, String status, long reportedBy) {}
     private record Previous(byte[] hash, String result) {}
     record Review(String quarantineId, String status, String waybillNo, String temporaryNo, String targetBatchId,
                   String receiptId, String evidence, OffsetDateTime verifiedAt, String reviewedBy, OffsetDateTime reviewedAt) {}

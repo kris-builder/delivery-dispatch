@@ -21,6 +21,7 @@ class ParcelStateMachineTests {
                 Map.entry(QUARANTINE, Map.of(EXPECTED, QUARANTINED, STATION_RETURNED, QUARANTINED, RETURNED_UPSTREAM, QUARANTINED)),
                 Map.entry(RELEASE_QUARANTINE, Map.of(QUARANTINED, IN_STATION)),
                 Map.entry(RETURN_UPSTREAM, Map.of(QUARANTINED, RETURNED_UPSTREAM)),
+                Map.entry(CLOSE_DAMAGE, Map.of(QUARANTINED, DAMAGED_CLOSED)),
                 Map.entry(PICK_UP, Map.of(IN_STATION, OUT_FOR_DELIVERY)),
                 Map.entry(RETURN_LOAD, Map.of(OUT_FOR_DELIVERY, IN_STATION)),
                 Map.entry(DELIVER, Map.of(OUT_FOR_DELIVERY, DELIVERED)),
