@@ -277,6 +277,7 @@ function Invoke-ShowcaseSeed {
     # 000726080001 -> 已签收
     $null = Invoke-Api -Session $courier -Method Post `
         -Path '/staff/parcels/{id}/delivery-results' -ResourceId $pickedByWaybill['000726080001'] `
+        -Body @{ signType = 'SELF' } `
         -IdempotencyKey 'showcase-deliver-000726080001'
 
     # 000726080003 -> 投递失败待返站 (联系不上)
