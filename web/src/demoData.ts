@@ -1,5 +1,3 @@
-export const DEMO_PASSWORD = import.meta.env.VITE_DEMO_PASSWORD || 'Demo1234!'
-
 export interface DemoRole {
   id: 'dispatcher' | 'courier' | 'operator' | 'recipient'
   name: string
@@ -47,10 +45,8 @@ export const DEMO_ROLES: DemoRole[] = [
   },
 ]
 
-export const DEMO_WAYBILL_NUMBERS = ['000726080001', '000726080002', '000726080003', '000726080004']
-
 export type StatusTone = 'blue' | 'orange' | 'red' | 'green'
-export type FulfillmentStage = 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'PENDING_STATION_RETURN' | 'AT_PICKUP_STATION' | 'DELIVERED'
+export type FulfillmentStage = 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'PENDING_STATION_RETURN' | 'STATION_RETURNED' | 'AT_PICKUP_STATION' | 'DELIVERED'
 
 export interface StatusBadgeMeta {
   stage: FulfillmentStage
@@ -68,6 +64,8 @@ export function classifyFromEventType(eventType: string | null | undefined): Sta
       return { stage: 'DELIVERED', label: '已签收', tone: 'green' }
     case 'DELIVERY_FAILED':
       return { stage: 'PENDING_STATION_RETURN', label: '派送异常', tone: 'red' }
+    case 'STATION_RETURN_RECEIVED':
+      return { stage: 'STATION_RETURNED', label: '网点已收回', tone: 'blue' }
     case 'COURIER_PICKED_UP':
       return { stage: 'OUT_FOR_DELIVERY', label: '派送中', tone: 'orange' }
     default:

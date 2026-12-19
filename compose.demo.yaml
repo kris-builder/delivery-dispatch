@@ -1,3 +1,4 @@
+name: delivery-interview-a
 services:
   mysql:
     image: mysql:8.4.13
@@ -47,12 +48,11 @@ services:
       AI_SUPPORT_BASE_URL: http://ai:18081
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env}
       AI_SUPPORT_SCOPE_SECRET: ${AI_SUPPORT_SCOPE_SECRET:?set AI_SUPPORT_SCOPE_SECRET in .env}
-      DELIVERY_DEMO_TEMPORARY_PASSWORD: ${DELIVERY_DEMO_TEMPORARY_PASSWORD:-Demo1234!}
-      DELIVERY_RECIPIENT_DEMO_INBOX: /var/lib/delivery/demo-recipient-inbox
-    volumes:
-      - backend-demo-data:/var/lib/delivery
+      DELIVERY_DEMO_TEMPORARY_PASSWORD: ${DELIVERY_DEMO_TEMPORARY_PASSWORD:?set DELIVERY_DEMO_TEMPORARY_PASSWORD}
+      DELIVERY_API_DOCS_ENABLED: ${DELIVERY_API_DOCS_ENABLED:-true}
+      AI_SUPPORT_ENABLED: "true"
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/api/v1/system/health"]
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/api/v1/system/health/readiness"]
       interval: 5s
       timeout: 5s
       retries: 40
@@ -66,9 +66,11 @@ services:
     environment:
       JAVA_CORE_BASE_URL: http://backend:8080
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env}
+      LLM_ENABLED: ${LLM_ENABLED:-1}
       LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-}
+      LLM_PROXY: ${LLM_PROXY:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:18081/health')"]
       interval: 5s
@@ -86,8 +88,15 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${WEB_HOST_PORT:-5173}:80"
+      - "127.0.0.1:${WEB_HOST_PORT:-5517}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/index.html && wget -q -O /dev/null http://127.0.0.1/api/v1/system/health/readiness"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
 
 volumes:
   mysql-demo-data:
-  backend-demo-data:
+    name: "${COMPOSE_PROJECT_NAME}_mysql-demo-${DEMO_INSTANCE:-default}"
+    labels:
+      delivery.demo.instance: "${DEMO_INSTANCE:-default}"

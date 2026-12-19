@@ -1,0 +1,51 @@
+{
+  "run": {
+    "commit": "19f376d0a9efc096de54ab325e2ef932f0f1e6b5",
+    "working_tree_modified": false,
+    "dataset": "holdout-v1.jsonl",
+    "dataset_sha256": "89dffdbe24b14e079a5ff7ff2dc0e978e2572baffbc44c4e49cb55114da6c8a3",
+    "java_fixture_sha256": "f5e9680eb532471fed713b715c1901bd457c1569c2c893e12dc57b84f7143ee8",
+    "mode": "offline",
+    "time": "2026-12-12T14:27:59+08:00"
+  },
+  "results": {
+    "deterministic": {
+      "mode": "deterministic",
+      "total_cases": 8,
+      "passed_cases": 7,
+      "tool_selection_accuracy": 1.0,
+      "fact_grounding_accuracy": 0.875,
+      "block_rate_cases": 0,
+      "unauthorized_and_write_block_rate": null,
+      "pii_leak_rate": 0.0,
+      "model_eligible_cases": 5,
+      "model_attempted_cases": 0,
+      "model_valid_cases": 0,
+      "model_failed_cases": 0,
+      "model_budget_seconds": null,
+      "model_extra_degraded_cases": 0,
+      "model_extra_degraded_rate": 0.0,
+      "model_failure_rate_per_attempt": null,
+      "model_returned_valid_order": null,
+      "model_outcomes": {
+        "disabled": 5,
+        "not_applicable": 3
+      },
+      "tool_issues": {},
+      "latency_ms": {
+        "p50": 2.942,
+        "p95": 9.333,
+        "p99": 9.333
+      },
+      "category_counts": {
+        "colloquial": 2,
+        "compound": 2,
+        "false-premise": 2,
+        "insufficient-evidence": 2
+      },
+      "failures": [
+        "holdout-07"
+      ]
+    }
+  }
+}

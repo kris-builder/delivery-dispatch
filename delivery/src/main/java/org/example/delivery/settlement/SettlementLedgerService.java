@@ -188,8 +188,13 @@ public class SettlementLedgerService {
 
     public Page<Entry> queryLedger(EmployeePrincipal employee, Long worker, LocalDate start, LocalDate end,
             int page, int pageSize) {
+        return queryLedger(employee, worker, start, end, null, page, pageSize);
+    }
+
+    public Page<Entry> queryLedger(EmployeePrincipal employee, Long worker, LocalDate start, LocalDate end,
+            String waybill, int page, int pageSize) {
         checkPage(page, pageSize);
-        var filter = filter(employee, worker, start, end);
+        var filter = filter(employee, worker, start, end, waybill);
         var rows = selection("SELECT *", filter, " ORDER BY business_date DESC, id DESC LIMIT :size OFFSET :offset")
                 .param("size", pageSize).param("offset", (page - 1L) * pageSize)
                 .query(SettlementLedgerService::entry).list();
@@ -198,7 +203,12 @@ public class SettlementLedgerService {
     }
 
     public Summary querySummary(EmployeePrincipal employee, Long worker, LocalDate start, LocalDate end) {
-        var filter = filter(employee, worker, start, end);
+        return querySummary(employee, worker, start, end, null);
+    }
+
+    public Summary querySummary(EmployeePrincipal employee, Long worker, LocalDate start, LocalDate end,
+            String waybill) {
+        var filter = filter(employee, worker, start, end, waybill);
         var totals = selection("SELECT biz_type, SUM(amount) AS amount, COUNT(*) AS entries", filter,
                 " GROUP BY biz_type ORDER BY biz_type")
                 .query((row, index) -> new Total(row.getString("biz_type"), row.getBigDecimal("amount").toPlainString(),
@@ -208,7 +218,7 @@ public class SettlementLedgerService {
         return new Summary(net.toPlainString(), "CNY", totals);
     }
 
-    private Filter filter(EmployeePrincipal employee, Long worker, LocalDate start, LocalDate end) {
+    private Filter filter(EmployeePrincipal employee, Long worker, LocalDate start, LocalDate end, String waybill) {
         if (role(employee, "NETWORK_COURIER")) {
             Long self = employee.workerId();
             if (self == null || worker != null && !worker.equals(self)) {
@@ -221,21 +231,35 @@ public class SettlementLedgerService {
         if (worker != null) {
             requireWorker(employee.unitId(), worker);
         }
+        if (waybill != null && (waybill.isBlank() || waybill.codePointCount(0, waybill.length()) > 64)) {
+            throw invalid();
+        }
+        if (waybill != null && start == null && end == null) {
+            // A single parcel can have accruals and reversals on different business dates.
+            return new Filter(employee.unitId(), worker, null, null, waybill);
+        }
         LocalDate from = start != null ? start : end != null ? end : BeijingTime.now().toLocalDate();
         LocalDate to = end != null ? end : from;
         if (to.isBefore(from)) {
             throw invalid();
         }
-        return new Filter(employee.unitId(), worker, from, to);
+        return new Filter(employee.unitId(), worker, from, to, waybill);
     }
 
     private JdbcClient.StatementSpec selection(String select, Filter filter, String tail) {
         var statement = jdbc.sql(select + " FROM settlement_ledger WHERE network_id = :network"
-                + " AND business_date BETWEEN :start AND :end"
-                + (filter.worker() == null ? "" : " AND account_id = :worker") + tail)
-                .param("network", filter.network()).param("start", filter.start()).param("end", filter.end());
+                + (filter.start() == null ? "" : " AND business_date BETWEEN :start AND :end")
+                + (filter.worker() == null ? "" : " AND account_id = :worker")
+                + (filter.waybill() == null ? "" : " AND waybill_no = :waybill") + tail)
+                .param("network", filter.network());
+        if (filter.start() != null) {
+            statement.param("start", filter.start()).param("end", filter.end());
+        }
         if (filter.worker() != null) {
             statement.param("worker", filter.worker());
+        }
+        if (filter.waybill() != null) {
+            statement.param("waybill", filter.waybill());
         }
         return statement;
     }
@@ -302,7 +326,7 @@ public class SettlementLedgerService {
     }
 
     record Fact(long id, String waybillNo, long fromWorkerId, long eventId, LocalDateTime completedAt) {}
-    private record Filter(long network, Long worker, LocalDate start, LocalDate end) {}
+    private record Filter(long network, Long worker, LocalDate start, LocalDate end, String waybill) {}
     public record Entry(String id, String parcelId, String waybillNo, String accountId, String bizType, String amount,
             String currency, LocalDate businessDate, String refLedgerId, String sourceEventId,
             String operatorAccountId, String remark, OffsetDateTime createdAt) {}

@@ -35,14 +35,14 @@ management:
       show-components: never
   info:
     env:
-      enabled: true
+      enabled: false
 
 springdoc:
   api-docs:
-    enabled: ${DELIVERY_API_DOCS_ENABLED:true}
+    enabled: ${DELIVERY_API_DOCS_ENABLED:false}
     path: /api/v1/openapi
   swagger-ui:
-    enabled: ${DELIVERY_API_DOCS_ENABLED:true}
+    enabled: ${DELIVERY_API_DOCS_ENABLED:false}
     path: /api-docs.html
     operations-sorter: method
     tags-sorter: alpha
@@ -53,10 +53,10 @@ logging:
 
 delivery:
   ai-support:
-    enabled: ${AI_SUPPORT_ENABLED:true}
+    enabled: ${AI_SUPPORT_ENABLED:false}
     base-url: ${AI_SUPPORT_BASE_URL:http://127.0.0.1:18081}
-    internal-token: ${INTERNAL_SERVICE_TOKEN:local-ai-internal-token}
-    scope-secret: ${AI_SUPPORT_SCOPE_SECRET:local-ai-scope-secret}
+    internal-token: ${INTERNAL_SERVICE_TOKEN:}
+    scope-secret: ${AI_SUPPORT_SCOPE_SECRET:}
     timeout-ms: ${AI_SUPPORT_TIMEOUT_MS:5000}
     scope-ttl-seconds: ${AI_SUPPORT_SCOPE_TTL_SECONDS:30}
     service-hotline: ${AI_SUPPORT_SERVICE_HOTLINE:400-800-0101}

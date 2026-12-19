@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import EtaPanel from './EtaPanel.vue'
 import { startEtaRefresh } from './etaApi'
-import { ApiError, postJson, requestJson } from './api'
+import { ApiError, postJson, requestJson, showcaseAvailable } from './api'
 import { classifyFromEventType } from './demoData'
 import { actorLabel } from './parcelBoard'
 import { notify } from './toast'
@@ -20,7 +20,11 @@ type RecipientSession = { type: 'RECIPIENT'; recipientId: string }
 type Session = RecipientSession | { type: 'EMPLOYEE' }
 type Challenge = { challengeId: string; expiresAt: string }
 
-const DEMO_RECIPIENT_PHONE = '+8610000000101'
+const demoRecipients = [
+  { name: '张先生', phone: '+8610000000101' },
+  { name: '李女士', phone: '+8610000000102' },
+]
+const showcase = ref(false)
 
 const loading = ref(true)
 const busy = ref(false)
@@ -140,10 +144,11 @@ const stepper = computed(() => {
   const type = heroEvent.value?.eventType
   const failed = type === 'DELIVERY_FAILED'
   let current = detail.value?.timeline.length ? 1 : 0
-  if (type === 'COURIER_PICKED_UP' || type === 'STATION_PICKUP_READY' || failed) current = 2
+  if (type === 'COURIER_PICKED_UP' || type === 'STATION_PICKUP_READY' || type === 'STATION_RETURN_RECEIVED' || failed) current = 2
   if (type === 'DELIVERED_TO_RECIPIENT' || type === 'STATION_PICKED_UP') current = 3
   return labels.map((label, index) => ({
-    label: failed && index === 2 && !station ? '派送异常' : label,
+    label: index === 2 && type === 'STATION_RETURN_RECEIVED' ? '网点已收回'
+      : failed && index === 2 && !station ? '派送异常' : label,
     state: index < current ? 'done' : index === current ? (failed ? 'failed' : 'current') : 'todo',
   }))
 })
@@ -168,6 +173,7 @@ const parcelGroups = computed(() => {
     { key: 'OUT_FOR_DELIVERY', label: '派送中', tone: 'orange', items: [] },
     { key: 'IN_STATION', label: '运输中', tone: 'blue', items: [] },
     { key: 'PENDING_STATION_RETURN', label: '异常', tone: 'red', items: [] },
+    { key: 'STATION_RETURNED', label: '网点已收回', tone: 'blue', items: [] },
     { key: 'DELIVERED', label: '已签收', tone: 'green', items: [] },
   ]
   for (const parcel of parcels.value?.items ?? []) {
@@ -247,6 +253,7 @@ function showError(reason: unknown) {
 }
 
 onMounted(async () => {
+  void showcaseAvailable().then(enabled => { showcase.value = enabled })
   try {
     session.value = await requestJson<Session>('/auth/session')
     if (session.value.type === 'RECIPIENT') await loadParcels()
@@ -254,10 +261,6 @@ onMounted(async () => {
     if (!(reason instanceof ApiError && reason.status === 401)) showError(reason)
   } finally {
     loading.value = false
-  }
-  const params = new URLSearchParams(window.location.search)
-  if (params.get('demo') === 'zhang' && session.value?.type !== 'RECIPIENT') {
-    await quickDemoLogin()
   }
 })
 
@@ -330,32 +333,18 @@ function login() {
   })
 }
 
-async function quickDemoLogin() {
+async function quickDemoLogin(demoPhone: string) {
+  if (!showcase.value || session.value?.type === 'EMPLOYEE') return
   await run(async () => {
-    if (session.value?.type === 'EMPLOYEE') {
-      try { await postJson<void>('/auth/logout') } catch { /* ignore */ }
-      clearSession()
-    }
-    phone.value = DEMO_RECIPIENT_PHONE
-    const issued = await postJson<Challenge>('/recipient-auth/otp-challenges', { phone: DEMO_RECIPIENT_PHONE })
-    challenge.value = issued
-    const otpResp = await fetch('/api/v1/recipient-auth/demo-otp').catch(() => null)
-    if (otpResp?.ok) {
-      const data = await otpResp.json() as { code?: string }
-      if (data.code && /^\d{6}$/.test(data.code)) {
-        session.value = await postJson<RecipientSession>('/recipient-auth/login', {
-          phone: DEMO_RECIPIENT_PHONE,
-          challengeId: issued.challengeId,
-          code: data.code,
-        })
-        clearChallenge()
-        phone.value = ''
-        await loadParcels()
-        notify('已一键登录：收件人-张先生', 'success')
-        return
-      }
-    }
-    notify('已为张先生发送演示验证码，请在收件箱查看 6 位验证码后登录', 'info')
+    const issued = await postJson<Challenge>('/recipient-auth/otp-challenges', { phone: demoPhone })
+    const delivery = await postJson<{ code: string }>('/recipient-auth/demo-inbox', { challengeId: issued.challengeId })
+    session.value = await postJson<RecipientSession>('/recipient-auth/login', {
+      phone: demoPhone, challengeId: issued.challengeId, code: delivery.code,
+    })
+    clearChallenge()
+    phone.value = ''
+    await loadParcels()
+    notify('演示登录成功', 'success')
   })
 }
 
@@ -391,10 +380,9 @@ function logout() {
 
     <section v-else-if="session?.type === 'EMPLOYEE'" class="panel stack">
       <h1>当前使用员工会话</h1>
-      <p class="muted">退出员工会话后即可登录收件人账号，或直接点下方一键切换。</p>
+      <p class="muted">退出员工会话后即可登录收件人账号。</p>
       <div class="btn-row">
-        <button type="button" class="primary" :disabled="busy" @click="quickDemoLogin">一键切换：收件人-张先生</button>
-        <button type="button" :disabled="busy" @click="logout">仅退出员工会话</button>
+        <button type="button" :disabled="busy" @click="logout">退出员工会话</button>
       </div>
     </section>
 
@@ -614,14 +602,11 @@ function logout() {
         <button v-else type="submit" :disabled="busy">获取验证码</button>
       </form>
 
-      <section class="panel stack demo-recipient-card">
-        <div class="actions">
-          <strong>演示快捷角色</strong>
-          <span class="badge badge--orange">免输验证码</span>
-        </div>
-        <p class="muted">一键以「收件人-张先生（100****0101）」登录，体验 5 票真实包裹与纵向物流详情。</p>
-        <button type="button" class="primary" :disabled="busy" @click="quickDemoLogin">
-          {{ busy ? '正在登录…' : '一键登录：收件人-张先生' }}
+      <section v-if="showcase" class="panel stack demo-recipient-card">
+        <strong>合成收件人</strong>
+        <button v-for="recipient in demoRecipients" :key="recipient.phone" type="button" class="primary"
+                :disabled="busy" @click="quickDemoLogin(recipient.phone)">
+          以{{ recipient.name }}登录
         </button>
       </section>
     </template>

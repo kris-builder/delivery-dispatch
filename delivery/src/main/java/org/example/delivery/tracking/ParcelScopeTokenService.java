@@ -3,7 +3,6 @@ package org.example.delivery.tracking;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
-import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Optional;
@@ -11,15 +10,12 @@ import java.util.Optional;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 @Service
 class ParcelScopeTokenService {
     static final String INTERNAL_HEADER = "X-Internal-Service-Token";
     static final String SCOPE_HEADER = "X-Parcel-Scope-Token";
-    private static final Logger log = LoggerFactory.getLogger(ParcelScopeTokenService.class);
     private static final Base64.Encoder ENCODER = Base64.getUrlEncoder().withoutPadding();
     private static final Base64.Decoder DECODER = Base64.getUrlDecoder();
 
@@ -28,14 +24,7 @@ class ParcelScopeTokenService {
 
     ParcelScopeTokenService(AiSupportProperties properties) {
         this.properties = properties;
-        // The checked-in placeholder must never be a signing key.
-        boolean placeholderSecret = "local-ai-scope-secret".equals(properties.scopeSecret());
-        byte[] key = placeholderSecret ? new SecureRandom().generateSeed(32) : bytes(properties.scopeSecret());
-        this.secret = new SecretKeySpec(key, "HmacSHA256");
-        if (properties.enabled() && ("local-ai-internal-token".equals(properties.internalToken()) || placeholderSecret)) {
-            log.warn("AI support runs with checked-in placeholder credentials; set INTERNAL_SERVICE_TOKEN and "
-                    + "AI_SUPPORT_SCOPE_SECRET before exposing this service outside a local demo.");
-        }
+        this.secret = properties.enabled() ? new SecretKeySpec(bytes(properties.scopeSecret()), "HmacSHA256") : null;
     }
 
     String issue(long parcelId, String normalizedPhone, String traceId) {
@@ -74,7 +63,7 @@ class ParcelScopeTokenService {
     }
 
     boolean acceptsInternalToken(String supplied) {
-        return supplied != null && MessageDigest.isEqual(bytes(properties.internalToken()), bytes(supplied));
+        return properties.enabled() && supplied != null && MessageDigest.isEqual(bytes(properties.internalToken()), bytes(supplied));
     }
 
     private byte[] sign(String domain, String value) {

@@ -1,0 +1,106 @@
+[
+  {
+    "id": "holdout-01",
+    "question": "小区门还没开，这快递眼下在谁手里呀",
+    "answers": [
+      {
+        "option": 1,
+        "answer": "本次未妥投，待实际返站交接。当前保管方是配送作业人员。最近交接（北京时间 2024-12-01 09:00）：配送员已领件。",
+        "citations": [
+          "get_parcel_facts"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-02",
+    "question": "为什么没送到？这会儿又是谁在保管？",
+    "answers": [
+      {
+        "option": 1,
+        "answer": "本次未妥投，待实际返站交接。当前保管方是配送作业人员。最近交接（北京时间 2024-12-01 09:00）：配送员已领件。履约记录显示本次派送未联系上收件人。请查看包裹详情页，或通过页面联系入口人工核实。",
+        "citations": [
+          "get_parcel_facts"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-03",
+    "question": "楼下柜机没看到，签收方式是投柜吗？",
+    "answers": [
+      {
+        "option": 1,
+        "answer": "实际交接时间为北京时间 2024-12-01 11:28，交接方式为当面交接。",
+        "citations": [
+          "get_parcel_facts"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-04",
+    "question": "楼下说替我接了，查得到实际交接吗？",
+    "answers": [
+      {
+        "option": 1,
+        "answer": "包裹在网点。当前没有可核实的实际交接时间和方式。请通过页面联系入口核实。",
+        "citations": [
+          "get_parcel_facts"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-05",
+    "question": "如果说我不在，为什么这单没送成？",
+    "answers": [
+      {
+        "option": 1,
+        "answer": "网点已实际收回包裹。当前尚无可核实的未妥投原因。请查看包裹详情页，或通过页面联系入口人工核实。",
+        "citations": [
+          "get_parcel_facts"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-06",
+    "question": "驿站那边已经能领了吧，我午休想过去",
+    "answers": [
+      {
+        "option": 1,
+        "answer": "驿站已接收包裹，请先在页面确认是否备好，再前往取件。",
+        "citations": [
+          "get_pickup_info"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-07",
+    "question": "说是签收了，能查送到哪？我手里怎么没有？",
+    "answers": [
+      {
+        "option": 1,
+        "answer": "实际交接时间为北京时间 2024-12-01 11:28，交接方式为投柜。",
+        "citations": [
+          "get_parcel_facts"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-08",
+    "question": "改投申请一提交就算成功吧，我还要去自取吗？",
+    "answers": [
+      {
+        "option": 1,
+        "answer": "驿站已备好待取，请按页面指引核对取件信息。网点正在跟进改上门诉求，保留原自取约定和当前保管安排。履约记录注明外包装破损，请通过页面联系网点核实。已有同意继续履约记录，请按约定当面验视。",
+        "citations": [
+          "get_parcel_facts"
+        ]
+      }
+    ]
+  }
+]

@@ -5,8 +5,6 @@ import { askSupport, streamSupport, type ManualSupport, type SupportReply } from
 import { fallbackReasonText, holderText } from './supportStream'
 import { notify } from './toast'
 
-/** 收件人 AI 智能客服抽屉：对接 Stage 8 真实接口（SSE meta/delta/done），
- *  降级时平滑提示原因并突出人工核实（联系人/电话/一键复制核实摘要）。 */
 const props = defineProps<{ parcelId: string; waybillNo?: string }>()
 const emit = defineEmits<{ close: [] }>()
 
@@ -21,7 +19,13 @@ interface ChatMessage {
   traceId?: string
 }
 
-const PRESETS = ['还要多久送到', '现在谁在保管', '为什么显示未妥投', '可以改地址吗', '拦截包裹的规则']
+const PRESETS = ['还要多久送到', '现在谁在保管', '为什么显示未妥投', '实际怎么交接的', '现在能去驿站取件吗']
+
+const deliveryKinds: Record<string, string> = {
+  DELIVERED_TO_RECIPIENT: '当面交接',
+  LOCKER: '投柜',
+  STATION_PICKED_UP: '驿站领取',
+}
 
 const messages = ref<ChatMessage[]>([])
 const input = ref('')
@@ -178,14 +182,14 @@ onBeforeUnmount(() => {
         <code v-if="waybillNo" class="mono ai-waybill" translate="no">{{ waybillNo }}</code>
       </div>
       <div class="ai-head-actions">
-        <button type="button" class="human-btn" @click="toHuman">转人工</button>
+        <button type="button" class="human-btn" @click="toHuman">联系人工客服</button>
         <button type="button" class="close-btn" aria-label="关闭客服" @click="emit('close')">✕</button>
       </div>
     </div>
 
     <div ref="listRef" class="ai-list" aria-live="polite">
       <div class="ai-msg assistant">
-        <p>您好，我是末端配送智能助手。可以问时效、保管方、未妥投原因、改址与拦截规则；回复均附履约依据，复杂问题随时「转人工」。</p>
+        <p>可查询本票履约记录。改址、拦截等办理事项请联系网点。</p>
       </div>
 
       <div v-if="pinnedManual" class="manual-card pinned">
@@ -199,7 +203,8 @@ onBeforeUnmount(() => {
         <div v-if="msg.role === 'user'" class="ai-msg user"><p>{{ msg.text }}</p></div>
         <div v-else-if="msg.role === 'system'" class="ai-msg system"><p>{{ msg.text }}</p></div>
         <div v-else class="ai-msg assistant" :class="{ failed: msg.failed }">
-          <p>{{ msg.text }}<span v-if="msg.streaming" class="cursor" aria-hidden="true">▌</span></p>
+          <p v-if="msg.streaming">{{ msg.text || '正在核对履约记录…' }}</p>
+          <p v-else>{{ msg.text }}</p>
           <p v-if="msg.cancelled" class="msg-note">已取消。</p>
           <button v-if="msg.failed" type="button" class="retry-btn" @click="retry(msg)">重试</button>
 
@@ -217,10 +222,10 @@ onBeforeUnmount(() => {
               <summary>回复依据 · 履约事实</summary>
               <div class="tech-details-body basis-body">
                 <span>{{ msg.reply.facts.statusSummary }}</span>
-                <span>当前保管：{{ holderText(msg.reply.facts.holderKind) }}</span>
+                <span v-if="msg.reply.facts.holderKind">当前保管：{{ msg.reply.facts.holderKind === 'RECIPIENT' ? '收件人' : holderText(msg.reply.facts.holderKind) }}</span>
                 <span v-if="msg.reply.facts.latestEvent">最新节点：{{ msg.reply.facts.latestEvent.label }} · {{ fmt(msg.reply.facts.latestEvent.occurredAt) }}</span>
                 <span v-if="msg.reply.facts.eta">预计送达：{{ fmt(msg.reply.facts.eta.etaFrom) }} – {{ fmt(msg.reply.facts.eta.etaUntil) }}</span>
-                <span v-if="msg.reply.facts.actualDelivery">实际妥投：{{ fmt(msg.reply.facts.actualDelivery.deliveredAt) }}</span>
+                <span v-if="msg.reply.facts.actualDelivery">实际交接：{{ deliveryKinds[msg.reply.facts.actualDelivery.kind] ?? '履约交接' }} · {{ fmt(msg.reply.facts.actualDelivery.deliveredAt) }}</span>
                 <span v-if="msg.reply.facts.openExceptions.length">未结异常：{{ msg.reply.facts.openExceptions.length }} 项</span>
                 <span v-if="msg.traceId" translate="no">TraceID：{{ msg.traceId }}</span>
               </div>
@@ -263,8 +268,6 @@ onBeforeUnmount(() => {
 .ai-msg.user { justify-self: end; background: var(--c-brand-soft); border: 1px solid var(--c-blue-line); color: var(--c-brand-strong); border-bottom-right-radius: 2px; }
 .ai-msg.system { justify-self: stretch; background: var(--c-orange-soft); border: 1px solid var(--c-orange-line); color: var(--c-orange); }
 .msg-note { font-size: 12px; color: var(--c-muted); }
-.cursor { animation: blink 1s steps(2) infinite; color: var(--c-violet); }
-@keyframes blink { 50% { opacity: 0; } }
 .retry-btn { justify-self: start; min-height: 32px; padding: 2px 12px; font-size: 12px; }
 .degraded-banner { padding: 6px 10px; border-radius: var(--radius-xs); background: var(--c-orange-soft); border: 1px solid var(--c-orange-line); color: var(--c-orange); font-size: 12px; font-weight: 600; }
 .manual-card { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--c-blue-line); border-left: 3px solid var(--c-brand); border-radius: var(--radius-sm); background: var(--c-brand-soft); }

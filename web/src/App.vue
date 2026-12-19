@@ -1,9 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { ApiError, postJson, requestJson } from './api'
-import {
-  classifyFromEventType, DEMO_PASSWORD, DEMO_ROLES, type DemoRole,
-} from './demoData'
+import { computed, onMounted, ref, watch } from 'vue'
+import { ApiError, postJson, requestJson, showcaseAvailable } from './api'
+import { DEMO_ROLES, type DemoRole } from './demoData'
 import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
@@ -11,8 +9,6 @@ import StationQueryPanel from './StationQueryPanel.vue'
 import InboundBatchPanel from './InboundBatchPanel.vue'
 import WaybillLookupPanel from './WaybillLookupPanel.vue'
 import AreaRulePanel from './AreaRulePanel.vue'
-import ExceptionPoolPanel from './ExceptionPoolPanel.vue'
-import HitlDeskPanel from './HitlDeskPanel.vue'
 import CourierWorkbenchPanel from './CourierWorkbenchPanel.vue'
 import StationReturnPanel from './StationReturnPanel.vue'
 import NetworkTransferPanel from './NetworkTransferPanel.vue'
@@ -20,8 +16,9 @@ import TransferHandoverPanel from './TransferHandoverPanel.vue'
 import AreaAssignmentPanel from './AreaAssignmentPanel.vue'
 import SortCreditsPanel from './SortCreditsPanel.vue'
 import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
+import DispatchOverviewPanel from './DispatchOverviewPanel.vue'
 import ParcelBoardPanel from './ParcelBoardPanel.vue'
-import { getStaffParcel, listStaffParcels, type BucketKey } from './parcelBoard'
+import { listStaffParcels, type ParcelFilter } from './parcelBoard'
 import OfflineSyncPanel from './OfflineSyncPanel.vue'
 import BatchOpsPanel from './BatchOpsPanel.vue'
 import TransferDriverWorkbench from './TransferDriverWorkbench.vue'
@@ -37,9 +34,6 @@ interface EmployeeSession {
   workerId: string | null
   mustChangePassword: boolean
 }
-
-interface BatchSummary { id: string; sourceBatchNo: string }
-interface BatchDetail { expected: { waybillNo: string }[] }
 
 const roleNames = {
   NETWORK_DISPATCHER: '网点调度',
@@ -63,24 +57,23 @@ const working = ref(false)
 const error = ref('')
 const loginName = ref('')
 const password = ref('')
+const showcase = ref(false)
+const passwordInput = ref<HTMLInputElement | null>(null)
 const temporaryPassword = ref('')
 const newPassword = ref('')
 
-// 桌面后台概览指标 + 操作员待返站模拟扫码候选
-const overviewLoading = ref(false)
-const demoBannerDismissed = ref(false)
-// PC 控制台对象式视图：一屏只处理一个业务对象（对标 ShipStation/AfterShip）
-const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'transfers' | 'settlement' | 'tickets'>('overview')
-const boardBucket = ref<BucketKey>('all')
-function gotoConsole(view: typeof consoleView.value, bucket: typeof boardBucket.value = 'all') {
-  boardBucket.value = bucket
+const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'transfers' | 'settlement'>('overview')
+const boardFilter = ref<ParcelFilter>()
+function gotoConsole(view: typeof consoleView.value, filter?: ParcelFilter) {
+  boardFilter.value = filter
   consoleView.value = view
 }
-const overview = ref({ inStation: 0, outForDelivery: 0, awaitingPickup: 0, pendingReturn: 0, delivered: 0, stale24: 0, total: 0 })
+function openParcels(filter: ParcelFilter) {
+  gotoConsole('parcels', filter)
+}
+watch(() => employee.value?.employeeId, () => gotoConsole('overview'))
+
 const pendingReturnCandidates = ref<{ waybillNo: string; label: string }[]>()
-const signRate = computed(() =>
-  overview.value.total ? Math.round(overview.value.delivered / overview.value.total * 100) : 0,
-)
 
 // 角色端分离：调度员走 PC 宽屏控制台；网点操作员与配送员一样走手机端极简作业页
 const isDispatcher = computed(() =>
@@ -90,6 +83,10 @@ const isOperator = computed(() =>
   employee.value?.role === 'NETWORK_OPERATOR' && !employee.value.mustChangePassword,
 )
 const isCourier = computed(() => employee.value?.role === 'NETWORK_COURIER' && !employee.value.mustChangePassword)
+watch([() => employee.value?.employeeId, isOperator, showcase], () => {
+  pendingReturnCandidates.value = undefined
+  void refreshReturnCandidates()
+})
 
 // 操作员手机端：今日计件 + 底部 Tab 锚点导航（单页堆叠，分拨交接保持常显以兼容连续扫码作业）
 const operatorCredits = ref(0)
@@ -113,9 +110,9 @@ function gotoCourierTab(tab: 'work' | 'batch' | 'offline') {
 }
 
 onMounted(async () => {
+  void showcaseAvailable().then(enabled => { showcase.value = enabled })
   try {
     await loadSession()
-    if (isDispatcher.value || isOperator.value) void loadOverview()
   } catch (reason) {
     if (!(reason instanceof ApiError && reason.status === 401)) displayError(reason)
   } finally {
@@ -129,50 +126,19 @@ async function loadSession() {
   employee.value = session.type === 'EMPLOYEE' ? session : null
 }
 
-async function loadOverview() {
-  if (!isDispatcher.value && !isOperator.value) return
+async function refreshReturnCandidates() {
+  if (!isOperator.value || !showcase.value) return
   const owner = employee.value
-  overviewLoading.value = true
   pendingReturnCandidates.value = undefined
   try {
-    if (isOperator.value) {
-      const pending = await listStaffParcels({ status: 'PENDING_STATION_RETURN' })
-      if (employee.value !== owner) return
-      pendingReturnCandidates.value = pending.items.map(({ waybillNo, recipientName, maskedPhone, address }) => ({
-        waybillNo,
-        label: [waybillNo, recipientName, maskedPhone, address].filter(Boolean).join(' · '),
-      }))
-      return
-    }
-    const batches = await requestJson<BatchSummary[]>('/staff/inbound-batches')
-    const counts = { inStation: 0, outForDelivery: 0, awaitingPickup: 0, pendingReturn: 0, delivered: 0, stale24: 0, total: 0 }
-    if (batches.length) {
-      const detail = await requestJson<BatchDetail>(`/staff/inbound-batches/${batches[0].id}`)
-      const lookups = await Promise.all(
-        detail.expected.slice(0, 30).map(line =>
-          getStaffParcel(line.waybillNo).catch(() => null),
-        ),
-      )
-      for (const item of lookups) {
-        if (!item) continue
-        counts.total++
-        const latest = item.events.length ? item.events[item.events.length - 1].type : null
-        const meta = classifyFromEventType(latest)
-        if (meta.stage === 'DELIVERED') counts.delivered++
-        else if (meta.stage === 'PENDING_STATION_RETURN') counts.pendingReturn++
-        else if (meta.stage === 'OUT_FOR_DELIVERY') counts.outForDelivery++
-        else if (meta.stage === 'AT_PICKUP_STATION') counts.awaitingPickup++
-        else counts.inStation++
-        // 24h 滞留预警：未妥投且最后一个履约事件已超过 24 小时（仅统计最新批次抽样）
-        const lastAt = item.events.length ? item.events[item.events.length - 1].occurredAt : null
-        if (meta.stage !== 'DELIVERED' && lastAt && Date.now() - Date.parse(lastAt) > 24 * 3600 * 1000) counts.stale24++
-      }
-    }
-    if (employee.value === owner) overview.value = counts
-  } catch {
-    // 概览刷新失败不阻塞主操作区
-  } finally {
-    if (employee.value === owner) overviewLoading.value = false
+    const pending = await listStaffParcels({ displayState: 'PENDING_STATION_RETURN' })
+    if (employee.value !== owner) return
+    pendingReturnCandidates.value = pending.items.map(({ waybillNo, recipientName, maskedPhone, address }) => ({
+      waybillNo,
+      label: [waybillNo, recipientName, maskedPhone, address].filter(Boolean).join(' · '),
+    }))
+  } catch (reason) {
+    if (employee.value === owner && reason instanceof ApiError && reason.status === 401) sessionExpired()
   }
 }
 
@@ -192,7 +158,6 @@ async function login() {
   try {
     employee.value = await postJson<EmployeeSession>('/employee-auth/login', { loginName: loginName.value, password: password.value })
     notify(`欢迎回来，${roleNames[employee.value.role]}`, 'success')
-    if (isDispatcher.value || isOperator.value) void loadOverview()
   } catch (reason) {
     displayError(reason)
   } finally {
@@ -201,28 +166,17 @@ async function login() {
   }
 }
 
-async function quickLogin(role: DemoRole) {
-  if (working.value) return
+function selectDemoRole(role: DemoRole) {
+  if (working.value || !showcase.value) return
   if (role.kind === 'recipient') {
-    window.location.href = '/recipient.html?demo=zhang'
+    window.location.href = '/recipient.html'
     return
   }
   if (!role.loginName) return
-  working.value = true
+  loginName.value = role.loginName
+  password.value = ''
   error.value = ''
-  try {
-    employee.value = await postJson<EmployeeSession>('/employee-auth/login', {
-      loginName: role.loginName,
-      password: DEMO_PASSWORD,
-    })
-    notify(`已一键登录：${role.name}`, 'success')
-    if (isDispatcher.value || isOperator.value) void loadOverview()
-  } catch (reason) {
-    displayError(reason)
-    notify('演示登录失败，请确认后端已启用 demo-showcase 配置', 'error')
-  } finally {
-    working.value = false
-  }
+  passwordInput.value?.focus()
 }
 
 async function changePassword() {
@@ -234,7 +188,6 @@ async function changePassword() {
       newPassword: newPassword.value,
     })
     notify('密码已更新，已进入工作台', 'success')
-    if (isDispatcher.value || isOperator.value) void loadOverview()
   } catch (reason) {
     if (reason instanceof ApiError && reason.status === 401) {
       try {
@@ -325,7 +278,7 @@ async function logout() {
       <div class="op-details-body">
         <AreaAssignmentPanel :scanning="false" @assigned="operatorAssigned" @session-expired="sessionExpired" />
         <StationReturnPanel :key="`ret-${employee.employeeId}`" :demo-candidates="pendingReturnCandidates"
-                            @returned="loadOverview" @session-expired="sessionExpired" />
+                            @returned="refreshReturnCandidates" @session-expired="sessionExpired" />
       </div>
     </details>
     <div id="op-handover">
@@ -387,19 +340,19 @@ async function logout() {
           <div class="auth-head">
             <span class="badge badge--blue">员工运营入口</span>
             <h1>员工登录</h1>
-            <p class="muted">输入网点员工账号，或直接点选下方演示角色一键体验。</p>
+            <p class="muted">输入网点员工账号和密码。</p>
           </div>
-          <label>登录名 <input v-model="loginName" required maxlength="64" autocomplete="username" placeholder="例如 dispatcher-zhou…"></label>
-          <label>密码 <input v-model="password" required type="password" autocomplete="current-password" placeholder="请输入登录密码…"></label>
+          <label>登录名 <input v-model="loginName" required maxlength="64" autocomplete="username"></label>
+          <label>密码 <input ref="passwordInput" v-model="password" required type="password" autocomplete="current-password"></label>
           <button type="submit" :disabled="working">{{ working ? '登录中…' : '登录' }}</button>
           <a class="sub-link" href="/recipient.html">收件人登录 →</a>
         </form>
 
-        <section class="panel demo-dock" aria-labelledby="demo-roles-title">
+        <section v-if="showcase" class="panel demo-dock" aria-labelledby="demo-roles-title">
           <div class="demo-dock-head">
             <div>
               <h2 id="demo-roles-title">演示快捷角色</h2>
-              <p class="muted">一键切换四端视角，免输账号密码与验证码</p>
+              <p class="muted">选择合成角色。员工账号仍需输入本机演示密码。</p>
             </div>
             <span class="badge badge--green">投屏演示就绪</span>
           </div>
@@ -410,7 +363,7 @@ async function logout() {
               type="button"
               class="role-card"
               :disabled="working"
-              @click="quickLogin(role)"
+              @click="selectDemoRole(role)"
             >
               <div class="role-top">
                 <strong>{{ role.name }}</strong>
@@ -419,7 +372,7 @@ async function logout() {
                 </span>
               </div>
               <p class="role-desc">{{ role.desc }}</p>
-              <span class="role-account">{{ role.maskedPhone ?? '免密一键进入' }}</span>
+              <span class="role-account">{{ role.maskedPhone ?? role.loginName }}</span>
             </button>
           </div>
         </section>
@@ -442,81 +395,27 @@ async function logout() {
               <strong>{{ employee.unitName }} · 运营工作台</strong>
             </div>
             <nav class="side-nav" aria-label="控制台模块导航">
-              <button type="button" :aria-current="consoleView === 'overview' ? 'page' : undefined" @click="gotoConsole('overview')">今日概览</button>
+              <button type="button" :aria-current="consoleView === 'overview' ? 'page' : undefined" @click="gotoConsole('overview')">调度概览</button>
               <button type="button" :aria-current="consoleView === 'parcels' ? 'page' : undefined" @click="gotoConsole('parcels')">运单</button>
               <button type="button" :aria-current="consoleView === 'inbound' ? 'page' : undefined" @click="gotoConsole('inbound')">入站批次</button>
               <button type="button" :aria-current="consoleView === 'transfers' ? 'page' : undefined" @click="gotoConsole('transfers')">驿站交接</button>
               <button type="button" :aria-current="consoleView === 'settlement' ? 'page' : undefined" @click="gotoConsole('settlement')">结算与冲正</button>
-              <button type="button" :aria-current="consoleView === 'tickets' ? 'page' : undefined" @click="gotoConsole('tickets')">客服工单</button>
             </nav>
             <div class="side-actions">
-              <button type="button" :disabled="overviewLoading" @click="loadOverview">
-                {{ overviewLoading ? '同步中…' : '刷新指标' }}
-              </button>
               <a class="cta-btn" href="./planning-draft.html">打开配送草案 →</a>
             </div>
           </aside>
           <div class="console-main">
-            <p v-if="!demoBannerDismissed" class="demo-banner" role="status">
-              演示模式：异常工单、客服工单与结算台账为演示数据；入站、派送、驿站与收件人查件连接真实本地服务。
-              <button type="button" @click="demoBannerDismissed = true">知道了</button>
-            </p>
+            <p v-if="showcase" class="demo-banner">合成演示环境</p>
             <section v-if="consoleView === 'overview'" class="console-group" id="console-overview">
-              <header class="group-head">
-                <h1>今日概览</h1>
-                <p class="muted">点指标卡直达对应运单状态桶处理</p>
-              </header>
-              <section class="metric-grid" aria-label="网点运单概览">
-                <button type="button" class="metric blue" @click="gotoConsole('parcels', 'IN_STATION')">
-                  <span class="metric-label">待派送（在站）</span>
-                  <strong class="metric-value">{{ overview.inStation }}</strong>
-                  <span class="metric-hint">最新批次共 {{ overview.total }} 票</span>
-                </button>
-                <button type="button" class="metric orange" @click="gotoConsole('parcels', 'OUT_FOR_DELIVERY')">
-                  <span class="metric-label">派送中</span>
-                  <strong class="metric-value">{{ overview.outForDelivery }}</strong>
-                  <span class="metric-hint">配送员上门派送中</span>
-                </button>
-                <button type="button" class="metric violet" @click="gotoConsole('parcels', 'AWAITING_PICKUP')">
-                  <span class="metric-label">待取件</span>
-                  <strong class="metric-value">{{ overview.awaitingPickup }}</strong>
-                  <span class="metric-hint">驿站已备好，待收件人领取</span>
-                </button>
-                <button type="button" class="metric red" @click="gotoConsole('parcels', 'PENDING_STATION_RETURN')">
-                  <span class="metric-label">待返站</span>
-                  <strong class="metric-value">{{ overview.pendingReturn }}</strong>
-                  <span class="metric-hint">待操作员扫码实物收回</span>
-                </button>
-                <button type="button" class="metric green" @click="gotoConsole('parcels', 'DELIVERED')">
-                  <span class="metric-label">已签收</span>
-                  <strong class="metric-value">{{ overview.delivered }}</strong>
-                  <span class="metric-hint">已妥投交付收件人</span>
-                </button>
-                <div class="metric violet">
-                  <span class="metric-label">今日签收率</span>
-                  <strong class="metric-value">{{ signRate }}%</strong>
-                  <span class="metric-hint">最新批次抽样 {{ overview.delivered }} / {{ overview.total }} 票</span>
-                </div>
-                <div class="metric red">
-                  <span class="metric-label">超 24h 未更新</span>
-                  <strong class="metric-value">{{ overview.stale24 }}</strong>
-                  <span class="metric-hint">超 24 小时无新履约事件</span>
-                </div>
-              </section>
-
-              <div class="group-grid">
-                <WaybillLookupPanel
-                  id="console-lookup"
-                  :key="`lookup-${employee.employeeId}`"
-                  @session-expired="sessionExpired"
-                />
-              </div>
+              <DispatchOverviewPanel :key="`overview-${employee.employeeId}`"
+                @open-parcels="openParcels" @session-expired="sessionExpired" />
             </section>
 
             <section v-else-if="consoleView === 'parcels'" class="console-group" id="console-parcels">
               <ParcelBoardPanel
                 :key="`board-${employee.employeeId}`"
-                :initial-bucket="boardBucket"
+                :initial-filter="boardFilter"
                 @session-expired="sessionExpired"
               />
             </section>
@@ -563,18 +462,7 @@ async function logout() {
                 <h2>结算与冲正</h2>
                 <p class="muted">不可变派费流水、扣罚申诉与冲正追溯</p>
               </header>
-              <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" />
-            </section>
-
-            <section v-else class="console-group" id="console-hitl">
-              <header class="group-head">
-                <h2>客服工单</h2>
-                <p class="muted">异常工单池 + 三栏人机协同坐席</p>
-              </header>
-              <div class="group-grid">
-                <ExceptionPoolPanel :key="`pool-${employee.employeeId}`" />
-                <HitlDeskPanel :key="`hitl-${employee.employeeId}`" />
-              </div>
+              <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" @session-expired="sessionExpired" />
             </section>
           </div>
         </div>

@@ -38,15 +38,15 @@ class RecipientAuthController {
 
     @PostMapping("/otp-challenges")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    ChallengeAccepted issue(@RequestBody ChallengeRequest request) {
+    ChallengeAccepted issue(@RequestBody ChallengeRequest request, HttpServletRequest http) {
         RecipientDemoInbox delivery = inbox.getIfAvailable();
-        if (delivery == null) {
+        if (delivery == null || !delivery.canDeliver()) {
             throw new ApiProblems.Failure(HttpStatus.SERVICE_UNAVAILABLE, "DEPENDENCY_UNAVAILABLE", "验证码发送暂不可用。");
         }
         login.discardExpired();
         RecipientLogin.Issued issued = login.issue(request.phone(), RecipientDemoInbox.DEMO_PHONES);
         try {
-            delivery.deliver(issued);
+            delivery.deliver(issued, http);
         } catch (ApiProblems.Failure failure) {
             login.discardFailed(issued.id());
             throw failure;
@@ -56,12 +56,19 @@ class RecipientAuthController {
 
     @PostMapping("/login")
     RecipientSession verify(@RequestBody Credentials request, HttpServletRequest http, HttpServletResponse response) {
+        RecipientDemoInbox delivery = inbox.getIfAvailable();
+        if (delivery != null && !delivery.permitsVerification(request.challengeId(), http)) throw invalidOtp();
         RecipientPrincipal recipient = login.verify(request.phone(), request.challengeId(), request.code())
-                .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.UNAUTHORIZED, "INVALID_OTP", "验证码无效，请核对或重新获取。"));
+                .orElseThrow(RecipientAuthController::invalidOtp);
+        if (delivery != null) delivery.clear(http);
         var authentication = UsernamePasswordAuthenticationToken.authenticated(recipient, null,
                 List.of(new SimpleGrantedAuthority(EmployeeSecurity.RECIPIENT_AUTHORITY)));
         sessions.establish(authentication, timeoutSeconds, http, response);
         return RecipientSession.from(recipient);
+    }
+
+    private static ApiProblems.Failure invalidOtp() {
+        return new ApiProblems.Failure(HttpStatus.UNAUTHORIZED, "INVALID_OTP", "验证码无效，请核对或重新获取。");
     }
 
     @GetMapping("/session")

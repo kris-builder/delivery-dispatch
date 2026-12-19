@@ -44,3 +44,4 @@ class SupportQueryResponse(BaseModel):
     usedTools: list[str] = Field(default_factory=list)
     citations: list[str] = Field(default_factory=list)
     manualVerificationRecommended: bool = False
+    verifiedFallback: bool = False

@@ -155,6 +155,10 @@ class AiSupportGateway {
             return fallback(snapshot, "INVALID_REPLY");
         }
         if (answer.degraded()) {
+            if (Boolean.TRUE.equals(answer.verifiedFallback())) {
+                sentinel.recordDegraded(RESOURCE);
+                return new SupportReply(answer.answer(), true, "AGENT_DEGRADED", snapshot.facts(), snapshot.manualSupport());
+            }
             return fallback(snapshot, "AGENT_DEGRADED");
         }
         return new SupportReply(answer.answer(), false, null, snapshot.facts(), snapshot.manualSupport());
@@ -174,7 +178,7 @@ class AiSupportGateway {
     private record AgentQuery(String parcelId, String question, String scopeToken, String traceId) {}
 
     @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
-    private record AgentReply(String answer, Boolean degraded) {}
+    private record AgentReply(String answer, Boolean degraded, Boolean verifiedFallback) {}
 
     private static final class DownstreamFailure extends RuntimeException {
         private DownstreamFailure(String reason) {

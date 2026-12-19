@@ -26,6 +26,29 @@ Status: delivered（Stage 4 #01–#04 已合入主干，基线 V22。真实承�
 - **Webhook 安全与幂等**：外部 Webhook 与内部员工/收件人会话路径隔离（不混用员工 Cookie/CSRF），请求体或头部携带 `Idempotency-Key` 与签名头（或配置化测试密钥），并发重放返回首次处理结果。
 - **配送员在途拦截提醒**：`GET /api/v1/staff/me/intercept-events` 返回 `text/event-stream`。当前有效配送员会话建立流，Webhook 事务提交后向本网点当前实物保管人发送无业务字段的 `refresh`（`data: reload`）。工作台初连、重连与收信后调用 `GET /api/v1/staff/me/intercept-tasks`，按当前岗位、本网点及本人实物保管范围读取 MySQL 中开放待办。响应为数组，元素含 `exceptionId`、`waybillNo`、`kind`（`INTERCEPT_REFUND` 或 `REROUTE_REQUEST`）。单应用实例提供实时通知，断线或丢信号后按当前待办恢复。确认弹层不改变履约、待办或保管状态。
 
+### 员工运单与调度概览
+
+- `GET /api/v1/staff/parcels` 和 `GET /api/v1/staff/dashboard/overview` 由本网点调度员或操作员查询。运单的入站 `status`、旧 `status` 筛选和精确查件响应形状保持兼容。旧 `status=IN_STATION` 仍包含 `STATION_RETURNED`，新增 `displayState` 精确筛选以下履约状态。
+
+  | 状态 | 定义 |
+  | --- | --- |
+  | `EXPECTED`、`IN_STATION`、`OUT_FOR_DELIVERY`、`IN_TRANSFER`、`STATION_RETURNED`、`QUARANTINED`、`DELIVERED`、`RETURNED_UPSTREAM` | 对应当前 `parcel.stage`。已收回与在网点分别筛选。 |
+  | `PENDING_STATION_RETURN` | 当前为待返站阶段，实物仍由本网点配送员保管。跨日未收回继续计入。 |
+  | `AT_PICKUP_STATION`、`AWAITING_PICKUP` | 当前阶段与保管方确认本站驿站已接收。备好沿用同驿站有效分拨授权和本轮接收事件之后的备货记录判定。 |
+  | `UNKNOWN` | 无法识别的阶段，或待返站、驿站阶段缺少相符的当前保管方。 |
+
+- 列表与精确查件增补 `displayState` 和 `holder`。后者返回 `{kind, name}` 或 `null`，网点、员工和驿站名称在登录网点范围内解析。运单轨迹保留既有事件权限、脱敏操作人及排序，以提交的历史事实呈现。
+- 新增 `activity=RECEIVED|DELIVERED` 和 `businessDate=YYYY-MM-DD`，两项须成对使用，无效值返回 `400 INVALID_REQUEST`。日期按北京时间从当日零点起，到次日零点前。入站按本网点当前有效实收，作废记录不计。签收按已提交、未被更正覆盖的实际上门妥投或驿站自取结果。同一网点同一运单、同一指标每天最多计一票。筛选可以与状态、片区、关键词和分页组合。
+- 概览返回 `{asOf, businessDate, current, today, workQueue}`。指标元素为 `{count, filter}`，将 `filter` 用于运单分页查询，静止数据下 `total` 等于概览指标。当前指标覆盖在网点、派送中、待返站、已收回、转运中、驿站已接收、驿站已备好及隔离。今日指标为有效入站、实际签收。返站与隔离待办取最近一条在岗位范围内可见的履约事件，按距该事件的时间从长到短列前 8 票，同时间按运单 ID 排序，无事件沉底。概览的统计和待办在同一只读 MySQL 快照读取。
+
+### 员工逐票保管与异常追溯
+
+- `GET /api/v1/staff/parcels/{parcelId}/trace` 按运单列表返回的字符串 ID 按需查询。沿用调度员、操作员的岗位校验及 `parcel.network_id` 范围。无会话返回 `401`，岗位不符返回 `403`，越权与不存在均返回 `404 PARCEL_NOT_FOUND`。成功响应带 `Cache-Control: no-store`，所有数据来自同一个 MySQL 只读 `REPEATABLE_READ` 快照。
+- 成功返回 `{parcelId, currentHolder, authorization, handovers, failedAttempts, exceptions}`。保管方 `{kind, unitId, workerId, workerKind, pointId}` 来自当前运单记录，交接 `{eventId, eventType, occurredAt, from, to}` 来自 `custody_handover` 与所属履约事件。`from`、`to` 使用相同的保管方字段。`failedAttempts` 的每项为 `{id, attemptNo, attemptedAt, reasonCode}`，只取失败尝试，原因只公开 `RECIPIENT_UNREACHABLE`、`ACCESS_BLOCKED` 两个结构化码。投递失败可与实物仍在配送员手中同时成立。
+- `exceptions` 的每项为 `{id, kind, status, discoveredAt, responsibleUnitId, responsibleWorkerId, responsibleWorkerKind, handlingUnitId, actions}`。查询归属本网点的异常。责任与处理对象分别取异常记录字段，缺失或超出本网点对象范围时为 `null`。`actions` 的每项为 `{id, actionType, actedAt}`。数组按各自时间正序、同时间按记录 ID 正序，无记录返回 `[]`。
+- `authorization` 为 `null` 或 `{kind, status, workerId, workerKind, targetUnitId, pointId}`。待领件时仅展示与网点保管相符且在有效期内的上门或分拨记录。分拨已经由司机领取时展示记录的司机和目标驿站，驿站接收后仅在本轮分拨收件交接与当前取件点相符时展示驿站及取件点。这些字段用于查看授权记录，实际操作依写入入口实时校验。
+- 业务 ID 用字符串，时间带北京时间偏移 `+08:00`。响应只含上述字段。保管和责任主体使用岗位与机构、员工或点位 ID。收件人只展示角色，姓名、手机号、地址、取件码、凭证、自由文本、原始 JSON 和账号标识均不返回。
+
 ## 测试决定
 
 - **单元测试**：显式状态机全量合法/非法跃迁单测、`BrandWaybillAdapterFactory` 对多品牌报文及未知品牌报错单测。

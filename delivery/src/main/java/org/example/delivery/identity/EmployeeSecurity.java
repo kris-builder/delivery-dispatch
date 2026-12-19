@@ -84,17 +84,24 @@ class EmployeeSecurity {
                         .requestMatchers(request -> request.getDispatcherType() == DispatcherType.ASYNC
                                 && request.getMethod().equals("POST")
                                 && Boolean.TRUE.equals(request.getAttribute("recipientAiSupportStreamAdmitted"))).permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf", "/api/v1/system/health").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf", "/api/v1/system/health",
+                                "/api/v1/system/health/readiness").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api-docs.html", "/swagger-ui.html", "/swagger-ui/**",
                                 "/api/v1/openapi", "/api/v1/openapi/**", "/api/v1/openapi.yaml").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/recipient-auth/demo-otp").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/demo/availability").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/demo-proof/signoff-sample")
+                        .hasAnyAuthority(EMPLOYEE_AUTHORITY, RECIPIENT_AUTHORITY)
                         .requestMatchers(HttpMethod.GET, "/api/v1/system/info", "/api/v1/system/metrics",
-                                "/api/v1/system/metrics/**", "/api/v1/system/prometheus").hasAuthority(EMPLOYEE_AUTHORITY)
+                                "/api/v1/system/metrics/**", "/api/v1/system/prometheus")
+                        .access((authentication, request) -> new AuthorizationDecision(
+                                authentication.get().getPrincipal() instanceof EmployeePrincipal employee
+                                        && "NETWORK_DISPATCHER".equals(employee.role())))
                         .requestMatchers(HttpMethod.GET, "/api/v1/internal/ai-support/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/employee-auth/login")
                         .access((authentication, request) -> new AuthorizationDecision(
                                 !(authentication.get().getPrincipal() instanceof RecipientPrincipal)))
-                        .requestMatchers(HttpMethod.POST, "/api/v1/recipient-auth/otp-challenges", "/api/v1/recipient-auth/login")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/recipient-auth/otp-challenges", "/api/v1/recipient-auth/login",
+                                "/api/v1/recipient-auth/demo-inbox")
                         .anonymous()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/session")
                         .hasAnyAuthority(EMPLOYEE_AUTHORITY, RECIPIENT_AUTHORITY)

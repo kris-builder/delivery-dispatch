@@ -51,6 +51,14 @@ export async function requestJson<T>(path: string, options: RequestInit = {}): P
 
 type WriteOptions = { operationKey?: string; signal?: AbortSignal }
 
+export async function showcaseAvailable(): Promise<boolean> {
+  try {
+    return (await requestJson<{ enabled: boolean }>('/demo/availability', { cache: 'no-store' })).enabled === true
+  } catch {
+    return false
+  }
+}
+
 export async function postJson<T>(
   path: string,
   data?: unknown,

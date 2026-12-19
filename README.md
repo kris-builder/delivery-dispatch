@@ -1,6 +1,28 @@
 # 快递末端派件网点运营管理系统
 
-网点负责入站分拣、直派、分拨和异常跟进。下属驿站负责本站实物验收、保管、备货和自取核销。现已完成网点直派 MVP、阶段 2 · 驿站轻量协作、阶段 3 · 基础动态 ETA、阶段 4 · 履约收口、阶段 5 · Redis 治理与在途位置（V24）、阶段 6 · Outbox/RocketMQ 滞留预警与派费对账补偿（V26）、阶段 7 · 工程治理底座与本地 JMeter 压测验收（V27）及阶段 8 · AI 智能客服（Java 逐票鉴权 Facade/Sentinel 5s 降级 + Python FastAPI/LangGraph + 120 用例离线 Eval）。全路线图阶段已交付收官。 [当前进度与验收](docs/ROADMAP.md#当前阶段与开工入口) · [技术架构](docs/ARCHITECTURE.md#当前有效决策)
+面向快递末端网点的调度员、配送员和收货操作员，覆盖入站分拣、派送、驿站交接与异常跟进，收件人可查件和询问客服。投递失败后，包裹仍由配送员保管。网点操作员扫码确认实际收回，系统才转移保管并更新调度待办、配送趟次和收件人轨迹。
+
+## 启动并演示一票返站
+
+安装 PowerShell 7.4+ 和支持 `up --wait` 的 Docker Compose，在仓库根目录运行。首次构建需联网拉取镜像和依赖。
+
+```powershell
+pwsh -File scripts/demo.ps1
+```
+
+打开 [127.0.0.1:5517](http://127.0.0.1:5517)。员工选择登录页的演示角色，手输脚本生成的 `.env.demo` 中的 `DELIVERY_DEMO_TEMPORARY_PASSWORD`。用独立浏览器会话切换角色，或退出后再登录。
+
+1. **配送员小陈**打开本趟，查看联系不上、已登记失败的 `000726080003`。点击「结束今日派送」，系统提示仍有待处理运单。也可用同趟仍在途的 `000726080002` 实际登记一次投递失败。
+2. **江岸调度员**在「调度概览」打开待返站运单。**网点操作员**进入「返站收回」，扫入或手输 `000726080003` 并确认。
+3. 刷新调度概览，待返站少一票。**收件人张先生**在收件人入口通过演示验证码登录，打开同一运单，核对网点收回记录并询问「这票现在由谁保管？」。本趟其余未结件也完成处置后，配送员即可关趟。
+
+演示使用合成账号、运单、地址、验证码和凭证。客服默认按真实履约事实合成规则答案，无需个人模型密钥。 [复验与恢复](#容器化演示) · [当前进度与验收](docs/ROADMAP.md#当前阶段与开工入口) · [技术架构](docs/ARCHITECTURE.md#当前有效决策)
+
+### 浏览器实测截图
+
+| 调度待办与配送失败 | 网点收回与收件人客服 | 结算冲正 |
+| --- | --- | --- |
+| [调度待返站](docs/screenshots/11-return-dispatch.png) · [配送员待返站](docs/screenshots/12-return-courier.png) | [网点扫码收回](docs/screenshots/13-return-received.png) · [收回后客服答复](docs/screenshots/14-return-support.png) | [冲正及原流水](docs/screenshots/15-settlement-reversal.png) |
 
 ## 从这里开始
 
@@ -87,7 +109,7 @@ Set-Location delivery
 
 > 突刺前/后治理指标快照显示 `settlement:query` 放行 `100` 次（`passedCount: 300 -> 400`）、精准限流 `200` 次（`blockedCount: 200 -> 400`、`degradedCount = 0`），全部 `429` 均返回标准 Problem JSON `code = "RATE_LIMITED"` 且零 `5xx` 异常。
 
-## 阶段 8 AI 智能客服与 120 用例离线 Eval 报告
+## 阶段 8 AI 智能客服与历史离线 Eval 报告
 
 - **架构与安全护栏（80% Java 核心 + 20% 独立 Python 服务）**：
   - **Java 侧（`delivery/`）**：`AiSupportFacadeService` 与 `AiSupportInternalFacadeController` 在 `REPEATABLE_READ` 只读事务下校验 `X-Internal-Service-Token` 与 HMAC-SHA256 签名的 `X-Parcel-Scope-Token`，严格剥离收件人完整地址、手机号、取件码与原始凭证；`AiSupportGateway` 通过 `crossLanguageExecutor` + Java 21 `HttpClient` 透传 `X-Trace-Id`，接入 Sentinel `ai:support` 5s 超时熔断降级，任何超时、异常或服务下线均平滑返回 `HTTP 200` 与服务端确定性生成的人工核实摘要（`manualSupport`）。
@@ -109,62 +131,53 @@ Set-Location delivery
 | 端到端耗时 `p50 / p95 / p99`（ms） | 1.969 / 2.573 / 6.157 | 262.1 / 1831.4 / 4509.6 |
 
   - 覆盖 ETA（有效/过期/无效/缺失）、交接、驿站三态、返站三态、破损、改上门、注入、写操作、PII、降级共 20 类。
-  - **模型模式的真实含义**：模型只对已核实的句子重新排序，从不生成事实，因此接上真实大模型后事实依据准确率、拦截率与 PII 泄漏率与确定性模式完全一致——这是设计使然，不是实测巧合。
-  - **42.5% 降级是实测缺陷，不是措辞问题**：120 条中 72 条会真正调用模型，其中约 1/3 撞上 Agent 4.5s 总预算（`p99 = 4509 ms`）而回退到确定性排序并追加人工核实提示。降级率随网络与模型负载波动（复测为 27.5%）。要压低它需要放宽总预算或为模型单独分配时间片，属于尚未做的调优。
+  - 模型只排序已核实的句子。表中的事实与护栏指标来自固定断言，排序是否改善阅读效果需要单独评估。
+  - 上表保留 Stage 8 历史口径。历史报告中的 42.5% 是按全部问题计算的额外降级率，当时未按原因拆分。
+  - 当前 120 条回归中的 12 条交接题使用 Java HTTP 集成测试采集的 DTO；同义问题与关键事实断言沿用原集。默认评测只跑规则合成。模型仅在多句时尝试排序，有独立子预算，测量需显式开启并写入新目录。模型失败时保留规则答案。排序效果的人工盲评仍待完成。 [客服契约与评测复跑](ai-agent-service/README.md#验证)
 
-## 容器化演示（Docker Compose，两条命令）
+## 容器化演示
 
-`compose.demo.yaml` 把 MySQL、Redis、Java 核心、Python AI 客服和 nginx 前端打成一套栈。前端从 `http://127.0.0.1:5173` 访问，其余服务只在容器网络内互通。
-
-```powershell
-# 1. 复制 .env.example 为 .env，补齐 MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD 与两个随机令牌
-docker compose -f compose.demo.yaml up -d --build
-
-# 2. 装载 8 票演示数据（走真实入站/发布/领件/妥投接口，不是静态假数据；可重复执行）
-.\scripts\seed-showcase-demo.ps1 -ApiPort 5173 -ComposeFile compose.demo.yaml
-```
-
-打开 `http://127.0.0.1:5173`：
-
-- 员工端首页「演示快捷角色」免密一键进入江岸调度员、配送员小陈、网点操作员、收件人张先生四个视角；
-- 调度员「今日概览」显示 8 票真实分布（在站 4 / 派送中 1 / 待返站 2 / 已签收 1，签收率 13%）；
-- 收件人张先生进入任一包裹详情点「AI 客服」即可提问，回复附履约依据；
-- `http://127.0.0.1:5173/api-docs.html` 为 Swagger UI，`/api/v1/system/prometheus` 为指标端点（需员工登录）。
-
-未配置 `LLM_API_KEY` 时 AI 客服运行在确定性模式，不调用任何模型；配置后切换为模型重排，两种模式的事实口径完全一致。首次 `--build` 需联网拉取基础镜像并安装依赖，默认 npm 源不可达时在 `.env` 设 `NPM_REGISTRY=https://registry.npmmirror.com`。
-
-| 员工登录与演示快捷角色 | 调度员今日概览（8 票真实数据） |
-| --- | --- |
-| ![员工登录](docs/screenshots/01-employee-login.png) | ![调度员概览](docs/screenshots/02-dispatcher-overview.png) |
-| **收件人包裹列表** | **AI 客服（附履约依据）** |
-| ![收件人包裹](docs/screenshots/03-recipient-parcels.png) | ![AI 客服](docs/screenshots/04-ai-support.png) |
-
-接口文档见 `http://127.0.0.1:5173/api-docs.html`（![Swagger UI](docs/screenshots/05-swagger-ui.png)）。
-
-## 一键复跑全栈本地演示速查
-
-按以下 4 个终端即可完整跑通后端（MySQL + Redis + Spring Boot）、AI 客服（Python FastAPI/LangGraph）与前端界面（Vue 3 + Vite）：
+从仓库根目录执行已启动场景检查，或复跑 CI 使用的独立冒烟。
 
 ```powershell
-# 1. 启动隔离容器（MySQL 8.4 + Redis 7；先复制 .env.example 为 .env 并设本地密码）
-docker compose up -d --wait mysql redis
-
-# 2. 启动 Python AI 客服服务（18081）
-Set-Location ai-agent-service
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:JAVA_CORE_BASE_URL='http://127.0.0.1:18080'
-$env:INTERNAL_SERVICE_TOKEN='local-ai-internal-token'
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 18081
-
-# 3. 启动 Java 核心服务（18080 / 8080，含演示员工与收件人账号）
-Set-Location ..\delivery
-.\mvnw.cmd '-Dspring-boot.run.profiles=local,identity-demo,recipient-demo,demo-showcase' spring-boot:run
-
-# 4. 启动前端（5173）
-Set-Location ..\web
-npm ci; npm run dev
+pwsh -File scripts/demo.ps1 -Action Check
+pwsh -File scripts/demo.ps1 -Action Smoke -WebPort 5533
 ```
 
-- **离线验收命令**：Java 后端 `.\mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' verify`（202 项）；Python AI `.\.venv\Scripts\python.exe -m pytest`（26 项）与 `.\.venv\Scripts\python.exe eval\run_eval.py`（120 用例）；前端 `node --test tests/*.test.*`（49 项）与 `npm run build`。
+脚本首次生成独立的 `.env.demo`、随机凭据、MySQL 库和数据卷。同一配置可重复运行。Compose 项目为 `delivery-interview-a`，MySQL、Redis、Java 和 Python 仅在容器网络内开放，Web 默认监听 [127.0.0.1:5517](http://127.0.0.1:5517)。首次装载前可加 `-SetupOnly` 检查五个服务的健康状态。Web 端口冲突时，初次运行可指定 `-WebPort 5527`，已有配置可编辑其中的 `WEB_HOST_PORT` 后重跑。
+
+冒烟使用随机项目名、临时随机配置和空 MySQL 卷，等待五个服务健康，经 nginx 校验员工登录与造数、收件人 OTP 登录、查件和规则客服。使用空闲端口，结束后自动清理本次项目。CI 失败时可下载 `compose-smoke-diagnostics`，其中记录步骤、HTTP 状态和脱敏后的服务日志分类。
+
+浏览器复验时，记录操作员扫码前后的调度待办数、收件人轨迹，以及关趟被拦截时提示的未结运单。Compose 冒烟的查件样例为已签收的 `000726080001`。其结果记录在 CI 或本机冒烟日志，返站操作以对应批次的浏览器与数据库验收记录为准。
+
+- 在员工登录页选择江岸调度员、配送员小陈或网点操作员，再手输 `.env.demo` 中的 `DELIVERY_DEMO_TEMPORARY_PASSWORD`。数据库中的账号密码保留在对应场景里。初始化后请保留配置文件。已有账号凭据不匹配时，使用原配置或建立新场景。
+- 在收件人页以张先生和李女士分别登录。并行演示使用普通窗口和无痕窗口。可查看张先生的 `000726080001` 签收记录，点击「查看签收凭证」打开合成样例，再从本票详情发起 AI 客服问答。默认使用规则客服，首次启动无需模型密钥。启用可选模型时，在专用配置文件同时填写 `LLM_API_KEY` 和 `LLM_MODEL`，按需配置 `LLM_PROXY`。
+- 状态检查逐票核对入站、有效实收、约定、草案和履约事件。001 已签收，002 在途，003 和 004 待返站，005 和 006 已发布待领，007 和 008 留在草案。路由、入站、实收、发布、领件、妥投和失败登记走真实业务 API。上门约定与签收样例链接由种子脚本写入合成库。北京时间跨日会创建当天的演示班次，前一天的待领授权按原规则过期，重跑保留已发生的操作。
+- 若要演示结算，装载运单后运行 `pwsh -File scripts/seed-settlement-demo.ps1 -EnvFile .env.demo`。脚本通过现有结算入口为 001 计提派费，为 007 追加合成扣减和申诉冲正。调度员可在「运单」中打开任意一票并选「结算流水」核对金额和原流水 ID，在「结算与冲正」查看筛选汇总及对账差异。返站和隔离待办从调度概览进入对应运单列表。 [调度概览截图](docs/screenshots/02-dispatcher-overview.png)
+- 演示 Swagger 入口为 [API 文档](http://127.0.0.1:5517/api-docs.html)。`/api/v1/system/metrics` 和 `/api/v1/system/prometheus` 需要网点调度员会话。
+
+如需一起复验派费，在演示场景已装载后运行以下命令，再用调度员账号进入「结算与冲正」，查询 `000726080007` 的扣减和冲正。将配置文件名和端口替换为当前场景使用的值。
+
+```powershell
+$credentialLine = Select-String -LiteralPath .env.demo -Pattern '^DELIVERY_DEMO_TEMPORARY_PASSWORD='
+$demoPassword = ($credentialLine.Line -split '=', 2)[1]
+& ./scripts/seed-settlement-demo.ps1 -ApiPort 5517 -DemoPassword $demoPassword
+Remove-Variable credentialLine, demoPassword
+```
+
+造数中断时先运行 `-Action Check` 查看逐票状态。已有部分装载的场景会停止写入，可用以下命令创建一个新的隔离库和卷。命令会显示切换目标和保留的旧卷，也会输出接续使用的新配置文件名。
+
+```powershell
+pwsh -File scripts/demo.ps1 -Action Reset -EnvFile .env.demo
+# 将下例换成上条命令输出的文件名
+pwsh -File scripts/demo.ps1 -Action Check -EnvFile .env.demo-<场景ID>
+```
+
+切换回旧数据前先用当前场景的 `--env-file` 执行 `docker compose -p delivery-interview-a -f compose.demo.yaml down`，再对旧配置运行 `-Action Up -EnvFile <旧配置文件>`。保留两份配置与两个数据卷。Windows PowerShell 5.1 用户可从已安装的 PowerShell 7 运行上述 `pwsh` 命令。
+
+## 本机源码联调
+
+完整合成场景使用上面的 Compose 演示。源码联调可沿用「本地开工冒烟」的 Java 和 Vite 命令。需要运行 Python 客服时，向 Java 和 Python 提供同一随机 `INTERNAL_SERVICE_TOKEN`，向 Java 提供另一独立随机 `AI_SUPPORT_SCOPE_SECRET`，再设置 `AI_SUPPORT_ENABLED=true`。两个凭据均至少 32 字符。Python 启动命令和可选模型配置见 [AI 客服说明](ai-agent-service/README.md)。
+
+- **离线验收命令**：Java 后端 `.\mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' verify`，Linux CI 使用同仓库的 `bash ./mvnw`；Python AI `python -m pytest` 与 `python eval/run_eval.py --mode offline`；前端 `node --test tests/*.test.*` 与 `npm run build`。测试数量以当次报告为准。 [CI 工作流](.github/workflows/ci.yml)
 - **已知边界（真实外部联调保留项）**：真实硬件扫码枪、真实承运商签名密钥、高德实网、外部 RocketMQ Broker / XXL-JOB 管理端以及生产大模型 API Key 需在接入真实环境后补充联调。

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { ApiError, requestJson } from './api'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ApiError, requestJson, showcaseAvailable } from './api'
 import { deliveryProofLink, startEtaRefresh, type ActualDelivery, type EtaEstimate, type StaffEstimate } from './etaApi'
 import { createStationTime } from './stationTime'
 
@@ -17,7 +17,13 @@ const busy = ref(false)
 const failed = ref(false)
 const estimate = computed(() => props.parcelId ? staff.value : props.estimate)
 const actual = computed(() => props.parcelId ? staff.value?.actualDelivery : props.actualDelivery)
-const proofLink = computed(() => deliveryProofLink(actual.value?.proofUrl))
+const sampleProofPath = '/demo-proof/signoff-sample'
+const rawProofLink = computed(() => deliveryProofLink(actual.value?.proofUrl))
+const showSample = ref(false)
+const proofLink = computed(() => rawProofLink.value === sampleProofPath && !showSample.value ? null : rawProofLink.value)
+watch(rawProofLink, link => {
+  if (link === sampleProofPath) void showcaseAvailable().then(enabled => { showSample.value = enabled })
+}, { immediate: true })
 let stopRefresh: (() => void) | undefined
 let pending: AbortController | undefined
 

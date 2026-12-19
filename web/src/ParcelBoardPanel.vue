@@ -2,14 +2,17 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError } from './api'
 import EtaPanel from './EtaPanel.vue'
+import ParcelTracePanel from './ParcelTracePanel.vue'
+import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
+import TripPositionPanel from './TripPositionPanel.vue'
 import { batchStaffEstimates, type EtaEstimate } from './etaApi'
 import { createStationTime } from './stationTime'
 import {
-  actorLabel, BUCKETS, bucketOf, eventTitle, listStaffParcels, sortRows, stageMeta,
-  type BoardRow, type BucketKey,
+  actorLabel, DISPLAY_STATES, displayMeta, eventTitle, holderLabel, listStaffParcels, sortRows,
+  type BoardRow, type DisplayState, type ParcelActivity, type ParcelFilter,
 } from './parcelBoard'
 
-const props = withDefaults(defineProps<{ initialBucket?: BucketKey }>(), { initialBucket: 'all' })
+const props = defineProps<{ initialFilter?: ParcelFilter }>()
 const emit = defineEmits<{ (e: 'session-expired'): void }>()
 const stationTime = createStationTime()
 
@@ -25,11 +28,15 @@ const INBOUND_LABEL: Record<string, string> = {
 const rows = ref<BoardRow[]>([])
 const loading = ref(true)
 const error = ref('')
-const bucket = ref<BucketKey>(props.initialBucket)
+type StateSelection = DisplayState | 'all'
+const bucket = ref<StateSelection>(props.initialFilter?.displayState ?? 'all')
 const detail = ref<BoardRow | null>(null)
+const detailView = ref<'tracking' | 'settlement'>('tracking')
 const query = ref('')
 const area = ref('')
-const filters = ref({ q: '', area: '' })
+const activity = ref<ParcelActivity | ''>(props.initialFilter?.activity ?? '')
+const businessDate = ref(props.initialFilter?.businessDate ?? '')
+const filters = ref({ q: '', area: '', activity: activity.value, businessDate: businessDate.value })
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
@@ -44,7 +51,7 @@ const narrow = ref(narrowQuery?.matches ?? false)
 function syncNarrow() { narrow.value = narrowQuery?.matches ?? false }
 narrowQuery?.addEventListener('change', syncNarrow)
 
-const buckets = BUCKETS
+const buckets: { key: StateSelection; label: string }[] = [{ key: 'all', label: '全部' }, ...DISPLAY_STATES]
 const visible = computed(() => sortRows(rows.value, sortDir.value))
 
 function toggleSort() {
@@ -52,11 +59,24 @@ function toggleSort() {
 }
 
 function applyFilters() {
-  filters.value = { q: query.value, area: area.value }
+  filters.value = { q: query.value, area: area.value, activity: activity.value, businessDate: businessDate.value }
   void load(1)
 }
 
-watch(bucket, () => { void load(1) })
+function selectState(state: StateSelection) {
+  if (state === bucket.value) return
+  bucket.value = state
+  void load(1)
+}
+
+watch(() => props.initialFilter, initialFilter => {
+  bucket.value = initialFilter?.displayState ?? 'all'
+  query.value = ''
+  area.value = ''
+  activity.value = initialFilter?.activity ?? ''
+  businessDate.value = initialFilter?.businessDate ?? ''
+  applyFilters()
+})
 
 function etaLabel(row: BoardRow) {
   const estimate = row.parcel.estimate ?? etaByParcel.value[row.parcelId]
@@ -74,7 +94,13 @@ async function load(targetPage = page.value) {
   error.value = ''
   closeDetail()
   try {
-    const params = { ...filters.value, status: bucket.value, pageSize: pageSize.value }
+    const { q, area, activity, businessDate } = filters.value
+    const state = bucket.value
+    const facts: ParcelFilter = activity ? { activity, businessDate } : {}
+    const params = {
+      ...facts, q, area, pageSize: pageSize.value,
+      displayState: state === 'all' ? undefined : state,
+    }
     let result = await listStaffParcels({ ...params, page: targetPage }, request.signal)
     const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize))
     if (result.page > lastPage) {
@@ -87,13 +113,12 @@ async function load(targetPage = page.value) {
     etaByParcel.value = {}
     rows.value = result.items.map(parcel => {
       const last = parcel.events.at(-1)
-      const key = bucketOf(parcel.status, last?.type)
-      const meta = stageMeta(key)
+      const meta = displayMeta(parcel.displayState)
       return {
         parcel,
         parcelId: parcel.parcelId,
         waybillNo: parcel.waybillNo,
-        bucket: key,
+        bucket: parcel.displayState,
         stageLabel: meta.label,
         tone: meta.tone,
         latestTitle: eventTitle(last?.type),
@@ -133,6 +158,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 async function openDetail(row: BoardRow) {
+  detailView.value = 'tracking'
   detail.value = row
   await nextTick()
   closeBtn.value?.focus()
@@ -173,6 +199,12 @@ onUnmounted(() => {
         placeholder="运单号 / 收件人 / 手机尾号 / 地址"
       />
       <input v-model="area" aria-label="片区 ID 或名称" placeholder="片区 ID 或名称" />
+      <select v-model="activity" aria-label="履约发生量">
+        <option value="">全部日期</option>
+        <option value="RECEIVED">有效入站</option>
+        <option value="DELIVERED">实际签收</option>
+      </select>
+      <input v-if="activity" v-model="businessDate" type="date" aria-label="发生日期（北京时间）" required />
       <button type="submit">搜索</button>
       <span v-if="!loading && !error" class="muted board-count">共 {{ total }} 票</span>
     </form>
@@ -184,7 +216,7 @@ onUnmounted(() => {
           :key="item.key"
           type="button"
           :aria-current="bucket === item.key ? 'true' : undefined"
-          @click="bucket = item.key"
+          @click="selectState(item.key)"
         >
           <span>{{ item.label }}</span>
         </button>
@@ -194,14 +226,15 @@ onUnmounted(() => {
         <div v-if="loading" class="skeleton-stack" role="status" aria-label="正在读取运单">
           <div class="skeleton skeleton-line" v-for="n in 5" :key="n" />
         </div>
-        <p v-else-if="!visible.length" class="empty-state">📭 该状态下暂无匹配的运单。</p>
-        <table v-else class="board-table">
+        <p v-else-if="!error && !visible.length" class="empty-state">暂无符合筛选条件的运单。</p>
+        <table v-else-if="!error" class="board-table">
           <thead>
             <tr>
               <th scope="col">运单号</th>
               <th scope="col">收件人</th>
               <th scope="col">收件地址</th>
               <th scope="col">状态</th>
+              <th scope="col">当前保管方</th>
               <th scope="col">最新进度</th>
               <th scope="col">预计送达</th>
               <th scope="col">片区</th>
@@ -219,12 +252,13 @@ onUnmounted(() => {
               tabindex="0"
               :class="{ selected: detail?.parcelId === row.parcelId }"
               @click="openDetail(row)"
-              @keydown.enter="openDetail(row)"
+              @keydown.enter.prevent="openDetail(row)"
             >
               <td><code class="waybill-code" translate="no">{{ row.waybillNo }}</code></td>
               <td>{{ row.parcel.recipientName || '—' }}<br v-if="row.parcel.maskedPhone" />{{ row.parcel.maskedPhone }}</td>
               <td class="cell-addr" :title="row.address">{{ row.address }}</td>
               <td><span class="badge" :class="`badge--${row.tone}`">{{ row.stageLabel }}</span></td>
+              <td>{{ holderLabel(row.parcel.holder) }}</td>
               <td>{{ row.latestTitle }}</td>
               <td class="cell-eta">{{ etaLabel(row) }}</td>
               <td>{{ row.areaName }}</td>
@@ -243,34 +277,46 @@ onUnmounted(() => {
             <strong translate="no">{{ detail.waybillNo }}</strong>
             <button type="button" ref="closeBtn" aria-label="关闭详情" @click="closeDetail">✕</button>
           </header>
-          <template v-if="detail">
+          <div class="drawer-views" role="group" aria-label="运单详情内容">
+            <button type="button" :aria-pressed="detailView === 'tracking'" @click="detailView = 'tracking'">履约详情</button>
+            <button type="button" :aria-pressed="detailView === 'settlement'" @click="detailView = 'settlement'">结算流水</button>
+          </div>
+          <template v-if="detailView === 'tracking'">
             <p class="detail-meta">入站状态：{{ detail.inboundLabel }}</p>
+            <p class="detail-meta">当前保管方：{{ holderLabel(detail.parcel.holder) }}</p>
             <p class="detail-meta">片区：{{ detail.areaName }}</p>
             <p v-if="detail.parcel.recipientName || detail.parcel.maskedPhone" class="detail-meta">
               收件人：{{ detail.parcel.recipientName }} {{ detail.parcel.maskedPhone }}
             </p>
             <p class="detail-meta">收件地址：{{ detail.address }}</p>
             <p v-if="detail.bucket === 'OUT_FOR_DELIVERY'" class="detail-meta">预计送达：{{ etaLabel(detail) }}</p>
+            <TripPositionPanel v-if="detail.bucket === 'OUT_FOR_DELIVERY'" :key="detail.parcelId"
+              :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
             <EtaPanel v-if="detail.bucket === 'DELIVERED'" :key="detail.parcelId" :parcel-id="detail.parcelId"
               @session-expired="emit('session-expired')" />
-            <h3 class="panel-title">物流详情</h3>
-            <p v-if="!detail.parcel.events.length" class="empty-state">暂无可公开的履约进度。</p>
-            <ol v-else class="v-timeline" aria-label="物流详情（北京时间）">
-              <li v-for="(event, index) in [...detail.parcel.events].reverse()" :key="index" class="v-node"
-                  :class="{ latest: index === 0, done: index > 0 }">
-                <span class="v-dot" aria-hidden="true" />
-                <div class="v-content">
-                  <div class="v-head">
-                    <strong>{{ eventTitle(event.type) }}</strong>
-                    <span v-if="index === 0" class="badge badge--blue">最新</span>
+            <ParcelTracePanel :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
+            <slot name="parcel-trace" :parcel-id="detail.parcelId" :waybill-no="detail.waybillNo">
+              <h3 class="panel-title">物流详情</h3>
+              <p v-if="!detail.parcel.events.length" class="empty-state">暂无履约事件。</p>
+              <ol v-else class="v-timeline" aria-label="物流详情（北京时间）">
+                <li v-for="(event, index) in [...detail.parcel.events].reverse()" :key="index" class="v-node"
+                    :class="{ latest: index === 0, done: index > 0 }">
+                  <span class="v-dot" aria-hidden="true" />
+                  <div class="v-content">
+                    <div class="v-head">
+                      <strong>{{ eventTitle(event.type) }}</strong>
+                      <span v-if="index === 0" class="badge badge--blue">最新</span>
+                    </div>
+                    <p v-if="event.actorName || event.actorRole" class="detail-meta">{{ actorLabel(event.actorName, event.actorRole) }}</p>
+                    <time :datetime="event.occurredAt">{{ stationTime.format(event.occurredAt) }}</time>
                   </div>
-                  <p v-if="event.actorName || event.actorRole" class="detail-meta">{{ actorLabel(event.actorName, event.actorRole) }}</p>
-                  <time :datetime="event.occurredAt">{{ stationTime.format(event.occurredAt) }}</time>
-                </div>
-              </li>
-            </ol>
-            <p class="tz-note">所有节点均按北京时间（UTC+08:00）展示。</p>
+                </li>
+              </ol>
+              <p class="tz-note">所有节点均按北京时间（UTC+08:00）展示。</p>
+            </slot>
           </template>
+          <SettlementLedgerPanel v-else :key="detail.parcelId" :waybill-no="detail.waybillNo"
+            @session-expired="emit('session-expired')" />
         </aside>
       </div>
     </div>
@@ -367,6 +413,12 @@ onUnmounted(() => {
   animation: board-fade var(--dur-enter, 240ms) var(--ease-out, ease-out);
 }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.drawer-views { display: flex; gap: 8px; margin-bottom: 12px; }
+.drawer-views button[aria-pressed="true"] {
+  background: var(--c-blue-soft);
+  color: var(--c-brand-strong);
+  font-weight: 600;
+}
 @media (max-width: 920px) {
   .board-layout, .board-layout.with-detail { grid-template-columns: 1fr; }
   .board-buckets { grid-auto-flow: column; grid-auto-columns: max-content; overflow-x: auto; }

@@ -46,17 +46,19 @@ class SettlementController {
 
     @GetMapping("/ledger")
     SettlementLedgerService.Page<SettlementLedgerService.Entry> ledger(@AuthenticationPrincipal EmployeePrincipal employee,
+            @RequestParam(required = false) String waybillNo,
             @RequestParam(required = false) Long workerId, @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate, @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize) {
-        return ledger.queryLedger(employee, workerId, startDate, endDate, page, pageSize);
+        return ledger.queryLedger(employee, workerId, startDate, endDate, waybillNo, page, pageSize);
     }
 
     @GetMapping("/summary")
     SettlementLedgerService.Summary summary(@AuthenticationPrincipal EmployeePrincipal employee,
+            @RequestParam(required = false) String waybillNo,
             @RequestParam(required = false) Long workerId, @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate) {
-        return ledger.querySummary(employee, workerId, startDate, endDate);
+        return ledger.querySummary(employee, workerId, startDate, endDate, waybillNo);
     }
 
     @PostMapping("/reconcile/run")

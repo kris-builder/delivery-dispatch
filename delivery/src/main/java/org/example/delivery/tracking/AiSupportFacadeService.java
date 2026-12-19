@@ -56,7 +56,8 @@ class AiSupportFacadeService {
         String stateSummary = status + "。";
         String summary = "运单 " + detail.waybillNo() + "，当前：" + stateSummary;
         var latestHandover = timeline.events().reversed().stream()
-                .filter(event -> !"REROUTE_REQUEST".equals(event.eventType())).findFirst();
+                .filter(event -> !List.of("REROUTE_REQUEST", "DELIVERY_FAILED", "STATION_PICKUP_READY")
+                        .contains(event.eventType())).findFirst();
         if (latestHandover.isPresent()) {
             var handover = latestHandover.orElseThrow();
             summary += " 最近可核验记录：" + handover.occurredAt() + " " + handover.label() + "。";
@@ -78,8 +79,41 @@ class AiSupportFacadeService {
         var facts = new AiParcelFacts(detail.parcelId(), detail.waybillNo(), custody.stage(), custody.holderKind(),
                 custody.holderUnitId(), custody.holderWorkerId(), custody.holderPointId(), detail.agreedMethod(),
                 pickup.status(), openExceptions, latest, eta.eta(), eta.actualDelivery(),
-                new BusinessContact(contactName, contactPhone), stateSummary);
+                new BusinessContact(contactName, contactPhone), stateSummary, latestHandover.orElse(null),
+                failureReason(parcelId, custody.stage()), approvedDamage(parcelId));
         return new Snapshot(facts, timeline, eta, pickup, manual);
+    }
+
+    private String failureReason(long parcelId, String stage) {
+        if (!List.of("PENDING_STATION_RETURN", "STATION_RETURNED", "RETURNED_UPSTREAM").contains(stage)) {
+            return null;
+        }
+        return jdbc.sql("""
+                SELECT CASE WHEN a.reason_code IN ('RECIPIENT_UNREACHABLE', 'ACCESS_BLOCKED')
+                    THEN a.reason_code ELSE '' END
+                FROM parcel_event e
+                LEFT JOIN delivery_attempt a ON a.event_id = e.id AND a.parcel_id = e.parcel_id
+                    AND a.result_code = 'FAILED'
+                WHERE e.parcel_id = :id AND e.event_type IN (
+                    'DELIVERY_FAILED', 'COURIER_PICKED_UP', 'COURIER_LOAD_RETURNED', 'STATION_TRANSFER_SENT'
+                )
+                ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1
+                """).param("id", parcelId).query(String.class).optional()
+                .filter(reason -> !reason.isEmpty()).orElse(null);
+    }
+
+    private String approvedDamage(long parcelId) {
+        boolean approved = jdbc.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM parcel_exception e JOIN exception_action a ON a.exception_id = e.id
+                    WHERE e.parcel_id = :id AND e.kind = 'DAMAGED' AND e.status = 'APPROVED_CONTINUE'
+                      AND a.action_type = 'RECIPIENT_APPROVED_CONTINUE' AND a.actor_id IS NOT NULL
+                      AND JSON_UNQUOTE(JSON_EXTRACT(a.details, '$.damageScope')) = 'OUTER_PACKAGING'
+                      AND JSON_TYPE(JSON_EXTRACT(a.details, '$.evidenceRef')) = 'STRING'
+                      AND TRIM(JSON_UNQUOTE(JSON_EXTRACT(a.details, '$.evidenceRef'))) <> ''
+                )
+                """).param("id", parcelId).query(Boolean.class).single();
+        return approved ? "APPROVED_CONTINUE" : null;
     }
 
     private Custody custody(long parcelId) {
@@ -215,7 +249,8 @@ class AiSupportFacadeService {
     record AiParcelFacts(String parcelId, String waybillNo, String stage, String holderKind, String holderUnitId,
                          String holderWorkerId, String holderPointId, String agreedMethod, String pickupStatus,
                          List<String> openExceptions, TimelineEvent latestEvent, EstimatedWindow eta,
-                         ActualDelivery actualDelivery, BusinessContact businessContact, String statusSummary) {}
+                         ActualDelivery actualDelivery, BusinessContact businessContact, String statusSummary,
+                         TimelineEvent latestHandover, String failureReason, String damageResolution) {}
     record AiTimelineView(List<TimelineEvent> events) {}
     record TimelineEvent(String eventId, String eventType, String label, OffsetDateTime occurredAt) {}
     record AiEtaView(EstimatedWindow eta, ActualDelivery actualDelivery) {}

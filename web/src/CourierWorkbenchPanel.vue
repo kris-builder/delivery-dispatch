@@ -381,15 +381,15 @@ function simulateIntercept() {
 type DeliverySubmission = { parcelId: string; waybillNo: string; reason: FailureReason | null; key: string }
 const pendingDelivery = ref<DeliverySubmission | null>(null)
 const tripGroups = computed(() => [
-  { label: '派送中', items: (trip.value?.items ?? []).filter(item => item.stage === 'OUT_FOR_DELIVERY') },
-  { label: '待返站', items: (trip.value?.items ?? []).filter(item => item.stage === 'PENDING_STATION_RETURN') },
-  { label: '已处理', items: trip.value?.processedItems ?? [] },
+  { key: 'OUT_FOR_DELIVERY', label: '派送中', items: (trip.value?.items ?? []).filter(item => item.stage === 'OUT_FOR_DELIVERY') },
+  { key: 'PENDING_STATION_RETURN', label: '待返站', items: (trip.value?.items ?? []).filter(item => item.stage === 'PENDING_STATION_RETURN') },
+  { key: 'PROCESSED', label: '已处理', items: trip.value?.processedItems ?? [] },
 ])
 // 展示层：待送按接手时间升序（最紧急在前）并支持地址/运单号筛单；tripGroups 原始数据不变。
 const visibleTripGroups = computed(() => {
   const keyword = deliveryFilter.value.trim().toLowerCase()
   return tripGroups.value.map(group => {
-    if (group.label !== '待送') return group
+    if (group.key !== 'OUT_FOR_DELIVERY') return group
     const sorted = [...group.items].sort((a, b) => Date.parse(a.pickedUpAt) - Date.parse(b.pickedUpAt))
     if (!keyword) return { ...group, items: sorted }
     return {
@@ -1288,23 +1288,23 @@ function goToPage(nextPage: number) {
       <p v-else-if="deliveryFilter.trim() && visibleTripGroups.every(group => !group.items.length)" class="empty-note">
         没有匹配「{{ deliveryFilter.trim() }}」的待送运单。
       </p>
-      <section v-for="group in visibleTripGroups.filter(group => group.items.length)" :key="group.label" class="trip-group">
+      <section v-for="group in visibleTripGroups.filter(group => group.items.length)" :key="group.key" class="trip-group">
         <div class="group-head">
           <h4>{{ group.label }}</h4>
           <span
             class="badge"
-            :class="group.label === '待送' ? 'badge--orange' : group.label === '待返站' ? 'badge--red' : 'badge--green'"
+            :class="group.key === 'OUT_FOR_DELIVERY' ? 'badge--orange' : group.key === 'PENDING_STATION_RETURN' ? 'badge--red' : 'badge--green'"
           >
-            {{ group.label === '待送' ? '派送中' : group.label === '待返站' ? '失败待返站' : '已结清' }} · {{ group.items.length }}
+            {{ group.key === 'OUT_FOR_DELIVERY' ? '派送中' : group.key === 'PENDING_STATION_RETURN' ? '失败待返站' : '已结清' }} · {{ group.items.length }}
           </span>
         </div>
-        <ul class="parcel-list" :data-testid="group.label === '待送' ? 'trip-items' : undefined">
+        <ul class="parcel-list" :data-testid="group.key === 'OUT_FOR_DELIVERY' ? 'trip-items' : undefined">
         <li v-for="item in group.items" :key="item.tripParcelId">
           <div class="row-top">
             <code class="waybill">{{ item.waybillNo }}</code>
             <span v-if="item.area" class="tag">{{ item.area.name }}</span>
             <span
-              v-if="group.label === '待送' && signAge(item)"
+              v-if="group.key === 'OUT_FOR_DELIVERY' && signAge(item)"
               class="badge"
               :class="signAge(item)?.tone === 'red' ? 'badge--red' : 'badge--orange'"
             >
@@ -1323,12 +1323,12 @@ function goToPage(nextPage: number) {
             接手时间 <time :datetime="item.pickedUpAt">{{ stationTime.format(item.pickedUpAt) }}</time>
             · 有效投递尝试 {{ item.attemptCount }} 次
           </p>
-          <div v-if="group.label === '待送' && item.deliveryMethod === 'HOME'" class="mode-actions">
+          <div v-if="group.key === 'OUT_FOR_DELIVERY' && item.deliveryMethod === 'HOME'" class="mode-actions">
             <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="startDelivery(item, null)">确认交给收件人</button>
             <button type="button" :disabled="sendingDelivery || !!pendingDelivery"
               @click="failureDraft = { parcelId: item.parcelId, reason: '' }">登记投递失败</button>
           </div>
-          <form v-if="failureDraft?.parcelId === item.parcelId && group.label === '待送'" class="mode-actions"
+          <form v-if="failureDraft?.parcelId === item.parcelId && group.key === 'OUT_FOR_DELIVERY'" class="mode-actions"
             @submit.prevent="failureDraft.reason && startDelivery(item, failureDraft.reason)">
             <label>
               失败原因
