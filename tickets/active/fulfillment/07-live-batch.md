@@ -19,6 +19,7 @@
 - 前端 `node --test 'tests/*.test.*'` 55 项及 `npm run build` 通过。客服 pytest 62 项和离线合成回归 120/120 通过。文档目录检查通过。
 - 独立 Compose 使用 `-SetupOnly`，不装载历史订单。Edge 执行 `node web/tests/live-batch.e2e.mjs`，两批 LIVE-520978730036、LIVE-937349589540 从预报 0 实收到三张签收回执。首批模拟提交后丢响应，刷新重试得到原批。重复扫码、人工补分、三票领取、2/3 关趟拒绝、3/3 关趟成功、末票重发、调度追溯、张先生可见家人代收及看不到李女士运单均通过。
 - 测试通过 MySQL 只读查询核对每批 3 条有效分拣、3 票各 1 笔派费共 4.50 元。分拣记录与派费不等同工资。截图保存在本地 logs/live-batch-screens，环境、密码和日志不提交。
+- PR [#44](https://github.com/kris-builder/delivery-dispatch/pull/44) 首轮历史场景冒烟仍断言旧的“当面”文案。改为同时核对查件 SELF、客服事实 SELF 和本人签收回答。独立执行 `scripts/demo.ps1 -Action Smoke -WebPort 5589` 通过并已清理临时项目。Wave1 跨模块签收回归单独通过。
 - 未验实际扫码枪、外部模型、短信、生产部署和外部消息中间件。核验额度限单 JVM。取件码以外的站长人工交接保留，依赖现场核验。
 
 ## Review 发现
