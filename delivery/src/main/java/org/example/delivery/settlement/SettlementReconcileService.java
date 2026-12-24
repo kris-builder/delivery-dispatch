@@ -19,11 +19,22 @@ public class SettlementReconcileService {
     }
 
     public Result run(EmployeePrincipal employee, LocalDate date, boolean autoCompensate) {
-        return reconcile(SettlementLedgerService.dispatcher(employee), date, autoCompensate);
+        return run(employee, date, autoCompensate, false);
+    }
+
+    public Result run(EmployeePrincipal employee, LocalDate date, boolean autoCompensate, boolean allowToday) {
+        return reconcile(SettlementLedgerService.dispatcher(employee), date, autoCompensate, allowToday);
     }
 
     Result reconcile(long network, LocalDate date, boolean autoCompensate) {
-        if (date == null || !date.isBefore(BeijingTime.now().toLocalDate()) || date.getYear() < 1000) {
+        return reconcile(network, date, autoCompensate, false);
+    }
+
+    Result reconcile(long network, LocalDate date, boolean autoCompensate, boolean allowToday) {
+        LocalDate today = BeijingTime.now().toLocalDate();
+        boolean validDate = date != null && date.getYear() >= 1000
+                && (allowToday ? !date.isAfter(today) : date.isBefore(today));
+        if (!validDate) {
             throw SettlementLedgerService.invalid();
         }
         var facts = jdbc.sql(SettlementLedgerService.DELIVERY_SOURCE + """
