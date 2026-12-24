@@ -55,6 +55,7 @@ pwsh -File scripts/demo.ps1
 | 查技术栈、部署、事务和技术取舍 | [架构设计](docs/ARCHITECTURE.md)。 |
 | 查 ER 图、字段、索引和写入约束 | [数据库设计](docs/DATABASE.md)。 |
 | 查 API、登录权限、异常日志和测试要求 | [工程规范](docs/ENGINEERING.md)。 |
+| 看 6 场景实测并发、缓存对照与故障恢复数据 | [并发与性能对照实验报告](docs/PERFORMANCE_EXPERIMENTS.md)（`.\perf\run-experiments.ps1` 一键复现）。 |
 | 查各模块的任务入口 | [模块规格索引](docs/specs/README.md)，实施顺序见路线图。 |
 | 了解 AI 在这个项目里怎样开工和交付 | [AGENTS.md](AGENTS.md)，供 AI 每轮开工时读取。 |
 
