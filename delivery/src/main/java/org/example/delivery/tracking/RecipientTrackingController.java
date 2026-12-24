@@ -2,6 +2,7 @@ package org.example.delivery.tracking;
 
 import java.util.Set;
 
+import org.example.delivery.fulfillment.DeliveryProofService;
 import org.example.delivery.identity.RecipientPrincipal;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.CacheControl;
@@ -43,15 +44,30 @@ class RecipientTrackingController {
     }
 
     @GetMapping("/api/v1/me/parcels/{parcelId}/proof")
-    ResponseEntity<?> proof(@AuthenticationPrincipal RecipientPrincipal recipient, @PathVariable long parcelId) {
-        var file = parcels.detail(recipient.normalizedPhone(), parcelId)
-                .map(RecipientParcels.Detail::actualDelivery)
-                .flatMap(actual -> parcels.proofFile(parcelId, actual.proofKey()));
-        if (file.isEmpty()) return missingParcel();
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .header("Content-Disposition", "attachment; filename=delivery-proof")
-                .body(new org.springframework.core.io.FileSystemResource(file.get()));
+    ResponseEntity<?> proof(@AuthenticationPrincipal RecipientPrincipal recipient, @PathVariable long parcelId,
+                            @RequestParam(defaultValue = "false") boolean download) {
+        var detail = parcels.detail(recipient.normalizedPhone(), parcelId);
+        if (detail.isEmpty() || detail.get().actualDelivery() == null) {
+            return missingParcel();
+        }
+        var resolved = parcels.resolveProof(parcelId, detail.get().actualDelivery().proofKey());
+        return switch (resolved.status()) {
+            case AVAILABLE -> {
+                String disposition = (download || resolved.extension() == null) ? "attachment" : "inline";
+                String filename = resolved.extension() == null
+                        ? "delivery-proof" : "delivery-proof." + resolved.extension();
+                yield ResponseEntity.ok()
+                        .cacheControl(CacheControl.noStore())
+                        .header("X-Content-Type-Options", "nosniff")
+                        .header("Content-Security-Policy", "default-src 'none'")
+                        .contentType(MediaType.parseMediaType(resolved.mediaType()))
+                        .header("Content-Disposition", disposition + "; filename=\"" + filename + "\"")
+                        .body(new org.springframework.core.io.FileSystemResource(resolved.file()));
+            }
+            case EXPIRED -> throw new ApiProblems.Failure(HttpStatus.GONE, "PROOF_EXPIRED", "签收凭证已过期失效。");
+            case REVOKED -> throw new ApiProblems.Failure(HttpStatus.GONE, "PROOF_REVOKED", "签收凭证已被网点作废。");
+            case MISSING -> missingParcel();
+        };
     }
 
     @GetMapping("/api/v1/me/parcels/{parcelId}/pickup-code")

@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import TripStopOrderPanel from './TripStopOrderPanel.vue'
 import TripPositionReport from './TripPositionReport.vue'
 import { type ApiConflict, ApiError, postJson, requestJson } from './api'
-import { failureReasons, type FailureReason, needsDeliveryRetry, recordDelivery } from './courierDeliveryApi'
+import { failureReasons, type FailureReason, needsDeliveryRetry, recordDelivery, uploadDeliveryProof } from './courierDeliveryApi'
 import { createStationTime, formatShiftCode } from './stationTime'
 
 interface Area {
@@ -373,8 +373,10 @@ function triggerSimulatedScan() {
   queueScan()
 }
 
-type DeliverySubmission = { parcelId: string; waybillNo: string; reason: FailureReason | null; key: string; signType: 'SELF' | 'FAMILY' | 'GUARD' }
+type DeliverySubmission = { parcelId: string; waybillNo: string; reason: FailureReason | null; key: string; signType: 'SELF' | 'FAMILY' | 'GUARD'; proofUrl?: string | null }
 const signTypes = ref<Record<string, 'SELF' | 'FAMILY' | 'GUARD'>>({})
+const proofKeys = ref<Record<string, string>>({})
+const uploadingProofs = ref<Record<string, boolean>>({})
 const pendingDelivery = ref<DeliverySubmission | null>(null)
 const tripGroups = computed(() => [
   { key: 'OUT_FOR_DELIVERY', label: '派送中', items: (trip.value?.items ?? []).filter(item => item.stage === 'OUT_FOR_DELIVERY') },
@@ -404,9 +406,16 @@ async function submitDelivery(submission: DeliverySubmission) {
   sendingDelivery.value = true
   deliveryFeedback.value = ''
   try {
-    const result = await recordDelivery(submission.parcelId, submission.reason, submission.key, submission.signType)
+    const result = await recordDelivery(
+      submission.parcelId,
+      submission.reason,
+      submission.key,
+      submission.signType,
+      submission.proofUrl,
+    )
     pendingDelivery.value = null
     failureDraft.value = null
+    delete proofKeys.value[submission.parcelId]
     const signed = { SELF: '已交给收件人。', FAMILY: '已登记家人代收。', GUARD: '已登记门卫或物业代收。' }
     deliveryFeedback.value = `${result.waybillNo} ${submission.reason ? '已登记失败，待返站。' : signed[submission.signType]}`
     emitToast(deliveryFeedback.value, submission.reason ? 'warning' : 'success')
@@ -419,12 +428,14 @@ async function submitDelivery(submission: DeliverySubmission) {
       pendingDelivery.value = null
       if (reason instanceof ApiError && reason.status === 409) {
         failureDraft.value = null
+        if (reason.code === 'PROOF_EXPIRED') delete proofKeys.value[submission.parcelId]
         deliveryFeedback.value = reason.message
         await runRefresh(page.value, {
           manual: false,
           fallbackError: '刷新当前趟次失败，请手动刷新。',
         })
       } else {
+        if (reason instanceof ApiError && reason.code === 'INVALID_PROOF_OWNER') delete proofKeys.value[submission.parcelId]
         handleApiError(reason, '投递登记失败。')
       }
     }
@@ -435,10 +446,38 @@ async function submitDelivery(submission: DeliverySubmission) {
   }
 }
 
+async function onProofFileChange(item: TripParcelItem, event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (!file) return
+  uploadingProofs.value[item.parcelId] = true
+  deliveryFeedback.value = ''
+  try {
+    const uploaded = await uploadDeliveryProof(item.parcelId, file)
+    proofKeys.value[item.parcelId] = uploaded.objectKey
+    emitToast(`${item.waybillNo} 签收凭证已上传，确认签收时将自动关联。`, 'success')
+  } catch (reason) {
+    handleApiError(reason, '签收凭证上传失败。')
+  } finally {
+    delete uploadingProofs.value[item.parcelId]
+    if (input) input.value = ''
+  }
+}
+
+function clearProof(parcelId: string) {
+  delete proofKeys.value[parcelId]
+}
+
 function startDelivery(item: TripParcelItem, reason: FailureReason | null) {
   if (pendingDelivery.value) return
-  void submitDelivery({ parcelId: item.parcelId, waybillNo: item.waybillNo, reason,
-    signType: signTypes.value[item.parcelId] ?? 'SELF', key: crypto.randomUUID() })
+  void submitDelivery({
+    parcelId: item.parcelId,
+    waybillNo: item.waybillNo,
+    reason,
+    signType: signTypes.value[item.parcelId] ?? 'SELF',
+    proofUrl: reason ? null : (proofKeys.value[item.parcelId] ?? null),
+    key: crypto.randomUUID(),
+  })
 }
 
 const groupedPending = computed(() => {
@@ -1327,7 +1366,17 @@ function goToPage(nextPage: number) {
                 <option value="GUARD">门卫或物业代收</option>
               </select>
             </label>
-            <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="startDelivery(item, null)">{{ signTypes[item.parcelId] ? '确认代收' : '确认交给收件人' }}</button>
+            <label class="proof-upload">签收凭证（可选）
+              <input type="file" accept="image/jpeg,image/png,image/webp"
+                :disabled="sendingDelivery || !!pendingDelivery || !!uploadingProofs[item.parcelId]"
+                @change="onProofFileChange(item, $event)" />
+            </label>
+            <span v-if="uploadingProofs[item.parcelId]" class="meta">正在上传凭证…</span>
+            <span v-else-if="proofKeys[item.parcelId]" class="meta">
+              已上传凭证
+              <button type="button" class="link-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="clearProof(item.parcelId)">移除</button>
+            </span>
+            <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery || !!uploadingProofs[item.parcelId]" @click="startDelivery(item, null)">{{ signTypes[item.parcelId] ? '确认代收' : '确认交给收件人' }}</button>
             <button type="button" :disabled="sendingDelivery || !!pendingDelivery"
               @click="failureDraft = { parcelId: item.parcelId, reason: '' }">登记投递失败</button>
           </div>

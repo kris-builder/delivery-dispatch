@@ -26,6 +26,9 @@ const handover = computed(() => {
 const rawProofLink = computed(() => deliveryProofLink(actual.value?.proofUrl))
 const showSample = ref(false)
 const proofLink = computed(() => rawProofLink.value === sampleProofPath && !showSample.value ? null : rawProofLink.value)
+const isProtectedProofImage = computed(() => !!proofLink.value && /^\/api\/v1\/(?:me|staff)\/parcels\/[1-9]\d*\/proof$/.test(proofLink.value))
+const proofImageFailed = ref(false)
+watch(proofLink, () => { proofImageFailed.value = false })
 watch(rawProofLink, link => {
   if (link === sampleProofPath) void showcaseAvailable().then(enabled => { showSample.value = enabled })
 }, { immediate: true })
@@ -75,9 +78,12 @@ defineExpose({ refresh })
       <strong>实际交付</strong>
       <p><time :datetime="actual.deliveredAt">{{ format(actual.deliveredAt) }}</time>（北京时间）</p>
       <p>{{ handover }}<span v-if="actual.destination"> · {{ actual.destination }}</span></p>
-      <p v-if="proofLink">
+      <div v-if="proofLink" class="proof-box">
         <a :href="proofLink" target="_blank" rel="noopener noreferrer">查看签收凭证</a>
-      </p>
+        <a v-if="isProtectedProofImage" :href="`${proofLink}?download=true`" target="_blank" rel="noopener noreferrer">下载原图</a>
+        <img v-if="isProtectedProofImage && !proofImageFailed" :src="proofLink" alt="签收凭证预览"
+          class="proof-thumb" loading="lazy" @error="proofImageFailed = true" />
+      </div>
       <p v-else-if="actual.proofRegistered">签收凭证已登记，请联系网点核验原件。</p>
     </div>
     <div v-else>
@@ -123,6 +129,17 @@ defineExpose({ refresh })
   min-height: 36px;
   padding: 5px 14px;
   font-size: 13px;
+  background: #fff;
+}
+.proof-box { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.proof-thumb {
+  display: block;
+  width: 100%;
+  max-width: 220px;
+  max-height: 150px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--c-blue-line, #bfdbfe);
   background: #fff;
 }
 </style>

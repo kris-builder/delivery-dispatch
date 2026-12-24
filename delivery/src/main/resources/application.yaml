@@ -1,6 +1,10 @@
 spring:
   application:
     name: delivery
+  servlet:
+    multipart:
+      max-file-size: 6MB
+      max-request-size: 6MB
   task:
     execution:
       # Keep Boot's applicationTaskExecutor for ETA refresh alongside the dedicated pools.

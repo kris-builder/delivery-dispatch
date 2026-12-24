@@ -75,6 +75,21 @@ export async function putJson<T>(path: string, data: unknown): Promise<T> {
   return writeJson<T>('PUT', path, data, {})
 }
 
+export async function postMultipart<T>(
+  path: string,
+  formData: FormData,
+  options: { signal?: AbortSignal } = {},
+): Promise<T> {
+  const csrf = await requestJson<{ headerName: string; token: string }>('/auth/csrf', { signal: options.signal })
+  const headers = new Headers({ [csrf.headerName]: csrf.token })
+  return requestJson<T>(path, {
+    method: 'POST',
+    headers,
+    body: formData,
+    signal: options.signal,
+  })
+}
+
 async function writeJson<T>(method: 'POST' | 'PATCH' | 'PUT', path: string, data: unknown, options: WriteOptions): Promise<T> {
   const csrf = await requestJson<{ headerName: string; token: string }>('/auth/csrf', { signal: options.signal })
   const headers = new Headers({ [csrf.headerName]: csrf.token })

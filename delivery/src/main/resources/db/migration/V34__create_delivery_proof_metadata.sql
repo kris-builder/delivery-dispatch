@@ -1,0 +1,21 @@
+CREATE TABLE delivery_proof (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    network_id BIGINT NOT NULL,
+    parcel_id BIGINT NOT NULL,
+    object_key VARCHAR(255) NOT NULL,
+    content_type VARCHAR(64) NOT NULL,
+    size_bytes BIGINT NOT NULL,
+    sha256_hex CHAR(64) NOT NULL,
+    uploaded_by BIGINT NOT NULL,
+    uploaded_at DATETIME(6) NOT NULL,
+    expires_at DATETIME(6) NOT NULL,
+    revoked_at DATETIME(6) NULL,
+    purged_at DATETIME(6) NULL,
+    CONSTRAINT fk_delivery_proof_network FOREIGN KEY (network_id) REFERENCES org_unit (id),
+    CONSTRAINT fk_delivery_proof_parcel FOREIGN KEY (parcel_id) REFERENCES parcel (id),
+    CONSTRAINT fk_delivery_proof_uploader FOREIGN KEY (uploaded_by) REFERENCES employee_account (id),
+    UNIQUE KEY uk_delivery_proof_parcel_key (parcel_id, object_key),
+    KEY ix_delivery_proof_object_key (object_key),
+    KEY ix_delivery_proof_purge_expiry (network_id, purged_at, expires_at),
+    KEY ix_delivery_proof_purge_revoked (network_id, purged_at, revoked_at)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;

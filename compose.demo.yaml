@@ -50,7 +50,10 @@ services:
       AI_SUPPORT_SCOPE_SECRET: ${AI_SUPPORT_SCOPE_SECRET:?set AI_SUPPORT_SCOPE_SECRET in .env}
       DELIVERY_DEMO_TEMPORARY_PASSWORD: ${DELIVERY_DEMO_TEMPORARY_PASSWORD:?set DELIVERY_DEMO_TEMPORARY_PASSWORD}
       DELIVERY_API_DOCS_ENABLED: ${DELIVERY_API_DOCS_ENABLED:-true}
+      DELIVERY_PROOF_ROOT: /data/delivery-proofs
       AI_SUPPORT_ENABLED: "true"
+    volumes:
+      - proof-demo-data:/data/delivery-proofs
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/api/v1/system/health/readiness"]
       interval: 5s
@@ -98,5 +101,9 @@ services:
 volumes:
   mysql-demo-data:
     name: "${COMPOSE_PROJECT_NAME}_mysql-demo-${DEMO_INSTANCE:-default}"
+    labels:
+      delivery.demo.instance: "${DEMO_INSTANCE:-default}"
+  proof-demo-data:
+    name: "${COMPOSE_PROJECT_NAME}_proof-demo-${DEMO_INSTANCE:-default}"
     labels:
       delivery.demo.instance: "${DEMO_INSTANCE:-default}"

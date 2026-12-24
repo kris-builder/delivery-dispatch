@@ -16,6 +16,9 @@ import org.springframework.web.bind.ServletRequestBindingException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import tools.jackson.databind.ObjectMapper;
 
 @RestControllerAdvice
@@ -33,6 +36,18 @@ public class ApiProblems {
     @ExceptionHandler(Failure.class)
     ResponseEntity<Problem> failure(Failure failure, HttpServletResponse response) {
         return response(response, failure.status, failure.code, failure.getMessage(), failure.conflicts);
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    ResponseEntity<Problem> uploadTooLarge(HttpServletResponse response) {
+        return response(response, HttpStatus.PAYLOAD_TOO_LARGE, "PROOF_TOO_LARGE",
+                "上传文件超过服务器允许的最大体积，请压缩后重试。");
+    }
+
+    @ExceptionHandler({MultipartException.class, MissingServletRequestPartException.class})
+    ResponseEntity<Problem> invalidMultipart(HttpServletResponse response) {
+        return response(response, HttpStatus.BAD_REQUEST, "INVALID_PROOF_FILE",
+                "请以表单文件方式上传有效的签收凭证。");
     }
 
     @ExceptionHandler({HttpMessageNotReadableException.class, ServletRequestBindingException.class,
