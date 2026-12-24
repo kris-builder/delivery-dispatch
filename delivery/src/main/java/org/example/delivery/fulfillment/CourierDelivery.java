@@ -31,9 +31,11 @@ public class CourierDelivery {
     private final CourierPickups pickups;
     private final ObjectMapper json;
     private final TripEta eta;
+    private final DeliveryProofService proofs;
 
     CourierDelivery(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events,
-                    CourierPickups pickups, ObjectMapper json, TripEta eta, OutboxEventService outbox) {
+                    CourierPickups pickups, ObjectMapper json, TripEta eta, OutboxEventService outbox,
+                    DeliveryProofService proofs) {
         this.outbox = outbox;
         this.jdbc = jdbc;
         this.operations = operations;
@@ -41,6 +43,7 @@ public class CourierDelivery {
         this.pickups = pickups;
         this.json = json;
         this.eta = eta;
+        this.proofs = proofs;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -169,6 +172,9 @@ public class CourierDelivery {
             details.put("signType", reason);
         } else if (reason != null) {
             details.put("reasonCode", reason);
+        }
+        if (action == Action.DELIVERED && proofUrl != null) {
+            proofs.validateAttachable(unit, parcelId, proofUrl);
         }
         long eventId = events.writeEvent(employee, parcelId, operation.id(), now, action.eventType, details);
         Long holderUnit = action == Action.RETURNED ? unit : null;

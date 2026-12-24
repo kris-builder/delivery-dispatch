@@ -12,6 +12,7 @@ import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import org.example.delivery.fulfillment.CourierPickups;
+import org.example.delivery.fulfillment.DeliveryProofService;
 import org.example.delivery.fulfillment.TripPresence;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.time.BeijingTime;
@@ -51,12 +52,15 @@ public class RouteEstimates {
     private final TripEta eta;
     private final CourierPickups pickups;
     private final TripPresence presence;
+    private final DeliveryProofService proofs;
 
-    RouteEstimates(JdbcClient jdbc, TripEta eta, CourierPickups pickups, TripPresence presence) {
+    RouteEstimates(JdbcClient jdbc, TripEta eta, CourierPickups pickups, TripPresence presence,
+                   DeliveryProofService proofs) {
         this.jdbc = jdbc;
         this.eta = eta;
         this.pickups = pickups;
         this.presence = presence;
+        this.proofs = proofs;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -65,7 +69,8 @@ public class RouteEstimates {
         if (stage == null) {
             throw missingParcel();
         }
-        return new StaffEstimate(stage, estimate(parcelId, stage, true), actualDelivery(parcelId, stage));
+        return new StaffEstimate(stage, estimate(parcelId, stage, true),
+                withStaffProofLink(parcelId, actualDelivery(parcelId, stage)));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -80,13 +85,34 @@ public class RouteEstimates {
         var actual = new HashMap<Long, ActualDelivery>();
         if (!delivered.isEmpty()) {
             jdbc.sql(COMPLETED).param("parcels", delivered).query(row -> {
-                actual.putIfAbsent(row.getLong("parcel_id"), readActual(row));
+                long id = row.getLong("parcel_id");
+                if (!actual.containsKey(id)) {
+                    actual.put(id, readActual(row));
+                }
             });
+            var proofKeys = new HashMap<Long, String>();
+            actual.forEach((id, delivery) -> {
+                if (delivery.proofKey() != null) {
+                    proofKeys.put(id, delivery.proofKey());
+                }
+            });
+            var downloadable = proofs.downloadableParcelIds(proofKeys);
+            for (long id : downloadable) {
+                actual.computeIfPresent(id, (ignored, delivery) ->
+                        delivery.withProofLink("/api/v1/staff/parcels/" + id + "/proof"));
+            }
         }
         var result = new LinkedHashMap<String, StaffEstimate>();
         ids.forEach(id -> result.put(id.toString(), new StaffEstimate(stages.get(id),
                 current.getOrDefault(id, UNAVAILABLE), actual.get(id))));
         return result;
+    }
+
+    private ActualDelivery withStaffProofLink(long parcelId, ActualDelivery actual) {
+        if (actual == null || actual.proofKey() == null || !proofs.isDownloadable(parcelId, actual.proofKey())) {
+            return actual;
+        }
+        return actual.withProofLink("/api/v1/staff/parcels/" + parcelId + "/proof");
     }
 
     // Call after authorizing these OUT_FOR_DELIVERY parcels in the same read snapshot.

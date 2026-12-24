@@ -1,8 +1,5 @@
 package org.example.delivery.tracking;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
@@ -14,6 +11,7 @@ import java.util.Optional;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import org.example.delivery.eta.RouteEstimates;
+import org.example.delivery.fulfillment.DeliveryProofService;
 import org.example.delivery.fulfillment.ParcelReadFields;
 import org.example.delivery.fulfillment.StationPickupCodes;
 import org.example.delivery.redis.ReadCache;
@@ -58,11 +56,11 @@ class RecipientParcels {
 
     private final ReadCache cache;
     private final StationPickupCodes codes;
-    private final Path proofRoot;
+    private final DeliveryProofService proofs;
 
     RecipientParcels(JdbcClient jdbc, RouteEstimates estimates, ReadCache cache, StationPickupCodes codes,
-                     @org.springframework.beans.factory.annotation.Value("${delivery.proof-root:}") String root) {
-        this.proofRoot = root.isBlank() ? null : Path.of(root);
+                     DeliveryProofService proofs) {
+        this.proofs = proofs;
         this.cache = cache;
         this.jdbc = jdbc;
         this.estimates = estimates;
@@ -133,22 +131,12 @@ class RecipientParcels {
 
     private RouteEstimates.ActualDelivery recipientDelivery(long id, String stage) {
         var actual = estimates.actualDelivery(id, stage);
-        if (actual == null || proofFile(id, actual.proofKey()).isEmpty()) return actual;
+        if (actual == null || !proofs.isDownloadable(id, actual.proofKey())) return actual;
         return actual.withProofLink("/api/v1/me/parcels/" + id + "/proof");
     }
 
-    // The read-only mount is managed by the operator. The courier can never select another parcel's folder.
-    Optional<Path> proofFile(long id, String key) {
-        if (proofRoot == null || key == null || !key.matches("[A-Za-z0-9._/-]+")) return Optional.empty();
-        try {
-            Path root = proofRoot.toRealPath();
-            Path folder = root.resolve(Long.toString(id));
-            Path file = folder.resolve(key).toRealPath();
-            return file.startsWith(folder) && Files.isRegularFile(file) && Files.isReadable(file)
-                    ? Optional.of(file) : Optional.empty();
-        } catch (IOException unavailable) {
-            return Optional.empty();
-        }
+    DeliveryProofService.ProofDownload resolveProof(long id, String key) {
+        return proofs.resolveForRecipient(id, key);
     }
 
     private Optional<TrackingProjection> loadProjection(long parcelId) {

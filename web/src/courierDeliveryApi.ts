@@ -1,4 +1,4 @@
-import { ApiError, postJson } from './api'
+import { ApiError, postJson, postMultipart } from './api'
 
 export const failureReasons = [
   { code: 'RECIPIENT_UNREACHABLE', label: '到场后联系不上收件人' },
@@ -12,10 +12,46 @@ interface DeliveryResponse {
   waybillNo: string
 }
 
-export function recordDelivery(parcelId: string, reason: FailureReason | null, operationKey: string, signType: SignType = 'SELF') {
+export interface UploadedProof {
+  id: string
+  parcelId: string
+  objectKey: string
+  contentType: string
+  sizeBytes: number
+  sha256: string
+  uploadedAt: string
+  expiresAt: string
+}
+
+export function uploadDeliveryProof(parcelId: string, file: File) {
+  const form = new FormData()
+  form.append('file', file)
+  return postMultipart<UploadedProof>(
+    `/staff/parcels/${encodeURIComponent(parcelId)}/proof`,
+    form,
+    { signal: AbortSignal.timeout(15_000) },
+  )
+}
+
+export function recordDelivery(
+  parcelId: string,
+  reason: FailureReason | null,
+  operationKey: string,
+  signType: SignType = 'SELF',
+  proofUrl?: string | null,
+) {
   const action = reason ? 'delivery-attempts' : 'delivery-results'
+  let payload: Record<string, string> | undefined
+  if (reason) {
+    payload = { reasonCode: reason }
+  } else {
+    const body: Record<string, string> = {}
+    if (signType !== 'SELF') body.signType = signType
+    if (proofUrl) body.proofUrl = proofUrl
+    payload = Object.keys(body).length > 0 ? body : undefined
+  }
   return postJson<DeliveryResponse>(`/staff/parcels/${encodeURIComponent(parcelId)}/${action}`,
-    reason ? { reasonCode: reason } : signType === 'SELF' ? undefined : { signType },
+    payload,
     { operationKey, signal: AbortSignal.timeout(8000) })
 }
 
