@@ -78,7 +78,8 @@ export async function putJson<T>(path: string, data: unknown): Promise<T> {
 async function writeJson<T>(method: 'POST' | 'PATCH' | 'PUT', path: string, data: unknown, options: WriteOptions): Promise<T> {
   const csrf = await requestJson<{ headerName: string; token: string }>('/auth/csrf', { signal: options.signal })
   const headers = new Headers({ [csrf.headerName]: csrf.token })
-  if (data) headers.set('Content-Type', 'application/json')
+  // Always send JSON Content-Type (including empty bodies) so Spring Security MVC matchers do not reject with 403.
+  headers.set('Content-Type', 'application/json')
   if (options.operationKey) headers.set('Idempotency-Key', options.operationKey)
   return requestJson<T>(path, {
     method,

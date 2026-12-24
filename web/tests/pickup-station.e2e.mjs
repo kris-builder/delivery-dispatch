@@ -231,6 +231,7 @@ try {
 
   await select(leader, '扫码操作').selectOption('pickup-confirmations')
   await field(leader, '本站实物运单').fill(pickup)
+  await leader.getByRole('checkbox', { name: '已当面核验运单和收件人手机号' }).check()
   await operation(leader, '/pickup-confirmations', () => button(leader, '核销自取').click())
   await shown(leader.getByText('本站库存 17 件'))
   await button(recipient, '刷新估时').click()

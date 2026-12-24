@@ -1,5 +1,8 @@
 package org.example.delivery.tracking;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
@@ -55,8 +58,11 @@ class RecipientParcels {
 
     private final ReadCache cache;
     private final StationPickupCodes codes;
+    private final Path proofRoot;
 
-    RecipientParcels(JdbcClient jdbc, RouteEstimates estimates, ReadCache cache, StationPickupCodes codes) {
+    RecipientParcels(JdbcClient jdbc, RouteEstimates estimates, ReadCache cache, StationPickupCodes codes,
+                     @org.springframework.beans.factory.annotation.Value("${delivery.proof-root:}") String root) {
+        this.proofRoot = root.isBlank() ? null : Path.of(root);
         this.cache = cache;
         this.jdbc = jdbc;
         this.estimates = estimates;
@@ -72,7 +78,7 @@ class RecipientParcels {
                 .query(Long.class).single();
         var items = ownedQuery("""
                 SELECT p.id, p.waybill_no, e.event_type, e.occurred_at,
-                       r.point_name_snapshot, r.destination_snapshot,
+                       r.point_name_snapshot, r.destination_snapshot, e.details->>'$.signType' AS sign_type,
                 """ + ParcelReadFields.ACTOR + """
 
                 FROM parcel p
@@ -116,13 +122,33 @@ class RecipientParcels {
             return Optional.empty();
         }
         var owned = parcel.orElseThrow();
-        var projection = cache.read(cache.scope("parcel:" + parcelId), "tracking-v2:" + owned.version(),
+        var projection = cache.read(cache.scope("parcel:" + parcelId), "tracking-v3:" + owned.version(),
                 new TypeReference<TrackingProjection>() {}, () -> loadProjection(parcelId),
                 data -> data.timeline().isEmpty());
         return projection.map(data -> new Detail(owned.id(), owned.waybillNo(), data.method(), data.timeline(),
-                estimates.recipientEstimate(parcelId, owned.stage()), estimates.actualDelivery(parcelId, owned.stage()),
+                estimates.recipientEstimate(parcelId, owned.stage()), recipientDelivery(parcelId, owned.stage()),
                 owned.homeOnly(), owned.recipientName(), owned.maskedPhone(), owned.address(),
                 owned.timeWindow(), owned.leaveAtDoor(), owned.contactMode()));
+    }
+
+    private RouteEstimates.ActualDelivery recipientDelivery(long id, String stage) {
+        var actual = estimates.actualDelivery(id, stage);
+        if (actual == null || proofFile(id, actual.proofKey()).isEmpty()) return actual;
+        return actual.withProofLink("/api/v1/me/parcels/" + id + "/proof");
+    }
+
+    // The read-only mount is managed by the operator. The courier can never select another parcel's folder.
+    Optional<Path> proofFile(long id, String key) {
+        if (proofRoot == null || key == null || !key.matches("[A-Za-z0-9._/-]+")) return Optional.empty();
+        try {
+            Path root = proofRoot.toRealPath();
+            Path folder = root.resolve(Long.toString(id));
+            Path file = folder.resolve(key).toRealPath();
+            return file.startsWith(folder) && Files.isRegularFile(file) && Files.isReadable(file)
+                    ? Optional.of(file) : Optional.empty();
+        } catch (IOException unavailable) {
+            return Optional.empty();
+        }
     }
 
     private Optional<TrackingProjection> loadProjection(long parcelId) {
@@ -137,7 +163,7 @@ class RecipientParcels {
             return Optional.empty();
         }
         var timeline = jdbc.sql("""
-                SELECT e.event_type, e.occurred_at, r.point_name_snapshot, r.destination_snapshot,
+                SELECT e.event_type, e.occurred_at, r.point_name_snapshot, r.destination_snapshot, e.details->>'$.signType' AS sign_type,
                 """ + ParcelReadFields.ACTOR + """
                 FROM parcel_event e LEFT JOIN delivery_result r ON r.event_id=e.id
                     AND r.kind IN ('STATION_PICKUP_READY','STATION_PICKED_UP')
@@ -205,7 +231,16 @@ class RecipientParcels {
         if (type == null) {
             return null;
         }
-        return new Event(type, PUBLIC_LABELS.get(type),
+        String label = PUBLIC_LABELS.get(type);
+        if ("DELIVERED_TO_RECIPIENT".equals(type)) {
+            label = switch (String.valueOf(row.getString("sign_type"))) {
+                case "SELF" -> "本人签收";
+                case "FAMILY" -> "家人代收";
+                case "GUARD" -> "门卫或物业代收";
+                default -> label;
+            };
+        }
+        return new Event(type, label,
                 BeijingTime.fromDatabase(row.getObject("occurred_at", LocalDateTime.class)),
                 row.getString("point_name_snapshot"), row.getString("destination_snapshot"),
                 row.getString("actor_name"), row.getString("role_code"));

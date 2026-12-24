@@ -5,6 +5,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.example.delivery.time.BeijingTime;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -186,7 +187,7 @@ class AiSupportFacadeService {
                 ? new EstimatedWindow(value.etaFrom(), value.etaUntil(), value.calculatedAt(), "AVAILABLE") : null;
         var actual = detail.actualDelivery();
         return new AiEtaView(estimated, actual == null ? null
-                : new ActualDelivery(actual.deliveredAt(), actual.kind(), pickupPointName));
+                : new ActualDelivery(actual.deliveredAt(), actual.kind(), pickupPointName, actual.signType()));
     }
 
     private static AiPickupView pickup(RecipientParcels.Detail detail, Custody custody, List<String> openExceptions) {
@@ -256,7 +257,8 @@ class AiSupportFacadeService {
     record AiEtaView(EstimatedWindow eta, ActualDelivery actualDelivery) {}
     record EstimatedWindow(OffsetDateTime etaFrom, OffsetDateTime etaUntil, OffsetDateTime calculatedAt,
                            String availabilityStatus) {}
-    record ActualDelivery(OffsetDateTime deliveredAt, String kind, String pickupPointName) {}
+    record ActualDelivery(OffsetDateTime deliveredAt, String kind, String pickupPointName,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) String signType) {}
     record AiPickupView(String status, String agreedMethod, String pickupPointName, String businessPhone,
                         boolean rerouteRequested) {}
     record BusinessContact(String contactName, String businessPhone) {}

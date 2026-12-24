@@ -5,6 +5,7 @@ import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.Set;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.example.delivery.eta.TripEta;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.messaging.OutboxEventService;
@@ -49,12 +50,19 @@ public class CourierDelivery {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result deliver(EmployeePrincipal employee, long parcelId, JsonNode signType, String key) {
-        return deliver(employee, parcelId, signType, key, null);
+        return deliver(employee, parcelId, signType, null, key);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Result deliver(EmployeePrincipal employee, long parcelId, JsonNode signType, JsonNode proofUrl, String key) {
+        long worker = pickups.requireNetworkCourier(employee);
+        return record(employee, worker, parcelId, key, Action.DELIVERED, normalizeSignType(signType), null,
+                proofKey(proofUrl));
     }
 
     Result deliver(EmployeePrincipal employee, long parcelId, JsonNode signType, String key, BatchScan scan) {
         long worker = pickups.requireNetworkCourier(employee);
-        return record(employee, worker, parcelId, key, Action.DELIVERED, normalizeSignType(signType), scan);
+        return record(employee, worker, parcelId, key, Action.DELIVERED, normalizeSignType(signType), scan, null);
     }
 
     static String normalizeSignType(JsonNode input) {
@@ -75,13 +83,13 @@ public class CourierDelivery {
         if (!FAILURE_REASONS.contains(reason)) {
             throw InboundBatches.invalid("请选择有效的到场投递失败原因。");
         }
-        return record(employee, worker, parcelId, key, Action.FAILED, reason, scan);
+        return record(employee, worker, parcelId, key, Action.FAILED, reason, scan, null);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result receive(EmployeePrincipal employee, long parcelId, String key) {
         InboundReceipts.requireOperator(employee);
-        return record(employee, null, parcelId, key, Action.RETURNED, null, null);
+        return record(employee, null, parcelId, key, Action.RETURNED, null, null, null);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -91,18 +99,18 @@ public class CourierDelivery {
         long parcelId = jdbc.sql("SELECT id FROM parcel WHERE network_id = :unit AND waybill_no = :waybill")
                 .param("unit", employee.unitId()).param("waybill", waybill)
                 .query(Long.class).optional().orElseThrow(CourierDelivery::notFound);
-        return record(employee, null, parcelId, key, Action.RETURNED, null, null);
+        return record(employee, null, parcelId, key, Action.RETURNED, null, null, null);
     }
 
     private Result record(EmployeePrincipal employee, Long courier, long parcelId, String key,
-                          Action action, String reason, BatchScan scan) {
+                          Action action, String reason, BatchScan scan, String proofUrl) {
         if (parcelId <= 0) {
             throw InboundBatches.invalid("包裹标识无效。");
         }
         OperationReceipts.requireOperationKey(key);
         long unit = employee.unitId();
         byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new Fingerprint(parcelId,
-                action == Action.DELIVERED && "SELF".equals(reason) ? null : reason)));
+                action == Action.DELIVERED && "SELF".equals(reason) ? null : reason, proofUrl)));
         var operation = scan == null ? operations.reserveOperation(employee.accountId(), action.eventType, key, hash)
                 : scan.reserve(operations, json, employee.accountId());
         if (operation.result() != null) {
@@ -188,10 +196,11 @@ public class CourierDelivery {
         } else {
             if (action == Action.DELIVERED) {
                 jdbc.sql("""
-                        INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, completed_at, sign_type)
-                        VALUES (:parcel, :event, :kind, :address, :now, :signType)
+                        INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, completed_at, sign_type, proof_url)
+                        VALUES (:parcel, :event, :kind, :address, :now, :signType, :proof)
                         """).param("parcel", parcelId).param("event", eventId).param("kind", action.eventType)
-                        .param("address", agreement.orElseThrow().homeAddress()).param("now", now).param("signType", reason).update();
+                        .param("address", agreement.orElseThrow().homeAddress()).param("now", now)
+                        .param("signType", reason).param("proof", proofUrl).update();
             }
             jdbc.sql("""
                     INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind, to_unit_id)
@@ -241,7 +250,18 @@ public class CourierDelivery {
         }
     }
 
-    private record Fingerprint(long parcelId, String reasonCode) {}
+    private static String proofKey(JsonNode value) {
+        if (value == null || value.isNull()) return null;
+        String clean = InboundBatches.requiredText(value, 255, "妥投凭证对象键");
+        if (java.util.Arrays.stream(clean.split("/", -1)).anyMatch(part -> part.isEmpty() || part.equals(".") || part.equals(".."))
+                || !clean.matches("[A-Za-z0-9._/\\-]+")) {
+            throw InboundBatches.invalid("请检查妥投凭证对象键格式。");
+        }
+        return clean;
+    }
+
+    private record Fingerprint(long parcelId, String reasonCode,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) String proofUrl) {}
     private record LockedParcel(String waybillNo, String stage, String holderKind, Long workerId) {}
     private record Agreement(long id, String homeAddress) {}
 

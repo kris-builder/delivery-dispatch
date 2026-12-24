@@ -9,6 +9,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -21,21 +22,22 @@ import tools.jackson.databind.ObjectMapper;
 
 @Component
 public class ReadCache {
-    private static final String PREFIX = "delivery:read:v1:";
+    private final String prefix;
     private static final String EMPTY = "";
 
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
 
-    ReadCache(StringRedisTemplate redis, ObjectMapper json) {
+    ReadCache(StringRedisTemplate redis, ObjectMapper json, @Value("${delivery.cache.namespace:}") String namespace) {
+        this.prefix = "delivery:read:v1:" + (namespace.isBlank() ? "" : namespace + ":");
         this.redis = redis;
         this.json = json;
     }
 
     public String scope(String resource) {
         try {
-            String generation = redis.opsForValue().get(PREFIX + resource + ":generation");
-            return PREFIX + resource + ":" + (generation == null ? "initial" : generation) + ":";
+            String generation = redis.opsForValue().get(prefix + resource + ":generation");
+            return prefix + resource + ":" + (generation == null ? "initial" : generation) + ":";
         } catch (DataAccessException unavailable) {
             return null;
         }
@@ -92,7 +94,7 @@ public class ReadCache {
                 byte[] token = serializer.serialize(UUID.randomUUID().toString());
                 redis.executePipelined((RedisCallback<Object>) connection -> {
                     for (String resource : resources) {
-                        byte[] key = serializer.serialize(PREFIX + resource + ":generation");
+                        byte[] key = serializer.serialize(prefix + resource + ":generation");
                         connection.stringCommands().pSetEx(key, Duration.ofMinutes(5).toMillis(), token);
                     }
                     return null;

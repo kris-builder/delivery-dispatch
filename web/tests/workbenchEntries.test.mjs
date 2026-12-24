@@ -9,7 +9,7 @@ function templateOf(filename) {
 }
 
 test('待送件的成功操作直接调用现有投递登记入口', () => {
-  const button = templateOf('CourierWorkbenchPanel.vue').match(/<button\b[^>]*>确认交给收件人<\/button>/)?.[0]
+  const button = templateOf('CourierWorkbenchPanel.vue').match(/<button\b[^>]*>[^<]*确认代收[^<]*确认交给收件人[^<]*<\/button>/)?.[0]
   assert.match(button ?? '', /@click="startDelivery\(item, null\)"/)
 })
 

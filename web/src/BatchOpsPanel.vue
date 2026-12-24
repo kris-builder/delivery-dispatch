@@ -60,7 +60,9 @@ async function submit(operation: Operation) {
   try {
     const result = await postJson<{ succeeded: string[]; failed: ScanRejection[] }>(
       `/staff/delivery-${current.operation}/batch`, {
-        items: current.items.map(({ parcelId, clientEventId, reasonCode }) => ({ parcelId, clientEventId, reasonCode })),
+        items: current.items.map(({ parcelId, clientEventId, reasonCode }) => ({
+          parcelId, clientEventId, reasonCode, signType: current.operation === 'signoffs' ? 'SELF' : undefined,
+        })),
       },
     )
     const waybills = new Map(current.items.map(item => [item.clientEventId, item.waybillNo]))
@@ -84,7 +86,8 @@ watch(() => props.revision, refresh)
 <template>
   <section class="panel batch" aria-label="批量作业">
     <div class="batch-head">
-      <strong>批量签收 / 批量问题件</strong>
+      <strong>批量本人签收 / 批量问题件</strong>
+      <p>仅勾选已交给本人并确认签收的运单。家人或门卫代收请逐票登记。</p>
       <button type="button" :disabled="busy || loading || !!submission" @click="refresh">刷新待送件</button>
     </div>
     <label class="batch-all">
@@ -114,7 +117,7 @@ watch(() => props.revision, refresh)
         @click="submit(submission.operation)">重试原批次</button>
       <template v-else>
         <button type="button" class="primary" :disabled="!selected.size || busy || loading"
-          @click="submit('signoffs')">批量签收（{{ selected.size }}）</button>
+          @click="submit('signoffs')">批量本人签收（{{ selected.size }}）</button>
         <button type="button" class="danger" :disabled="!selected.size || busy || loading"
           @click="submit('failures')">批量做问题件（{{ selected.size }}）</button>
       </template>

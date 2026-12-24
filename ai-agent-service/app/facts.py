@@ -108,6 +108,9 @@ def actual_delivery_sentence(data: dict, now: datetime) -> str | None:
     delivery = obj(data.get("actualDelivery"))
     delivered_at = instant(delivery.get("deliveredAt"))
     actual = lookup(DELIVERY_KINDS, delivery.get("kind"))
+    if delivery.get("kind") == "DELIVERED_TO_RECIPIENT":
+        actual = lookup({"SELF": "本人签收", "FAMILY": "家人代收", "GUARD": "门卫或物业代收"},
+                        delivery.get("signType")) or actual
     if actual and delivered_at and delivered_at <= now:
         return f"实际交接时间为北京时间 {format_time(delivered_at)}，交接方式为{actual}。"
     return None

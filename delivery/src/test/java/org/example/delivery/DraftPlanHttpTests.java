@@ -343,9 +343,9 @@ class DraftPlanHttpTests {
         return id;
     }
 
-    private JsonNode releaseDraft(AuthHttpClient dispatcher, String batch) throws Exception {
+    private String ensureReleaseShift() {
         var now = BeijingTime.now();
-        String shift = jdbc.sql("""
+        return jdbc.sql("""
                 SELECT CAST(id AS CHAR) FROM duty_shift WHERE code = 'RELEASE'
                 """).query(String.class).optional().orElseGet(() -> {
             jdbc.sql("""
@@ -361,6 +361,11 @@ class DraftPlanHttpTests {
                     """).param("created", created).param("original", shiftId).update();
             return created;
         });
+    }
+
+    private JsonNode releaseDraft(AuthHttpClient dispatcher, String batch) throws Exception {
+        String shift = ensureReleaseShift();
+        var now = BeijingTime.now();
         return expect(201, dispatcher.post(PLANS, Map.of("batchId", batch, "shiftId", shift,
                 "at", BeijingTime.fromDatabase(now).toString()), dispatcher.csrf()));
     }
@@ -527,6 +532,7 @@ class DraftPlanHttpTests {
     void plansANewBatchAfterItsConfirmedHomeParcelIsReceived() throws Exception {
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
             String waybill = "000007002065";
+            ensureReleaseShift();
             String batchNo = "PLANNING-SECOND-MANIFEST";
             String batch = expect(201, dispatcher.post(BATCHES, manifest(batchNo, List.of(
                     Map.of("waybillNo", waybill, "street", "演示东路", "community", "草案样例小区"))),

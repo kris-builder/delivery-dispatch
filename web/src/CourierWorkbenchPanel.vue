@@ -373,13 +373,6 @@ function triggerSimulatedScan() {
   queueScan()
 }
 
-// 演示：模拟上游下发拦截指令，触发既有红屏强警 + 震动 + 语音 + 锁扫（真实拦截指令接口待后端接入）。
-function simulateIntercept() {
-  const target = simulatedScanOptions.value[0]?.waybillNo
-    ?? trip.value?.items.find(item => item.stage === 'OUT_FOR_DELIVERY')?.waybillNo
-    ?? '000726080002'
-  raiseInterceptAlert(target, '上游拦截指令：发件人申请退回，严禁派送，请转入异常退回格口（演示数据）')
-}
 type DeliverySubmission = { parcelId: string; waybillNo: string; reason: FailureReason | null; key: string; signType: 'SELF' | 'FAMILY' | 'GUARD' }
 const signTypes = ref<Record<string, 'SELF' | 'FAMILY' | 'GUARD'>>({})
 const pendingDelivery = ref<DeliverySubmission | null>(null)
@@ -414,7 +407,8 @@ async function submitDelivery(submission: DeliverySubmission) {
     const result = await recordDelivery(submission.parcelId, submission.reason, submission.key, submission.signType)
     pendingDelivery.value = null
     failureDraft.value = null
-    deliveryFeedback.value = `${result.waybillNo} ${submission.reason ? '已登记失败，待返站。' : '已交给收件人。'}`
+    const signed = { SELF: '已交给收件人。', FAMILY: '已登记家人代收。', GUARD: '已登记门卫或物业代收。' }
+    deliveryFeedback.value = `${result.waybillNo} ${submission.reason ? '已登记失败，待返站。' : signed[submission.signType]}`
     emitToast(deliveryFeedback.value, submission.reason ? 'warning' : 'success')
     await loadAll()
   } catch (reason) {
@@ -1176,11 +1170,6 @@ function goToPage(nextPage: number) {
         </select>
       </div>
 
-      <div class="sim-scan demo-intercept">
-        <span>演示：</span>
-        <button type="button" @click="simulateIntercept">模拟上游拦截件（红屏强警）</button>
-      </div>
-
       <div v-if="pendingConfirmation" class="pending-banner" role="alert" data-testid="pending-confirmation">
         <p class="error">
           {{ pendingConfirmation.scan.mode === 'load_return' ? '回库' : '领件' }}运单
@@ -1319,7 +1308,7 @@ function goToPage(nextPage: number) {
               class="badge"
               :class="item.outcome === 'DELIVERED_TO_RECIPIENT' ? 'badge--green' : 'badge--blue'"
             >
-              {{ item.outcome === 'DELIVERED_TO_RECIPIENT' ? '已交给收件人' : '网点已收回' }}
+              {{ item.outcome === 'DELIVERED_TO_RECIPIENT' ? '已签收' : '网点已收回' }}
               <template v-if="item.outcome === 'DELIVERED_TO_RECIPIENT' && item.signType">
                 · {{ { SELF: '本人签收', FAMILY: '家人代收', GUARD: '门卫或物业代收' }[item.signType] }}
               </template>
@@ -1338,7 +1327,7 @@ function goToPage(nextPage: number) {
                 <option value="GUARD">门卫或物业代收</option>
               </select>
             </label>
-            <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="startDelivery(item, null)">确认交给收件人</button>
+            <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="startDelivery(item, null)">{{ signTypes[item.parcelId] ? '确认代收' : '确认交给收件人' }}</button>
             <button type="button" :disabled="sendingDelivery || !!pendingDelivery"
               @click="failureDraft = { parcelId: item.parcelId, reason: '' }">登记投递失败</button>
           </div>

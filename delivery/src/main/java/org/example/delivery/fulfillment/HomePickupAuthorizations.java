@@ -88,38 +88,16 @@ public class HomePickupAuthorizations {
                 SELECT id FROM worker_profile WHERE id = :worker AND unit_id = :unit
                     AND active AND kind = 'NETWORK_COURIER' FOR UPDATE
                 """).param("worker", workerId).param("unit", unit).query(Long.class).optional().isEmpty()) return;
-        boolean hasUsableShift = jdbc.sql("""
-                SELECT EXISTS(SELECT 1 FROM shift_member m JOIN duty_shift s ON s.id=m.shift_id
-                    WHERE m.worker_id=:worker AND m.duty_status='ON_DUTY'
-                      AND s.unit_id=:unit AND s.service_date=:day AND s.ends_at>:now)
-                """).param("worker", workerId).param("unit", unit).param("day", now.toLocalDate())
-                .param("now", now)
-                .query(Boolean.class).single();
         boolean onLeave = jdbc.sql("""
                 SELECT EXISTS(SELECT 1 FROM shift_member m JOIN duty_shift s ON s.id=m.shift_id
                     WHERE m.worker_id=:worker AND s.unit_id=:unit AND s.service_date=:day AND m.duty_status='ON_LEAVE')
                 """).param("worker", workerId).param("unit", unit).param("day", now.toLocalDate())
                 .query(Boolean.class).single();
         if (onLeave) return;
-        if (!hasUsableShift) {
-            LocalDateTime startsAt = now.toLocalDate().atStartOfDay();
-            LocalDateTime endsAt = now.toLocalDate().plusDays(1).atStartOfDay();
-            jdbc.sql("""
-                    INSERT INTO duty_shift(unit_id,service_date,code,starts_at,ends_at)
-                    VALUES (:unit,:day,'DEFAULT',:start,:end) ON DUPLICATE KEY UPDATE id=duty_shift.id
-                    """).param("unit", unit).param("day", now.toLocalDate()).param("start", startsAt).param("end", endsAt).update();
-            long defaultShift = jdbc.sql("""
-                    SELECT id FROM duty_shift WHERE unit_id=:unit AND service_date=:day AND code='DEFAULT' FOR UPDATE
-                    """).param("unit", unit).param("day", now.toLocalDate()).query(Long.class).single();
-            jdbc.sql("""
-                    INSERT INTO shift_member(shift_id,worker_id,duty_status)
-                    VALUES (:shift,:worker,'ON_DUTY') ON DUPLICATE KEY UPDATE worker_id=shift_member.worker_id
-                    """).param("shift", defaultShift).param("worker", workerId).update();
-        }
         var shift = jdbc.sql("""
                 SELECT s.id, s.ends_at FROM duty_shift s
                 JOIN shift_member m ON m.shift_id = s.id AND m.worker_id = :worker AND m.duty_status = 'ON_DUTY'
-                WHERE s.unit_id = :unit AND s.service_date = :day AND s.ends_at > :now
+                WHERE s.unit_id = :unit AND s.service_date = :day AND s.starts_at <= :now AND s.ends_at > :now
                 ORDER BY s.starts_at, s.ends_at, s.id LIMIT 1 FOR SHARE OF s, m
                 """).param("worker", workerId).param("unit", unit).param("day", now.toLocalDate()).param("now", now)
                 .query((row, i) -> new ActiveShift(row.getLong(1), row.getObject(2, LocalDateTime.class))).optional();

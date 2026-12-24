@@ -8,10 +8,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.PropertySource;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 @TestConfiguration(proxyBeanMethods = false)
+@PropertySource("classpath:isolated-cache.properties")
 class TestcontainersConfiguration {
     private static final MySQLContainer SHARED_MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4.13"))
             .withCommand("--default-time-zone=+08:00", "--innodb-use-native-aio=OFF", "--max-connections=500");

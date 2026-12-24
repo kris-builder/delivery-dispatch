@@ -39,8 +39,9 @@ public class RouteEstimates {
             """;
     private static final String COMPLETED = """
             SELECT r.parcel_id, r.kind, r.completed_at, r.proof_url,
+                   CASE WHEN r.kind='DELIVERED_TO_RECIPIENT' AND e.details->>'$.signType'=r.sign_type THEN r.sign_type END AS sign_type,
                    COALESCE(r.point_name_snapshot, r.destination_snapshot) AS destination
-            FROM delivery_result r
+            FROM delivery_result r JOIN parcel_event e ON e.id=r.event_id
             WHERE r.parcel_id IN (:parcels) AND NOT EXISTS (
                 SELECT 1 FROM delivery_result newer WHERE newer.supersedes_result_id = r.id
             )
@@ -136,8 +137,11 @@ public class RouteEstimates {
     }
 
     private static ActualDelivery readActual(ResultSet row) throws SQLException {
+        String proof = row.getString("proof_url");
+        boolean objectKey = proof != null && !proof.startsWith("/") && !proof.startsWith("https://") && !proof.startsWith("http://");
         return new ActualDelivery(BeijingTime.fromDatabase(row.getObject("completed_at", LocalDateTime.class)),
-                row.getString("kind"), row.getString("destination"), row.getString("proof_url"));
+                row.getString("kind"), row.getString("destination"), objectKey ? null : proof, row.getString("sign_type"),
+                objectKey ? proof : null);
     }
 
     private EstimateView estimate(long parcelId, String stage, boolean staff) {
@@ -200,9 +204,18 @@ public class RouteEstimates {
     public record EstimateView(Integer remainingStops, OffsetDateTime calculatedAt, String routeVersion,
                                OffsetDateTime etaFrom, OffsetDateTime etaUntil, String availabilityStatus,
                                String fallbackLevel, @JsonInclude(JsonInclude.Include.NON_NULL) JsonNode basis) {}
-    public record ActualDelivery(OffsetDateTime deliveredAt, String kind, String destination, String proofUrl) {
+    public record ActualDelivery(OffsetDateTime deliveredAt, String kind, String destination, String proofUrl, String signType,
+                                 @com.fasterxml.jackson.annotation.JsonIgnore String proofKey) {
+        public boolean isProofRegistered() {
+            return proofKey != null;
+        }
+
+        public ActualDelivery withProofLink(String link) {
+            return new ActualDelivery(deliveredAt, kind, destination, link, signType, proofKey);
+        }
+
         public ActualDelivery(OffsetDateTime deliveredAt, String kind, String destination) {
-            this(deliveredAt, kind, destination, null);
+            this(deliveredAt, kind, destination, null, null, null);
         }
     }
 }

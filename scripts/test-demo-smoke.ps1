@@ -138,7 +138,7 @@ function Invoke-DemoSmoke($Config) {
     $path = "/me/parcels/$($parcel.parcelId)"
     $detail = Invoke-SmokeRequest $path
     if ($detail.waybillNo -cne '000726080001' -or $detail.actualDelivery.kind -cne 'DELIVERED_TO_RECIPIENT' -or
-        !$detail.actualDelivery.deliveredAt) {
+        $detail.actualDelivery.signType -cne 'SELF' -or !$detail.actualDelivery.deliveredAt) {
         throw '查件缺少真实交接记录。'
     }
 
@@ -148,8 +148,9 @@ function Invoke-DemoSmoke($Config) {
         $reply.facts.holderKind -cne 'RECIPIENT' -or
         $reply.facts.actualDelivery.kind -cne $detail.actualDelivery.kind -or
         $reply.facts.actualDelivery.deliveredAt -ne $detail.actualDelivery.deliveredAt -or
-        $reply.answer -notmatch '实际交接时间为北京时间.+交接方式为.*当面') {
-        throw '客服未返回与查件一致的实际当面交接。'
+        $reply.facts.actualDelivery.signType -cne $detail.actualDelivery.signType -or
+        $reply.answer -notmatch '实际交接时间为北京时间.+交接方式为本人签收') {
+        throw '客服未返回与查件一致的本人签收记录。'
     }
-    Write-Host '冒烟通过。运单 000726080001 已当面交付，规则问答返回实际北京时间，degraded=false。'
+    Write-Host '冒烟通过。运单 000726080001 已由本人签收，规则问答返回实际北京时间，degraded=false。'
 }

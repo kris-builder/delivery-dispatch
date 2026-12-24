@@ -5,8 +5,8 @@
 ## 当前进度
 
 - **里程碑**：MVP–Stage 8（V27）及 **V28 业界对齐升级**（`ui-v2` 合并 PR #34–#35 + 全量运单分页检索/收件人资料与脱敏/时间线操作人与凭证/驿站 6 位取件码签发核销/结构化偏好/演示 2h 会话 + 前端真实接线 PR #36）已全部合入并归档。
-- **活跃子票**：面试演示改造 A–F 在本地集成分支验收，证据见 `tickets/active/` 对应原票。现场扫码枪、真实承运商签名、高德实网、外部 RocketMQ Broker、XXL-JOB 管理端联调与真实大模型 API Key 待接入外部环境后验证。
-- **基线迁移版本**：`V28__industry_alignment_recipient_pickup_code_and_preferences.sql`。
+- **活跃子票**　面试改造 A–F 和 V30–V33 已合入，现场批次见 [fulfillment/07](active/fulfillment/07-live-batch.md)。演示预报与历史返站分项目和卷运行。在岗授权依据实际班次。扫码枪、真实承运商签名、高德实网、外部 RocketMQ、XXL-JOB 管理端与真实模型仍需外部验证。
+- **基线迁移版本**：`V33__allow_rolled_over_trips.sql`。
 
 ## 已生效的长期决策与隐性约束
 
