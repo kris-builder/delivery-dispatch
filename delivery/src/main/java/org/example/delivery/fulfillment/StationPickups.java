@@ -117,13 +117,18 @@ public class StationPickups {
             return prior;
         }
         if (action == Action.PICKUP && pickupCode != null) {
-            attempts.reserve(actor.networkId(), station, actor.accountId());
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCompletion(int status) {
-                    attempts.finish(actor.networkId(), station, actor.accountId(), status == STATUS_COMMITTED);
-                }
-            });
+            var reservation = attempts.reserve(actor.networkId(), station, actor.accountId());
+            try {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        attempts.finish(reservation, status == STATUS_COMMITTED);
+                    }
+                });
+            } catch (RuntimeException failure) {
+                attempts.finish(reservation, false);
+                throw failure;
+            }
         }
         String waybill = requestedWaybill == null
                 ? codes.waybillForCode(actor.networkId(), station, pickupCode).orElseThrow(() -> {

@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@Profile("demo-showcase & identity-demo & recipient-demo")
+@Profile("demo-showcase & identity-demo & recipient-demo & !prod")
 class ShowcaseAccessController {
     private final RecipientDemoInbox inbox;
     private final RecipientLogin login;
