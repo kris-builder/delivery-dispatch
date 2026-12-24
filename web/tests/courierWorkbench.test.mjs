@@ -1319,6 +1319,11 @@ function loadPanel(api, filename = 'CourierWorkbenchPanel.vue', onMounted = () =
   const deliveryApi = {}
   new Function('require', 'exports', deliveryModule.outputText)(name => dependencies[name], deliveryApi)
   dependencies['./courierDeliveryApi'] = deliveryApi
+  const helpersSource = readFileSync(new URL('../src/courierWorkbenchHelpers.ts', import.meta.url), 'utf8')
+  const helpersModule = ts.transpileModule(helpersSource, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
+  const helpersApi = {}
+  new Function('require', 'exports', helpersModule.outputText)(name => dependencies[name], helpersApi)
+  dependencies['./courierWorkbenchHelpers'] = helpersApi
   const exports = {}
   new Function('require', 'exports', outputText)((name) => {
     assert.ok(Object.hasOwn(dependencies, name), 'unexpected import: ' + name)

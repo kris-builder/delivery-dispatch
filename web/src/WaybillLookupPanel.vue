@@ -2,17 +2,20 @@
 import { onMounted, ref } from 'vue'
 import EtaPanel from './EtaPanel.vue'
 import ParcelTracePanel from './ParcelTracePanel.vue'
+import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
 import TripPositionPanel from './TripPositionPanel.vue'
+import WaybillBarcodeModal from './WaybillBarcodeModal.vue'
 import { ApiError } from './api'
 import { actorLabel, displayMeta, eventTitle, getStaffParcel, holderLabel, type StaffParcel } from './parcelBoard'
 import { pendingAreaReasons } from './inboundAreaReasons'
 import { BEIJING_ZONE } from './stationTime'
 
 const emit = defineEmits<{ sessionExpired: [] }>()
-const props = defineProps<{ initialWaybill?: string }>()
+const props = defineProps<{ initialWaybill?: string; dispatcher?: boolean }>()
 const waybillNo = ref(props.initialWaybill ?? '')
 onMounted(() => { if (props.initialWaybill) void lookup() })
 const result = ref<StaffParcel | null>(null)
+const showBarcode = ref(false)
 const loading = ref(false)
 const error = ref('')
 const statuses = {
@@ -62,7 +65,14 @@ function formatTime(value: string) {
           {{ displayMeta(result.displayState).label }}
         </span>
         <span class="sub-status">{{ statuses[result.status] }}</span>
+        <button type="button" class="print-barcode-btn" @click="showBarcode = true">打印条码</button>
       </div>
+      <WaybillBarcodeModal
+        v-if="showBarcode"
+        :title="`运单条码 · ${result.waybillNo}`"
+        :items="[{ waybillNo: result.waybillNo, caption: result.area?.name || displayMeta(result.displayState).label }]"
+        @close="showBarcode = false"
+      />
       <dl>
         <dt>当前保管方</dt>
         <dd>{{ holderLabel(result.holder) }}</dd>
@@ -90,6 +100,12 @@ function formatTime(value: string) {
         </template>
       </dl>
       <ParcelTracePanel v-if="result.parcelId" :parcel-id="result.parcelId" @session-expired="emit('sessionExpired')" />
+      <SettlementLedgerPanel
+        v-if="dispatcher && result.parcelId"
+        :key="'settle-' + result.waybillNo"
+        :waybill-no="result.waybillNo"
+        @session-expired="emit('sessionExpired')"
+      />
       <EtaPanel v-if="result.parcelId" :key="result.parcelId" :parcel-id="result.parcelId"
         @session-expired="emit('sessionExpired')" />
       <TripPositionPanel :key="'position-' + result.parcelId" :parcel-id="result.parcelId"

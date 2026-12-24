@@ -49,24 +49,25 @@ export function actorLabel(actorName?: string | null, actorRole?: string | null)
 }
 
 export type ParcelActivity = 'RECEIVED' | 'DELIVERED'
-export type ParcelFilter = { displayState?: DisplayState | null } & (
+export type ParcelFilter = { displayState?: DisplayState | null; q?: string | null } & (
   { activity: ParcelActivity; businessDate: string } | { activity?: null; businessDate?: null }
 )
 
 export function listStaffParcels(
   { status = 'all', area = '', q = '', page = 1, pageSize = 20, displayState, activity, businessDate }:
-    ParcelFilter & { status?: BucketKey; area?: string; q?: string; page?: number; pageSize?: number } = {},
+    Omit<ParcelFilter, 'q'> & { status?: BucketKey; area?: string; q?: string | null; page?: number; pageSize?: number } = {},
   signal?: AbortSignal,
 ) {
   const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
   if (status !== 'all') query.set('status', status)
   if (displayState) query.set('displayState', displayState)
-  if (activity) {
+  if (activity && businessDate) {
     query.set('activity', activity)
     query.set('businessDate', businessDate)
   }
   if (area.trim()) query.set('area', area.trim())
-  if (q.trim()) query.set('q', q.trim())
+  const trimmedQ = q?.trim()
+  if (trimmedQ) query.set('q', trimmedQ)
   return requestJson<Page<StaffParcel>>(`/staff/parcels?${query}`, { signal })
 }
 

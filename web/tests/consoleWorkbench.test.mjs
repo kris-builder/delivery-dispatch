@@ -62,7 +62,7 @@ test('清单外扫码在当前页确认，超时后复用隔离键并刷新批�
   const refreshes = []
   const component = { render: () => null }
   const panel = setupPanel(filename, {
-    vue: { ...vue, onMounted: () => {} },
+    vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
     './api': {
       ApiError: api.ApiError,
       postJson: async (path, body, { operationKey }) => {
@@ -81,6 +81,7 @@ test('清单外扫码在当前页确认，超时后复用隔离键并刷新批�
     './WaybillLookupPanel.vue': { default: component },
     './SortCreditsPanel.vue': { default: component },
     './QuarantineReviewPanel.vue': { default: component },
+    './WaybillBarcodeModal.vue': { default: component },
     './stationTime': { createStationTime: () => ({}) },
     '../../fixtures/mvp.json': { default: {} },
   }, { dispatcher: false })

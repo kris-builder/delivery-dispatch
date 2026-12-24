@@ -6,7 +6,8 @@
 
 - **里程碑**：MVP–Stage 8（V27）及 **V28 业界对齐升级**（`ui-v2` 合并 PR #34–#35 + 全量运单分页检索/收件人资料与脱敏/时间线操作人与凭证/驿站 6 位取件码签发核销/结构化偏好/演示 2h 会话 + 前端真实接线 PR #36）已全部合入并归档。
 - **活跃子票**　面试改造 A–F 和 V30–V33 已合入，现场批次见 [fulfillment/07](active/fulfillment/07-live-batch.md)。演示预报与历史返站分项目和卷运行。在岗授权依据实际班次。扫码枪、真实承运商签名、高德实网、外部 RocketMQ、XXL-JOB 管理端与真实模型仍需外部验证。
-- **基线迁移版本**：`V33__allow_rolled_over_trips.sql`。
+- **基线迁移版本**：`V34__create_delivery_proof_metadata.sql`。
+- **工程打磨批次（PR #45–#50）**：已完成多实例 Redis Lua 取件码防爆破与核心并发验证（PR #45）、Outbox 故障恢复演练与 6 维业务一致性巡检（PR #46）、真实签收凭证上传/归属校验/下载/作废与清理（PR #47）、Prometheus 业务指标与监控演练面板（PR #48）、6 场景可复现真实 MySQL/Redis 性能与并发对照实验报告（PR #49，见 `docs/PERFORMANCE_EXPERIMENTS.md`），以及前端演示体验与大类重构。
 
 ## 已生效的长期决策与隐性约束
 
