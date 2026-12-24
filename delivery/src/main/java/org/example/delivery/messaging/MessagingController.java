@@ -20,10 +20,12 @@ import org.springframework.web.bind.annotation.*;
 public class MessagingController {
     private final JdbcClient jdbc;
     private final MqDedupStore dedup;
+    private final OutboxRelay outboxRelay;
 
-    MessagingController(JdbcClient jdbc, MqDedupStore dedup) {
+    MessagingController(JdbcClient jdbc, MqDedupStore dedup, OutboxRelay outboxRelay) {
         this.jdbc = jdbc;
         this.dedup = dedup;
+        this.outboxRelay = outboxRelay;
     }
 
     @GetMapping("/retention-alerts")
@@ -53,6 +55,89 @@ public class MessagingController {
                 statement -> statement.param("network", employee.unitId()).param("filter", kind).param("status", status),
                 (row, index) -> new Alert(row.getString(1), row.getString(2), row.getString(3), row.getString(4),
                         row.getString(5), BeijingTime.fromDatabase(row.getObject(6, LocalDateTime.class))));
+    }
+
+    @GetMapping("/mq/outbox")
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public OutboxPage outbox(@AuthenticationPrincipal EmployeePrincipal employee,
+                             @RequestParam(required = false) String status,
+                             @RequestParam(required = false) String waybillNo,
+                             @RequestParam(defaultValue = "1") int page,
+                             @RequestParam(defaultValue = "20") int pageSize) {
+        requireNetwork(employee, true);
+        if (status != null && !List.of("PENDING", "SENT", "FAILED").contains(status)) {
+            throw invalid();
+        }
+        if (waybillNo != null && (waybillNo.isBlank() || waybillNo.length() > 64)) {
+            throw invalid();
+        }
+        String from = """
+                FROM outbox_event o
+                WHERE o.network_id = :network
+                  AND (:status IS NULL OR o.status = :status)
+                  AND (:waybill IS NULL OR o.waybill_no = :waybill)
+                """;
+        var paged = queryPage("""
+                o.id, o.parcel_id, o.waybill_no, o.event_type, o.topic, o.status, o.retry_count,
+                o.last_error, o.deliver_after, o.sent_at, o.created_at, o.trace_id
+                """, from, "o.id DESC", page, pageSize,
+                statement -> statement.param("network", employee.unitId())
+                        .param("status", status).param("waybill", waybillNo),
+                (row, index) -> new OutboxEntry(row.getString(1), row.getString(2), row.getString(3),
+                        row.getString(4), row.getString(5), row.getString(6), row.getInt(7),
+                        row.getString(8), time(row.getObject(9, LocalDateTime.class)),
+                        time(row.getObject(10, LocalDateTime.class)),
+                        time(row.getObject(11, LocalDateTime.class)), row.getString(12)));
+        long pendingCount = jdbc.sql("SELECT COUNT(*) FROM outbox_event WHERE network_id = :network AND status = 'PENDING'")
+                .param("network", employee.unitId()).query(Long.class).single();
+        long failedCount = jdbc.sql("SELECT COUNT(*) FROM outbox_event WHERE network_id = :network AND status = 'FAILED'")
+                .param("network", employee.unitId()).query(Long.class).single();
+        long dlqCount = jdbc.sql("""
+                SELECT COUNT(*) FROM mq_consume_dedup d JOIN outbox_event o ON d.biz_key = CONCAT('outbox:', o.id)
+                WHERE o.network_id = :network AND d.consume_status = 'DLQ'
+                """).param("network", employee.unitId()).query(Long.class).single();
+        return new OutboxPage(paged.items(), paged.page(), paged.pageSize(), paged.total(),
+                pendingCount, failedCount, dlqCount, outboxRelay.isPaused(), outboxRelay.isFaultDemoAllowed());
+    }
+
+    @PostMapping("/mq/outbox/relay")
+    public RelaySummary triggerRelay(@AuthenticationPrincipal EmployeePrincipal employee) {
+        requireNetwork(employee, true);
+        if (outboxRelay.isPaused()) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "RELAY_PAUSED", "当前消息投递已暂停，请先恢复消费。");
+        }
+        int relayed = outboxRelay.relayPending(employee.unitId(), BeijingTime.now());
+        long remaining = jdbc.sql("SELECT COUNT(*) FROM outbox_event WHERE network_id = :network AND status = 'PENDING'")
+                .param("network", employee.unitId()).query(Long.class).single();
+        return new RelaySummary(relayed, remaining);
+    }
+
+    @PostMapping("/mq/relay/pause")
+    public RelayControl pauseRelay(@AuthenticationPrincipal EmployeePrincipal employee) {
+        requireNetwork(employee, true);
+        outboxRelay.pause();
+        return new RelayControl(true, 0);
+    }
+
+    @PostMapping("/mq/relay/resume")
+    public RelayControl resumeRelay(@AuthenticationPrincipal EmployeePrincipal employee) {
+        requireNetwork(employee, true);
+        int relayed = outboxRelay.resumeAndRelay(employee.unitId());
+        return new RelayControl(false, relayed);
+    }
+
+    @PostMapping("/mq/outbox/{outboxId}/redeliver")
+    public RedeliverResponse redeliver(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long outboxId) {
+        requireNetwork(employee, true);
+        var outcome = outboxRelay.redeliver(employee.unitId(), outboxId);
+        long feeCount = jdbc.sql("""
+                SELECT COUNT(*) FROM settlement_ledger
+                WHERE network_id = :network AND waybill_no = :waybill
+                  AND biz_type IN ('DELIVERY_FEE', 'RECONCILE_COMPENSATION')
+                """).param("network", employee.unitId()).param("waybill", outcome.waybillNo())
+                .query(Long.class).single();
+        return new RedeliverResponse(Long.toString(outcome.outboxId()), outcome.waybillNo(),
+                outcome.eventType(), outcome.result(), feeCount);
     }
 
     @GetMapping("/mq/dlq")
@@ -114,6 +199,10 @@ public class MessagingController {
         return new Page<>(items, page, size, total);
     }
 
+    private static OffsetDateTime time(LocalDateTime value) {
+        return value == null ? null : BeijingTime.fromDatabase(value);
+    }
+
     private static void requireNetwork(EmployeePrincipal employee, boolean dispatcherOnly) {
         if (employee.unitId() != employee.networkId()
                 || (!"NETWORK_DISPATCHER".equals(employee.role())
@@ -133,6 +222,16 @@ public class MessagingController {
     public record Page<T>(List<T> items, int page, int pageSize, long total) {}
     public record Alert(String id, String parcelId, String waybillNo, String kind, String status,
                         OffsetDateTime discoveredAt) {}
+    public record OutboxEntry(String id, String parcelId, String waybillNo, String eventType, String topic,
+                              String status, int retryCount, String lastError, OffsetDateTime deliverAfter,
+                              OffsetDateTime sentAt, OffsetDateTime createdAt, String traceId) {}
+    public record OutboxPage(List<OutboxEntry> items, int page, int pageSize, long total,
+                             long pendingCount, long failedCount, long dlqCount,
+                             boolean relayPaused, boolean faultDemoEnabled) {}
+    public record RelaySummary(int relayedCount, long pendingRemaining) {}
+    public record RelayControl(boolean paused, int relayedCount) {}
+    public record RedeliverResponse(String outboxId, String waybillNo, String eventType,
+                                    String consumeResult, long deliveryFeeCount) {}
     public record DeadLetter(String id, String waybillNo, String eventType, int attemptCount, String lastError,
                              OffsetDateTime updatedAt) {}
     public record Replay(String id, String status) {}

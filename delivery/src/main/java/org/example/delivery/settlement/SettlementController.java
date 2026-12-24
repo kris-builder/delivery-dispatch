@@ -63,7 +63,7 @@ class SettlementController {
 
     @PostMapping("/reconcile/run")
     SettlementReconcileService.Result run(@AuthenticationPrincipal EmployeePrincipal employee, @RequestBody Reconcile input) {
-        return reconcile.run(employee, input.businessDate(), input.autoCompensate());
+        return reconcile.run(employee, input.businessDate(), input.autoCompensate(), Boolean.TRUE.equals(input.allowToday()));
     }
 
     @GetMapping("/reconcile/diffs")
@@ -75,5 +75,5 @@ class SettlementController {
 
     record Accrual(String waybillNo, BigDecimal amount) {}
     record Penalty(String waybillNo, long workerId, BigDecimal amount, String remark) {}
-    record Reconcile(LocalDate businessDate, boolean autoCompensate) {}
+    record Reconcile(LocalDate businessDate, boolean autoCompensate, Boolean allowToday) {}
 }

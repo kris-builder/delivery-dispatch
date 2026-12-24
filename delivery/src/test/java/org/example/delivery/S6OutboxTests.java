@@ -145,9 +145,14 @@ class S6OutboxTests {
                 """).update();
         try {
             var now = BeijingTime.now();
-            for (int i = 0; i < 3; i++) {
-                assertEquals(1, relay.relayPending(now.plusSeconds(i * 2L + 1)));
-            }
+            // Attempt 1 at +1s fails -> 1s exponential backoff pushes deliver_after to +2s.
+            assertEquals(1, relay.relayPending(now.plusSeconds(1)));
+            assertEquals(0, relay.relayPending(now.plusSeconds(1)));
+            // Attempt 2 at +3s fails -> 2s exponential backoff pushes deliver_after to +5s.
+            assertEquals(1, relay.relayPending(now.plusSeconds(3)));
+            assertEquals(0, relay.relayPending(now.plusSeconds(4)));
+            // Attempt 3 at +5s reaches DLQ threshold.
+            assertEquals(1, relay.relayPending(now.plusSeconds(5)));
         } finally {
             jdbc.sql("ALTER TABLE notify_record DROP CHECK s6_notify_failure").update();
         }
@@ -164,6 +169,20 @@ class S6OutboxTests {
         assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM mq_consume_dedup WHERE consume_status = 'DONE' AND completed_at IS NOT NULL
                 """).query(Integer.class).single());
+        assertEquals("SENT", value("SELECT status FROM outbox_event"));
+        assertNull(jdbc.sql("SELECT last_error FROM outbox_event").query(String.class).optional().orElse(null));
+    }
+
+    @Test
+    void rejectsFaultDemoControlsWhenDisabledByDefault() {
+        var dispatcher = employee(1L, "NETWORK_DISPATCHER");
+        assertFalse(relay.isFaultDemoAllowed());
+        assertEquals("FAULT_DEMO_DISABLED",
+                assertThrows(ApiProblems.Failure.class, () -> controller.pauseRelay(dispatcher)).code());
+        assertEquals("FAULT_DEMO_DISABLED",
+                assertThrows(ApiProblems.Failure.class, () -> controller.resumeRelay(dispatcher)).code());
+        assertEquals("FAULT_DEMO_DISABLED",
+                assertThrows(ApiProblems.Failure.class, () -> controller.redeliver(dispatcher, 1L)).code());
     }
 
     private EmployeePrincipal employee(long unit, String role) {

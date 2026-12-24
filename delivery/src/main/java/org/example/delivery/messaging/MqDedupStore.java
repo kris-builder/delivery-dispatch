@@ -105,12 +105,20 @@ public class MqDedupStore {
 
     private void replayInTransaction(OutboxMessage message) {
         try (var trace = TraceContext.bind(message.traceId())) {
+            // Match OutboxRelay lock order: outbox_event -> mq_consume_dedup -> parcel.
+            jdbc.sql("SELECT id FROM outbox_event WHERE id = :id FOR UPDATE")
+                    .param("id", message.id()).query(Long.class).optional();
             var state = lock(message.key());
             if (!"DLQ".equals(state.status())) {
                 throw new ApiProblems.Failure(HttpStatus.CONFLICT, "MESSAGE_NOT_IN_DLQ", "仅可重放死信消息。");
             }
             project(message);
+            var now = BeijingTime.now();
             record(message.key(), "DONE", state.attempts() + 1, null);
+            jdbc.sql("""
+                    UPDATE outbox_event SET status = 'SENT', sent_at = :now, last_error = NULL
+                    WHERE id = :id AND status = 'FAILED'
+                    """).param("id", message.id()).param("now", now).update();
         }
     }
 
