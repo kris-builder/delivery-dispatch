@@ -7,6 +7,7 @@ import java.util.Set;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.example.delivery.eta.TripEta;
+import org.example.delivery.governance.BusinessMetrics;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.messaging.OutboxEventService;
 import org.example.delivery.operation.OperationReceipts;
@@ -32,10 +33,11 @@ public class CourierDelivery {
     private final ObjectMapper json;
     private final TripEta eta;
     private final DeliveryProofService proofs;
+    private final BusinessMetrics metrics;
 
     CourierDelivery(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events,
                     CourierPickups pickups, ObjectMapper json, TripEta eta, OutboxEventService outbox,
-                    DeliveryProofService proofs) {
+                    DeliveryProofService proofs, BusinessMetrics metrics) {
         this.outbox = outbox;
         this.jdbc = jdbc;
         this.operations = operations;
@@ -44,6 +46,7 @@ public class CourierDelivery {
         this.json = json;
         this.eta = eta;
         this.proofs = proofs;
+        this.metrics = metrics;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -229,6 +232,11 @@ public class CourierDelivery {
             case FAILED -> "PARCEL_DELIVERY_FAILED";
             case RETURNED -> "PARCEL_RETURNED_TO_STATION";
         }, 0);
+        if (action == Action.DELIVERED) {
+            metrics.recordCourierDelivered(unit);
+        } else if (action == Action.FAILED) {
+            metrics.recordCourierFailed(unit);
+        }
         return result;
     }
 

@@ -1,5 +1,6 @@
 package org.example.delivery.messaging;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.Executors;
@@ -9,6 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import org.example.delivery.governance.BusinessMetrics;
 import org.example.delivery.governance.TraceContext;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
@@ -33,6 +35,7 @@ public class OutboxRelay {
     private final JdbcClient jdbc;
     private final RocketMqTransport transport;
     private final RocketMqProperties properties;
+    private final BusinessMetrics metrics;
     private final TransactionTemplate transaction;
     private final boolean faultDemoAllowed;
     private final AtomicBoolean paused = new AtomicBoolean(false);
@@ -41,11 +44,12 @@ public class OutboxRelay {
             Thread.ofPlatform().daemon().name("outbox-relay").factory());
 
     OutboxRelay(JdbcClient jdbc, RocketMqTransport transport, RocketMqProperties properties,
-                PlatformTransactionManager transactions, Environment environment,
+                PlatformTransactionManager transactions, Environment environment, BusinessMetrics metrics,
                 @Value("${delivery.ops.fault-demo-enabled:false}") boolean faultDemoEnabled) {
         this.jdbc = jdbc;
         this.transport = transport;
         this.properties = properties;
+        this.metrics = metrics;
         this.faultDemoAllowed = faultDemoEnabled && !environment.acceptsProfiles(Profiles.of("prod"));
         transaction = new TransactionTemplate(transactions);
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -172,7 +176,8 @@ public class OutboxRelay {
                 SELECT * FROM outbox_event
                 WHERE id = :id AND status = 'PENDING' AND deliver_after <= :due FOR UPDATE
                 """).param("id", id).param("due", due)
-                .query((rs, index) -> new PendingRow(OutboxMessage.read(rs, index), rs.getInt("retry_count")))
+                .query((rs, index) -> new PendingRow(OutboxMessage.read(rs, index), rs.getInt("retry_count"),
+                        rs.getObject("deliver_after", LocalDateTime.class)))
                 .optional();
         if (row.isEmpty()) {
             return false;
@@ -196,6 +201,9 @@ public class OutboxRelay {
                     .param("error", result == RocketMqTransport.Result.DONE ? null : result.name())
                     .param("retry", result == RocketMqTransport.Result.RETRY)
                     .param("next", (due.isAfter(now) ? due : now).plusSeconds(backoffSeconds)).update();
+            if (result == RocketMqTransport.Result.DONE && pending.deliverAfter() != null) {
+                metrics.recordOutboxConsumeLag(pending.message().networkId(), Duration.between(pending.deliverAfter(), now));
+            }
             return true;
         }
     }
@@ -207,6 +215,6 @@ public class OutboxRelay {
         }
     }
 
-    private record PendingRow(OutboxMessage message, int retryCount) {}
+    private record PendingRow(OutboxMessage message, int retryCount, LocalDateTime deliverAfter) {}
     public record RedeliverOutcome(long outboxId, String waybillNo, String eventType, String result) {}
 }

@@ -1,0 +1,79 @@
+{
+  "title": "末端配送核心业务与故障监控面板",
+  "uid": "delivery-dispatch-biz",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "每分钟入站扫码速率",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(rate(delivery_inbound_scans_total{outcome=\"success\"}[1m])) * 60" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "入站扫码成功率",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(delivery_inbound_scans_total{outcome=~\"success|duplicate\"}) / clamp_min(sum(delivery_inbound_scans_total), 1)" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "重复扫码次数",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(delivery_inbound_scans_total{outcome=\"duplicate\"})" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "待分区积压数量",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "delivery_pending_area_parcels" }]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "配送失败率",
+      "gridPos": { "x": 0, "y": 4, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(delivery_courier_outcomes_total{outcome=\"failed\"}) / clamp_min(sum(delivery_courier_outcomes_total), 1)" }]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "待返站数量",
+      "gridPos": { "x": 6, "y": 4, "w": 6, "h": 4 },
+      "targets": [{ "expr": "delivery_pending_return_parcels" }]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "待消费消息数量（Outbox）",
+      "gridPos": { "x": 12, "y": 4, "w": 6, "h": 4 },
+      "targets": [{ "expr": "delivery_outbox_pending_messages" }]
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "消息消费 P95 延迟 (s)",
+      "gridPos": { "x": 18, "y": 4, "w": 6, "h": 4 },
+      "targets": [{ "expr": "delivery_outbox_consume_lag_seconds{quantile=\"0.95\"}" }]
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "结算未结差异数量",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 4 },
+      "targets": [{ "expr": "delivery_settlement_open_diffs" }]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "API P95 响应时间 (s)",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 6 },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum(rate(http_server_requests_seconds_bucket[5m])) by (le))" }]
+    }
+  ]
+}

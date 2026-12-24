@@ -17,6 +17,7 @@ import AreaAssignmentPanel from './AreaAssignmentPanel.vue'
 import SortCreditsPanel from './SortCreditsPanel.vue'
 import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
 import DispatchOverviewPanel from './DispatchOverviewPanel.vue'
+import ObservabilityPanel from './ObservabilityPanel.vue'
 import ParcelBoardPanel from './ParcelBoardPanel.vue'
 import { listStaffParcels, type ParcelFilter } from './parcelBoard'
 import OfflineSyncPanel from './OfflineSyncPanel.vue'
@@ -62,7 +63,7 @@ const passwordInput = ref<HTMLInputElement | null>(null)
 const temporaryPassword = ref('')
 const newPassword = ref('')
 
-const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'transfers' | 'settlement'>('overview')
+const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'transfers' | 'settlement' | 'observability'>('overview')
 const boardFilter = ref<ParcelFilter>()
 function gotoConsole(view: typeof consoleView.value, filter?: ParcelFilter) {
   boardFilter.value = filter
@@ -400,6 +401,7 @@ async function logout() {
               <button type="button" :aria-current="consoleView === 'inbound' ? 'page' : undefined" @click="gotoConsole('inbound')">入站批次</button>
               <button type="button" :aria-current="consoleView === 'transfers' ? 'page' : undefined" @click="gotoConsole('transfers')">驿站交接</button>
               <button type="button" :aria-current="consoleView === 'settlement' ? 'page' : undefined" @click="gotoConsole('settlement')">结算与冲正</button>
+              <button type="button" :aria-current="consoleView === 'observability' ? 'page' : undefined" @click="gotoConsole('observability')">监控演练</button>
             </nav>
             <div class="side-actions">
               <a class="cta-btn" href="./planning-draft.html">打开配送草案 →</a>
@@ -463,6 +465,14 @@ async function logout() {
                 <p class="muted">不可变派费流水、扣罚申诉与冲正追溯</p>
               </header>
               <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" @session-expired="sessionExpired" />
+            </section>
+
+            <section v-else-if="consoleView === 'observability'" class="console-group" id="console-observability">
+              <header class="group-head">
+                <h2>业务监控与故障演练</h2>
+                <p class="muted">10 项核心业务指标、Outbox/DLQ 故障恢复闭环、6 维一致性巡检与治理状态</p>
+              </header>
+              <ObservabilityPanel :key="`obs-${employee.employeeId}`" @session-expired="sessionExpired" />
             </section>
           </div>
         </div>
