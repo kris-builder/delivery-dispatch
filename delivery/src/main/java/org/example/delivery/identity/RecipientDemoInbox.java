@@ -18,7 +18,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
 @Component
-@Profile("recipient-demo")
+@Profile("recipient-demo & !prod")
 class RecipientDemoInbox implements ApplicationRunner {
     private static final String RECIPIENT_A = "+8610000000101";
     private static final String RECIPIENT_B = "+8610000000102";

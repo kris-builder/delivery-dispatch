@@ -14,6 +14,8 @@ import org.example.delivery.web.ApiProblems;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -69,29 +71,33 @@ class EmployeeSecurity {
     @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
     SecurityFilterChain securityFilterChain(HttpSecurity http, HttpSessionSecurityContextRepository contexts,
                                             HttpSessionCsrfTokenRepository csrfTokens, EmployeeAccounts accounts,
-                                            ObjectMapper json) {
+                                            Environment environment, ObjectMapper json) {
+        boolean prod = environment.acceptsProfiles(Profiles.of("prod"));
         return http
                 .securityContext(context -> context.securityContextRepository(contexts).requireExplicitSave(true))
                 .requestCache(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
                 .csrf(csrf -> csrf.csrfTokenRepository(csrfTokens))
                 .addFilterBefore(new EmployeeRequestFilter(accounts, json), CsrfFilter.class)
-                .authorizeHttpRequests(auth -> auth
+                .authorizeHttpRequests(auth -> {
                         // MVC redispatches an admitted SSE request to finish its already committed response.
-                        .requestMatchers(request -> request.getDispatcherType() == DispatcherType.ASYNC
+                        auth.requestMatchers(request -> request.getDispatcherType() == DispatcherType.ASYNC
                                 && request.getRequestURI().equals(request.getContextPath() + "/api/v1/staff/me/intercept-events")
                                 && Boolean.TRUE.equals(request.getAttribute("courierInterceptStreamAdmitted"))).permitAll()
                         .requestMatchers(request -> request.getDispatcherType() == DispatcherType.ASYNC
                                 && request.getMethod().equals("POST")
                                 && Boolean.TRUE.equals(request.getAttribute("recipientAiSupportStreamAdmitted"))).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf", "/api/v1/system/health",
-                                "/api/v1/system/health/readiness").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api-docs.html", "/swagger-ui.html", "/swagger-ui/**",
-                                "/api/v1/openapi", "/api/v1/openapi/**", "/api/v1/openapi.yaml").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/demo/availability").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/demo-proof/signoff-sample")
-                        .hasAnyAuthority(EMPLOYEE_AUTHORITY, RECIPIENT_AUTHORITY)
-                        .requestMatchers(HttpMethod.GET, "/api/v1/system/info", "/api/v1/system/metrics",
+                                "/api/v1/system/health/readiness").permitAll();
+                        if (!prod) {
+                            auth.requestMatchers(HttpMethod.GET, "/api-docs.html", "/swagger-ui.html", "/swagger-ui/**",
+                                    "/api/v1/openapi", "/api/v1/openapi/**", "/api/v1/openapi.yaml").permitAll()
+                                .requestMatchers(HttpMethod.GET, "/api/v1/demo/availability").permitAll()
+                                .requestMatchers(HttpMethod.GET, "/demo-proof/signoff-sample")
+                                .hasAnyAuthority(EMPLOYEE_AUTHORITY, RECIPIENT_AUTHORITY)
+                                .requestMatchers(HttpMethod.POST, "/api/v1/recipient-auth/demo-inbox").anonymous();
+                        }
+                        auth.requestMatchers(HttpMethod.GET, "/api/v1/system/info", "/api/v1/system/metrics",
                                 "/api/v1/system/metrics/**", "/api/v1/system/prometheus")
                         .access((authentication, request) -> new AuthorizationDecision(
                                 authentication.get().getPrincipal() instanceof EmployeePrincipal employee
@@ -100,8 +106,7 @@ class EmployeeSecurity {
                         .requestMatchers(HttpMethod.POST, "/api/v1/employee-auth/login")
                         .access((authentication, request) -> new AuthorizationDecision(
                                 !(authentication.get().getPrincipal() instanceof RecipientPrincipal)))
-                        .requestMatchers(HttpMethod.POST, "/api/v1/recipient-auth/otp-challenges", "/api/v1/recipient-auth/login",
-                                "/api/v1/recipient-auth/demo-inbox")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/recipient-auth/otp-challenges", "/api/v1/recipient-auth/login")
                         .anonymous()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/session")
                         .hasAnyAuthority(EMPLOYEE_AUTHORITY, RECIPIENT_AUTHORITY)
@@ -118,7 +123,8 @@ class EmployeeSecurity {
                                 "/api/v1/operations/COURIER_PICKUP/**", "/api/v1/operations/COURIER_LOAD_RETURN/**",
                                 "/api/v1/operations/COURIER_TRIP_CLOSURE/**")
                         .hasAuthority(EMPLOYEE_AUTHORITY)
-                        .anyRequest().denyAll())
+                        .anyRequest().denyAll();
+                })
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint((request, response, denied) -> ApiProblems.write(json, response,
                                 HttpStatus.UNAUTHORIZED, "SESSION_REQUIRED", "请登录后继续。"))

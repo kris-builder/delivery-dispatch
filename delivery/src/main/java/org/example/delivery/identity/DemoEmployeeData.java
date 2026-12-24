@@ -14,7 +14,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
-@Profile("identity-demo")
+@Profile("identity-demo & !prod")
 @Component
 class DemoEmployeeData implements ApplicationRunner {
     private final DataSource dataSource;

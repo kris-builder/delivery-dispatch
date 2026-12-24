@@ -18,7 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 演示环境的班次与合成包裹初始化。
  */
-@Profile("demo-showcase & identity-demo & recipient-demo")
+@Profile("demo-showcase & identity-demo & recipient-demo & !prod")
 @Component
 @EnableScheduling
 class DemoShowcaseData {
