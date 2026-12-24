@@ -24,6 +24,15 @@ final class AuthHttpClient implements AutoCloseable {
         base = "http://127.0.0.1:" + port + "/api/v1";
     }
 
+    static AuthHttpClient withSession(int port, String sessionId) {
+        var copy = new AuthHttpClient(port);
+        var cookie = new java.net.HttpCookie("JSESSIONID", sessionId);
+        cookie.setPath("/");
+        cookie.setVersion(0);
+        copy.cookies.getCookieStore().add(URI.create("http://127.0.0.1:" + port), cookie);
+        return copy;
+    }
+
     HttpResponse<String> get(String path) throws Exception {
         return send(HttpRequest.newBuilder(URI.create(base + path)));
     }
