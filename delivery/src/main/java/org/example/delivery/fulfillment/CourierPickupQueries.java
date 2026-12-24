@@ -1,0 +1,293 @@
+package org.example.delivery.fulfillment;
+
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Function;
+
+import org.example.delivery.fulfillment.CourierPickups.Area;
+import org.example.delivery.fulfillment.CourierPickups.CurrentTripResponse;
+import org.example.delivery.fulfillment.CourierPickups.PickupItem;
+import org.example.delivery.fulfillment.CourierPickups.PickupItemPage;
+import org.example.delivery.fulfillment.CourierPickups.TripDetail;
+import org.example.delivery.fulfillment.CourierPickups.TripParcelItem;
+import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.operation.OperationReceipts;
+import org.example.delivery.time.BeijingTime;
+import org.example.delivery.web.ApiProblems;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * Read-side queries, courier profile checks, and shared lock-order row mappers for courier pickup & trip operations.
+ */
+@Component
+class CourierPickupQueries {
+    private static final String PENDING_FILTER = CourierPickups.ELIGIBLE_PICKUPS + " AND a.authorized_worker_id = :worker ";
+
+    private final JdbcClient jdbc;
+    private final ObjectMapper json;
+
+    CourierPickupQueries(JdbcClient jdbc, ObjectMapper json) {
+        this.jdbc = jdbc;
+        this.json = json;
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    PickupItemPage pickupItems(EmployeePrincipal employee, int page, int pageSize) {
+        long workerId = requireNetworkCourier(employee);
+        if (page < 1 || pageSize < 1 || pageSize > 100) {
+            throw InboundBatches.invalid("分页参数无效，page 须大于等于 1 且 pageSize 须在 1 到 100 之间。");
+        }
+        LocalDateTime now = BeijingTime.now();
+        long unitId = employee.unitId();
+        long offset = (page - 1L) * pageSize;
+        long total = jdbc.sql("SELECT COUNT(*) " + PENDING_FILTER)
+                .param("unit", unitId).param("worker", workerId).param("now", now)
+                .query(Long.class).single();
+        List<PickupItem> items = offset >= total ? List.of() : jdbc.sql("""
+                SELECT p.id AS parcel_id, p.waybill_no, a.version AS auth_version, a.release_id,
+                       a.shift_id, s.code AS shift_code,
+                       area.id AS area_id, area.name AS area_name,
+                       ag.method AS delivery_method, ag.home_address, a.valid_until
+                """ + PENDING_FILTER + " ORDER BY area.name, p.waybill_no, p.id LIMIT :limit OFFSET :offset")
+                .param("unit", unitId).param("worker", workerId).param("now", now)
+                .param("limit", pageSize).param("offset", offset)
+                .query((row, index) -> new PickupItem(
+                        row.getString("parcel_id"),
+                        row.getString("waybill_no"),
+                        row.getString("auth_version"),
+                        row.getString("release_id"),
+                        row.getString("shift_id"),
+                        row.getString("shift_code"),
+                        new Area(row.getString("area_id"), row.getString("area_name")),
+                        row.getString("delivery_method"),
+                        row.getString("home_address"),
+                        BeijingTime.fromDatabase(row.getObject("valid_until", LocalDateTime.class))))
+                .list();
+        return new PickupItemPage(items, page, pageSize, total);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    CurrentTripResponse currentTrip(EmployeePrincipal employee) {
+        long workerId = requireNetworkCourier(employee);
+        long unitId = employee.unitId();
+        var header = jdbc.sql("""
+                SELECT t.id, t.origin_unit_id, t.worker_id, t.shift_id, s.code AS shift_code,
+                       t.status, t.opened_at, t.version
+                FROM delivery_trip t
+                JOIN duty_shift s ON s.id = t.shift_id
+                WHERE t.worker_id = :worker AND t.origin_unit_id = :unit
+                  AND (t.status = 'OPEN' OR (t.status='ROLLED_OVER' AND EXISTS (
+                    SELECT 1 FROM trip_parcel tp WHERE tp.trip_id=t.id AND tp.closed_event_id IS NULL)))
+                ORDER BY CASE WHEN t.status='OPEN' THEN 0 ELSE 1 END, t.id DESC LIMIT 1
+                """).param("worker", workerId).param("unit", unitId)
+                .query((row, index) -> new TripHeader(
+                        row.getLong("id"),
+                        row.getString("origin_unit_id"),
+                        row.getString("worker_id"),
+                        row.getString("shift_id"),
+                        row.getString("shift_code"),
+                        row.getString("status"),
+                        BeijingTime.fromDatabase(row.getObject("opened_at", LocalDateTime.class)),
+                        row.getString("version")))
+                .optional();
+        if (header.isEmpty()) {
+            return new CurrentTripResponse(null);
+        }
+        var trip = header.get();
+        var tripItems = jdbc.sql("""
+                SELECT tp.id AS trip_parcel_id, tp.trip_id, p.id AS parcel_id, p.waybill_no,
+                       p.address_area_id, p.address_area_name,
+                       ag.method AS delivery_method, ag.home_address,
+                       p.stage, e.occurred_at AS picked_up_at, tp.received_event_id, tp.outcome, dr.sign_type,
+                       (SELECT COUNT(*) FROM delivery_attempt da WHERE da.parcel_id = p.id
+                        AND da.agreement_id = ag.id AND da.counts_as_attempt) AS attempt_count
+                FROM trip_parcel tp
+                JOIN delivery_trip owner ON owner.id=tp.trip_id
+                JOIN parcel p ON p.id = tp.parcel_id
+                JOIN parcel_event e ON e.id = tp.received_event_id
+                LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id
+                LEFT JOIN delivery_result dr ON dr.event_id=tp.closed_event_id AND dr.kind='DELIVERED_TO_RECIPIENT'
+                WHERE (tp.trip_id = :tripId OR (owner.worker_id=:worker AND owner.origin_unit_id=:unit
+                    AND owner.status='ROLLED_OVER' AND tp.closed_event_id IS NULL))
+                    AND (tp.closed_event_id IS NULL
+                    OR tp.outcome IN ('DELIVERED_TO_RECIPIENT', 'STATION_RETURN_RECEIVED'))
+                ORDER BY e.occurred_at, tp.id
+                """).param("tripId", trip.id()).param("worker", workerId).param("unit", unitId)
+                .query((row, index) -> {
+                    String areaId = row.getString("address_area_id");
+                    Area area = areaId == null ? null : new Area(areaId, row.getString("address_area_name"));
+                    return new TripParcelItem(
+                            row.getString("trip_parcel_id"),
+                            row.getString("parcel_id"),
+                            row.getString("waybill_no"),
+                            area,
+                            row.getString("delivery_method"),
+                            row.getString("home_address"),
+                            row.getString("stage"),
+                            BeijingTime.fromDatabase(row.getObject("picked_up_at", LocalDateTime.class)),
+                            row.getString("received_event_id"),
+                            row.getInt("attempt_count"),
+                            row.getString("outcome"), row.getString("trip_id"), row.getString("sign_type"));
+                }).list();
+        var items = tripItems.stream().filter(item -> item.outcome() == null).toList();
+        var processedItems = tripItems.stream().filter(item -> item.outcome() != null).toList();
+        return new CurrentTripResponse(new TripDetail(
+                Long.toString(trip.id()), trip.originUnitId(), trip.workerId(),
+                trip.shiftId(), trip.shiftCode(), trip.status(), trip.openedAt(),
+                trip.version(), items.size(), items, processedItems));
+    }
+
+    @Transactional(readOnly = true)
+    <T> T findCommittedOperation(EmployeePrincipal employee, String command, String key, Class<T> type,
+                                 Function<T, String> originUnitId, Function<T, String> workerIdExtractor) {
+        long workerId = requireNetworkCourier(employee);
+        OperationReceipts.requireOperationKey(key);
+        T stored = jdbc.sql("""
+                SELECT result FROM operation_receipt
+                WHERE actor_type = 'EMPLOYEE' AND actor_id = :actor AND command = :command
+                  AND operation_key = :key AND result IS NOT NULL
+                """).param("actor", employee.accountId()).param("command", command).param("key", key)
+                .query(String.class).optional()
+                .map(raw -> json.readValue(raw, type))
+                .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND, "OPERATION_NOT_FOUND",
+                        "未查到这次操作的已提交结果。"));
+        verifyOwnership(employee, workerId, originUnitId.apply(stored), workerIdExtractor.apply(stored));
+        return stored;
+    }
+
+    long requireNetworkCourier(EmployeePrincipal employee) {
+        if (employee == null
+                || !"NETWORK_COURIER".equals(employee.role())
+                || employee.unitId() != employee.networkId()
+                || employee.workerId() == null) {
+            throw new SecurityException("Courier pickup operations require a network courier");
+        }
+        boolean active = jdbc.sql("""
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM org_unit u
+                    JOIN worker_profile w ON w.unit_id = u.id
+                    WHERE u.id = :unit AND u.kind = 'NETWORK' AND u.active = TRUE
+                      AND w.id = :worker AND w.kind = 'NETWORK_COURIER' AND w.active = TRUE
+                )
+                """).param("unit", employee.unitId()).param("worker", employee.workerId())
+                .query(Boolean.class).single();
+        if (!active) {
+            throw new SecurityException("Active network courier profile is required");
+        }
+        return employee.workerId();
+    }
+
+    Optional<LockedParcel> lockParcelForUpdate(long unitId, String waybillNo) {
+        return jdbc.sql("""
+                SELECT id, waybill_no, stage, holder_kind, holder_unit_id, holder_worker_id,
+                       address_area_id, address_area_name, pending_area_reason, version
+                FROM parcel
+                WHERE network_id = :unit AND waybill_no = :waybill
+                FOR UPDATE
+                """).param("unit", unitId).param("waybill", waybillNo)
+                .query((row, index) -> new LockedParcel(
+                        row.getLong("id"),
+                        row.getString("waybill_no"),
+                        row.getString("stage"),
+                        row.getString("holder_kind"),
+                        row.getObject("holder_unit_id", Long.class),
+                        row.getObject("holder_worker_id", Long.class),
+                        row.getObject("address_area_id", Long.class),
+                        row.getString("address_area_name"),
+                        row.getString("pending_area_reason"),
+                        row.getLong("version")))
+                .optional();
+    }
+
+    Optional<LockedAuthorization> lockAuthorizationForUpdate(long parcelId) {
+        return jdbc.sql("""
+                SELECT kind, status, unit_id, authorized_worker_id, shift_id, release_id, auto_operation_id, valid_until, version
+                FROM parcel_authorization
+                WHERE parcel_id = :parcel
+                FOR UPDATE
+                """).param("parcel", parcelId)
+                .query((row, index) -> new LockedAuthorization(
+                        row.getString("kind"),
+                        row.getString("status"),
+                        row.getLong("unit_id"),
+                        row.getLong("authorized_worker_id"),
+                        row.getLong("shift_id"),
+                        new AuthorizationSource(row.getString("release_id"), row.getString("auto_operation_id")),
+                        row.getObject("valid_until", LocalDateTime.class),
+                        row.getLong("version")))
+                .optional();
+    }
+
+    void requireLockedActiveCourier(long workerId, long unitId) {
+        boolean activeWorker = jdbc.sql("""
+                SELECT id FROM worker_profile
+                WHERE id = :worker AND unit_id = :unit AND kind = 'NETWORK_COURIER' AND active = TRUE
+                FOR UPDATE
+                """).param("worker", workerId).param("unit", unitId).query(Long.class).optional().isPresent();
+        if (!activeWorker) {
+            throw new SecurityException("Active network courier profile is required");
+        }
+    }
+
+    Optional<ShiftWindow> lockShiftWindowForShare(long shiftId, long unitId) {
+        return jdbc.sql("""
+                SELECT starts_at, ends_at FROM duty_shift
+                WHERE id = :shift AND unit_id = :unit
+                FOR SHARE
+                """).param("shift", shiftId).param("unit", unitId)
+                .query((row, index) -> new ShiftWindow(
+                        row.getObject("starts_at", LocalDateTime.class),
+                        row.getObject("ends_at", LocalDateTime.class)))
+                .optional();
+    }
+
+    boolean isCourierOnDutyForShare(long shiftId, long workerId) {
+        return jdbc.sql("""
+                SELECT worker_id FROM shift_member
+                WHERE shift_id = :shift AND worker_id = :worker AND duty_status = 'ON_DUTY'
+                FOR SHARE
+                """).param("shift", shiftId).param("worker", workerId).query(Long.class).optional().isPresent();
+    }
+
+    int countActiveTripParcels(long tripId) {
+        return jdbc.sql("SELECT COUNT(*) FROM trip_parcel WHERE trip_id = :trip AND closed_event_id IS NULL")
+                .param("trip", tripId).query(Integer.class).single();
+    }
+
+    void closeIfSettled(long tripId, LocalDateTime now) {
+        jdbc.sql("""
+                UPDATE delivery_trip SET status='CLOSED', closed_at=:now, version=version+1
+                WHERE id=:trip AND status='ROLLED_OVER'
+                  AND NOT EXISTS (SELECT 1 FROM trip_parcel WHERE trip_id=:trip AND closed_event_id IS NULL)
+                """).param("trip", tripId).param("now", now).update();
+    }
+
+    static void verifyOwnership(EmployeePrincipal employee, long workerId, String originUnitId, String ownerWorkerId) {
+        if (!Long.toString(employee.unitId()).equals(originUnitId)
+                || !Long.toString(workerId).equals(ownerWorkerId)) {
+            throw new SecurityException("Operation receipt does not belong to the current unit or worker");
+        }
+    }
+
+    record LockedParcel(long id, String waybillNo, String stage, String holderKind,
+                        Long holderUnitId, Long holderWorkerId, Long addressAreaId,
+                        String addressAreaName, String pendingAreaReason, long version) {}
+
+    record LockedAuthorization(String kind, String status, long unitId, long authorizedWorkerId,
+                               long shiftId, AuthorizationSource source, LocalDateTime validUntil, long version) {}
+
+    record AuthorizationSource(String releaseId, String autoOperationId) {}
+
+    record ShiftWindow(LocalDateTime startsAt, LocalDateTime endsAt) {}
+
+    private record TripHeader(long id, String originUnitId, String workerId, String shiftId, String shiftCode,
+                              String status, OffsetDateTime openedAt, String version) {}
+}

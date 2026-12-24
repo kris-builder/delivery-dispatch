@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError, postJson, requestJson } from './api'
 import { pendingAreaReasons, type PendingAreaReason } from './inboundAreaReasons'
 import AreaAssignmentPanel from './AreaAssignmentPanel.vue'
 import SortCreditsPanel from './SortCreditsPanel.vue'
 import WaybillLookupPanel from './WaybillLookupPanel.vue'
 import QuarantineReviewPanel from './QuarantineReviewPanel.vue'
+import WaybillBarcodeModal from './WaybillBarcodeModal.vue'
 import { createStationTime } from './stationTime'
 
 
@@ -92,6 +93,45 @@ const quarantineSaving = ref(false)
 const quarantineMessage = ref('')
 const quarantineError = ref('')
 const reviewing = ref<Quarantine | null>(null)
+const showBarcodeSheet = ref(false)
+const barcodeItems = computed(() =>
+  (detail.value?.expected ?? []).map(line => ({
+    waybillNo: line.waybillNo,
+    caption: [progressLabels[line.progress] ?? line.progress, line.community].filter(Boolean).join(' · '),
+  })),
+)
+const stageSegments = computed(() => {
+  const total = Math.max(1, detail.value?.expectedCount ?? 0)
+  const items = [
+    { key: 'delivered', label: '已签收', count: countStage('DELIVERED'), color: '#16a34a' },
+    { key: 'delivering', label: '派送中', count: countStage('OUT_FOR_DELIVERY'), color: '#2563eb' },
+    { key: 'transfer', label: '驿站/转运', count: countStage('IN_TRANSFER') + countStage('AT_PICKUP_STATION'), color: '#7c3aed' },
+    {
+      key: 'ready',
+      label: '待领/在站',
+      count: countStage('READY') + countStage('IN_STATION') + countStage('STATION_RETURNED'),
+      color: '#0ea5e9',
+    },
+    { key: 'pendingArea', label: '待补分', count: countStage('PENDING_AREA'), color: '#f59e0b' },
+    {
+      key: 'anomaly',
+      label: '待返站/隔离',
+      count: countStage('PENDING_STATION_RETURN') + countStage('QUARANTINED'),
+      color: '#dc2626',
+    },
+    {
+      key: 'closed',
+      label: '退回/报损',
+      count: countStage('RETURNED_UPSTREAM') + countStage('DAMAGED_CLOSED'),
+      color: '#64748b',
+    },
+    { key: 'expected', label: '待实收', count: countStage('EXPECTED'), color: '#cbd5e1' },
+  ]
+  return items.map(seg => ({ ...seg, pct: Math.round((seg.count / total) * 1000) / 10 }))
+})
+const openQuarantineCount = computed(() =>
+  (detail.value?.quarantines ?? []).filter(q => q.status === 'UPSTREAM_REVIEW').length,
+)
 const batchLocked = computed(() =>
   scanning.value || sending.value || queue.value.length > 0 || !!quarantineDraft.value || !!reviewing.value,
 )
@@ -138,7 +178,23 @@ async function run(action: () => Promise<void>) {
   }
 }
 
-onMounted(() => run(loadBatches))
+function onVisibilitySync() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible' && props.dispatcher && !batchLocked.value && !loading.value) {
+    void run(loadBatches)
+  }
+}
+
+onMounted(() => {
+  void run(loadBatches)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilitySync)
+  }
+})
+onUnmounted(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilitySync)
+  }
+})
 
 function loadSelected() {
   traced.value = ''
@@ -362,6 +418,9 @@ async function saveQuarantine() {
     <div class="inbound-header">
       <h2>网点入站</h2>
       <button type="button" :disabled="loading || batchLocked" @click="run(loadBatches)">刷新批次</button>
+      <button v-if="detail && detail.expected.length && !mobile" type="button" @click="showBarcodeSheet = true">
+        打印运单条码
+      </button>
       <button v-if="dispatcher && showcase" class="primary" :disabled="loading" type="button" @click="createLiveBatch">
         {{ liveRequest ? '重试本次预报' : '接收新预报（3 票）' }}
       </button>
@@ -387,6 +446,25 @@ async function saveQuarantine() {
           <strong>本批已签收 {{ countStage('DELIVERED') }} / {{ detail.expectedCount }}</strong>
           <code v-if="showcase && detail.sourceBatchNo.startsWith('LIVE-')">{{ detail.sourceBatchNo }}</code>
         </div>
+        <div class="stage-bar" role="img" :aria-label="`本批履约进度：已签收 ${countStage('DELIVERED')} / ${detail.expectedCount}`">
+          <span
+            v-for="seg in stageSegments.filter(s => s.count > 0)"
+            :key="seg.key"
+            class="stage-seg"
+            :style="{ width: `${seg.pct}%`, background: seg.color }"
+            :title="`${seg.label} ${seg.count} 票 (${seg.pct}%)`"
+          />
+        </div>
+        <div class="stage-legend">
+          <span v-for="seg in stageSegments.filter(s => s.count > 0)" :key="seg.key" class="legend-item">
+            <i :style="{ background: seg.color }" />{{ seg.label }} {{ seg.count }}
+          </span>
+        </div>
+        <div v-if="detail.pendingAreaCount || countStage('PENDING_STATION_RETURN') || openQuarantineCount" class="anomaly-strip" role="status">
+          <span v-if="detail.pendingAreaCount">⚠ 待补分 {{ detail.pendingAreaCount }} 票</span>
+          <span v-if="countStage('PENDING_STATION_RETURN')">⚠ 待返站 {{ countStage('PENDING_STATION_RETURN') }} 票</span>
+          <span v-if="openQuarantineCount">⚠ 待核对隔离 {{ openQuarantineCount }} 票</span>
+        </div>
         <progress :value="countStage('DELIVERED')" :max="detail.expectedCount" aria-label="本批已签收"></progress>
         <div>待领件 {{ countStage('READY') }} · 派送中 {{ countStage('OUT_FOR_DELIVERY') }} · 待返站 {{ countStage('PENDING_STATION_RETURN') }}</div>
         <template v-if="showcase && detail.sourceBatchNo.startsWith('LIVE-')">
@@ -409,8 +487,14 @@ async function saveQuarantine() {
       <p v-if="dispatcher && countStage('IN_STATION')" class="muted">
         本批有 {{ countStage('IN_STATION') }} 票在站待安排。请核对配送约定、片区和在岗人员，必要时进入调度计划。
       </p>
-      <WaybillLookupPanel v-if="dispatcher && traced" :key="traced" :initial-waybill="traced"
+      <WaybillLookupPanel v-if="dispatcher && traced" :key="traced" :initial-waybill="traced" :dispatcher="true"
                           @session-expired="emit('sessionExpired')" />
+      <WaybillBarcodeModal
+        v-if="showBarcodeSheet && detail"
+        :title="`批次条码打印 · ${detail.sourceBatchNo}`"
+        :items="barcodeItems"
+        @close="showBarcodeSheet = false"
+      />
       <!-- 手机端：扫完即大字高亮目标片区/格口 -->
       <div v-if="mobile && history.length" class="scan-display" :class="{ rejected: history[0].errorCode }" aria-live="polite">
         <code>{{ history[0].waybill }}</code>
@@ -420,9 +504,9 @@ async function saveQuarantine() {
         <button v-if="!scanning" type="button" class="scan-start" :disabled="loading" @click="startScanning">开始扫码</button>
         <form v-else class="scan-form" @submit.prevent="queueScan">
           <label>
-            扫码或手输运单号
+            扫码或手输运单号（支持扫码枪回车直录）
             <input ref="scanInput" v-model="waybill" :readonly="awaitingQuarantineConfirmation"
-                   maxlength="64" autocomplete="off" spellcheck="false">
+                   maxlength="64" autocomplete="off" spellcheck="false" placeholder="扫码枪扫入或手输运单号后回车">
           </label>
           <button type="submit" :disabled="quarantineSaving || awaitingQuarantineConfirmation">录入</button>
           <button type="button" :disabled="awaitingQuarantineConfirmation" @click="stopScanning">退出扫码</button>
@@ -559,6 +643,15 @@ async function saveQuarantine() {
 .batch-tip { background:#fff4db; color:#874009; }
 .batch-complete { background:#e7f6ee; color:#135e48; }
 .batch-progress progress { width:100%; height:8px; accent-color:#167458; }
+.stage-bar { display:flex; height:10px; border-radius:999px; overflow:hidden; background:#e2e8f0; gap:1px; }
+.stage-seg { display:block; height:100%; transition:width .25s ease; }
+.stage-legend { display:flex; flex-wrap:wrap; gap:6px 12px; font-size:12px; color:var(--c-muted); }
+.legend-item { display:inline-flex; align-items:center; gap:5px; }
+.legend-item i { width:8px; height:8px; border-radius:2px; display:inline-block; }
+.anomaly-strip {
+  display:flex; flex-wrap:wrap; gap:8px 14px; padding:7px 10px; border-radius:6px;
+  background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:12px; font-weight:600;
+}
 .batch-lines { display:grid; list-style:none; padding:0; margin:0; gap:6px; }
 .batch-lines li { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:6px 0; border-top:1px solid var(--c-border); }
 .batch-lines code { flex:1; font-weight:600; }

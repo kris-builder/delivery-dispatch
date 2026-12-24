@@ -4,184 +4,39 @@ import TripStopOrderPanel from './TripStopOrderPanel.vue'
 import TripPositionReport from './TripPositionReport.vue'
 import { type ApiConflict, ApiError, postJson, requestJson } from './api'
 import { failureReasons, type FailureReason, needsDeliveryRetry, recordDelivery, uploadDeliveryProof } from './courierDeliveryApi'
+import {
+  buildTripGroups,
+  type ClosureFeedback,
+  computeSignAge,
+  type CurrentTripResponse,
+  type DeliverySubmission,
+  filterVisibleTripGroups,
+  formatLoadReturnOutcome,
+  formatPickupOutcome,
+  groupPendingByArea,
+  INTERCEPT_ERROR_CODES,
+  INTERCEPT_TASKS_PATH,
+  type InterceptTask,
+  isNonRetryableApiError,
+  type LoadReturnOperation,
+  type LoadReturnResult,
+  type PendingClosureConfirmation,
+  type PendingConfirmation,
+  type PickupItem,
+  type PickupItemPage,
+  type PickupOperation,
+  type PickupResult,
+  type QueuedScan,
+  retryableFailureNote,
+  type ScanHistoryEntry,
+  type ScanMode,
+  type TripClosureOperation,
+  type TripClosureResult,
+  type TripDetail,
+  type TripParcelItem,
+  verifyOperationReceipt,
+} from './courierWorkbenchHelpers'
 import { createStationTime, formatShiftCode } from './stationTime'
-
-interface Area {
-  id: string
-  name: string
-}
-
-interface PickupItem {
-  parcelId: string
-  waybillNo: string
-  authorizationVersion: string
-  releaseId: string | null
-  shiftId: string
-  shiftCode: string
-  area: Area
-  deliveryMethod: string
-  homeAddress: string | null
-  validUntil: string
-}
-
-interface PickupItemPage {
-  items: PickupItem[]
-  page: number
-  pageSize: number
-  total: number
-}
-
-interface TripParcelItem {
-  tripId: string
-  tripParcelId: string
-  parcelId: string
-  waybillNo: string
-  area: Area | null
-  deliveryMethod: string | null
-  homeAddress: string | null
-  stage: string
-  pickedUpAt: string
-  receivedEventId: string
-  attemptCount: number
-  outcome: string | null
-  signType: 'SELF' | 'FAMILY' | 'GUARD' | null
-}
-
-interface TripDetail {
-  tripId: string
-  originUnitId: string
-  workerId: string
-  shiftId: string
-  shiftCode: string
-  status: string
-  openedAt: string
-  version: string
-  pickedUpCount: number
-  items: TripParcelItem[]
-  processedItems: TripParcelItem[]
-}
-
-interface CurrentTripResponse {
-  trip: TripDetail | null
-}
-
-interface PickupResult {
-  status: 'PICKED_UP' | 'ALREADY_PICKED_UP'
-  tripCreated: boolean
-  tripId: string
-  originUnitId: string
-  workerId: string
-  shiftId: string
-  tripParcelId: string
-  parcelId: string
-  waybillNo: string
-  area: Area | null
-  deliveryMethod: string | null
-  homeAddress: string | null
-  pickedUpAt: string
-  pickedUpBy: string
-  receivedEventId: string
-  authorizationVersion: string
-  pickedUpCount: number
-}
-
-interface PickupOperation {
-  status: number
-  result: PickupResult
-}
-
-interface LoadReturnResult {
-  status: 'LOAD_RETURNED' | 'ALREADY_LOAD_RETURNED'
-  tripId: string
-  originUnitId: string
-  workerId: string
-  shiftId: string
-  tripParcelId: string
-  parcelId: string
-  waybillNo: string
-  area: Area | null
-  parcelStage: string
-  holderKind: string
-  holderUnitId: string | null
-  parcelVersion: string
-  authorizationStatus: string | null
-  authorizationVersion: string | null
-  authorizationRestored: boolean
-  returnedAt: string
-  returnedBy: string
-  receivedEventId: string
-  closedEventId: string
-  pickedUpCount: number
-}
-
-interface LoadReturnOperation {
-  status: number
-  result: LoadReturnResult
-}
-
-interface TripClosureResult {
-  status: 'CLOSED'
-  tripId: string
-  originUnitId: string
-  workerId: string
-  shiftId: string
-  shiftCode: string
-  openedAt: string
-  closedAt: string
-  closedBy: string
-  version: string
-  settledParcelCount: number
-  loadReturnedCount: number
-}
-
-interface TripClosureOperation {
-  status: number
-  result: TripClosureResult
-}
-
-interface PendingClosureConfirmation {
-  tripId: string
-  expectedVersion: string
-  key: string
-  note: string
-  verifying: boolean
-}
-
-interface ClosureFeedback {
-  kind: 'closed' | 'blocked' | 'error'
-  tripId: string
-  message: string
-  closedAt?: string | null
-  settledParcelCount?: number
-  loadReturnedCount?: number
-  blockingConflicts?: ApiConflict[]
-}
-
-type ScanMode = 'idle' | 'pickup' | 'load_return'
-
-interface QueuedScan {
-  mode: 'pickup' | 'load_return'
-  tripId: string | null
-  waybillNo: string
-  expectedAuthorizationVersion: string | null
-  key: string
-}
-
-interface PendingConfirmation {
-  scan: QueuedScan
-  note: string
-  verifying: boolean
-}
-
-interface ScanHistoryEntry {
-  key: string
-  mode: 'pickup' | 'load_return'
-  waybillNo: string
-  message: string
-  areaName: string | null
-  pickedUpAt: string | null
-  errorCode?: string | null
-}
 
 const emit = defineEmits<{ sessionExpired: [] }>()
 
@@ -226,15 +81,6 @@ function speak(text: string) {
     utterance.rate = 1.05
     synth.speak(utterance)
   } catch { /* 语音不可用时不阻塞扫码 */ }
-}
-
-const INTERCEPT_ERROR_CODES = new Set(['PARCEL_INTERCEPTED', 'INTERCEPT_ACTIVE'])
-const INTERCEPT_TASKS_PATH = '/staff/me/intercept-tasks'
-
-interface InterceptTask {
-  exceptionId: string
-  waybillNo: string
-  kind: 'INTERCEPT_REFUND' | 'REROUTE_REQUEST'
 }
 
 const interceptTasks = ref<InterceptTask[]>([])
@@ -330,16 +176,8 @@ function stopInterceptEvents() {
 // 有派无签考核红线：已派超 6 小时橙色预警，临近/超过 24 小时红色倒计时。
 const nowTick = ref(Date.now())
 let ageTimer: ReturnType<typeof setInterval> | undefined
-const SIGN_WARN_MS = 6 * 3600 * 1000
-const SIGN_RED_MS = 24 * 3600 * 1000
-function signAge(item: TripParcelItem): { label: string; tone: 'orange' | 'red' } | null {
-  const elapsed = nowTick.value - Date.parse(item.pickedUpAt)
-  if (!Number.isFinite(elapsed) || elapsed < SIGN_WARN_MS) return null
-  if (elapsed >= SIGN_RED_MS) return { label: `超24h未签 · 已派 ${Math.floor(elapsed / 3600000)}h`, tone: 'red' }
-  if (elapsed >= 18 * 3600 * 1000) {
-    return { label: `距24h红线剩 ${Math.ceil((SIGN_RED_MS - elapsed) / 3600000)}h`, tone: 'red' }
-  }
-  return { label: `已派 ${Math.floor(elapsed / 3600000)}h 未签`, tone: 'orange' }
+function signAge(item: TripParcelItem) {
+  return computeSignAge(item.pickedUpAt, nowTick.value)
 }
 
 // 待送列表按地址/运单号模糊筛单（仅影响展示，不改动 tripGroups 数据）。
@@ -373,32 +211,13 @@ function triggerSimulatedScan() {
   queueScan()
 }
 
-type DeliverySubmission = { parcelId: string; waybillNo: string; reason: FailureReason | null; key: string; signType: 'SELF' | 'FAMILY' | 'GUARD'; proofUrl?: string | null }
 const signTypes = ref<Record<string, 'SELF' | 'FAMILY' | 'GUARD'>>({})
 const proofKeys = ref<Record<string, string>>({})
 const uploadingProofs = ref<Record<string, boolean>>({})
 const pendingDelivery = ref<DeliverySubmission | null>(null)
-const tripGroups = computed(() => [
-  { key: 'OUT_FOR_DELIVERY', label: '派送中', items: (trip.value?.items ?? []).filter(item => item.stage === 'OUT_FOR_DELIVERY') },
-  { key: 'PENDING_STATION_RETURN', label: '待返站', items: (trip.value?.items ?? []).filter(item => item.stage === 'PENDING_STATION_RETURN') },
-  { key: 'PROCESSED', label: '已处理', items: trip.value?.processedItems ?? [] },
-])
+const tripGroups = computed(() => buildTripGroups(trip.value))
 // 展示层：待送按接手时间升序（最紧急在前）并支持地址/运单号筛单；tripGroups 原始数据不变。
-const visibleTripGroups = computed(() => {
-  const keyword = deliveryFilter.value.trim().toLowerCase()
-  return tripGroups.value.map(group => {
-    if (group.key !== 'OUT_FOR_DELIVERY') return group
-    const sorted = [...group.items].sort((a, b) => Date.parse(a.pickedUpAt) - Date.parse(b.pickedUpAt))
-    if (!keyword) return { ...group, items: sorted }
-    return {
-      ...group,
-      items: sorted.filter(item =>
-        item.waybillNo.toLowerCase().includes(keyword)
-        || (item.homeAddress ?? '').toLowerCase().includes(keyword)
-        || (item.area?.name ?? '').toLowerCase().includes(keyword)),
-    }
-  })
-})
+const visibleTripGroups = computed(() => filterVisibleTripGroups(tripGroups.value, deliveryFilter.value))
 const latestScan = computed(() => scanHistory.value[0] ?? null)
 
 async function submitDelivery(submission: DeliverySubmission) {
@@ -480,15 +299,7 @@ function startDelivery(item: TripParcelItem, reason: FailureReason | null) {
   })
 }
 
-const groupedPending = computed(() => {
-  const groups = new Map<string, { area: Area; items: PickupItem[] }>()
-  for (const item of pickupPage.value.items) {
-    const existing = groups.get(item.area.id)
-    if (existing) existing.items.push(item)
-    else groups.set(item.area.id, { area: item.area, items: [item] })
-  }
-  return Array.from(groups.values())
-})
+const groupedPending = computed(() => groupPendingByArea(pickupPage.value.items))
 
 const totalPages = computed(() => Math.max(1, Math.ceil(pickupPage.value.total / pageSize)))
 
@@ -632,22 +443,6 @@ function queueScan() {
   void processQueue()
 }
 
-function formatOutcome(result: PickupResult, verified = false) {
-  const prefix = verified ? '已查证生效 · ' : ''
-  if (result.status === 'ALREADY_PICKED_UP') {
-    return `${prefix}已在本趟（重复扫码未重复计件）`
-  }
-  return result.tripCreated ? `${prefix}领件成功 · 已建立本趟` : `${prefix}领件成功`
-}
-
-function formatLoadReturnOutcome(result: LoadReturnResult, verified = false) {
-  const prefix = verified ? '已查证生效 · ' : ''
-  if (result.status === 'ALREADY_LOAD_RETURNED') {
-    return `${prefix}已回库（未出库 · 重复复扫未重复扣减）`
-  }
-  return `${prefix}装车回库成功 · 已恢复未出库`
-}
-
 function pushHistory(entry: ScanHistoryEntry) {
   scanHistory.value = [entry, ...scanHistory.value].slice(0, 12)
 }
@@ -705,9 +500,8 @@ async function submitTripClosure(tripId: string, expectedVersion: string, key: s
       emit('sessionExpired')
       return
     }
-    if (!(reason instanceof ApiError) || reason.status >= 500 || reason.code === 'CSRF_INVALID') {
-      const note = reason instanceof ApiError ? reason.message : '请求超时或网络中断，结果待确认。'
-      pendingClosure.value = { tripId, expectedVersion, key, note, verifying: false }
+    if (!isNonRetryableApiError(reason)) {
+      pendingClosure.value = { tripId, expectedVersion, key, note: retryableFailureNote(reason), verifying: false }
       return
     }
     if (reason.status === 409 && reason.code === 'TRIP_UNSETTLED_PARCELS') {
@@ -744,22 +538,20 @@ async function verifyPendingClosure() {
   if (!pending || pending.verifying || closingTrip.value) return
   pending.verifying = true
   try {
-    const operation = await requestJson<TripClosureOperation>(
-      `/operations/COURIER_TRIP_CLOSURE/${encodeURIComponent(pending.key)}`,
-      { signal: AbortSignal.timeout(8000) },
+    const outcome = await verifyOperationReceipt<TripClosureOperation>(
+      'COURIER_TRIP_CLOSURE',
+      pending.key,
+      '未查到已提交关趟回执，结果待确认，请使用原操作标识重试。',
+      '查证关趟回执时网络异常，可再次查证或使用原操作标识重试。',
     )
-    await completeTripClosure(operation.result, true)
-  } catch (reason) {
-    if (reason instanceof ApiError && reason.status === 401) {
+    if (outcome.kind === 'unauthorized') {
       emit('sessionExpired')
       return
     }
-    if (reason instanceof ApiError && reason.status === 404) {
-      pending.note = '未查到已提交关趟回执，结果待确认，请使用原操作标识重试。'
-    } else if (reason instanceof ApiError) {
-      pending.note = reason.message
+    if (outcome.kind === 'committed') {
+      await completeTripClosure(outcome.operation.result, true)
     } else {
-      pending.note = '查证关趟回执时网络异常，可再次查证或使用原操作标识重试。'
+      pending.note = outcome.note
     }
   } finally {
     if (pendingClosure.value) pendingClosure.value.verifying = false
@@ -810,9 +602,8 @@ async function processQueue() {
             emit('sessionExpired')
             return
           }
-          if (!(reason instanceof ApiError) || reason.status >= 500 || reason.code === 'CSRF_INVALID') {
-            const note = reason instanceof ApiError ? reason.message : '请求超时或网络中断，结果待确认。'
-            pendingConfirmation.value = { scan, note, verifying: false }
+          if (!isNonRetryableApiError(reason)) {
+            pendingConfirmation.value = { scan, note: retryableFailureNote(reason), verifying: false }
             return
           }
           pushHistory({
@@ -867,9 +658,8 @@ async function processQueue() {
           emit('sessionExpired')
           return
         }
-        if (!(reason instanceof ApiError) || reason.status >= 500 || reason.code === 'CSRF_INVALID') {
-          const note = reason instanceof ApiError ? reason.message : '请求超时或网络中断，结果待确认。'
-          pendingConfirmation.value = { scan, note, verifying: false }
+        if (!isNonRetryableApiError(reason)) {
+          pendingConfirmation.value = { scan, note: retryableFailureNote(reason), verifying: false }
           return
         }
         pushHistory({
@@ -896,11 +686,11 @@ async function processQueue() {
         key: scan.key,
         mode: 'pickup',
         waybillNo: result.waybillNo,
-        message: formatOutcome(result),
+        message: formatPickupOutcome(result),
         areaName: result.area?.name ?? null,
         pickedUpAt: result.pickedUpAt,
       })
-      emitToast(`${result.waybillNo} · ${formatOutcome(result)}`, 'success')
+      emitToast(`${result.waybillNo} · ${formatPickupOutcome(result)}`, 'success')
       speak(result.area?.name ? `${result.area.name}，领件成功` : '领件成功')
       scanQueue.value.shift()
       void refreshQuietly('pickup')
@@ -915,34 +705,43 @@ async function verifyPendingScan() {
   if (!pending || pending.verifying || sending.value) return
   pending.verifying = true
   try {
+    const command = pending.scan.mode === 'load_return' ? 'COURIER_LOAD_RETURN' : 'COURIER_PICKUP'
+    const outcome = await verifyOperationReceipt<PickupOperation | LoadReturnOperation>(
+      command,
+      pending.scan.key,
+      '未查到已提交回执，结果待确认，请使用原操作标识重试。',
+      '查证回执时网络异常，可再次查证或使用原操作标识重试。',
+    )
+    if (outcome.kind === 'unauthorized') {
+      emit('sessionExpired')
+      return
+    }
+    if (outcome.kind === 'unverified') {
+      pending.note = outcome.note
+      return
+    }
     if (pending.scan.mode === 'load_return') {
-      const operation = await requestJson<LoadReturnOperation>(
-        `/operations/COURIER_LOAD_RETURN/${encodeURIComponent(pending.scan.key)}`,
-        { signal: AbortSignal.timeout(8000) },
-      )
+      const op = outcome.operation as LoadReturnOperation
       pushHistory({
         key: pending.scan.key,
         mode: 'load_return',
-        waybillNo: operation.result.waybillNo,
-        message: formatLoadReturnOutcome(operation.result, true),
-        areaName: operation.result.area?.name ?? null,
-        pickedUpAt: operation.result.returnedAt,
+        waybillNo: op.result.waybillNo,
+        message: formatLoadReturnOutcome(op.result, true),
+        areaName: op.result.area?.name ?? null,
+        pickedUpAt: op.result.returnedAt,
       })
       scanQueue.value.shift()
       pendingConfirmation.value = null
       void refreshQuietly('load_return')
     } else {
-      const operation = await requestJson<PickupOperation>(
-        `/operations/COURIER_PICKUP/${encodeURIComponent(pending.scan.key)}`,
-        { signal: AbortSignal.timeout(8000) },
-      )
+      const op = outcome.operation as PickupOperation
       pushHistory({
         key: pending.scan.key,
         mode: 'pickup',
-        waybillNo: operation.result.waybillNo,
-        message: formatOutcome(operation.result, true),
-        areaName: operation.result.area?.name ?? null,
-        pickedUpAt: operation.result.pickedUpAt,
+        waybillNo: op.result.waybillNo,
+        message: formatPickupOutcome(op.result, true),
+        areaName: op.result.area?.name ?? null,
+        pickedUpAt: op.result.pickedUpAt,
       })
       scanQueue.value.shift()
       pendingConfirmation.value = null
@@ -950,18 +749,6 @@ async function verifyPendingScan() {
     }
     if (scanning.value) scanInput.value?.focus()
     void processQueue()
-  } catch (reason) {
-    if (reason instanceof ApiError && reason.status === 401) {
-      emit('sessionExpired')
-      return
-    }
-    if (reason instanceof ApiError && reason.status === 404) {
-      pending.note = '未查到已提交回执，结果待确认，请使用原操作标识重试。'
-    } else if (reason instanceof ApiError) {
-      pending.note = reason.message
-    } else {
-      pending.note = '查证回执时网络异常，可再次查证或使用原操作标识重试。'
-    }
   } finally {
     if (pendingConfirmation.value) pendingConfirmation.value.verifying = false
   }

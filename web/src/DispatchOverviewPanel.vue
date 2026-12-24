@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError } from './api'
 import EtaPanel from './EtaPanel.vue'
 import ParcelTracePanel from './ParcelTracePanel.vue'
@@ -11,11 +11,13 @@ import { createStationTime } from './stationTime'
 
 const emit = defineEmits<{
   'open-parcels': [filter: ParcelFilter]
+  'open-view': [view: 'inbound' | 'settlement' | 'observability']
   'session-expired': []
 }>()
 const stationTime = createStationTime()
 const overview = ref<DispatchOverview | null>(null)
 const loading = ref(true)
+const autoSync = ref(false)
 const error = ref('')
 const waybill = ref('')
 const selectedWaybill = ref('')
@@ -27,6 +29,7 @@ const closeButton = ref<HTMLButtonElement | null>(null)
 let overviewRequest: AbortController | undefined
 let detailRequest: AbortController | undefined
 let detailTrigger: HTMLElement | null = null
+let syncTimer: ReturnType<typeof setInterval> | undefined
 
 const nextAction = {
   PENDING_STATION_RETURN: '核对实物并扫码收回',
@@ -106,8 +109,35 @@ function closeDetail() {
   detailTrigger = null
 }
 
-onMounted(loadOverview)
+function onVisibilityChange() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !loading.value) {
+    void refreshOverview()
+  }
+}
+
+watch(autoSync, enabled => {
+  clearInterval(syncTimer)
+  syncTimer = undefined
+  if (enabled) {
+    syncTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !loading.value) {
+        void refreshOverview()
+      }
+    }, 10000)
+  }
+})
+
+onMounted(() => {
+  void loadOverview()
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
+})
 onUnmounted(() => {
+  clearInterval(syncTimer)
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
   overviewRequest?.abort()
   detailRequest?.abort()
 })
@@ -117,7 +147,13 @@ onUnmounted(() => {
   <section class="panel dispatch-overview" aria-label="调度概览">
     <header class="overview-header">
       <h1>调度概览</h1>
-      <button type="button" :disabled="loading" @click="refreshOverview">刷新</button>
+      <div class="header-tools">
+        <label class="sync-toggle">
+          <input v-model="autoSync" type="checkbox">
+          每 10 秒自动同步
+        </label>
+        <button type="button" :disabled="loading" @click="refreshOverview">刷新</button>
+      </div>
     </header>
     <form class="waybill-search" @submit.prevent="openDetail(waybill)">
       <input v-model="waybill" type="search" aria-label="完整运单号" maxlength="64" placeholder="输入完整运单号" required />
@@ -168,7 +204,21 @@ onUnmounted(() => {
                 <td>{{ holderLabel(item.holder) }}</td>
                 <td>{{ eventTitle(item.lastEventType) }}</td>
                 <td>{{ elapsedLabel(item.lastEventAt, overview.asOf) }}</td>
-                <td>{{ nextAction[item.displayState] }}</td>
+                <td>
+                  <span>{{ nextAction[item.displayState] }}</span>
+                  <button
+                    v-if="item.displayState === 'QUARANTINED'"
+                    type="button"
+                    class="inline-jump"
+                    @click="emit('open-view', 'inbound')"
+                  >去入站核对 →</button>
+                  <button
+                    v-else
+                    type="button"
+                    class="inline-jump"
+                    @click="emit('open-parcels', { displayState: item.displayState })"
+                  >进入待返站列表 →</button>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -218,6 +268,9 @@ onUnmounted(() => {
 .dispatch-overview small { color: var(--c-muted); font-weight: 400; }
 .overview-header, .waybill-search { display: flex; align-items: center; gap: 10px; }
 .overview-header { justify-content: space-between; }
+.header-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sync-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--c-muted); cursor: pointer; }
+.inline-jump { margin-left: 8px; font-size: 12px; padding: 2px 8px; }
 .waybill-search input { width: min(100%, 22rem); }
 .overview-metrics { display: flex; flex-wrap: wrap; gap: 8px; }
 .overview-metrics button {

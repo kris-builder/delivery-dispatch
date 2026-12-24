@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ApiError, postJson, requestJson, showcaseAvailable } from './api'
 import { DEMO_ROLES, type DemoRole } from './demoData'
 import { notify } from './toast'
@@ -167,6 +167,22 @@ async function login() {
   }
 }
 
+async function switchDemoRole(role: DemoRole) {
+  if (working.value || !showcase.value) return
+  if (role.kind === 'recipient') {
+    window.open('/recipient.html', '_blank', 'noopener,noreferrer')
+    return
+  }
+  if (!role.loginName) return
+  await logout()
+  if (employee.value !== null) return
+  loginName.value = role.loginName
+  password.value = ''
+  notify(`已切换至「${role.name}」登录页，请输入演示密码。`, 'info')
+  await nextTick()
+  passwordInput.value?.focus()
+}
+
 function selectDemoRole(role: DemoRole) {
   if (working.value || !showcase.value) return
   if (role.kind === 'recipient') {
@@ -233,6 +249,11 @@ async function logout() {
     :subtitle="`${employee.unitName} · 小陈`"
   >
     <template #actions>
+      <select v-if="showcase" class="role-switch" aria-label="演示切换角色" :disabled="working"
+        @change="e => { const r = DEMO_ROLES.find(x => x.id === (e.target as HTMLSelectElement).value); (e.target as HTMLSelectElement).value = ''; if (r) void switchDemoRole(r) }">
+        <option value="">切角色…</option>
+        <option v-for="role in DEMO_ROLES" :key="role.id" :value="role.id">{{ role.name }}</option>
+      </select>
       <button type="button" :disabled="working" @click="logout">退出</button>
     </template>
     <div id="cu-work">
@@ -258,6 +279,11 @@ async function logout() {
   <PhoneShell v-else-if="employee?.role === 'NETWORK_TRANSFER_DRIVER' && !employee.mustChangePassword"
               title="转运司机工作台" :subtitle="employee.unitName">
     <template #actions>
+      <select v-if="showcase" class="role-switch" aria-label="演示切换角色" :disabled="working"
+        @change="e => { const r = DEMO_ROLES.find(x => x.id === (e.target as HTMLSelectElement).value); (e.target as HTMLSelectElement).value = ''; if (r) void switchDemoRole(r) }">
+        <option value="">切角色…</option>
+        <option v-for="role in DEMO_ROLES" :key="role.id" :value="role.id">{{ role.name }}</option>
+      </select>
       <button type="button" :disabled="working" @click="logout">退出</button>
     </template>
     <TransferDriverWorkbench :key="employee.employeeId" @session-expired="sessionExpired" />
@@ -267,6 +293,11 @@ async function logout() {
   <!-- 网点操作员手机作业页：顶部计件 + 大字扫码 + 交接常显 + 补分/返站/查询折叠，底部 Tab 锚点切换 -->
   <PhoneShell v-else-if="isOperator && employee" title="网点操作员" :subtitle="`${employee.unitName} · 分拣作业`">
     <template #actions>
+      <select v-if="showcase" class="role-switch" aria-label="演示切换角色" :disabled="working"
+        @change="e => { const r = DEMO_ROLES.find(x => x.id === (e.target as HTMLSelectElement).value); (e.target as HTMLSelectElement).value = ''; if (r) void switchDemoRole(r) }">
+        <option value="">切角色…</option>
+        <option v-for="role in DEMO_ROLES" :key="role.id" :value="role.id">{{ role.name }}</option>
+      </select>
       <button type="button" :disabled="working" @click="logout">退出</button>
     </template>
     <SortCreditsPanel :key="`credits-${employee.employeeId}`" :revision="operatorCredits" @session-expired="sessionExpired" />
@@ -319,7 +350,12 @@ async function logout() {
         <nav class="top-nav">
           <a v-if="employee?.role === 'NETWORK_DISPATCHER' && !employee.mustChangePassword"
              class="nav-pill primary-link" href="./planning-draft.html">配送草案</a>
-          <a class="nav-pill" href="/recipient.html">收件人查件</a>
+          <a class="nav-pill" href="/recipient.html" target="_blank" rel="noopener noreferrer">收件人查件 ↗</a>
+          <select v-if="showcase && employee" class="nav-pill role-switch-top" aria-label="演示快速切换角色" :disabled="working"
+            @change="e => { const r = DEMO_ROLES.find(x => x.id === (e.target as HTMLSelectElement).value); (e.target as HTMLSelectElement).value = ''; if (r) void switchDemoRole(r) }">
+            <option value="">演示切换角色…</option>
+            <option v-for="role in DEMO_ROLES" :key="role.id" :value="role.id">{{ role.name }}（{{ role.badge }}）</option>
+          </select>
           <button v-if="isDispatcher" type="button" class="nav-pill" @click="gotoConsole('transfers')">驿站分拨</button>
           <button v-if="employee" type="button" class="nav-logout" :disabled="working" @click="logout">退出登录</button>
         </nav>
@@ -411,7 +447,7 @@ async function logout() {
             <p v-if="showcase" class="demo-banner">合成演示环境</p>
             <section v-if="consoleView === 'overview'" class="console-group" id="console-overview">
               <DispatchOverviewPanel :key="`overview-${employee.employeeId}`"
-                @open-parcels="openParcels" @session-expired="sessionExpired" />
+                @open-parcels="openParcels" @open-view="view => gotoConsole(view)" @session-expired="sessionExpired" />
             </section>
 
             <section v-else-if="consoleView === 'parcels'" class="console-group" id="console-parcels">
@@ -472,7 +508,8 @@ async function logout() {
                 <h2>业务监控与故障演练</h2>
                 <p class="muted">10 项核心业务指标、Outbox/DLQ 故障恢复闭环、6 维一致性巡检与治理状态</p>
               </header>
-              <ObservabilityPanel :key="`obs-${employee.employeeId}`" @session-expired="sessionExpired" />
+              <ObservabilityPanel :key="`obs-${employee.employeeId}`"
+                @navigate="(view, filter) => gotoConsole(view, filter)" @session-expired="sessionExpired" />
             </section>
           </div>
         </div>
@@ -541,6 +578,9 @@ button.nav-pill:hover { background: rgb(255 255 255 / 10%); }
   border-color: rgb(255 255 255 / 22%);
 }
 .nav-logout:hover:not(:disabled) { background: rgb(255 255 255 / 20%); }
+.role-switch-top { background: rgb(15 23 42 / 75%); color: #f8fafc; font-size: 13px; }
+.role-switch-top option { color: #0f172a; background: #fff; }
+.role-switch { font-size: 12px; padding: 3px 6px; border-radius: 4px; max-width: 96px; }
 
 main {
   width: min(calc(100% - 32px), 840px);

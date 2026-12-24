@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError, postJson, requestJson } from './api'
+import { type ParcelFilter } from './parcelBoard'
 import { createStationTime } from './stationTime'
 import { notify } from './toast'
 
@@ -107,7 +108,10 @@ interface AuditReport {
   anomalies: ConsistencyAnomaly[]
 }
 
-const emit = defineEmits<{ sessionExpired: [] }>()
+const emit = defineEmits<{
+  sessionExpired: []
+  navigate: [view: 'parcels' | 'inbound' | 'settlement', filter?: ParcelFilter]
+}>()
 const stationTime = createStationTime()
 
 const loading = ref(false)
@@ -312,6 +316,8 @@ onUnmounted(() => {
         <span class="kpi-label">待分区积压数量</span>
         <strong class="kpi-val">{{ snapshot.business.pendingAreaCount }}</strong>
         <small>需人工补分片区</small>
+        <button v-if="snapshot.business.pendingAreaCount > 0" type="button" class="kpi-jump"
+          @click="emit('navigate', 'inbound')">进入入站批次处理 →</button>
       </article>
       <article class="kpi-card" :class="{ 'kpi-card--warn': snapshot.business.deliveryFailureRate > 0.2 }">
         <span class="kpi-label">配送失败率</span>
@@ -322,6 +328,8 @@ onUnmounted(() => {
         <span class="kpi-label">待返站数量</span>
         <strong class="kpi-val">{{ snapshot.business.pendingReturnCount }}</strong>
         <small>配送员保管待实物回库</small>
+        <button v-if="snapshot.business.pendingReturnCount > 0" type="button" class="kpi-jump"
+          @click="emit('navigate', 'parcels', { displayState: 'PENDING_STATION_RETURN' })">查看待返站运单 →</button>
       </article>
       <article class="kpi-card" :class="{ 'kpi-card--danger': snapshot.business.outboxPendingCount > 0 || snapshot.business.relayPaused }">
         <span class="kpi-label">待消费消息数量</span>
@@ -340,6 +348,8 @@ onUnmounted(() => {
         <span class="kpi-label">结算差异数量</span>
         <strong class="kpi-val">{{ snapshot.business.openSettlementDiffCount }}</strong>
         <small>未闭环对账差异（OPEN）</small>
+        <button v-if="snapshot.business.openSettlementDiffCount > 0" type="button" class="kpi-jump"
+          @click="emit('navigate', 'settlement')">前往结算对账 →</button>
       </article>
       <article class="kpi-card" :class="{ 'kpi-card--warn': snapshot.business.apiP95Ms > 500 }">
         <span class="kpi-label">API P95 响应时间（实例级）</span>
@@ -393,7 +403,11 @@ onUnmounted(() => {
             <tr v-for="(item, idx) in auditReport.anomalies" :key="`${item.parcelId}-${item.code}-${idx}`">
               <td>{{ item.severity }}</td>
               <td><code>{{ item.code }}</code></td>
-              <td><code>{{ item.waybillNo }}</code></td>
+              <td>
+                <button type="button" class="kpi-jump" @click="emit('navigate', 'parcels', { q: item.waybillNo })">
+                  <code>{{ item.waybillNo }}</code> ↗
+                </button>
+              </td>
               <td>{{ item.detail }}</td>
             </tr>
           </tbody>
@@ -513,6 +527,10 @@ onUnmounted(() => {
 .kpi-label { font-size: 12px; color: var(--c-ink-3, #64748b); }
 .kpi-val { font-size: 22px; font-weight: 700; color: var(--c-ink-1, #0f172a); font-variant-numeric: tabular-nums; }
 .kpi-card small { font-size: 12px; color: var(--c-ink-3, #64748b); }
+.kpi-jump {
+  justify-self: start; margin-top: 2px; padding: 2px 8px; font-size: 12px;
+  border-radius: 4px; color: var(--c-brand-strong, #1d4ed8); background: #eff6ff; border: 1px solid #bfdbfe;
+}
 .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .section-head h3 { margin: 0; font-size: 15px; }
 .drill-actions { display: flex; flex-wrap: wrap; gap: 8px; }

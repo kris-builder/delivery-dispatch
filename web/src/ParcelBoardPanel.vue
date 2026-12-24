@@ -32,11 +32,11 @@ type StateSelection = DisplayState | 'all'
 const bucket = ref<StateSelection>(props.initialFilter?.displayState ?? 'all')
 const detail = ref<BoardRow | null>(null)
 const detailView = ref<'tracking' | 'settlement'>('tracking')
-const query = ref('')
+const query = ref(props.initialFilter?.q ?? '')
 const area = ref('')
 const activity = ref<ParcelActivity | ''>(props.initialFilter?.activity ?? '')
 const businessDate = ref(props.initialFilter?.businessDate ?? '')
-const filters = ref({ q: '', area: '', activity: activity.value, businessDate: businessDate.value })
+const filters = ref({ q: query.value, area: '', activity: activity.value, businessDate: businessDate.value })
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
@@ -71,7 +71,7 @@ function selectState(state: StateSelection) {
 
 watch(() => props.initialFilter, initialFilter => {
   bucket.value = initialFilter?.displayState ?? 'all'
-  query.value = ''
+  query.value = initialFilter?.q ?? ''
   area.value = ''
   activity.value = initialFilter?.activity ?? ''
   businessDate.value = initialFilter?.businessDate ?? ''
