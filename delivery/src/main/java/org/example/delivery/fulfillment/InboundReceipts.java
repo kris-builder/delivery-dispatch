@@ -14,6 +14,7 @@ import org.example.delivery.fulfillment.ParcelStateMachine.Action;
 import org.example.delivery.fulfillment.InboundAreaMatcher.Match;
 import org.example.delivery.fulfillment.InboundAreaMatcher.PendingReason;
 import org.example.delivery.governance.TraceContext;
+import org.example.delivery.governance.BusinessMetrics;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.messaging.OutboxEventService;
 import org.example.delivery.operation.OperationReceipts;
@@ -64,11 +65,13 @@ class InboundReceipts {
     private final Optional<InboundAreaMatcher> matcher;
     private final HomePickupAuthorizations homePickups;
     private final ContractedStations contractedStations;
+    private final BusinessMetrics metrics;
 
     InboundReceipts(JdbcClient jdbc, ObjectMapper json, InboundBatches batches,
                     Optional<InboundAreaMatcher> matcher, OperationReceipts operations,
                     BrandWaybillAdapterFactory waybills, ReadCache cache, OutboxEventService outbox,
-                    @Lazy HomePickupAuthorizations homePickups, ContractedStations contractedStations) {
+                    @Lazy HomePickupAuthorizations homePickups, ContractedStations contractedStations,
+                    BusinessMetrics metrics) {
         this.outbox = outbox;
         this.cache = cache;
         this.jdbc = jdbc;
@@ -79,6 +82,7 @@ class InboundReceipts {
         this.waybills = waybills;
         this.homePickups = homePickups;
         this.contractedStations = contractedStations;
+        this.metrics = metrics;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -102,40 +106,48 @@ class InboundReceipts {
         if (!deferredHash && operation.result() != null) {
             return json.readValue(operation.result(), Operation.class);
         }
-        var parcel = lockParcel(employee.unitId(), waybill).orElse(null);
-        if (parcel == null && !quarantineIfUnlisted) {
-            throw unlisted();
-        }
-        Waybill input = hasBrandData ? waybills.parse(waybill, brandCode, brandPayload,
-                parcel == null ? null : parcel.metadata().brandCode()) : null;
-        if (deferredHash) {
-            operations.bindOrVerifyHash(operation, input.brandCode() == null ? hash
-                    : OperationReceipts.hash(json.writeValueAsBytes(new BrandedScan(batchId, input))));
-            if (operation.result() != null) {
-                return json.readValue(operation.result(), Operation.class);
+        try {
+            var parcel = lockParcel(employee.unitId(), waybill).orElse(null);
+            if (parcel == null && !quarantineIfUnlisted) {
+                throw unlisted();
             }
-        }
-        var active = parcel == null ? Optional.<Receipt>empty() : activeReceipt(parcel.id());
-        LocalDateTime now = BeijingTime.now();
-        Operation response;
-        if (active.isPresent()) {
-            if (input != null) {
-                parcel.metadata().merge(input);
+            Waybill input = hasBrandData ? waybills.parse(waybill, brandCode, brandPayload,
+                    parcel == null ? null : parcel.metadata().brandCode()) : null;
+            if (deferredHash) {
+                operations.bindOrVerifyHash(operation, input.brandCode() == null ? hash
+                        : OperationReceipts.hash(json.writeValueAsBytes(new BrandedScan(batchId, input))));
+                if (operation.result() != null) {
+                    return json.readValue(operation.result(), Operation.class);
+                }
             }
-            response = new Operation(200, active.get().asDuplicate());
-        } else if (quarantineIfUnlisted && (parcel == null || !isExpected(parcel.id()))) {
-            var quarantine = registerUnlisted.register(employee, batchId, waybill, parcel, input, operation.id(), now);
-            response = new Operation(200, new Receipt("QUARANTINED", null, Long.toString(batchId), waybill,
-                    null, null, null, null, false, null, quarantine));
-        } else {
-            if ("QUARANTINED".equals(parcel.stage())) {
-                throw new ApiProblems.Failure(HttpStatus.CONFLICT, "WAYBILL_QUARANTINED", "此件已暂存，等待上游核对。");
+            var active = parcel == null ? Optional.<Receipt>empty() : activeReceipt(parcel.id());
+            LocalDateTime now = BeijingTime.now();
+            Operation response;
+            if (active.isPresent()) {
+                if (input != null) {
+                    parcel.metadata().merge(input);
+                }
+                response = new Operation(200, active.get().asDuplicate());
+                metrics.recordInboundDuplicate(employee.unitId());
+            } else if (quarantineIfUnlisted && (parcel == null || !isExpected(parcel.id()))) {
+                var quarantine = registerUnlisted.register(employee, batchId, waybill, parcel, input, operation.id(), now);
+                response = new Operation(200, new Receipt("QUARANTINED", null, Long.toString(batchId), waybill,
+                        null, null, null, null, false, null, quarantine));
+                metrics.recordInboundSuccess(employee.unitId());
+            } else {
+                if ("QUARANTINED".equals(parcel.stage())) {
+                    throw new ApiProblems.Failure(HttpStatus.CONFLICT, "WAYBILL_QUARANTINED", "此件已暂存，等待上游核对。");
+                }
+                response = new Operation(201, createReceipt(employee, batchId, parcel, waybill, operation.id(), now,
+                        Action.RECEIVE, employee.accountId(), input));
+                metrics.recordInboundSuccess(employee.unitId());
             }
-            response = new Operation(201, createReceipt(employee, batchId, parcel, waybill, operation.id(), now,
-                    Action.RECEIVE, employee.accountId(), input));
+            operations.completeOperation(operation.id(), response, now);
+            return response;
+        } catch (RuntimeException ex) {
+            metrics.recordInboundError(employee.unitId());
+            throw ex;
         }
-        operations.completeOperation(operation.id(), response, now);
-        return response;
     }
 
     @Transactional(readOnly = true)
