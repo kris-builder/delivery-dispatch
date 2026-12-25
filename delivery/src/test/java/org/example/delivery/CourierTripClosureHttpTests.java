@@ -1051,6 +1051,76 @@ class CourierTripClosureHttpTests {
     }
 
     @Test
+    void offlineSignoffPreservesProxySignTypeAndExposesReceiptLookupForOwnerOnly() throws Exception {
+        var waybills = List.of("000726049011", "000726049012");
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, batchParcels(waybills));
+        var syncPath = "/staff/scan-events/batch-sync";
+        var familyEvent = Map.of(
+                "clientEventId", "b1-off-sign-family",
+                "waybillNo", waybills.get(0),
+                "action", "SIGNOFF",
+                "occurredAt", "2026-12-05T09:10:00+08:00",
+                "payload", Map.of("signType", "FAMILY"));
+        var guardEvent = Map.of(
+                "clientEventId", "b1-off-sign-guard",
+                "waybillNo", waybills.get(1),
+                "action", "SIGNOFF",
+                "occurredAt", "2026-12-05T09:12:00+08:00",
+                "payload", Map.of("signType", "GUARD"));
+        var batch = Map.of("events", List.of(
+                offline("b1-off-pick-1", waybills.get(0), "PICKUP"),
+                offline("b1-off-pick-2", waybills.get(1), "PICKUP"),
+                familyEvent,
+                guardEvent));
+        try (var chen = login(port, "tc-chen-acc"); var liu = login(port, "tc-liu-acc")) {
+            var synced = expect(200, chen.post(syncPath, batch, chen.csrf()));
+            assertEquals(4, synced.path("accepted").size());
+            assertEquals(0, synced.path("rejected").size());
+
+            // Exact replay is idempotent
+            assertEquals(synced, expect(200, chen.post(syncPath, batch, chen.csrf())));
+
+            // Mutating signType under the same clientEventId is rejected with IDEMPOTENCY_KEY_REUSED
+            var tampered = Map.of("events", List.of(Map.of(
+                    "clientEventId", "b1-off-sign-family",
+                    "waybillNo", waybills.get(0),
+                    "action", "SIGNOFF",
+                    "occurredAt", "2026-12-05T09:10:00+08:00",
+                    "payload", Map.of("signType", "SELF"))));
+            var rejected = expect(200, chen.post(syncPath, tampered, chen.csrf()));
+            assertEquals("IDEMPOTENCY_KEY_REUSED", rejected.at("/rejected/0/code").asText());
+
+            // Verify persisted sign_type in MySQL delivery_result and parcel_event
+            var signTypes = jdbc.sql("""
+                    SELECT p.waybill_no, r.sign_type
+                    FROM delivery_result r JOIN parcel p ON p.id = r.parcel_id
+                    WHERE p.waybill_no IN (:waybills) ORDER BY p.waybill_no
+                    """).param("waybills", waybills)
+                    .query((rs, i) -> rs.getString(1) + ":" + rs.getString(2)).list();
+            assertEquals(List.of("000726049011:FAMILY", "000726049012:GUARD"), signTypes);
+
+            var eventSignTypes = jdbc.sql("""
+                    SELECT p.waybill_no, JSON_UNQUOTE(JSON_EXTRACT(e.details, '$.signType'))
+                    FROM parcel_event e JOIN parcel p ON p.id = e.parcel_id
+                    WHERE p.waybill_no IN (:waybills) AND e.event_type = 'DELIVERED_TO_RECIPIENT'
+                    ORDER BY p.waybill_no
+                    """).param("waybills", waybills)
+                    .query((rs, i) -> rs.getString(1) + ":" + rs.getString(2)).list();
+            assertEquals(List.of("000726049011:FAMILY", "000726049012:GUARD"), eventSignTypes);
+
+            // Receipt lookup returns committed signType for owner, 404 for unknown key or another courier
+            var receipt = expect(200, chen.get("/staff/scan-events/receipts/b1-off-sign-family"));
+            assertTrue(receipt.path("committed").asBoolean());
+            assertEquals("FAMILY", receipt.path("signType").asText());
+            assertEquals("000726049011", receipt.path("waybillNo").asText());
+            expect(404, chen.get("/staff/scan-events/receipts/nonexistent-key-01"));
+            expect(404, liu.get("/staff/scan-events/receipts/b1-off-sign-family"));
+        } finally {
+            closeOpenTrips();
+        }
+    }
+
+    @Test
     void mixedBatchSignoffsSerializeConcurrentReplaysAndAllowFailureBatch() throws Exception {
         var waybills = java.util.stream.IntStream.rangeClosed(1, 10)
                 .mapToObj(i -> "0007260491%02d".formatted(i)).toList();

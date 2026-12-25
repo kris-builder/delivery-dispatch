@@ -1,0 +1,316 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import ts from 'typescript'
+import { compileScript, compileTemplate, parse } from 'vue/compiler-sfc'
+import * as vue from 'vue'
+import * as serverRenderer from 'vue/server-renderer'
+import { createStationTime } from '../src/stationTime.ts'
+
+function evaluate(source, dependencies) {
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const exports = {}
+  new Function('exports', 'require', outputText)(exports, path => {
+    assert.ok(path in dependencies, `Missing dependency: ${path}`)
+    return dependencies[path]
+  })
+  return exports
+}
+
+function loadModule(name, dependencies = {}) {
+  return evaluate(readFileSync(new URL(`../src/${name}.ts`, import.meta.url), 'utf8'), dependencies)
+}
+
+function templateOf(filename) {
+  const source = readFileSync(new URL(`../src/${filename}`, import.meta.url), 'utf8')
+  return parse(source, { filename }).descriptor.template.content
+}
+
+function setupPanel(filename, deps, props = {}, emit = () => {}) {
+  const source = readFileSync(new URL(`../src/${filename}`, import.meta.url), 'utf8')
+  const { descriptor } = parse(source, { filename })
+  const { content } = compileScript(descriptor, { id: filename })
+  const { default: component } = evaluate(content, deps)
+  return component.setup(props, { emit, expose: () => {} })
+}
+
+async function renderTemplate(filename, state, components = {}) {
+  const { code, errors } = compileTemplate({
+    source: templateOf(filename), filename, id: filename, ssr: true, ssrCssVars: [],
+  })
+  assert.deepEqual(errors, [])
+  const { ssrRender } = evaluate(code, { vue, 'vue/server-renderer': serverRenderer })
+  return serverRenderer.renderToString(vue.createSSRApp({ setup: () => ({ ...state }), ssrRender, components }))
+}
+
+const api = loadModule('api')
+const batchScanApi = loadModule('batchScanApi')
+const stationTimeModule = loadModule('stationTime')
+
+test('1.1 在岗时间：按当前北京时间初始化并处理跨日，支持历史查询且不含 fixtures 引用', async () => {
+  const st = createStationTime()
+  // UTC 16:30 equals Beijing next-day 00:30 regardless of host/browser timezone
+  assert.equal(st.nowInput(new Date('2026-12-25T16:30:00Z')), '2026-12-26T00:30')
+  assert.equal(st.nowInput(new Date('2026-12-25T15:59:00Z')), '2026-12-25T23:59')
+
+  const source = readFileSync(new URL('../src/StationQueryPanel.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /fixtures\/station-01-query/)
+
+  const requested = []
+  let mountedHook = null
+  const panel = setupPanel('StationQueryPanel.vue', {
+    vue: { ...vue, onMounted: fn => { mountedHook = fn }, onBeforeUnmount: () => {} },
+    './api': {
+      ApiError: api.ApiError,
+      requestJson: async path => {
+        requested.push(path)
+        return { items: [], page: 1, pageSize: 20, total: 0 }
+      },
+    },
+    './StationSchedulingPanel.vue': { default: {} },
+    './stationTime': stationTimeModule,
+  }, { dispatcher: true })
+
+  // Default input should be current Beijing time, never the hardcoded 2026-11-25T08:00 fixture
+  assert.notEqual(panel.localInput.value, '2026-11-25T08:00')
+  assert.match(panel.localInput.value, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+
+  mountedHook()
+  await new Promise(resolve => setImmediate(resolve))
+  const firstWorkersCall = requested.find(p => p.startsWith('/staff/workers?'))
+  assert.ok(firstWorkersCall)
+  assert.match(decodeURIComponent(firstWorkersCall), /\+08:00/)
+
+  // Explicit historical query still works and updates currentAt shared with StationSchedulingPanel
+  panel.localInput.value = '2026-11-25T08:00'
+  panel.queryWorkers()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(panel.currentAt.value, '2026-11-25T08:00:00+08:00')
+  assert.ok(requested.some(p => decodeURIComponent(p).includes('at=2026-11-25T08:00:00+08:00')))
+})
+
+test('1.1 扫码入口：普通模式隐藏模拟扫码，演示模式可用且去掉投屏提示', () => {
+  const appSource = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(appSource, /投屏演示就绪/)
+  assert.match(appSource, /<CourierWorkbenchPanel[^>]*:showcase="showcase"/)
+
+  const workbenchTemplate = templateOf('CourierWorkbenchPanel.vue')
+  assert.match(workbenchTemplate, /v-if="props\.showcase && simulatedScanOptions\.length"/)
+
+  const dockerfile = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8')
+  assert.doesNotMatch(dockerfile, /COPY fixtures\//)
+  const viteConfig = readFileSync(new URL('../vite.config.ts', import.meta.url), 'utf8')
+  assert.doesNotMatch(viteConfig, /fixtures/)
+})
+
+test('1.2 离线签收保留代收类型，旧缺类型记录不静默按本人提交，已发待查证先查服务端回执', async t => {
+  const storage = new Map()
+  const mockLocalStorage = {
+    getItem: key => storage.has(key) ? storage.get(key) : null,
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: key => storage.delete(key),
+  }
+  const prevWindow = globalThis.window
+  const prevNav = globalThis.navigator
+  const prevStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { value: mockLocalStorage, configurable: true })
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      onLine: true,
+      locks: { request: async (_name, fn) => await fn() },
+    },
+    configurable: true,
+  })
+  globalThis.window = {
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  t.after(() => {
+    globalThis.window = prevWindow
+    if (prevStorageDesc) Object.defineProperty(globalThis, 'localStorage', prevStorageDesc)
+    Object.defineProperty(globalThis, 'navigator', { value: prevNav, configurable: true })
+  })
+
+  const syncedBatches = []
+  const receiptChecks = []
+  let failNextSync = false
+  let committedReceipts = new Map()
+  let syncedEmits = 0
+
+  const mountOffline = (accountScope = '1:7:3') => {
+    let onMountedCb = null
+    const panel = setupPanel('OfflineSyncPanel.vue', {
+      vue: { ...vue, onMounted: fn => { onMountedCb = fn }, onUnmounted: () => {} },
+      './api': {
+        ApiError: api.ApiError,
+        postJson: async (path, body) => {
+          assert.equal(path, '/staff/scan-events/batch-sync')
+          syncedBatches.push(JSON.parse(JSON.stringify(body.events)))
+          if (failNextSync) {
+            failNextSync = false
+            throw new Error('network timeout')
+          }
+          return {
+            accepted: body.events.map(e => e.clientEventId),
+            rejected: [],
+          }
+        },
+        requestJson: async path => {
+          receiptChecks.push(path)
+          const id = decodeURIComponent(path.split('/').pop())
+          if (committedReceipts.has(id)) return committedReceipts.get(id)
+          throw new api.ApiError('未查到', 404, null, 'OPERATION_NOT_FOUND')
+        },
+      },
+      './batchScanApi': batchScanApi,
+    }, { accountScope }, event => { if (event === 'synced') syncedEmits++ })
+    onMountedCb()
+    return panel
+  }
+
+  // Seed a legacy SIGNOFF record missing signType
+  const scopeKey = 'courier-scan-queue:1:7:3'
+  storage.set(scopeKey, JSON.stringify([
+    {
+      event: {
+        clientEventId: 'legacy-sign-1',
+        waybillNo: '000LEGACY01',
+        action: 'SIGNOFF',
+        occurredAt: '2026-12-05T10:00:00+08:00',
+        payload: {},
+      },
+      status: 'pending',
+    },
+  ]))
+
+  const panel = mountOffline('1:7:3')
+  // Enqueue a FAMILY signoff
+  panel.action.value = 'SIGNOFF'
+  panel.signType.value = 'FAMILY'
+  panel.waybill.value = '000FAMILY01'
+  await panel.enqueue()
+
+  // Simulate reload: remount from localStorage
+  const reloaded = mountOffline('1:7:3')
+  assert.equal(reloaded.queue.value.length, 2)
+  assert.equal(reloaded.legacyPending.value.length, 1)
+  assert.equal(reloaded.syncablePending.value.length, 1)
+  assert.equal(reloaded.syncablePending.value[0].event.payload.signType, 'FAMILY')
+
+  // First sync fails after sending (response lost) -> only FAMILY item is submitted, NEVER legacy missing signType
+  failNextSync = true
+  await reloaded.sync()
+  assert.equal(syncedBatches.length, 1)
+  assert.equal(syncedBatches[0].length, 1)
+  assert.equal(syncedBatches[0][0].waybillNo, '000FAMILY01')
+  assert.equal(syncedBatches[0][0].payload.signType, 'FAMILY')
+  const familyId = syncedBatches[0][0].clientEventId
+  assert.equal(reloaded.unknownPending.value.length, 1)
+
+  // Server actually committed the FAMILY event before timeout -> next sync checks receipt first and marks accepted WITHOUT resending!
+  committedReceipts.set(familyId, {
+    clientEventId: familyId,
+    committed: true,
+    waybillNo: '000FAMILY01',
+    eventType: 'DELIVERED_TO_RECIPIENT',
+    signType: 'FAMILY',
+    reasonCode: null,
+  })
+  await reloaded.sync()
+  assert.ok(receiptChecks.some(p => p.includes(familyId)))
+  assert.equal(syncedBatches.length, 1, '已查证服务端提交的记录不应重复提交')
+  assert.equal(reloaded.queue.value.find(i => i.event.clientEventId === familyId).status, 'accepted')
+  assert.equal(syncedEmits, 1)
+
+  // Legacy missing signType record still pending and NOT submitted silently
+  const legacyRow = reloaded.queue.value.find(i => i.event.clientEventId === 'legacy-sign-1')
+  assert.equal(legacyRow.status, 'pending')
+  assert.equal(legacyRow.event.payload.signType, undefined)
+
+  // Verify legacy item against server (404 -> not committed), then explicitly confirm GUARD and sync
+  reloaded.legacyChoices.value['legacy-sign-1'] = 'GUARD'
+  await reloaded.confirmLegacySignType(legacyRow)
+  assert.ok(receiptChecks.some(p => p.includes('legacy-sign-1')))
+  await reloaded.sync()
+  assert.equal(syncedBatches.length, 2)
+  assert.equal(syncedBatches[1][0].clientEventId, 'legacy-sign-1')
+  assert.equal(syncedBatches[1][0].payload.signType, 'GUARD')
+
+  // Different account has isolated empty queue
+  const other = mountOffline('1:8:4')
+  assert.equal(other.queue.value.length, 0)
+})
+
+test('1.3 批次统计：2 签收 1 网点已收回展示正确，STATION_RETURNED 不计入待领件，待返站与隔离分开，无重复进度条', async () => {
+  const emitted = []
+  const component = { render: () => null }
+  const panel = setupPanel('InboundBatchPanel.vue', {
+    vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
+    './api': api,
+    './inboundAreaReasons': { pendingAreaReasons: {} },
+    './AreaAssignmentPanel.vue': { default: component },
+    './WaybillLookupPanel.vue': { default: component },
+    './SortCreditsPanel.vue': { default: component },
+    './QuarantineReviewPanel.vue': { default: component },
+    './WaybillBarcodeModal.vue': { default: component },
+    './stationTime': stationTimeModule,
+    './parcelBoard': {},
+  }, { dispatcher: true, showcase: true }, (event, payload) => emitted.push({ event, payload }))
+
+  panel.detail.value = {
+    id: '10',
+    sourceBatchNo: 'LIVE-2026122501',
+    expectedCount: 3,
+    receivedCount: 3,
+    assignedCount: 3,
+    pendingAreaCount: 0,
+    sortCreditCount: 3,
+    expected: [
+      { waybillNo: 'WB001', street: '江岸路', community: '东苑', progress: 'DELIVERED' },
+      { waybillNo: 'WB002', street: '江岸路', community: '东苑', progress: 'DELIVERED' },
+      { waybillNo: 'WB003', street: '江岸路', community: '东苑', progress: 'STATION_RETURNED' },
+    ],
+    quarantines: [],
+    quarantineReviews: [],
+  }
+
+  const segMap = Object.fromEntries(panel.stageSegments.value.map(s => [s.key, s.count]))
+  assert.equal(segMap.delivered, 2)
+  assert.equal(segMap.ready, 0, 'STATION_RETURNED 不得计入待领件')
+  assert.equal(segMap.delivering, 0)
+  assert.equal(segMap.pendingReturn, 0)
+  assert.equal(segMap.stationReturned, 1)
+  assert.equal(segMap.quarantined, 0)
+
+  const html = await renderTemplate('InboundBatchPanel.vue', {
+    ...panel,
+    dispatcher: true,
+    mobile: false,
+    showcase: true,
+  }, {
+    WaybillLookupPanel: component,
+    WaybillBarcodeModal: component,
+    QuarantineReviewPanel: component,
+    AreaAssignmentPanel: component,
+    SortCreditsPanel: component,
+  })
+  assert.match(html, /已签收 2 \/ 3/)
+  assert.match(html, /待领件 0/)
+  assert.match(html, /待返站 0/)
+  assert.match(html, /网点已收回 1/)
+  assert.doesNotMatch(html, /<progress\b/, '应删除重复的 progress 元素')
+
+  // Verify PENDING_STATION_RETURN and QUARANTINED are strictly separate & clickable
+  panel.detail.value.expected[2].progress = 'PENDING_STATION_RETURN'
+  panel.jumpToAnomaly('pendingReturn')
+  assert.deepEqual(emitted, [{ event: 'openParcels', payload: { displayState: 'PENDING_STATION_RETURN' } }])
+})
+
+test('1.3 演练文案：统一本实例 Outbox 投递措辞并基于实际查询刷新剩余积压', async () => {
+  const source = readFileSync(new URL('../src/ObservabilityPanel.vue', import.meta.url), 'utf8')
+  assert.match(source, /暂停本实例 Outbox 投递/)
+  assert.match(source, /恢复投递/)
+  assert.doesNotMatch(source, /已恢复消息消费并立即排空|暂停消息消费|恢复消费并排空积压/)
+})

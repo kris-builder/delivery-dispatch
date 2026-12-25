@@ -4,6 +4,8 @@ import java.util.List;
 
 import org.example.delivery.identity.EmployeePrincipal;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -16,6 +18,12 @@ class CourierBatchScanController {
 
     CourierBatchScanController(CourierBatchScans scans) {
         this.scans = scans;
+    }
+
+    @GetMapping("/scan-events/receipts/{clientEventId}")
+    CourierBatchScans.ReceiptLookup receipt(@AuthenticationPrincipal EmployeePrincipal employee,
+                                            @PathVariable String clientEventId) {
+        return scans.receipt(employee, clientEventId);
     }
 
     @PostMapping("/scan-events/batch-sync")

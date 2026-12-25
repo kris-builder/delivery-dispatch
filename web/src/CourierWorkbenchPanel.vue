@@ -38,6 +38,7 @@ import {
 } from './courierWorkbenchHelpers'
 import { createStationTime, formatShiftCode } from './stationTime'
 
+const props = withDefaults(defineProps<{ showcase?: boolean }>(), { showcase: false })
 const emit = defineEmits<{ sessionExpired: [] }>()
 
 const stationTime = createStationTime()
@@ -188,18 +189,21 @@ function emitToast(message: string, kind: 'success' | 'error' | 'warning' | 'inf
 }
 
 const simulatedScanOptions = computed(() => {
+  const queued = new Set(scanQueue.value.map(item => item.waybillNo))
   if (scanMode.value === 'load_return') {
     return (trip.value?.items ?? [])
-      .filter(item => item.stage === 'OUT_FOR_DELIVERY')
+      .filter(item => item.stage === 'OUT_FOR_DELIVERY' && !queued.has(item.waybillNo))
       .map(item => ({
         waybillNo: item.waybillNo,
         label: `${item.waybillNo}${item.area ? ` · ${item.area.name}` : ''}`,
       }))
   }
-  return pickupPage.value.items.map(item => ({
-    waybillNo: item.waybillNo,
-    label: `${item.waybillNo} · ${item.area.name}${item.homeAddress ? ` · ${item.homeAddress.slice(0, 14)}` : ''}`,
-  }))
+  return pickupPage.value.items
+    .filter(item => !queued.has(item.waybillNo))
+    .map(item => ({
+      waybillNo: item.waybillNo,
+      label: `${item.waybillNo} · ${item.area.name}${item.homeAddress ? ` · ${item.homeAddress.slice(0, 14)}` : ''}`,
+    }))
 })
 
 function triggerSimulatedScan() {
@@ -977,7 +981,7 @@ function goToPage(nextPage: number) {
         </form>
       </div>
 
-      <div v-if="simulatedScanOptions.length" class="sim-scan">
+      <div v-if="props.showcase && simulatedScanOptions.length" class="sim-scan" data-testid="demo-sim-scan">
         <span>模拟扫码：</span>
         <select
           v-model="simulatedWaybill"

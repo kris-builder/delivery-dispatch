@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import vue from '@vitejs/plugin-vue'
-import { defineConfig, loadEnv, searchForWorkspaceRoot } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 
 export default defineConfig(({ mode }) => {
   const local = loadEnv(mode, fileURLToPath(new URL('../', import.meta.url)), 'DELIVERY_')
@@ -21,9 +21,6 @@ export default defineConfig(({ mode }) => {
       host: '127.0.0.1',
       port: 5173,
       strictPort: true,
-      fs: {
-        allow: [searchForWorkspaceRoot(process.cwd()), fileURLToPath(new URL('../fixtures/', import.meta.url))],
-      },
       proxy: {
         '/api': `http://127.0.0.1:${apiPort}`,
         '/demo-proof/signoff-sample': `http://127.0.0.1:${apiPort}`,

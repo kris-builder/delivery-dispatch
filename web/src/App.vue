@@ -257,7 +257,7 @@ async function logout() {
       <button type="button" :disabled="working" @click="logout">退出</button>
     </template>
     <div id="cu-work">
-      <CourierWorkbenchPanel ref="courierWorkbench" :key="employee.employeeId" @session-expired="sessionExpired" />
+      <CourierWorkbenchPanel ref="courierWorkbench" :key="employee.employeeId" :showcase="showcase" @session-expired="sessionExpired" />
     </div>
     <div id="cu-batch">
       <BatchOpsPanel :key="`batch-${employee.employeeId}`" :revision="courierScanRevision"
@@ -391,7 +391,6 @@ async function logout() {
               <h2 id="demo-roles-title">演示快捷角色</h2>
               <p class="muted">选择合成角色。员工账号仍需输入本机演示密码。</p>
             </div>
-            <span class="badge badge--green">投屏演示就绪</span>
           </div>
           <div class="role-grid">
             <button
@@ -469,6 +468,7 @@ async function logout() {
                     id="console-inbound"
                     :key="`inbound-${employee.employeeId}`"
                     :dispatcher="true" :showcase="showcase" :account-scope="`${employee.unitId}:${employee.employeeId}`"
+                    @open-parcels="openParcels"
                     @session-expired="sessionExpired"
                   />
                   <AreaRulePanel

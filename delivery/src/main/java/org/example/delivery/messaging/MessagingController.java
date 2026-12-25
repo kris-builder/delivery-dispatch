@@ -104,11 +104,10 @@ public class MessagingController {
     public RelaySummary triggerRelay(@AuthenticationPrincipal EmployeePrincipal employee) {
         requireNetwork(employee, true);
         if (outboxRelay.isPaused()) {
-            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "RELAY_PAUSED", "当前消息投递已暂停，请先恢复消费。");
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "RELAY_PAUSED", "当前本实例 Outbox 投递已暂停，请先恢复投递。");
         }
         int relayed = outboxRelay.relayPending(employee.unitId(), BeijingTime.now());
-        long remaining = jdbc.sql("SELECT COUNT(*) FROM outbox_event WHERE network_id = :network AND status = 'PENDING'")
-                .param("network", employee.unitId()).query(Long.class).single();
+        long remaining = pendingOutboxCount(employee.unitId());
         return new RelaySummary(relayed, remaining);
     }
 
@@ -116,14 +115,19 @@ public class MessagingController {
     public RelayControl pauseRelay(@AuthenticationPrincipal EmployeePrincipal employee) {
         requireNetwork(employee, true);
         outboxRelay.pause();
-        return new RelayControl(true, 0);
+        return new RelayControl(true, 0, pendingOutboxCount(employee.unitId()));
     }
 
     @PostMapping("/mq/relay/resume")
     public RelayControl resumeRelay(@AuthenticationPrincipal EmployeePrincipal employee) {
         requireNetwork(employee, true);
         int relayed = outboxRelay.resumeAndRelay(employee.unitId());
-        return new RelayControl(false, relayed);
+        return new RelayControl(false, relayed, pendingOutboxCount(employee.unitId()));
+    }
+
+    private long pendingOutboxCount(long networkId) {
+        return jdbc.sql("SELECT COUNT(*) FROM outbox_event WHERE network_id = :network AND status = 'PENDING'")
+                .param("network", networkId).query(Long.class).single();
     }
 
     @PostMapping("/mq/outbox/{outboxId}/redeliver")
@@ -229,7 +233,7 @@ public class MessagingController {
                              long pendingCount, long failedCount, long dlqCount,
                              boolean relayPaused, boolean faultDemoEnabled) {}
     public record RelaySummary(int relayedCount, long pendingRemaining) {}
-    public record RelayControl(boolean paused, int relayedCount) {}
+    public record RelayControl(boolean paused, int relayedCount, long pendingRemaining) {}
     public record RedeliverResponse(String outboxId, String waybillNo, String eventType,
                                     String consumeResult, long deliveryFeeCount) {}
     public record DeadLetter(String id, String waybillNo, String eventType, int attemptCount, String lastError,
