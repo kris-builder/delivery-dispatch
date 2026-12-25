@@ -21,6 +21,7 @@
 - 测试通过 MySQL 只读查询核对每批 3 条有效分拣、3 票各 1 笔派费共 4.50 元。分拣记录与派费不等同工资。截图保存在本地 logs/live-batch-screens，环境、密码和日志不提交。
 - PR [#44](https://github.com/kris-builder/delivery-dispatch/pull/44) 首轮历史场景冒烟仍断言旧的“当面”文案。改为同时核对查件 SELF、客服事实 SELF 和本人签收回答。独立执行 `scripts/demo.ps1 -Action Smoke -WebPort 5589` 通过并已清理临时项目。Wave1 跨模块签收回归单独通过。
 - 未验实际扫码枪、外部模型、短信、生产部署和外部消息中间件。核验额度限单 JVM。取件码以外的站长人工交接保留，依赖现场核验。
+- 精简与现场演示改造（`refactor/delivery-refinement`，Batch 1–5）已在独立 `-SetupOnly` 项目 `delivery-interview-refinement`（端口 `5589`）通过三组现场 E2E：A 场景 `LIVE-108000775683`（3/3 签收、409→200 关趟、合成 PNG 凭证归属 200 / 跨收件人 404、3 有效分拣件数、3 票每票派费 4.50 元）、B 场景 `LIVE-387097740088`（失败→待返站→网点扫码收回→重扫 409、2/3 统计且 `STATION_RETURNED` 不计入待领件、仅 2 笔派费 3.00 元）、C 场景 `LIVE-665659910554`（`LocalRocketMqTransport` 进程内替身下暂停本实例 Outbox 投递→签收积压 `outbox:40` 0 派费→恢复投递 1 笔 1.50 元→受控重复投递去重仍为 1 笔）；另复跑 `live-batch.e2e.mjs`（两批 `LIVE-803324660916`、`LIVE-480862297048` 互不串单）与 `offlineQueue.e2e.mjs` 通过。真实外部 RocketMQ Broker、XXL-JOB 管理端与对象存储未验证。
 
 ## Review 发现
 

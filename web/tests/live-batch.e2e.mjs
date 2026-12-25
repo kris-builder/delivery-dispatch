@@ -115,7 +115,10 @@ async function runBatch(recipient, login) {
   await lines.nth(2).getByText('待补分').waitFor()
   await operator.locator('.batch-progress').screenshot({ path: output + '/' + batch.sourceBatchNo + '-inbound.png' })
   await button(operator, '退出扫码').click()
-  await operator.locator('#op-aux summary').click()
+  const auxDetails = operator.locator('#op-aux')
+  if ((await auxDetails.getAttribute('open')) === null) {
+    await operator.locator('#op-aux summary').click()
+  }
   await button(operator, '刷新待分区').click()
   const selects = operator.locator('.assignment-form select')
   await selects.first().selectOption({ label: bills[2] + ' · ' + batch.sourceBatchNo })
@@ -133,14 +136,14 @@ async function runBatch(recipient, login) {
   }
   await courier.getByTestId('stop-scan-btn').click()
   await button(dispatcher, '刷新批次').click()
-  await dispatcher.getByText(/派送中 3 · 待返站 0/).waitFor()
+  await dispatcher.locator('[data-stage-count="delivering"]').getByText('配送中 3').waitFor()
   const progress = dispatcher.locator('.batch-progress')
   await progress.screenshot({ path: output + '/' + batch.sourceBatchNo + '-picked.png' })
   for (let i = 0; i < 3; i++) {
     const item = row(courier, bills[i])
     if (i === 2) {
       await button(dispatcher, '刷新批次').click()
-      await dispatcher.getByText('本批已签收 2 / 3').waitFor()
+      await dispatcher.getByText('已签收 2 / 3').waitFor()
       await progress.screenshot({ path: output + '/' + batch.sourceBatchNo + '-partial.png' })
       const denied = await post(courier, '/closures', () => courier.getByTestId('close-trip-btn').click(), 409)
       assert.equal(denied.code, 'TRIP_UNSETTLED_PARCELS')
@@ -153,7 +156,7 @@ async function runBatch(recipient, login) {
   }
   await post(courier, '/closures', () => courier.getByTestId('close-trip-btn').click())
   await button(dispatcher, '刷新批次').click()
-  await dispatcher.getByText('本批已签收 3 / 3').waitFor()
+  await dispatcher.getByText('已签收 3 / 3').waitFor()
   await progress.screenshot({ path: output + '/' + batch.sourceBatchNo + '-signed.png' })
   await button(progress.locator('li').last(), '逐票追溯').click()
   await dispatcher.locator('.inbound .lookup-result').getByText(bills[2], { exact: true }).first().waitFor()

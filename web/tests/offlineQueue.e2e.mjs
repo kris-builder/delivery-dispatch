@@ -90,7 +90,9 @@ try {
   await panel(left).getByRole('alert').filter({ hasText: '合成服务故障' }).waitFor().catch(async error => {
     throw new Error(`同步尝试 ${attempts} 次。A ${await panel(left).innerText()} B ${await panel(right).innerText()}`, { cause: error })
   })
-  assert.deepEqual(await read(left), enqueued)
+  const afterFailure = await read(left)
+  assert.deepEqual(afterFailure.map(({ event, status }) => ({ event, status })), enqueued)
+  assert.ok(afterFailure.every(item => item.submittedUnknown === true))
 
   const syncing = left.waitForRequest('**/api/v1/staff/scan-events/batch-sync')
   await button(left, '同步队列').click()

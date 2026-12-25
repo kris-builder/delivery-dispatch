@@ -1,0 +1,400 @@
+// End-to-end verification for Refinement Acceptance Scenarios A, B, and C
+// Runs against an isolated -SetupOnly Docker Compose demo project. No SQL writes.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const project = process.env.LIVE_PROJECT
+const envFile = process.env.LIVE_ENV
+const playwright = process.env.LIVE_PLAYWRIGHT
+const saveDocsScreens = process.env.SAVE_DOCS_SCREENS === '1'
+const pageErrors = []
+const output = 'logs/refinement-abc-screens'
+mkdirSync(output, { recursive: true })
+
+assert.match(project ?? '', /^delivery-interview-[a-z0-9-]{1,32}$/, 'Set LIVE_PROJECT')
+assert.match(envFile ?? '', /^\.env\.demo(?:-[a-z0-9-]+)?$/, 'Set LIVE_ENV')
+
+const config = new Map(readFileSync(envFile, 'utf8').split(/\r?\n/).filter(line => line.includes('='))
+  .map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]))
+const password = config.get('DELIVERY_DEMO_TEMPORARY_PASSWORD')
+const binding = `127.0.0.1:${config.get('WEB_HOST_PORT')}`
+assert.ok(password, 'Missing DELIVERY_DEMO_TEMPORARY_PASSWORD in envFile')
+
+const compose = ['compose', '-p', project, '-f', 'compose.demo.yaml', '--env-file', envFile]
+function docker(args, input) {
+  return execFileSync('docker', args, { input, encoding: 'utf8', timeout: 20000, stdio: ['pipe', 'pipe', 'pipe'] }).trim()
+}
+function sql(query) {
+  return docker([...compose, 'exec', '-T', 'mysql', 'sh', '-c',
+    'export MYSQL_PWD="$MYSQL_PASSWORD"; exec mysql --default-character-set=utf8mb4 -NB -u "$MYSQL_USER" "$MYSQL_DATABASE"'], query)
+    .replaceAll('\r\n', '\n')
+}
+async function pollUntil(fn, timeoutMs = 15000, label = 'condition') {
+  const deadline = Date.now() + timeoutMs
+  let last
+  while (Date.now() < deadline) {
+    last = await fn()
+    if (last.ok) return last.value
+    await new Promise(resolve => setTimeout(resolve, 300))
+  }
+  throw new Error(`Poll timeout (${timeoutMs}ms) waiting for ${label}; last=${JSON.stringify(last)}`)
+}
+
+// 1x1 valid synthetic PNG for proof upload test
+const SYNTHETIC_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+)
+const proofFilePath = resolve(output, 'synthetic-proof.png')
+writeFileSync(proofFilePath, SYNTHETIC_PNG)
+
+const { chromium } = await import(playwright ? pathToFileURL(resolve(playwright)).href : 'playwright')
+const launchOpts = { headless: true }
+if (process.env.LIVE_CHANNEL) launchOpts.channel = process.env.LIVE_CHANNEL
+const browser = await chromium.launch(launchOpts)
+const mobile = { width: 390, height: 844 }
+const desktop = { width: 1440, height: 900 }
+const button = (page, name) => page.getByRole('button', { name, exact: typeof name === 'string' })
+const field = (page, name) => page.getByLabel(name, { exact: true })
+const row = (page, waybill) => page.locator('.parcel-list li').filter({ hasText: waybill })
+
+async function newTab(viewport) {
+  const context = await browser.newContext({ baseURL: `http://${binding}`, viewport })
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(15000)
+  tab.on('pageerror', error => pageErrors.push(error.message))
+  return tab
+}
+
+async function waitPost(tab, pathSuffix, run, expectedStatus = 200) {
+  const [response] = await Promise.all([
+    tab.waitForResponse(res => res.request().method() === 'POST' && new URL(res.url()).pathname.endsWith(pathSuffix)),
+    run(),
+  ])
+  const data = await response.json().catch(() => ({}))
+  assert.equal(response.status(), expectedStatus, `${pathSuffix} expected ${expectedStatus}, got ${response.status()} ${JSON.stringify(data)}`)
+  return data
+}
+
+async function loginStaff(account, viewport) {
+  const tab = await newTab(viewport)
+  await tab.goto('/')
+  await field(tab, '登录名').fill(account)
+  await field(tab, '密码').fill(password)
+  await waitPost(tab, '/employee-auth/login', () => button(tab, '登录').click())
+  return tab
+}
+
+async function createAndScanLiveBatch(dispatcher, operator) {
+  await button(dispatcher, '入站批次').click()
+  const batch = await waitPost(dispatcher, '/inbound-batches/live',
+    () => button(dispatcher, '接收新预报（3 票）').click(), 201)
+  assert.equal(batch.receivedCount, 0)
+  const bills = batch.expected.map(line => line.waybillNo)
+  assert.equal(bills.length, 3)
+
+  await button(operator, '刷新批次').click()
+  await operator.locator('.inbound > label select').selectOption({ label: batch.sourceBatchNo })
+  const lines = operator.locator('.batch-lines li')
+  await lines.filter({ hasText: bills[0] }).waitFor()
+  await button(operator, '开始扫码').click()
+  for (const [step, idx] of [0, 1, 0, 2].entries()) {
+    await waitPost(operator, '/receipts', () => button(lines.filter({ hasText: bills[idx] }), '扫码').click(),
+      step === 2 ? 200 : 201)
+  }
+  await lines.nth(2).getByText('待补分').waitFor()
+  await button(operator, '退出扫码').click()
+
+  const auxDetails = operator.locator('#op-aux')
+  if ((await auxDetails.getAttribute('open')) === null) {
+    await operator.locator('#op-aux summary').click()
+  }
+  await button(operator, '刷新待分区').click()
+  const selects = operator.locator('.assignment-form select')
+  await selects.first().selectOption({ label: bills[2] + ' · ' + batch.sourceBatchNo })
+  await selects.last().selectOption({ label: '东片区' })
+  await waitPost(operator, '/area-assignments', () => button(operator, '确认补分').click())
+  await lines.nth(2).getByText('待领件').waitFor()
+  return { batch, bills }
+}
+
+async function courierPickupAll(courier, bills) {
+  await button(courier, '刷新').click()
+  await courier.getByTestId('start-scan-btn').click()
+  for (const bill of bills) {
+    const input = courier.getByTestId('pickup-scan-input')
+    await input.fill(bill)
+    await waitPost(courier, '/me/pickups', () => input.press('Enter'), 201)
+    await row(courier, bill).getByRole('button', { name: '确认交给收件人' }).waitFor()
+  }
+  await courier.getByTestId('stop-scan-btn').click()
+}
+
+const evidence = { scenarioA: {}, scenarioB: {}, scenarioC: {} }
+
+try {
+  // Verify transport mode in container
+  const transportMode = docker([...compose, 'exec', '-T', 'backend', 'sh', '-c', 'echo "${DELIVERY_ROCKETMQ_TRANSPORT:-local-in-process}"'])
+  evidence.scenarioC.transport = transportMode || 'LocalRocketMqTransport (in-process)'
+
+  const dispatcher = await loginStaff('dispatcher-zhou', desktop)
+  const operator = await loginStaff('operator-xu', mobile)
+  const courier = await loginStaff('courier-chen', mobile)
+  const zhang = await newTab(mobile)
+  const li = await newTab(mobile)
+
+  // =========================================================================
+  // SCENARIO A: Live new batch normal signoff + synthetic proof + ownership
+  // =========================================================================
+  const batchA = await createAndScanLiveBatch(dispatcher, operator)
+  evidence.scenarioA.batchNo = batchA.batch.sourceBatchNo
+  evidence.scenarioA.waybills = batchA.bills
+
+  await courierPickupAll(courier, batchA.bills)
+
+  // Sign first 2 parcels as SELF, then attempt closure -> expect 409
+  for (let i = 0; i < 2; i++) {
+    const item = row(courier, batchA.bills[i])
+    const res = await waitPost(courier, '/delivery-results', () => button(item, '确认交给收件人').click())
+    assert.equal(res.signType, 'SELF')
+    await item.locator('.signoff-btn').waitFor({ state: 'detached' })
+  }
+  const blockedClosure = await waitPost(courier, '/closures', () => courier.getByTestId('close-trip-btn').click(), 409)
+  assert.equal(blockedClosure.code, 'TRIP_UNSETTLED_PARCELS')
+  evidence.scenarioA.closure409 = blockedClosure.code
+
+  // Upload synthetic PNG proof on 3rd parcel & sign as FAMILY
+  const itemA3 = row(courier, batchA.bills[2])
+  const uploadRes = await waitPost(courier, '/proof', async () => {
+    await itemA3.locator('input[type="file"]').setInputFiles(proofFilePath)
+  }, 200)
+  assert.ok(uploadRes.objectKey)
+  evidence.scenarioA.proofObjectKey = uploadRes.objectKey
+  await itemA3.getByLabel('签收类型').selectOption('FAMILY')
+  const signA3 = await waitPost(courier, '/delivery-results', () => button(itemA3, '确认代收').click())
+  assert.equal(signA3.signType, 'FAMILY')
+  const parcelA3Id = signA3.parcelId
+  await itemA3.locator('.signoff-btn').waitFor({ state: 'detached' })
+
+  // Close trip -> 200
+  const closedA = await waitPost(courier, '/closures', () => courier.getByTestId('close-trip-btn').click(), 200)
+  assert.equal(closedA.status, 'CLOSED')
+  evidence.scenarioA.closure200 = closedA.status
+
+  // Dispatcher verifies 3/3 and cross-role trace
+  await button(dispatcher, '刷新批次').click()
+  await dispatcher.getByText('已签收 3 / 3').waitFor()
+  await button(dispatcher.locator('.batch-lines li').last(), '逐票追溯').click()
+  await dispatcher.locator('.inbound [data-testid="staff-parcel-detail"]').waitFor()
+  await dispatcher.locator('.inbound .lookup-result').getByText(batchA.bills[2], { exact: true }).first().waitFor()
+  await dispatcher.locator('#console-inbound').screenshot({ path: output + '/scenario-a-cross-role-trace.png' })
+  if (saveDocsScreens) {
+    await dispatcher.locator('#console-inbound').screenshot({ path: 'docs/screenshots/21-live-cross-role-trace.png' })
+  }
+
+  // Recipient Zhang sees 3rd parcel FAMILY signoff & can download proof; cannot see 2nd parcel; Li gets 404 on Zhang's proof
+  await zhang.goto('/recipient.html')
+  await waitPost(zhang, '/recipient-auth/login', () => button(zhang, '以张先生登录').click())
+  await button(zhang, new RegExp(batchA.bills[2])).waitFor()
+  assert.equal(await button(zhang, new RegExp(batchA.bills[1])).count(), 0)
+  await button(zhang, new RegExp(batchA.bills[2])).click()
+  await zhang.locator('.eta-panel').getByText(/家人代收/).waitFor()
+  await zhang.locator('.eta-panel').getByText('查看签收凭证').waitFor()
+  const zhangProofResp = await zhang.request.get(`/api/v1/me/parcels/${parcelA3Id}/proof`)
+  assert.equal(zhangProofResp.status(), 200)
+  evidence.scenarioA.zhangProofHttp = zhangProofResp.status()
+  await zhang.screenshot({ path: output + '/scenario-a-recipient-proof.png' })
+  if (saveDocsScreens) {
+    await zhang.screenshot({ path: 'docs/screenshots/23-recipient-family-proof.png' })
+  }
+
+  await li.goto('/recipient.html')
+  await waitPost(li, '/recipient-auth/login', () => button(li, '以李女士登录').click())
+  const liProofDenied = await li.request.get(`/api/v1/me/parcels/${parcelA3Id}/proof`)
+  assert.equal(liProofDenied.status(), 404)
+  evidence.scenarioA.liProofCrossDeniedHttp = liProofDenied.status()
+
+  // Verify SQL: 3 valid sort credits & 3 DELIVERY_FEE entries totaling 4.50
+  const billListA = batchA.bills.map(b => `'${b}'`).join(',')
+  const creditsA = sql(`SELECT COUNT(*) FROM inbound_receipt r JOIN parcel p ON p.id=r.parcel_id
+    JOIN sort_credit sc ON sc.receipt_id=r.id AND sc.void_event_id IS NULL
+    WHERE p.waybill_no IN (${billListA}) AND r.voided_at IS NULL`)
+  assert.equal(creditsA, '3')
+  const ledgerA = await pollUntil(() => {
+    const val = sql(`SELECT COUNT(*), COUNT(DISTINCT waybill_no), SUM(amount) FROM settlement_ledger
+      WHERE waybill_no IN (${billListA}) AND biz_type='DELIVERY_FEE'`)
+    return { ok: val === '3\t3\t4.50', value: val }
+  }, 15000, 'Scenario A 3 delivery fees')
+  evidence.scenarioA.sortCreditsSql = creditsA
+  evidence.scenarioA.ledgerSql = ledgerA
+  console.log('SCENARIO A PASSED:', JSON.stringify(evidence.scenarioA))
+
+  // =========================================================================
+  // SCENARIO B: Delivery failure -> Station return -> 2/3 stats & 2 fees only
+  // =========================================================================
+  const batchB = await createAndScanLiveBatch(dispatcher, operator)
+  evidence.scenarioB.batchNo = batchB.batch.sourceBatchNo
+  evidence.scenarioB.waybills = batchB.bills
+
+  await courierPickupAll(courier, batchB.bills)
+
+  // Sign first 2 parcels normally
+  for (let i = 0; i < 2; i++) {
+    const item = row(courier, batchB.bills[i])
+    await waitPost(courier, '/delivery-results', () => button(item, '确认交给收件人').click())
+    await item.locator('.signoff-btn').waitFor({ state: 'detached' })
+  }
+
+  // Register delivery failure on 3rd parcel
+  const itemB3 = row(courier, batchB.bills[2])
+  await button(itemB3, '登记投递失败').click()
+  await itemB3.getByLabel('失败原因').selectOption('RECIPIENT_UNREACHABLE')
+  const failB3 = await waitPost(courier, '/delivery-attempts', () => button(itemB3, '确认待返站').click())
+  assert.equal(failB3.parcelStage, 'PENDING_STATION_RETURN')
+  assert.equal(failB3.holderKind, 'WORKER')
+  evidence.scenarioB.afterFailStage = `${failB3.parcelStage}/${failB3.holderKind}`
+
+  // Wait briefly & verify NO 3rd fee exists
+  const billListB = batchB.bills.map(b => `'${b}'`).join(',')
+  const ledgerBBeforeReturn = await pollUntil(() => {
+    const val = sql(`SELECT COUNT(*), COUNT(DISTINCT waybill_no), COALESCE(SUM(amount), 0) FROM settlement_ledger
+      WHERE waybill_no IN (${billListB}) AND biz_type='DELIVERY_FEE'`)
+    return { ok: val === '2\t2\t3.00', value: val }
+  }, 15000, 'Scenario B 2 fees before return')
+  assert.equal(ledgerBBeforeReturn, '2\t2\t3.00')
+
+  // Operator scans return for 3rd parcel
+  const retInput = field(operator, '待返站运单号')
+  await retInput.fill(batchB.bills[2])
+  const retRes = await waitPost(operator, '/station-returns', () => button(operator, '确认实物收回').click())
+  assert.equal(retRes.parcelStage, 'STATION_RETURNED')
+  assert.equal(retRes.holderKind, 'NETWORK')
+  evidence.scenarioB.afterReturnStage = `${retRes.parcelStage}/${retRes.holderKind}`
+
+  // Duplicate station-return scan must NOT create a second handover event
+  await retInput.fill(batchB.bills[2])
+  await waitPost(operator, '/station-returns', () => button(operator, '确认实物收回').click(), 409)
+  const returnEventCount = sql(`SELECT COUNT(*) FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id
+    WHERE p.waybill_no='${batchB.bills[2]}' AND e.event_type='STATION_RETURN_RECEIVED'`)
+  assert.equal(returnEventCount, '1')
+  evidence.scenarioB.duplicateReturnBlocked = `409 (events=${returnEventCount})`
+
+  // Recipient Zhang verifies timeline shows station return (not delivered)
+  await zhang.goto('/recipient.html')
+  await button(zhang, new RegExp(batchB.bills[2])).waitFor()
+  await button(zhang, new RegExp(batchB.bills[2])).click()
+  await zhang.locator('.h-stepper').getByText('网点已收回').waitFor()
+  evidence.scenarioB.recipientSeesStationReturned = true
+
+  // Dispatcher verifies Batch 1 stats: 已签收 2 / 3, 待领件 0, 配送中 0, 待返站 0, 网点已收回 1
+  await button(dispatcher, '刷新批次').click()
+  await dispatcher.getByText('已签收 2 / 3').waitFor()
+  await dispatcher.locator('[data-stage-count="ready"]').getByText('待领件 0').waitFor()
+  await dispatcher.locator('[data-stage-count="delivering"]').getByText('配送中 0').waitFor()
+  await dispatcher.locator('[data-stage-count="pendingReturn"]').getByText('待返站 0').waitFor()
+  await dispatcher.locator('[data-stage-count="stationReturned"]').getByText('网点已收回 1').waitFor()
+  await button(dispatcher.locator('.batch-lines li').last(), '逐票追溯').click()
+  await dispatcher.locator('.inbound [data-testid="staff-parcel-detail"]').getByText(/不会自动重新授权/).waitFor()
+  await dispatcher.locator('#console-inbound').screenshot({ path: output + '/scenario-b-return-received.png' })
+  if (saveDocsScreens) {
+    await dispatcher.locator('#console-inbound').screenshot({ path: 'docs/screenshots/22-return-station-received.png' })
+  }
+
+  // Courier trip is now settled and can be closed (or already auto-closed if settled; refresh and check)
+  await button(courier, '刷新').click()
+  const closeVisible = await courier.getByTestId('close-trip-btn').isVisible().catch(() => false)
+  if (closeVisible) {
+    await waitPost(courier, '/closures', () => courier.getByTestId('close-trip-btn').click(), 200)
+  }
+
+  // Confirm still ONLY 2 delivery fees for Batch B
+  const ledgerBAfterReturn = sql(`SELECT COUNT(*), COUNT(DISTINCT waybill_no), SUM(amount) FROM settlement_ledger
+    WHERE waybill_no IN (${billListB}) AND biz_type='DELIVERY_FEE'`)
+  assert.equal(ledgerBAfterReturn, '2\t2\t3.00')
+  evidence.scenarioB.ledgerSql = ledgerBAfterReturn
+  console.log('SCENARIO B PASSED:', JSON.stringify(evidence.scenarioB))
+
+  // =========================================================================
+  // SCENARIO C: Pause Outbox -> Signoff -> Verify backlog -> Resume -> Redeliver -> Dedup
+  // =========================================================================
+  const batchC = await createAndScanLiveBatch(dispatcher, operator)
+  evidence.scenarioC.batchNo = batchC.batch.sourceBatchNo
+  const billC1 = batchC.bills[0]
+  evidence.scenarioC.waybill = billC1
+
+  await courierPickupAll(courier, [billC1])
+
+  // Navigate dispatcher to Tech Observability & Drill and pause instance Outbox relay
+  await button(dispatcher, '技术监控与演练').click()
+  try {
+    const pauseBtn = button(dispatcher, '暂停本实例 Outbox 投递')
+    await pauseBtn.waitFor()
+    await waitPost(dispatcher, '/mq/relay/pause', () => pauseBtn.click(), 200)
+    await dispatcher.getByText('本实例 Outbox 投递已暂停').first().waitFor()
+
+    // Courier signs billC1 while Outbox relay is paused
+    const itemC1 = row(courier, billC1)
+    await waitPost(courier, '/delivery-results', () => button(itemC1, '确认交给收件人').click(), 200)
+
+    // Verify fulfillment committed, outbox_event PENDING, and 0 delivery fees so far
+    const outboxRow = sql(`SELECT id, status FROM outbox_event WHERE waybill_no='${billC1}' AND event_type='PARCEL_DELIVERED' ORDER BY id DESC LIMIT 1`)
+    const [outboxId, outboxStatus] = outboxRow.split('\t')
+    assert.ok(outboxId, 'Expected outbox_event row for ' + billC1)
+    assert.equal(outboxStatus, 'PENDING')
+    const feeWhilePaused = sql(`SELECT COUNT(*) FROM settlement_ledger WHERE waybill_no='${billC1}' AND biz_type='DELIVERY_FEE'`)
+    assert.equal(feeWhilePaused, '0')
+    evidence.scenarioC.outboxId = outboxId
+    evidence.scenarioC.whilePaused = { outboxStatus, feeCount: feeWhilePaused }
+
+    // Resume Outbox relay via UI button
+    const resumeBtn = button(dispatcher, '恢复投递')
+    await resumeBtn.waitFor()
+    const resumed = await waitPost(dispatcher, '/mq/relay/resume', () => resumeBtn.click(), 200)
+    assert.equal(resumed.paused, false)
+    assert.ok(resumed.relayedCount >= 1)
+
+    // Poll until 1 fee is accrued
+    const feeAfterResume = await pollUntil(() => {
+      const val = sql(`SELECT COUNT(*), SUM(amount) FROM settlement_ledger WHERE waybill_no='${billC1}' AND biz_type='DELIVERY_FEE'`)
+      return { ok: val === '1\t1.50', value: val }
+    }, 15000, 'Scenario C fee after resume')
+    evidence.scenarioC.afterResume = { relayedCount: resumed.relayedCount, feeSql: feeAfterResume }
+
+    // Controlled redelivery of the exact same outbox event via UI button
+    await button(dispatcher, '立即刷新').click()
+    const outboxTr = dispatcher.locator('tr').filter({ hasText: billC1 }).filter({ hasText: 'PARCEL_DELIVERED' }).first()
+    await outboxTr.waitFor()
+    const redelivered = await waitPost(dispatcher, `/mq/outbox/${outboxId}/redeliver`,
+      () => button(outboxTr, '重复投递验幂等').click(), 200)
+    assert.equal(redelivered.deliveryFeeCount, 1)
+
+    const dedupStatus = sql(`SELECT consume_status, attempt_count FROM mq_consume_dedup WHERE biz_key='outbox:${outboxId}'`)
+    const feeAfterRedeliver = sql(`SELECT COUNT(*), SUM(amount) FROM settlement_ledger WHERE waybill_no='${billC1}' AND biz_type='DELIVERY_FEE'`)
+    assert.equal(feeAfterRedeliver, '1\t1.50')
+    evidence.scenarioC.afterRedeliver = { consumeResult: redelivered.consumeResult, dedupSql: dedupStatus, feeSql: feeAfterRedeliver }
+    await dispatcher.screenshot({ path: output + '/scenario-c-outbox-recovery.png' })
+  } finally {
+    // Always ensure Outbox relay is resumed before exit
+    const resumeBtn = button(dispatcher, '恢复投递')
+    if (await resumeBtn.isVisible().catch(() => false)) {
+      await waitPost(dispatcher, '/mq/relay/resume', () => resumeBtn.click(), 200).catch(() => {})
+    }
+  }
+
+  // Close remaining courier trip cleanly
+  await button(courier, '刷新').click()
+  if (await courier.getByTestId('close-trip-btn').isVisible().catch(() => false)) {
+    await waitPost(courier, '/closures', () => courier.getByTestId('close-trip-btn').click(), 200)
+  }
+
+  const remainingPending = sql(`SELECT COUNT(*) FROM outbox_event WHERE status='PENDING'`)
+  evidence.scenarioC.finalPendingOutbox = remainingPending
+  assert.deepEqual(pageErrors, [], 'Page errors detected: ' + pageErrors.join('; '))
+  console.log('SCENARIO C PASSED:', JSON.stringify(evidence.scenarioC))
+  console.log('ALL A/B/C EVIDENCE:', JSON.stringify(evidence, null, 2))
+} finally {
+  await browser.close()
+}
