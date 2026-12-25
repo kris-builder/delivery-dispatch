@@ -79,6 +79,19 @@ class ProdSecurityProfileTests {
             assertTrue(response.statusCode() == 401 || response.statusCode() == 403,
                     "Expected 401/403 in prod for " + blocked + " but got " + response.statusCode());
         }
+
+        // Fault drill controls must be strictly disabled in prod even if invoked directly.
+        var outboxRelay = context.getBean(org.example.delivery.messaging.OutboxRelay.class);
+        assertFalse(outboxRelay.isFaultDemoAllowed(), "fault demo must be disabled in prod profile");
+        var pauseFailure = org.junit.jupiter.api.Assertions.assertThrows(
+                org.example.delivery.web.ApiProblems.Failure.class, outboxRelay::pause);
+        assertEquals("FAULT_DEMO_DISABLED", pauseFailure.code());
+        var resumeFailure = org.junit.jupiter.api.Assertions.assertThrows(
+                org.example.delivery.web.ApiProblems.Failure.class, () -> outboxRelay.resumeAndRelay(1L));
+        assertEquals("FAULT_DEMO_DISABLED", resumeFailure.code());
+        var redeliverFailure = org.junit.jupiter.api.Assertions.assertThrows(
+                org.example.delivery.web.ApiProblems.Failure.class, () -> outboxRelay.redeliver(1L, 1L));
+        assertEquals("FAULT_DEMO_DISABLED", redeliverFailure.code());
     }
 
     private HttpResponse<String> get(HttpClient client, String path) throws Exception {

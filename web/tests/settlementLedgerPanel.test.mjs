@@ -127,8 +127,8 @@ function load(code, imports) {
   return exports
 }
 
-function mount(requestJson, props = () => ({})) {
-  const api = { ApiError, requestJson }
+function mount(requestJson, props = () => ({}), postJson = async () => ({})) {
+  const api = { ApiError, requestJson, postJson }
   const component = load(script, {
     vue: { ...vue, vModelText: {} },
     './api': api,

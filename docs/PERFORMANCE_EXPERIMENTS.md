@@ -76,6 +76,19 @@ powershell -ExecutionPolicy Bypass -File .\perf\run-experiments.ps1
 
 > 注：在 N = 400 的样本规模下，P99 对应第 4 慢的请求，对单次 GC 或容器网络抖动较为敏感。更关键的结构性原因见下文第四节第 2 条。
 
+#### 3.2.1 精简评估专项复测：2 片区（极小表）vs 200 片区（分页表）多轮对照（2026-12-25）
+
+复现命令：`./mvnw.cmd -B -ntp -Duser.timezone=Asia/Shanghai -Dtest=StationAreasCacheBenchmarkRunner test`（同一 MySQL 8.4.13 + Redis 7 容器、16 并发 × 25 轮 = 400 请求/轮、对称预热 16 × 3、连续 3 轮，错误率均为 **0.0%**）：
+
+| 数据集与路径 | 模式 | Round 1–3 吞吐（QPS） | 中位 QPS | Round 1–3 P95（ms） | 中位 P95 | MySQL `Com_select`/req |
+| --- | --- | --- | ---: | --- | ---: | ---: |
+| 2 片区 (`page=1&pageSize=20`) | Cache ON | 566.32 / 598.04 / 675.42 | 598.04 | 33.26 / 34.63 / 31.91 | 33.26 ms | **3.00** (1,200) |
+| 2 片区 (`page=1&pageSize=20`) | Cache OFF | 783.51 / 731.79 / 735.82 | **735.82** | 24.60 / 25.42 / 27.24 | **25.42 ms** | 5.00 (2,000) |
+| 200 片区 (`page=5&pageSize=20`) | Cache ON | 811.34 / 801.26 / 742.95 | **801.26** | 22.69 / 22.75 / 38.76 | **22.75 ms** | **3.00** (1,200) |
+| 200 片区 (`page=5&pageSize=20`) | Cache OFF | 799.02 / 678.78 / 865.04 | 799.02 | 24.88 / 29.62 / 21.80 | 24.88 ms | 5.00 (2,000) |
+
+- **结论与取舍**：在极小表（2 行）下，2-RTT Redis 往返开销高于 InnoDB Buffer Pool 直查（Cache OFF 中位 QPS 高 23.0%、P95 低 23.6%）；在 200 片区分页集下，Cache ON 中位 QPS 持平（+0.3%）、中位 P95 略降（-8.6%），并持续将 MySQL `Com_select` 降低 **40.0%**（业务 SELECT 降 50.0%）。结合项目 `tickets/STATE.md` 既有缓存约定（`areas:` 代际命名空间与 `AreaRules` 共享失效语义）及对照实验完整性，**保留 `StationQueries.areas` 读缓存实现**，不连带删除地址匹配缓存或实验套件，并将本组边界数据作为面审可复验对照保留。
+
 ### 3.3 Redis 突发宕机降级验证（`REDIS.stop()`，50 次请求 `GET /api/v1/me/parcels/{parcelId}`）
 
 | 指标 | 实测结果 |

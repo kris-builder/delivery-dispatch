@@ -8,7 +8,7 @@ import { createStationTime } from './stationTime'
 
 const emit = defineEmits<{
   'open-parcels': [filter: ParcelFilter]
-  'open-view': [view: 'inbound' | 'settlement' | 'observability']
+  'open-view': [view: 'inbound' | 'settlement']
   'session-expired': []
 }>()
 const stationTime = createStationTime()

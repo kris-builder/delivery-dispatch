@@ -445,7 +445,9 @@ async function logout() {
                   <button type="button" :aria-current="consoleView === 'station' ? 'page' : undefined" @click="gotoConsole('station')">员工班次与片区</button>
                 </div>
               </details>
-              <button type="button" class="side-tech-entry" :aria-current="consoleView === 'observability' ? 'page' : undefined" @click="gotoConsole('observability')">监控与演练</button>
+              <button type="button" class="side-tech-entry" :aria-current="consoleView === 'observability' ? 'page' : undefined" @click="gotoConsole('observability')">
+                {{ showcase ? '技术监控与演练' : '技术监控' }}
+              </button>
             </nav>
           </aside>
           <div class="console-main">
@@ -509,17 +511,19 @@ async function logout() {
             <section v-else-if="consoleView === 'settlement'" class="console-group" id="console-settlement">
               <header class="group-head">
                 <h2>派费结算</h2>
-                <p class="muted">每票派费流水、对账差异与申诉冲正追溯</p>
+                <p class="muted">每票派费流水、人工对账差异与申诉冲正追溯</p>
               </header>
-              <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" @session-expired="sessionExpired" />
+              <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" :can-reconcile="true" :unit-name="employee.unitName" @session-expired="sessionExpired" />
             </section>
 
             <section v-else-if="consoleView === 'observability'" class="console-group" id="console-observability">
               <header class="group-head">
-                <h2>技术监控与故障演练</h2>
-                <p class="muted">业务指标、Outbox/DLQ 故障恢复闭环、6 维一致性巡检与治理状态</p>
+                <h2>{{ showcase ? '技术监控与故障演练' : '技术监控与巡检' }}</h2>
+                <p class="muted">
+                  {{ showcase ? '核心业务指标、Outbox/DLQ 故障恢复演练、6 维一致性巡检与治理状态' : '核心业务指标、Outbox 队列观测、6 维一致性巡检与治理状态' }}
+                </p>
               </header>
-              <ObservabilityPanel :key="`obs-${employee.employeeId}`"
+              <ObservabilityPanel :key="`obs-${employee.employeeId}`" :showcase="showcase"
                 @navigate="(view, filter) => gotoConsole(view, filter)" @session-expired="sessionExpired" />
             </section>
           </div>

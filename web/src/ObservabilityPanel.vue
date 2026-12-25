@@ -108,6 +108,7 @@ interface AuditReport {
   anomalies: ConsistencyAnomaly[]
 }
 
+const props = withDefaults(defineProps<{ showcase?: boolean }>(), { showcase: false })
 const emit = defineEmits<{
   sessionExpired: []
   navigate: [view: 'parcels' | 'inbound' | 'settlement', filter?: ParcelFilter]
@@ -242,26 +243,6 @@ function runConsistencyAudit() {
   })
 }
 
-function runTodayReconcile() {
-  void runAction(async () => {
-    const today = snapshot.value?.business.checkedAt?.slice(0, 10)
-      ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
-    const res = await postJson<{ detected: number; compensated: number }>('/staff/settlement/reconcile/run', {
-      businessDate: today,
-      autoCompensate: true,
-      allowToday: true,
-    })
-    return `当日对账（${today}）完成：检出漏记 ${res.detected} 笔，自动补差 ${res.compensated} 笔。`
-  })
-}
-
-function purgeExpiredProofs() {
-  void runAction(async () => {
-    const res = await postJson<{ checkedCount: number; deletedFilesCount: number }>('/staff/proofs/purge-expired', {})
-    return `过期/作废签收凭证清理完成：扫描 ${res.checkedCount} 条，删除磁盘原件 ${res.deletedFilesCount} 个。`
-  })
-}
-
 function formatPct(ratio: number) {
   return `${(ratio * 100).toFixed(1)}%`
 }
@@ -372,16 +353,19 @@ onUnmounted(() => {
 
     <section class="panel drill-box">
       <div class="section-head">
-        <h3>故障恢复演练与排障闭环</h3>
+        <h3>{{ props.showcase && snapshot?.business.faultDemoEnabled ? '故障恢复演练与排障闭环' : '排障与一致性巡检' }}</h3>
         <span v-if="snapshot?.business.relayPaused" class="badge badge--danger">本实例 Outbox 投递已暂停</span>
         <span v-else class="badge badge--green">本实例 Outbox 投递运行中</span>
       </div>
+      <p v-if="!props.showcase || !snapshot?.business.faultDemoEnabled" class="muted">
+        当前为常规运行模式，故障演练注入已关闭；人工对账请在「派费结算」中操作。
+      </p>
       <div class="drill-actions">
-        <button v-if="snapshot?.business.faultDemoEnabled && !snapshot.business.relayPaused"
+        <button v-if="props.showcase && snapshot?.business.faultDemoEnabled && !snapshot.business.relayPaused"
           type="button" class="danger-btn" :disabled="actionBusy" @click="pauseRelay">
           暂停本实例 Outbox 投递
         </button>
-        <button v-if="snapshot?.business.faultDemoEnabled && snapshot.business.relayPaused"
+        <button v-if="props.showcase && snapshot?.business.faultDemoEnabled && snapshot.business.relayPaused"
           type="button" class="primary" :disabled="actionBusy" @click="resumeRelay">
           恢复投递
         </button>
@@ -390,12 +374,6 @@ onUnmounted(() => {
         </button>
         <button type="button" :disabled="actionBusy" @click="runConsistencyAudit">
           执行 6 维业务一致性巡检
-        </button>
-        <button type="button" :disabled="actionBusy" @click="runTodayReconcile">
-          当日结算对账与补差
-        </button>
-        <button type="button" :disabled="actionBusy" @click="purgeExpiredProofs">
-          清理过期/作废签收凭证
         </button>
       </div>
 
@@ -451,7 +429,7 @@ onUnmounted(() => {
             <td>{{ entry.retryCount }}</td>
             <td>{{ entry.sentAt ? stationTime.format(entry.sentAt) : '待投递' }}</td>
             <td>
-              <button v-if="snapshot?.business.faultDemoEnabled" type="button" :disabled="actionBusy"
+              <button v-if="props.showcase && snapshot?.business.faultDemoEnabled" type="button" :disabled="actionBusy"
                 @click="redeliverOutbox(entry)">
                 重复投递验幂等
               </button>

@@ -1,10 +1,17 @@
-import { requestJson } from './api'
+import { postJson, requestJson } from './api'
 
 interface Page<T> {
   items: T[]
   page: number
   pageSize: number
   total: number
+}
+
+export interface ReconcileRunResult {
+  businessDate: string
+  detected: number
+  compensated: number
+  autoCompensate: boolean
 }
 
 export interface LedgerFilters {
@@ -68,4 +75,8 @@ export function getLedgerSummary(filters: LedgerFilters, signal: AbortSignal) {
 
 export function getReconcileDiffs(businessDate: string, page: number, pageSize: number, signal: AbortSignal) {
   return requestJson<Page<ReconcileDiff>>(query('reconcile/diffs', { businessDate, page, pageSize }), { signal })
+}
+
+export function runSettlementReconcile(input: { businessDate: string; autoCompensate: boolean; allowToday: boolean }) {
+  return postJson<ReconcileRunResult>('/staff/settlement/reconcile/run', input)
 }
