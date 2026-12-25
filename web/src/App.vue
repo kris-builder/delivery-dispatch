@@ -20,8 +20,6 @@ import DispatchOverviewPanel from './DispatchOverviewPanel.vue'
 import ObservabilityPanel from './ObservabilityPanel.vue'
 import ParcelBoardPanel from './ParcelBoardPanel.vue'
 import { listStaffParcels, type ParcelFilter } from './parcelBoard'
-import OfflineSyncPanel from './OfflineSyncPanel.vue'
-import BatchOpsPanel from './BatchOpsPanel.vue'
 import TransferDriverWorkbench from './TransferDriverWorkbench.vue'
 import PickupStationWorkbench from './PickupStationWorkbench.vue'
 
@@ -46,12 +44,8 @@ const roleNames = {
 }
 
 const employee = ref<EmployeeSession | null>(null)
-const courierScanRevision = ref(0)
 const courierWorkbench = ref<InstanceType<typeof CourierWorkbenchPanel> | null>(null)
-
-function refreshCourierWorkbench() {
-  void courierWorkbench.value?.refresh()
-}
+const showCourierLedger = ref(false)
 const recipientConnected = ref(false)
 const loading = ref(true)
 const working = ref(false)
@@ -72,7 +66,10 @@ function gotoConsole(view: typeof consoleView.value, filter?: ParcelFilter) {
 function openParcels(filter: ParcelFilter) {
   gotoConsole('parcels', filter)
 }
-watch(() => employee.value?.employeeId, () => gotoConsole('overview'))
+watch(() => employee.value?.employeeId, () => {
+  gotoConsole('overview')
+  showCourierLedger.value = false
+})
 
 const pendingReturnCandidates = ref<{ waybillNo: string; label: string }[]>()
 
@@ -102,12 +99,6 @@ function gotoOperatorTab(tab: 'scan' | 'aux' | 'handover' | 'lookup') {
   const target = document.getElementById(`op-${tab}`)
   if (target instanceof HTMLDetailsElement) target.open = true
   target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-}
-
-const courierTab = ref<'work' | 'batch' | 'offline'>('work')
-function gotoCourierTab(tab: 'work' | 'batch' | 'offline') {
-  courierTab.value = tab
-  document.getElementById(`cu-${tab}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 onMounted(async () => {
@@ -242,11 +233,11 @@ async function logout() {
   <ToastHost />
   <a class="skip-link" href="#app-main">跳到主要内容</a>
 
-  <!-- 配送员手机仿真壳 -->
+  <!-- 配送员手机仿真壳：单一工作台（单票/批量共用当前趟次，离线队列内嵌折叠） -->
   <PhoneShell
     v-if="isCourier && employee"
     title="配送员工作台"
-    :subtitle="`${employee.unitName} · 小陈`"
+    :subtitle="`${employee.unitName} · 今日任务`"
   >
     <template #actions>
       <select v-if="showcase" class="role-switch" aria-label="演示切换角色" :disabled="working"
@@ -256,24 +247,20 @@ async function logout() {
       </select>
       <button type="button" :disabled="working" @click="logout">退出</button>
     </template>
-    <div id="cu-work">
-      <CourierWorkbenchPanel ref="courierWorkbench" :key="employee.employeeId" :showcase="showcase" @session-expired="sessionExpired" />
-    </div>
-    <div id="cu-batch">
-      <BatchOpsPanel :key="`batch-${employee.employeeId}`" :revision="courierScanRevision"
-        @committed="refreshCourierWorkbench" @session-expired="sessionExpired" />
-    </div>
-    <div id="cu-offline">
-      <OfflineSyncPanel :key="`offline-${employee.employeeId}`"
-        :account-scope="`${employee.unitId}:${employee.employeeId}:${employee.workerId}`"
-        @synced="courierScanRevision++; refreshCourierWorkbench()" @session-expired="sessionExpired" />
-    </div>
+    <CourierWorkbenchPanel
+      ref="courierWorkbench"
+      :key="employee.employeeId"
+      :showcase="showcase"
+      :account-scope="`${employee.unitId}:${employee.employeeId}:${employee.workerId}`"
+      @session-expired="sessionExpired"
+    />
+    <details class="panel op-details" :open="showCourierLedger" @toggle="e => { showCourierLedger = (e.target as HTMLDetailsElement).open }">
+      <summary>本人派费流水</summary>
+      <div v-if="showCourierLedger" class="op-details-body">
+        <SettlementLedgerPanel :key="`cu-ledger-${employee.employeeId}`" @session-expired="sessionExpired" />
+      </div>
+    </details>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <template #footer>
-      <button type="button" :aria-pressed="courierTab === 'work'" @click="gotoCourierTab('work')">作业</button>
-      <button type="button" :aria-pressed="courierTab === 'batch'" @click="gotoCourierTab('batch')">批量</button>
-      <button type="button" :aria-pressed="courierTab === 'offline'" @click="gotoCourierTab('offline')">离线</button>
-    </template>
   </PhoneShell>
 
   <PhoneShell v-else-if="employee?.role === 'NETWORK_TRANSFER_DRIVER' && !employee.mustChangePassword"

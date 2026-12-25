@@ -118,6 +118,10 @@ try {
   const otherAccount = await context.newPage()
   await otherAccount.route('**/api/v1/auth/session', route => route.fulfill({ json: { ...session, employeeId: '8' } }))
   await otherAccount.goto(origin)
+  const toggleBtn = panel(otherAccount).getByTestId('toggle-offline-queue')
+  if (await toggleBtn.isVisible() && (await toggleBtn.getAttribute('aria-expanded')) === 'false') {
+    await toggleBtn.click()
+  }
   await button(otherAccount, '入队').waitFor()
   assert.equal(await panel(otherAccount).getByRole('listitem').count(), 0)
   console.log('双标签页离线入队、重载恢复、原 ID 重试、提交快照、失败明细及账号隔离通过。')

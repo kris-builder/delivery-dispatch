@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError, postJson, requestJson } from './api'
 import { beijingScanTime, failureReasons, type ScanRejection } from './batchScanApi'
 
-const props = defineProps<{ accountScope: string }>()
+const props = withDefaults(defineProps<{ accountScope: string; collapsible?: boolean }>(), { collapsible: false })
 const emit = defineEmits<{ synced: []; sessionExpired: [] }>()
 
 type Action = 'PICKUP' | 'SIGNOFF' | 'FAILURE'
@@ -56,6 +56,7 @@ const legacyChoices = ref<Record<string, SignType | ''>>({})
 const busy = ref(false)
 const enqueuing = ref(false)
 const error = ref('')
+const expanded = ref(!props.collapsible)
 
 function isMissingSignType(item: QueueItem): boolean {
   if (item.status !== 'pending' || item.event.action !== 'SIGNOFF') return false
@@ -64,9 +65,11 @@ function isMissingSignType(item: QueueItem): boolean {
 }
 
 const pending = computed(() => queue.value.filter(item => item.status === 'pending'))
+const rejected = computed(() => queue.value.filter(item => item.status === 'rejected'))
 const legacyPending = computed(() => pending.value.filter(isMissingSignType))
 const syncablePending = computed(() => pending.value.filter(item => !isMissingSignType(item)))
 const unknownPending = computed(() => pending.value.filter(item => item.submittedUnknown))
+const needsAttention = computed(() => !online.value || pending.value.length > 0 || rejected.value.length > 0)
 
 function readQueue(): QueueItem[] {
   const stored = JSON.parse(localStorage.getItem(storageKey) ?? '[]')
@@ -310,6 +313,7 @@ async function sync() {
 
 function netChanged() {
   online.value = navigator.onLine
+  if (!online.value && props.collapsible) expanded.value = true
   if (online.value) void sync()
 }
 
@@ -338,6 +342,9 @@ function storageChanged(event: StorageEvent) {
 onMounted(() => {
   window.addEventListener('storage', storageChanged)
   reloadQueue()
+  if (props.collapsible && (!online.value || pending.value.length > 0 || rejected.value.length > 0)) {
+    expanded.value = true
+  }
   window.addEventListener('online', netChanged)
   window.addEventListener('offline', netChanged)
 })
@@ -349,15 +356,37 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="panel offline" aria-label="离线扫码队列">
-    <div class="off-head"><strong>离线扫码队列</strong></div>
-    <div class="off-net" role="status">
-      <span class="net-dot" :class="online ? 'on' : 'off'" aria-hidden="true" />
-      <span>{{ online ? '网络正常' : '离线' }}</span>
-      <span v-if="pending.length" class="badge badge--orange">待同步 {{ pending.length }} 件</span>
-      <span v-if="legacyPending.length" class="badge badge--red">待核实类型 {{ legacyPending.length }} 件</span>
-      <span v-if="unknownPending.length" class="badge badge--blue">待查证结果 {{ unknownPending.length }} 件</span>
+  <section class="panel offline" :class="{ 'offline--attention': needsAttention }" aria-label="离线扫码队列">
+    <div class="off-head">
+      <div class="off-net" role="status">
+        <span class="net-dot" :class="online ? 'on' : 'off'" aria-hidden="true" />
+        <strong>{{ online ? '在线 · 离线队列' : '已断网 · 离线队列' }}</strong>
+        <span v-if="pending.length" class="badge badge--orange">待同步 {{ pending.length }} 件</span>
+        <span v-if="rejected.length" class="badge badge--red">失败 {{ rejected.length }} 件</span>
+        <span v-if="legacyPending.length" class="badge badge--red">待核实类型 {{ legacyPending.length }} 件</span>
+        <span v-if="unknownPending.length" class="badge badge--blue">待查证结果 {{ unknownPending.length }} 件</span>
+      </div>
+      <div v-if="props.collapsible" class="off-head-actions">
+        <button
+          v-if="!expanded && online && syncablePending.length"
+          type="button"
+          class="primary"
+          :disabled="busy"
+          @click="sync"
+        >
+          立即同步
+        </button>
+        <button
+          type="button"
+          :aria-expanded="expanded"
+          data-testid="toggle-offline-queue"
+          @click="expanded = !expanded"
+        >
+          {{ expanded ? '收起离线队列' : '展开离线队列' }}
+        </button>
+      </div>
     </div>
+    <div v-show="expanded || !props.collapsible" class="off-body">
     <form class="off-form" @submit.prevent="enqueue">
       <input v-model="waybill" maxlength="64" placeholder="扫入 / 输入运单号…" aria-label="离线队列运单号">
       <select v-model="action" aria-label="离线作业类型">
@@ -416,11 +445,16 @@ onUnmounted(() => {
       <button type="button" class="primary" :disabled="busy || !online || !syncablePending.length" @click="sync">同步队列</button>
       <button type="button" :disabled="busy || queue.length === pending.length" @click="clearDone">清除已处理</button>
     </div>
+    </div>
   </section>
 </template>
 <style scoped>
-.offline { display: grid; gap: 10px; border-top: 3px solid var(--c-orange); }
+.offline { display: grid; gap: 10px; border-top: 3px solid var(--c-border); }
+.offline--attention { border-top-color: var(--c-orange); }
 .off-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.off-head-actions { display: flex; align-items: center; gap: 6px; }
+.off-head-actions button { min-height: 32px; font-size: 12px; padding: 4px 10px; }
+.off-body { display: grid; gap: 10px; }
 .off-net { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 .net-dot { width: 9px; height: 9px; border-radius: 50%; }
 .net-dot.on { background: var(--c-green-strong); }

@@ -2,7 +2,9 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import TripStopOrderPanel from './TripStopOrderPanel.vue'
 import TripPositionReport from './TripPositionReport.vue'
+import OfflineSyncPanel from './OfflineSyncPanel.vue'
 import { type ApiConflict, ApiError, postJson, requestJson } from './api'
+import { failureReasons as batchFailureReasons, type ScanRejection } from './batchScanApi'
 import { failureReasons, type FailureReason, needsDeliveryRetry, recordDelivery, uploadDeliveryProof } from './courierDeliveryApi'
 import {
   buildTripGroups,
@@ -38,7 +40,7 @@ import {
 } from './courierWorkbenchHelpers'
 import { createStationTime, formatShiftCode } from './stationTime'
 
-const props = withDefaults(defineProps<{ showcase?: boolean }>(), { showcase: false })
+const props = withDefaults(defineProps<{ showcase?: boolean; accountScope?: string }>(), { showcase: false })
 const emit = defineEmits<{ sessionExpired: [] }>()
 
 const stationTime = createStationTime()
@@ -223,6 +225,223 @@ const tripGroups = computed(() => buildTripGroups(trip.value))
 // 展示层：待送按接手时间升序（最紧急在前）并支持地址/运单号筛单；tripGroups 原始数据不变。
 const visibleTripGroups = computed(() => filterVisibleTripGroups(tripGroups.value, deliveryFilter.value))
 const latestScan = computed(() => scanHistory.value[0] ?? null)
+
+// 批量选择模式：与单票共用同一 trip 数据源和筛单结果，移除独立批量面板的重复请求。
+const BATCH_LIMIT = 100
+type BatchOperation = 'signoffs' | 'failures'
+interface BatchSubmission {
+  operation: BatchOperation
+  items: { parcelId: string; waybillNo: string; clientEventId: string; reasonCode?: string }[]
+}
+const batchMode = ref(false)
+const selectedBatchIds = ref(new Set<string>())
+const batchReasonCode = ref<string>(batchFailureReasons[0].value)
+const batchSubmission = ref<BatchSubmission | null>(null)
+const batchBusy = ref(false)
+const batchStatus = ref('')
+const batchError = ref('')
+const batchLimitWarning = ref('')
+const batchFailedByParcel = ref<Record<string, string>>({})
+const batchFailedList = ref<{ parcelId: string; waybillNo: string; message: string }[]>([])
+
+function isBatchEligible(item: TripParcelItem): boolean {
+  return item.stage === 'OUT_FOR_DELIVERY' && item.deliveryMethod === 'HOME'
+}
+
+const eligibleDeliveryItems = computed(() =>
+  (trip.value?.items ?? []).filter(isBatchEligible),
+)
+const visibleEligibleItems = computed(() =>
+  (visibleTripGroups.value.find(g => g.key === 'OUT_FOR_DELIVERY')?.items ?? []).filter(isBatchEligible),
+)
+const eligibleIdSet = computed(() => new Set(eligibleDeliveryItems.value.map(item => item.parcelId)))
+const visibleSelectedCount = computed(() =>
+  visibleEligibleItems.value.filter(item => selectedBatchIds.value.has(item.parcelId)).length,
+)
+const allVisibleSelected = computed(() => {
+  const cap = Math.min(visibleEligibleItems.value.length, BATCH_LIMIT)
+  return cap > 0 && visibleSelectedCount.value >= cap
+})
+
+function pruneBatchSelection() {
+  const valid = eligibleIdSet.value
+  const next = new Set<string>()
+  selectedBatchIds.value.forEach(id => {
+    if (valid.has(id)) next.add(id)
+  })
+  if (next.size !== selectedBatchIds.value.size) {
+    selectedBatchIds.value = next
+  }
+  const nextFailed: Record<string, string> = {}
+  for (const [id, msg] of Object.entries(batchFailedByParcel.value)) {
+    if (valid.has(id)) nextFailed[id] = msg
+  }
+  batchFailedByParcel.value = nextFailed
+}
+
+function resetBatchState() {
+  batchMode.value = false
+  selectedBatchIds.value = new Set()
+  batchSubmission.value = null
+  batchStatus.value = ''
+  batchError.value = ''
+  batchLimitWarning.value = ''
+  batchFailedByParcel.value = {}
+  batchFailedList.value = []
+}
+
+watch(() => trip.value?.tripId, (nextId, prevId) => {
+  if (prevId != null && nextId !== prevId) {
+    resetBatchState()
+  }
+}, { flush: 'sync' })
+
+watch(eligibleIdSet, () => {
+  pruneBatchSelection()
+}, { flush: 'sync' })
+
+function toggleBatchMode() {
+  if (batchSubmission.value || batchBusy.value) return
+  batchMode.value = !batchMode.value
+  batchLimitWarning.value = ''
+  if (!batchMode.value) {
+    selectedBatchIds.value = new Set()
+    batchError.value = ''
+  } else {
+    pruneBatchSelection()
+  }
+}
+
+function toggleBatchItem(item: TripParcelItem) {
+  if (batchBusy.value || batchSubmission.value || !isBatchEligible(item)) return
+  batchLimitWarning.value = ''
+  const next = new Set(selectedBatchIds.value)
+  if (next.has(item.parcelId)) {
+    next.delete(item.parcelId)
+  } else {
+    if (next.size >= BATCH_LIMIT) {
+      batchLimitWarning.value = `单次批量操作上限 ${BATCH_LIMIT} 件，已达上限；请先提交当前选中项，其余分批处理。`
+      return
+    }
+    next.add(item.parcelId)
+  }
+  selectedBatchIds.value = next
+}
+
+function toggleSelectAllVisible() {
+  if (batchBusy.value || batchSubmission.value) return
+  batchLimitWarning.value = ''
+  if (allVisibleSelected.value) {
+    const next = new Set(selectedBatchIds.value)
+    for (const item of visibleEligibleItems.value) next.delete(item.parcelId)
+    selectedBatchIds.value = next
+    return
+  }
+  const next = new Set<string>()
+  for (const item of visibleEligibleItems.value) {
+    if (next.size >= BATCH_LIMIT) break
+    next.add(item.parcelId)
+  }
+  selectedBatchIds.value = next
+  if (visibleEligibleItems.value.length > BATCH_LIMIT) {
+    batchLimitWarning.value = `当前符合条件共 ${visibleEligibleItems.value.length} 件，单次批量接口上限 ${BATCH_LIMIT} 件，已选中前 ${BATCH_LIMIT} 件，其余请分批处理。`
+  }
+}
+
+async function submitBatch(operation: BatchOperation) {
+  if (batchBusy.value || loading.value) return
+  if (!batchSubmission.value) {
+    const picked = eligibleDeliveryItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
+    if (!picked.length) return
+    if (picked.length > BATCH_LIMIT) {
+      batchLimitWarning.value = `已选 ${picked.length} 件，超过单次批量上限 ${BATCH_LIMIT} 件，请缩减后分批提交。`
+      return
+    }
+    batchSubmission.value = {
+      operation,
+      items: picked.map(item => ({
+        parcelId: item.parcelId,
+        waybillNo: item.waybillNo,
+        clientEventId: crypto.randomUUID(),
+        reasonCode: operation === 'failures' ? batchReasonCode.value : undefined,
+      })),
+    }
+  }
+  const current = batchSubmission.value
+  batchBusy.value = true
+  batchError.value = ''
+  batchStatus.value = ''
+  batchLimitWarning.value = ''
+  try {
+    const result = await postJson<{ succeeded: string[]; failed: ScanRejection[] }>(
+      `/staff/delivery-${current.operation}/batch`,
+      {
+        items: current.items.map(({ parcelId, clientEventId, reasonCode }) => ({
+          parcelId,
+          clientEventId,
+          reasonCode,
+          signType: current.operation === 'signoffs' ? 'SELF' : undefined,
+        })),
+      },
+      { signal: AbortSignal.timeout(12000) },
+    )
+    const itemByKey = new Map(current.items.map(item => [item.clientEventId, item]))
+    const succeededSet = new Set(result.succeeded)
+    const nextSelected = new Set(selectedBatchIds.value)
+    succeededSet.forEach(key => {
+      const done = itemByKey.get(key)
+      if (done) nextSelected.delete(done.parcelId)
+    })
+    selectedBatchIds.value = nextSelected
+    const nextFailedByParcel: Record<string, string> = {}
+    const nextFailedList: { parcelId: string; waybillNo: string; message: string }[] = []
+    for (const rej of result.failed) {
+      const target = itemByKey.get(rej.clientEventId)
+      if (target) {
+        nextFailedByParcel[target.parcelId] = rej.message
+        nextFailedList.push({ parcelId: target.parcelId, waybillNo: target.waybillNo, message: rej.message })
+      } else {
+        nextFailedList.push({ parcelId: rej.clientEventId, waybillNo: rej.clientEventId, message: rej.message })
+      }
+    }
+    batchFailedByParcel.value = nextFailedByParcel
+    batchFailedList.value = nextFailedList
+    batchStatus.value = `批量${current.operation === 'signoffs' ? '本人签收' : '问题件'}完成：成功 ${result.succeeded.length} 件，失败 ${result.failed.length} 件。`
+    emitToast(batchStatus.value, result.failed.length ? 'warning' : 'success')
+    batchSubmission.value = null
+    await runRefresh(page.value, {
+      manual: false,
+      fallbackError: '批量提交已完成，但刷新当前趟次失败，请手动刷新。',
+    })
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 401) {
+      emit('sessionExpired')
+      return
+    }
+    if (isNonRetryableApiError(reason)) {
+      // 服务端 4xx 业务拒绝直接提示，绝不当作断网入离线队列，也不保留无效重发批次。
+      batchSubmission.value = null
+      batchError.value = reason.message
+      if (reason.status === 409) {
+        await runRefresh(page.value, {
+          manual: false,
+          fallbackError: '刷新当前趟次失败，请手动刷新。',
+        })
+      }
+    } else {
+      batchError.value = `${retryableFailureNote(reason)} 请点击「重试原批次」复用原操作标识。`
+    }
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+function onOfflineSynced() {
+  void runRefresh(page.value, {
+    manual: false,
+    fallbackError: '离线同步已完成，但刷新当前趟次失败，请手动刷新。',
+  })
+}
 
 async function submitDelivery(submission: DeliverySubmission) {
   if (sendingDelivery.value) return
@@ -1085,17 +1304,105 @@ function goToPage(nextPage: number) {
       </div>
     </div>
 
+    <OfflineSyncPanel
+      v-if="props.accountScope"
+      :account-scope="props.accountScope"
+      :collapsible="true"
+      @synced="onOfflineSynced"
+      @session-expired="emit('sessionExpired')"
+    />
+
     <div class="list-section">
       <div class="section-head">
         <h3>本趟投递</h3>
-        <input
-          v-model="deliveryFilter"
-          class="delivery-filter"
-          type="search"
-          maxlength="64"
-          placeholder="按楼栋/小区/运单号筛单…"
-          aria-label="按地址或运单号筛选待送件"
-        >
+        <div class="delivery-tools">
+          <input
+            v-model="deliveryFilter"
+            class="delivery-filter"
+            type="search"
+            maxlength="64"
+            placeholder="按楼栋/小区/运单号筛单…"
+            aria-label="按地址或运单号筛选待送件"
+          >
+          <button
+            v-if="eligibleDeliveryItems.length || batchMode || batchSubmission"
+            type="button"
+            data-testid="toggle-batch-mode"
+            :aria-pressed="batchMode"
+            :disabled="batchBusy || !!batchSubmission"
+            @click="toggleBatchMode"
+          >
+            {{ batchMode ? '退出批量' : '批量选择' }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="batchMode" class="batch-bar" role="region" aria-label="批量作业控制栏" data-testid="batch-bar">
+        <p class="batch-note">
+          批量本人签收仅适用于已交给收件人本人签收的派送中上门件；家人或门卫代收请切回单票逐票登记。单次接口上限 {{ BATCH_LIMIT }} 件。
+        </p>
+        <div class="batch-bar-row">
+          <label class="batch-all">
+            <input
+              type="checkbox"
+              :checked="allVisibleSelected"
+              :disabled="!visibleEligibleItems.length || batchBusy || !!batchSubmission"
+              @change="toggleSelectAllVisible"
+            >
+            全选当前可操作（{{ visibleEligibleItems.length }} 件）
+          </label>
+          <span class="meta" data-testid="batch-selection-summary">
+            已选 {{ selectedBatchIds.size }} / 上限 {{ BATCH_LIMIT }} 件
+          </span>
+        </div>
+        <div class="batch-bar-row">
+          <label class="batch-reason">
+            批量失败原因
+            <select v-model="batchReasonCode" :disabled="batchBusy || !!batchSubmission" aria-label="批量问题件原因">
+              <option v-for="choice in batchFailureReasons" :key="choice.value" :value="choice.value">{{ choice.label }}</option>
+            </select>
+          </label>
+          <div class="batch-bar-actions">
+            <button
+              v-if="batchSubmission"
+              type="button"
+              class="primary"
+              data-testid="batch-retry-btn"
+              :disabled="batchBusy || loading"
+              @click="submitBatch(batchSubmission.operation)"
+            >
+              重试原批次
+            </button>
+            <template v-else>
+              <button
+                type="button"
+                class="primary"
+                data-testid="batch-signoff-btn"
+                :disabled="!selectedBatchIds.size || batchBusy || loading"
+                @click="submitBatch('signoffs')"
+              >
+                批量本人签收（{{ selectedBatchIds.size }}）
+              </button>
+              <button
+                type="button"
+                class="danger-outline"
+                data-testid="batch-failure-btn"
+                :disabled="!selectedBatchIds.size || batchBusy || loading"
+                @click="submitBatch('failures')"
+              >
+                批量登记失败（{{ selectedBatchIds.size }}）
+              </button>
+            </template>
+          </div>
+        </div>
+        <p v-if="batchLimitWarning" class="warn-note" role="status">{{ batchLimitWarning }}</p>
+        <p v-if="batchStatus" role="status" data-testid="batch-status">{{ batchStatus }}</p>
+        <p v-if="batchError" class="error" role="alert">{{ batchError }}</p>
+        <ul v-if="batchFailedList.length" class="batch-failed-list" aria-label="批量失败明细">
+          <li v-for="item in batchFailedList" :key="item.parcelId">
+            <code>{{ item.waybillNo }}</code> · {{ item.message }}
+          </li>
+        </ul>
       </div>
       <TripPositionReport v-if="trip" :key="'position-' + trip.tripId" :trip-id="trip.tripId"
         @session-expired="emit('sessionExpired')" />
@@ -1124,7 +1431,17 @@ function goToPage(nextPage: number) {
         <ul class="parcel-list" :data-testid="group.key === 'OUT_FOR_DELIVERY' ? 'trip-items' : undefined">
         <li v-for="item in group.items" :key="item.tripParcelId">
           <div class="row-top">
+            <label v-if="batchMode" class="batch-check">
+              <input
+                type="checkbox"
+                :checked="selectedBatchIds.has(item.parcelId)"
+                :disabled="!isBatchEligible(item) || batchBusy || !!batchSubmission"
+                :aria-label="isBatchEligible(item) ? `选择 ${item.waybillNo}` : `${item.waybillNo} 不可批量操作`"
+                @change="toggleBatchItem(item)"
+              >
+            </label>
             <code class="waybill">{{ item.waybillNo }}</code>
+            <span v-if="batchMode && !isBatchEligible(item)" class="tag">不可批量</span>
             <span v-if="item.area" class="tag">{{ item.area.name }}</span>
             <span
               v-if="group.key === 'OUT_FOR_DELIVERY' && signAge(item)"
@@ -1149,7 +1466,10 @@ function goToPage(nextPage: number) {
             接手时间 <time :datetime="item.pickedUpAt">{{ stationTime.format(item.pickedUpAt) }}</time>
             · 有效投递尝试 {{ item.attemptCount }} 次
           </p>
-          <div v-if="group.key === 'OUT_FOR_DELIVERY' && item.deliveryMethod === 'HOME'" class="mode-actions">
+          <p v-if="batchFailedByParcel[item.parcelId]" class="error" role="alert">
+            批量失败：{{ batchFailedByParcel[item.parcelId] }}
+          </p>
+          <div v-if="!batchMode && group.key === 'OUT_FOR_DELIVERY' && item.deliveryMethod === 'HOME'" class="mode-actions">
             <label>签收类型
               <select v-model="signTypes[item.parcelId]" :disabled="sendingDelivery || !!pendingDelivery">
                 <option :value="undefined">本人签收</option>
@@ -1466,10 +1786,63 @@ h3 { margin: 0; font-size: 16px; }
   justify-content: space-between;
   gap: 8px;
 }
+.delivery-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .delivery-filter {
   width: min(100%, 230px);
   min-height: 36px;
   font-size: 13px;
+}
+.batch-bar {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--c-blue-line);
+  border-left: 3px solid var(--c-brand);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface-2);
+}
+.batch-note { margin: 0; font-size: 12px; color: var(--c-muted); line-height: 1.5; }
+.batch-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.batch-all { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+.batch-all input, .batch-check input { width: auto; min-height: auto; }
+.batch-check { display: inline-flex; align-items: center; }
+.batch-reason { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.batch-reason select { min-height: 36px; font-size: 12px; }
+.batch-bar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.batch-bar-actions button { min-height: 38px; font-size: 13px; }
+.danger-outline {
+  color: var(--c-red-strong);
+  border-color: var(--c-red-line);
+  background: var(--c-red-soft);
+  font-weight: 600;
+}
+.warn-note {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--c-orange-soft);
+  border: 1px solid var(--c-orange-line);
+  color: var(--c-orange);
+  font-size: 12px;
+}
+.batch-failed-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--c-red-strong);
+  display: grid;
+  gap: 4px;
 }
 .signoff-btn { min-height: 44px; }
 

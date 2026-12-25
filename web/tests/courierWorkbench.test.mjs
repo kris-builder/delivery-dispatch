@@ -1313,7 +1313,13 @@ function loadPanel(api, filename = 'CourierWorkbenchPanel.vue', onMounted = () =
     './stationTime': stationTime,
     './TripStopOrderPanel.vue': { default: {} },
     './TripPositionReport.vue': { default: {} },
+    './OfflineSyncPanel.vue': { default: {} },
   }
+  const batchScanSource = readFileSync(new URL('../src/batchScanApi.ts', import.meta.url), 'utf8')
+  const batchScanModule = ts.transpileModule(batchScanSource, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
+  const batchScanApi = {}
+  new Function('require', 'exports', batchScanModule.outputText)(name => dependencies[name], batchScanApi)
+  dependencies['./batchScanApi'] = batchScanApi
   const deliverySource = readFileSync(new URL('../src/courierDeliveryApi.ts', import.meta.url), 'utf8')
   const deliveryModule = ts.transpileModule(deliverySource, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
   const deliveryApi = {}
