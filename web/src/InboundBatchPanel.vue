@@ -463,7 +463,7 @@ async function saveQuarantine() {
         <p>实收 <strong>{{ detail.receivedCount }}</strong></p>
         <p v-if="!mobile">已分区 <strong>{{ detail.assignedCount }}</strong></p>
         <p>待分区 <strong>{{ detail.pendingAreaCount }}</strong></p>
-        <p v-if="!mobile">有效分拣 <strong>{{ detail.sortCreditCount }}</strong></p>
+        <p v-if="!mobile">有效分拣件数 <strong>{{ detail.sortCreditCount }}</strong></p>
       </div>
       <section v-if="dispatcher || (showcase && detail.sourceBatchNo.startsWith('LIVE-'))" class="batch-progress" aria-label="本批履约进度">
         <div class="batch-headline">

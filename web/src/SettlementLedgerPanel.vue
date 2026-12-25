@@ -15,7 +15,7 @@ const diffPage = ref(1)
 let expired = false
 
 const labels: Record<string, string> = {
-  DELIVERY_FEE: '派费计提',
+  DELIVERY_FEE: '每票派费',
   PENALTY_DEDUCTION: '扣减',
   APPEAL_REVERSAL: '申诉冲正',
   RECONCILE_COMPENSATION: '对账补记',
@@ -89,21 +89,23 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
 </script>
 
 <template>
-  <section class="panel settlement" aria-label="派费结算与冲正台账">
-    <h2 v-if="waybillNo === undefined">派费结算与冲正台账</h2>
+  <section class="panel settlement" aria-label="派费流水与对账">
+    <h2 v-if="waybillNo === undefined">派费流水与对账</h2>
     <form v-if="waybillNo === undefined" class="settle-filters" @submit.prevent="applyLedgerFilters">
-      <label>运单号<input v-model="draft.waybillNo" maxlength="64" placeholder="精确匹配" /></label>
+      <label>运单号<input v-model="draft.waybillNo" maxlength="64" placeholder="精确匹配本批运单号" /></label>
       <label>配送员 ID<input v-model="draft.workerId" inputmode="numeric" pattern="[0-9]+" /></label>
       <label>开始日期<input v-model="draft.startDate" type="date" /></label>
       <label>结束日期<input v-model="draft.endDate" type="date" /></label>
-      <button type="submit">查询台账</button>
+      <button type="submit">查询流水</button>
     </form>
-    <p v-if="waybillNo === undefined" class="muted">业务日期按北京时间。日期留空时，按运单查全部历史，台账总览查当天。</p>
+    <p v-if="waybillNo === undefined" class="muted">
+      业务日期按北京时间；仅统计每票派费流水与对账，不代表实发工资。现场演示请按本批运单号查询，预置扣减与冲正仅用于独立回放。日期留空时，按运单查全部历史，总览查当天。
+    </p>
 
-    <section aria-label="结算汇总">
+    <section aria-label="派费汇总">
       <h3>筛选范围汇总</h3>
       <p v-if="summaryStatus" role="status">{{ summaryStatus }}</p>
-      <p v-else-if="summary && !summary.totals.length" role="status">筛选范围内暂无结算汇总。</p>
+      <p v-else-if="summary && !summary.totals.length" role="status">筛选范围内暂无派费汇总。</p>
       <div v-else-if="summary" class="settle-metrics">
         <div class="settle-metric"><span>净额</span><strong>{{ money(summary.netAmount, summary.currency) }}</strong></div>
         <div v-for="total in summary.totals" :key="total.bizType" class="settle-metric">
@@ -113,11 +115,11 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
       </div>
     </section>
 
-    <section aria-label="流水列表">
-      <h3>结算流水</h3>
+    <section aria-label="派费流水列表">
+      <h3>派费流水</h3>
       <p v-if="ledgerStatus" role="status">{{ ledgerStatus }}</p>
       <template v-else-if="ledger">
-        <p v-if="!ledger.items.length" role="status">筛选范围内暂无结算流水。</p>
+        <p v-if="!ledger.items.length" role="status">筛选范围内暂无派费流水。</p>
         <ul v-else-if="waybillNo !== undefined" class="parcel-ledger">
           <li v-for="row in ledger.items" :key="row.id">
             <div class="parcel-entry-head">

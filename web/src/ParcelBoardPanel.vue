@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError } from './api'
-import EtaPanel from './EtaPanel.vue'
-import ParcelTracePanel from './ParcelTracePanel.vue'
 import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
-import TripPositionPanel from './TripPositionPanel.vue'
+import StaffParcelDetail from './StaffParcelDetail.vue'
 import { batchStaffEstimates, type EtaEstimate } from './etaApi'
 import { createStationTime } from './stationTime'
 import {
-  actorLabel, DISPLAY_STATES, displayMeta, eventTitle, holderLabel, listStaffParcels, sortRows,
+  DISPLAY_STATES, displayMeta, eventTitle, holderLabel, listStaffParcels, sortRows,
   type BoardRow, type DisplayState, type ParcelActivity, type ParcelFilter,
 } from './parcelBoard'
 
@@ -279,41 +277,18 @@ onUnmounted(() => {
           </header>
           <div class="drawer-views" role="group" aria-label="运单详情内容">
             <button type="button" :aria-pressed="detailView === 'tracking'" @click="detailView = 'tracking'">履约详情</button>
-            <button type="button" :aria-pressed="detailView === 'settlement'" @click="detailView = 'settlement'">结算流水</button>
+            <button type="button" :aria-pressed="detailView === 'settlement'" @click="detailView = 'settlement'">派费流水</button>
           </div>
           <template v-if="detailView === 'tracking'">
-            <p class="detail-meta">入站状态：{{ detail.inboundLabel }}</p>
-            <p class="detail-meta">当前保管方：{{ holderLabel(detail.parcel.holder) }}</p>
-            <p class="detail-meta">片区：{{ detail.areaName }}</p>
-            <p v-if="detail.parcel.recipientName || detail.parcel.maskedPhone" class="detail-meta">
-              收件人：{{ detail.parcel.recipientName }} {{ detail.parcel.maskedPhone }}
-            </p>
-            <p class="detail-meta">收件地址：{{ detail.address }}</p>
             <p v-if="detail.bucket === 'OUT_FOR_DELIVERY'" class="detail-meta">预计送达：{{ etaLabel(detail) }}</p>
-            <TripPositionPanel v-if="detail.bucket === 'OUT_FOR_DELIVERY'" :key="detail.parcelId"
-              :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
-            <EtaPanel v-if="detail.bucket === 'DELIVERED'" :key="detail.parcelId" :parcel-id="detail.parcelId"
-              @session-expired="emit('session-expired')" />
-            <ParcelTracePanel :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
-            <slot name="parcel-trace" :parcel-id="detail.parcelId" :waybill-no="detail.waybillNo">
-              <h3 class="panel-title">物流详情</h3>
-              <p v-if="!detail.parcel.events.length" class="empty-state">暂无履约事件。</p>
-              <ol v-else class="v-timeline" aria-label="物流详情（北京时间）">
-                <li v-for="(event, index) in [...detail.parcel.events].reverse()" :key="index" class="v-node"
-                    :class="{ latest: index === 0, done: index > 0 }">
-                  <span class="v-dot" aria-hidden="true" />
-                  <div class="v-content">
-                    <div class="v-head">
-                      <strong>{{ eventTitle(event.type) }}</strong>
-                      <span v-if="index === 0" class="badge badge--blue">最新</span>
-                    </div>
-                    <p v-if="event.actorName || event.actorRole" class="detail-meta">{{ actorLabel(event.actorName, event.actorRole) }}</p>
-                    <time :datetime="event.occurredAt">{{ stationTime.format(event.occurredAt) }}</time>
-                  </div>
-                </li>
-              </ol>
-              <p class="tz-note">所有节点均按北京时间（UTC+08:00）展示。</p>
-            </slot>
+            <StaffParcelDetail
+              :key="detail.parcelId"
+              :parcel="detail.parcel"
+              :can-view-settlement="true"
+              :hide-settlement-toggle="true"
+              :active="detailView === 'tracking'"
+              @session-expired="emit('session-expired')"
+            />
           </template>
           <SettlementLedgerPanel v-else :key="detail.parcelId" :waybill-no="detail.waybillNo"
             @session-expired="emit('session-expired')" />

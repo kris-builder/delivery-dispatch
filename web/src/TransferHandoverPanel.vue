@@ -4,7 +4,7 @@ import { requestJson } from './api'
 import { batchesPath, driverBatchesPath, useStationActions, type Batch, type Handover } from './stationApi'
 
 const props = defineProps<{ role: 'driver' | 'operator' | 'leader' | 'dispatcher' }>()
-const emit = defineEmits<{ 'session-expired': []; changed: [] }>()
+const emit = defineEmits<{ 'session-expired': []; changed: []; 'pending-count': [count: number] }>()
 const { busy, error, status, write, run } = useStationActions(() => emit('session-expired'))
 const driver = props.role === 'driver'
 const readOnly = props.role === 'dispatcher'
@@ -70,6 +70,7 @@ function reload() {
   return run(async () => {
     const result = await requestJson<{ items: Batch[] }>(base)
     batches.value = result.items
+    emit('pending-count', result.items.filter(b => b.status === 'PUBLISHED').length)
     if (selected.value) await loadDetail(selected.value)
   })
 }

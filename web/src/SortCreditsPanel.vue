@@ -62,15 +62,16 @@ onBeforeUnmount(() => request?.abort())
 <template>
   <section class="sort-credits" aria-labelledby="sort-credit-title" :aria-busy="loading">
     <div class="credits-heading">
-      <h2 id="sort-credit-title">今日有效分拣</h2>
+      <h2 id="sort-credit-title">今日有效分拣件数</h2>
       <button type="button" :disabled="loading" @click="refresh">刷新分拣记录</button>
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-else-if="loading && !statement" role="status">正在读取分拣记录</p>
     <template v-if="statement">
       <p class="credit-count" aria-live="polite">
-        {{ statement.businessDate }}（北京时间） · 有效计件 <strong>{{ statement.effectiveCount }}</strong> 件
+        {{ statement.businessDate }}（北京时间） · 有效分拣件数 <strong>{{ statement.effectiveCount }}</strong> 件
       </p>
+      <p class="credit-note">仅统计有效分拣件数，不代表实发工资。</p>
       <details v-if="statement.items.length">
         <summary>逐票明细</summary>
         <table>

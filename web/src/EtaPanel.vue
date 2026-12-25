@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { ApiError, requestJson, showcaseAvailable } from './api'
 import { deliveryProofLink, startEtaRefresh, type ActualDelivery, type EtaEstimate, type StaffEstimate } from './etaApi'
 import { createStationTime } from './stationTime'
@@ -34,39 +34,61 @@ watch(rawProofLink, link => {
 }, { immediate: true })
 let stopRefresh: (() => void) | undefined
 let pending: AbortController | undefined
+let requestGen = 0
 
 const { format } = createStationTime()
 
+function stopActiveRefresh() {
+  stopRefresh?.()
+  stopRefresh = undefined
+  pending?.abort()
+  pending = undefined
+}
+
 async function refresh() {
-  if (!props.parcelId || busy.value) return
+  const parcelId = props.parcelId
+  if (!parcelId || busy.value) return
+  const gen = ++requestGen
+  pending?.abort()
+  const controller = pending = new AbortController()
   busy.value = true
-  pending = new AbortController()
   try {
-    staff.value = await requestJson<StaffEstimate>(
-      `/staff/parcels/${encodeURIComponent(props.parcelId)}/route-estimate`, { signal: pending.signal },
+    const result = await requestJson<StaffEstimate>(
+      `/staff/parcels/${encodeURIComponent(parcelId)}/route-estimate`, { signal: controller.signal },
     )
+    if (controller.signal.aborted || gen !== requestGen || props.parcelId !== parcelId) return
+    staff.value = result
     failed.value = false
+    if (result.actualDelivery) {
+      stopRefresh?.()
+      stopRefresh = undefined
+    }
   } catch (reason) {
-    if (pending.signal.aborted) return
+    if (controller.signal.aborted || gen !== requestGen || props.parcelId !== parcelId) return
     staff.value = null
     failed.value = true
     if (reason instanceof ApiError && reason.status === 401) emit('sessionExpired')
   } finally {
-    busy.value = false
+    if (gen === requestGen) busy.value = false
   }
 }
 
-onMounted(() => {
-  if (!props.parcelId) return
+watch(() => props.parcelId, parcelId => {
+  requestGen++
+  stopActiveRefresh()
+  staff.value = null
+  failed.value = false
+  busy.value = false
+  if (!parcelId) return
   void refresh()
   stopRefresh = startEtaRefresh(() => {
     if (!actual.value) void refresh()
   })
-})
+}, { immediate: true })
 
 onUnmounted(() => {
-  stopRefresh?.()
-  pending?.abort()
+  requestGen++
+  stopActiveRefresh()
 })
 
 defineExpose({ refresh })
