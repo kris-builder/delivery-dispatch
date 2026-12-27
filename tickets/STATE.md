@@ -8,6 +8,7 @@
 - **活跃子票**　面试改造 A–F 和 V30–V33 已合入，现场批次见 [fulfillment/07](active/fulfillment/07-live-batch.md)。演示预报与历史返站分项目和卷运行。在岗授权依据实际班次。扫码枪、真实承运商签名、高德实网、外部 RocketMQ、XXL-JOB 管理端与真实模型仍需外部验证。
 - **基线迁移版本**：`V34__create_delivery_proof_metadata.sql`。
 - **工程打磨批次（PR #45–#50）**：已完成多实例 Redis Lua 取件码防爆破与核心并发验证（PR #45）、Outbox 故障恢复演练与 6 维业务一致性巡检（PR #46）、真实签收凭证上传/归属校验/下载/作废与清理（PR #47）、Prometheus 业务指标与监控演练面板（PR #48）、6 场景可复现真实 MySQL/Redis 性能与并发对照实验报告（PR #49，见 `docs/PERFORMANCE_EXPERIMENTS.md`），以及前端演示体验与大类重构。
+- **精简与现场演示改造（`refactor/delivery-refinement`，Batch 1–5）**：完成在岗当前北京时间查询与 fixtures 构建解耦、离线代收签收与回执查证、批次状态分清与本实例 Outbox 演练措辞统一、配送员单一工作台（合并批量/折叠离线并删除 `BatchOpsPanel.vue`）、调度/查件/收件人界面收敛与共享 `StaffParcelDetail.vue`、业务与技术演练分离（人工对账移入结算、日常 UI 移除物理删凭证、定时对账兼容 `delivery.settlement.reconcile-schedule.*`/`delivery.xxl-job.*` 并如实标注 Spring `@Scheduled`、片区分页 2 vs 200 行 3 轮复测保留缓存）、README/截图/三场景 A/B/C E2E 更新。
 
 ## 已生效的长期决策与隐性约束
 
@@ -30,7 +31,7 @@
 
 ## 已知技术债与待决事项
 
-- **架构演进边界（ADR-047）**：保留 `JdbcClient + Flyway` 与现有锁序增量演进（禁用 MyBatis-Plus 推翻重写）；MQ 统一采用 **RocketMQ** + `outbox_event` + `mq_consume_dedup`，定时对账采用 **XXL-JOB**；AI 客服后置至 Stage 8 并严禁 Python 直连核心 MySQL。
+- **架构演进边界（ADR-047）**：保留 `JdbcClient + Flyway` 与现有锁序增量演进（禁用 MyBatis-Plus 推翻重写）；MQ 统一采用 **RocketMQ** + `outbox_event` + `mq_consume_dedup`（离线与演示环境默认 `LocalRocketMqTransport` 替身），定时对账目标架构采用 **XXL-JOB**（当前实现由 Spring `@Scheduled` 进程内执行，默认关闭，支持 `delivery.settlement.reconcile-schedule.*` 并兼容 `delivery.xxl-job.*`）；AI 客服后置至 Stage 8 并严禁 Python 直连核心 MySQL。
 - **待交付能力（Stage 7–8）**：Stage 7 与 Stage 8 均已交付验收；真实大模型 API Key 实网评测按环境变量开启。
 - **ROADMAP 待复跑项**：地址补分与发布并发、跨收件人越权与会话失效在合并前批次已测，Wave 2 未在单轮 E2E 中重复覆盖，后续整批回归按需补齐。
 - **工程工具链**：`archive-batch.ps1` 已修复 `.archive/` 强制暂存与已删分支/锁占用兼容；`scripts/t3-wait.js` 沿用现有用法。待接续 Stage 6 时清理剩余历史旧工作树。

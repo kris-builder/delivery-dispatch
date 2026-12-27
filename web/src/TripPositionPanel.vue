@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { ApiError, requestJson } from './api'
+import { type DisplayState } from './parcelBoard'
 import { BEIJING_ZONE } from './stationTime'
 
 type Position = {
@@ -25,19 +26,30 @@ type RemainingRoute = {
   route: RoadEstimate | null
 }
 
-const props = defineProps<{ parcelId: string }>()
+const props = withDefaults(defineProps<{
+  parcelId: string
+  displayState?: DisplayState
+  visible?: boolean
+}>(), {
+  displayState: 'OUT_FOR_DELIVERY',
+  visible: true,
+})
 const emit = defineEmits<{ sessionExpired: [] }>()
 const view = ref<TripPosition | null>(null)
 const route = ref<RoadEstimate | null>(null)
 const busy = ref(false)
 const message = ref('')
-const lifetime = new AbortController()
-const path = `/staff/parcels/${encodeURIComponent(props.parcelId)}`
+let activeRequest: AbortController | undefined
+let requestGeneration = 0
 let expiryTimer: ReturnType<typeof setTimeout> | undefined
 const timeFormatter = new Intl.DateTimeFormat('zh-CN', {
   dateStyle: 'medium', timeStyle: 'medium', timeZone: BEIJING_ZONE,
 })
 const kilometers = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })
+
+const canQuery = computed(() =>
+  Boolean(props.parcelId) && props.visible && props.displayState === 'OUT_FOR_DELIVERY',
+)
 
 const routeMessages = {
   AVAILABLE: '',
@@ -55,50 +67,72 @@ function expirePosition() {
   route.value = null
 }
 
+function cancelPending() {
+  requestGeneration++
+  activeRequest?.abort()
+  activeRequest = undefined
+  clearTimeout(expiryTimer)
+  expiryTimer = undefined
+  busy.value = false
+}
+
 async function load(mode: 'position' | 'details' | 'route') {
-  if (busy.value) return
+  if (!canQuery.value) return
+  cancelPending()
+  const gen = requestGeneration
+  const targetParcelId = props.parcelId
+  const controller = activeRequest = new AbortController()
+  const path = `/staff/parcels/${encodeURIComponent(targetParcelId)}`
   busy.value = true
   message.value = ''
   route.value = null
   try {
     if (mode === 'route') {
-      const result = await requestJson<RemainingRoute>(path + '/remaining-route', { signal: lifetime.signal })
-      if (lifetime.signal.aborted) return
+      const result = await requestJson<RemainingRoute>(path + '/remaining-route', { signal: controller.signal })
+      if (controller.signal.aborted || gen !== requestGeneration || props.parcelId !== targetParcelId || !canQuery.value) return
       view.value = result.progress
       route.value = result.route
       message.value = routeMessages[result.routeStatus]
     } else {
-      const result = await requestJson<TripPosition>(path + '/trip-position' + (mode === 'details' ? '?details=true' : ''),
-        { signal: lifetime.signal })
-      if (lifetime.signal.aborted) return
+      const result = await requestJson<TripPosition>(
+        path + '/trip-position' + (mode === 'details' ? '?details=true' : ''),
+        { signal: controller.signal },
+      )
+      if (controller.signal.aborted || gen !== requestGeneration || props.parcelId !== targetParcelId || !canQuery.value) return
       view.value = result
       if (mode === 'details' && result.position && !result.nearbyAddress) message.value = '附近地址暂不可用。'
     }
 
     clearTimeout(expiryTimer)
-    if (view.value.position) {
+    if (view.value?.status !== 'NOT_IN_DELIVERY' && view.value?.position) {
       const remaining = Date.parse(view.value.position.expiresAt) - Date.now()
       if (remaining <= 0) expirePosition()
       else expiryTimer = setTimeout(expirePosition, remaining)
     }
   } catch (error) {
-    if (lifetime.signal.aborted) return
+    if (controller.signal.aborted || gen !== requestGeneration || props.parcelId !== targetParcelId) return
     message.value = '查询暂不可用，请重试。'
     if (error instanceof ApiError && error.status === 401) emit('sessionExpired')
   } finally {
-    busy.value = false
+    if (gen === requestGeneration) busy.value = false
   }
 }
 
-onMounted(() => void load('position'))
+watch([() => props.parcelId, canQuery], ([, eligible]) => {
+  cancelPending()
+  view.value = null
+  route.value = null
+  message.value = ''
+  if (eligible) void load('position')
+}, { immediate: true })
+
 onUnmounted(() => {
-  lifetime.abort()
-  clearTimeout(expiryTimer)
+  cancelPending()
 })
 </script>
 
 <template>
-  <section v-if="message || (view && view.status !== 'NOT_IN_DELIVERY')" aria-label="配送员位置与剩余路程">
+  <section v-if="canQuery && (message || (view && view.status !== 'NOT_IN_DELIVERY'))" aria-label="配送员位置与剩余路程">
     <strong>配送员位置与剩余路程</strong>
     <p v-if="view?.courierName">{{ view.courierName }}</p>
     <p v-if="view?.remainingStops != null">目标站前还有 {{ view.remainingStops }} 站。</p>

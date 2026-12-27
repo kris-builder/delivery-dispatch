@@ -9,7 +9,6 @@ import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
 import AiChatPanel from './AiChatPanel.vue'
-import TechDetails from './TechDetails.vue'
 import {
   getRecipientParcel, getRecipientPickupCode, listRecipientParcels, putRecipientPreference,
   type ContactPreference, type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
@@ -55,7 +54,6 @@ const savingPreference = ref(false)
 const chatOpen = ref(false)
 const chatWaybill = ref('')
 const chatParcelId = ref('')
-const firstParcel = computed(() => parcels.value?.items[0] ?? null)
 function setPreferenceForm(parcel: RecipientParcelDetail | null) {
   homeOnly.value = parcel?.homeOnly ?? false
   timeWindow.value = parcel?.preferenceTimeWindow ?? ''
@@ -111,12 +109,7 @@ const readyAt = computed(() => pickupFact.value?.eventType === 'STATION_PICKUP_R
 const visiblePickup = computed(() =>
   readyAt.value && pickup.value?.parcelId === detail.value?.parcelId ? pickup.value : null,
 )
-const recipientSubtitle = computed(() => {
-  if (session.value?.type !== 'RECIPIENT') return '江岸末端配送 · 实时追踪'
-  // 列表接口可只返回运单摘要。仅在有真实收件信息时显示姓名和掩码号码。
-  const parcel = detail.value
-  return [parcel?.recipientName, parcel?.maskedPhone].filter(Boolean).join(' · ') || '我的包裹'
-})
+const recipientSubtitle = computed(() => session.value?.type === 'RECIPIENT' ? '我的包裹' : '江岸末端配送 · 实时追踪')
 
 watch([() => detail.value?.parcelId, readyAt], async ([parcelId, ready], _, onCleanup) => {
   pickup.value = null
@@ -390,7 +383,6 @@ function logout() {
       <div class="actions">
         <h1>{{ detail ? '包裹详情' : '我的包裹' }}</h1>
         <span v-if="!detail && parcels" class="badge badge--blue">共 {{ parcels.total }} 件</span>
-        <button v-if="!detail && firstParcel" type="button" class="chat-entry" @click="openChat(firstParcel.parcelId, firstParcel.waybillNo)">问 AI</button>
       </div>
       <p v-if="busy" class="muted" role="status">正在同步最新履约进度…</p>
       <div v-if="busy && !parcels" class="skeleton-list" aria-hidden="true">
@@ -417,16 +409,12 @@ function logout() {
               <span class="muted">运单号</span>
               <strong class="waybill-code">{{ detail.waybillNo }}</strong>
             </div>
-            <span
-              class="badge"
-              :class="`badge--${classifyFromEventType(detail.timeline.at(-1)?.eventType).tone}`"
-            >
-              {{ classifyFromEventType(detail.timeline.at(-1)?.eventType).label }}
-            </span>
           </div>
           <p class="hero-line">
             <strong class="hero-status">{{ classifyFromEventType(heroEvent?.eventType).label }}</strong>
-            <span class="hero-sub">{{ heroEvent ? nodeTitle(heroEvent) : '暂无可公开的进度' }}</span>
+            <span v-if="!heroEvent || nodeTitle(heroEvent) !== classifyFromEventType(heroEvent.eventType).label" class="hero-sub">
+              {{ heroEvent ? nodeTitle(heroEvent) : '暂无可公开的进度' }}
+            </span>
           </p>
           <ol class="h-stepper" aria-label="履约进度">
             <li
@@ -446,9 +434,6 @@ function logout() {
             收件人：{{ detail.recipientName }} {{ detail.maskedPhone }}
           </p>
           <p v-if="detail.address" class="detail-meta">收货地址：{{ detail.address }}</p>
-          <TechDetails>
-            <span translate="no">parcelId：{{ detail.parcelId }}</span>
-          </TechDetails>
         </div>
 
         <EtaPanel :estimate="detail.eta" :actual-delivery="detail.actualDelivery" :refresh-error="etaFailed"
@@ -475,34 +460,6 @@ function logout() {
           <time :datetime="visiblePickup?.readyAt || pickupFact.occurredAt">{{ formatBeijingTime(visiblePickup?.readyAt || pickupFact.occurredAt) }}</time>
         </section>
         <h2 class="panel-title">物流详情</h2>
-        <section class="panel stack preference-card" aria-label="收件偏好">
-          <strong>收件偏好</strong>
-          <label class="preference-option">送货要求
-            <select v-model="homeOnly" :disabled="savingPreference">
-              <option :value="false">允许驿站或柜自取</option>
-              <option :value="true">必须送货上门</option>
-            </select>
-          </label>
-          <label class="preference-option">配送时间
-            <select v-model="timeWindow" :disabled="savingPreference">
-              <option value="">不限</option>
-              <option v-if="customTimeWindow" :value="customTimeWindow">{{ customTimeWindow }}</option>
-              <option v-for="option in timeWindows" :key="option.value" :value="option.value">{{ option.label }}</option>
-            </select>
-          </label>
-          <label class="preference-option">联系偏好
-            <select v-model="contactPreference" :disabled="savingPreference">
-              <option value="">不限</option>
-              <option value="CALL_BEFORE">派前电联</option>
-              <option value="SMS_ONLY">短信通知</option>
-              <option value="DO_NOT_CALL">勿电联</option>
-            </select>
-          </label>
-          <label class="preference-option">
-            <input v-model="leaveAtDoor" type="checkbox" :disabled="savingPreference" />允许放门口
-          </label>
-          <button type="button" class="primary" :disabled="savingPreference" @click="savePreference">保存偏好</button>
-        </section>
         <p v-if="!detail.timeline.length" class="empty-state">暂无可公开的履约进度。</p>
         <ol v-else class="v-timeline" aria-label="物流详情（北京时间）">
           <li
@@ -534,6 +491,36 @@ function logout() {
           </li>
         </ol>
         <p v-if="detail.timeline.length" class="tz-note">所有节点均按北京时间（UTC+08:00）展示。</p>
+        <details class="panel preference-card" aria-label="收件偏好" data-testid="recipient-preferences">
+          <summary>配送偏好设置</summary>
+          <div class="stack preference-body">
+            <label class="preference-option">送货要求
+              <select v-model="homeOnly" :disabled="savingPreference">
+                <option :value="false">允许驿站或柜自取</option>
+                <option :value="true">必须送货上门</option>
+              </select>
+            </label>
+            <label class="preference-option">配送时间
+              <select v-model="timeWindow" :disabled="savingPreference">
+                <option value="">不限</option>
+                <option v-if="customTimeWindow" :value="customTimeWindow">{{ customTimeWindow }}</option>
+                <option v-for="option in timeWindows" :key="option.value" :value="option.value">{{ option.label }}</option>
+              </select>
+            </label>
+            <label class="preference-option">联系偏好
+              <select v-model="contactPreference" :disabled="savingPreference">
+                <option value="">不限</option>
+                <option value="CALL_BEFORE">派前电联</option>
+                <option value="SMS_ONLY">短信通知</option>
+                <option value="DO_NOT_CALL">勿电联</option>
+              </select>
+            </label>
+            <label class="preference-option">
+              <input v-model="leaveAtDoor" type="checkbox" :disabled="savingPreference" />允许放门口
+            </label>
+            <button type="button" class="primary" :disabled="savingPreference" @click="savePreference">保存偏好</button>
+          </div>
+        </details>
       </template>
 
       <!-- 我的包裹列表 -->
@@ -742,8 +729,10 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 .copy-btn { min-height: 38px; padding: 5px 16px; font-size: 13px; color: var(--c-brand-strong); border-color: var(--c-blue-line); background: #fff; }
 .credential-note { font-size: 12px; color: var(--c-muted); }
 
-/* 收货偏好（真实 PUT /recipient/preferences） */
+/* 收货偏好（真实 PUT /recipient/preferences，默认折叠） */
 .preference-card { border-top: 3px solid var(--c-violet); }
+.preference-card summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.preference-body { margin-top: 10px; }
 .skeleton-stack { display: grid; gap: 8px; }
 .skeleton-list { display: grid; gap: 10px; }
 .detail-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

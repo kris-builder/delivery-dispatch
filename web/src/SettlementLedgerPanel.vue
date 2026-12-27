@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { reactive, ref, shallowRef, watch, watchEffect } from 'vue'
+import { computed, reactive, ref, shallowRef, watch, watchEffect } from 'vue'
 import { ApiError } from './api'
-import { getLedger, getLedgerSummary, getReconcileDiffs, type LedgerFilters } from './settlementApi'
+import { getLedger, getLedgerSummary, getReconcileDiffs, runSettlementReconcile, type LedgerFilters } from './settlementApi'
 
-const props = defineProps<{ waybillNo?: string }>()
+const props = withDefaults(defineProps<{ waybillNo?: string; canReconcile?: boolean; unitName?: string }>(), {
+  canReconcile: false,
+})
 const emit = defineEmits<{ sessionExpired: [] }>()
 const pageSize = 20
 const draft = reactive({ waybillNo: '', workerId: '', startDate: '', endDate: '' })
@@ -12,10 +14,68 @@ const ledgerPage = ref(1)
 const diffDateDraft = ref('')
 const diffFilters = shallowRef({ businessDate: '' })
 const diffPage = ref(1)
+const refreshToken = ref(0)
 let expired = false
 
+function beijingDateOffset(daysOffset: number): string {
+  const shifted = new Date(Date.now() + (daysOffset * 24 + 8) * 3600 * 1000)
+  return shifted.toISOString().slice(0, 10)
+}
+
+const beijingToday = computed(() => beijingDateOffset(0))
+const reconcileDate = ref(beijingDateOffset(-1))
+const reconcileAllowToday = ref(false)
+const confirmCompensate = ref(false)
+const reconcileBusy = ref(false)
+const reconcileFeedback = ref('')
+const reconcileError = ref('')
+const isReconcilingToday = computed(() => reconcileDate.value === beijingToday.value)
+
+async function executeReconcile(autoCompensate: boolean) {
+  if (reconcileBusy.value || !reconcileDate.value) return
+  if (autoCompensate && !confirmCompensate.value) {
+    confirmCompensate.value = true
+    reconcileError.value = ''
+    return
+  }
+  if (isReconcilingToday.value && !reconcileAllowToday.value) {
+    reconcileError.value = '所选日期为北京时间当日，请先勾选确认包含当日未完结业务日。'
+    return
+  }
+  reconcileBusy.value = true
+  reconcileError.value = ''
+  reconcileFeedback.value = ''
+  try {
+    const res = await runSettlementReconcile({
+      businessDate: reconcileDate.value,
+      autoCompensate,
+      allowToday: isReconcilingToday.value && reconcileAllowToday.value,
+    })
+    confirmCompensate.value = false
+    reconcileFeedback.value = autoCompensate
+      ? `人工对账补差完成（${res.businessDate}）：检出漏记 ${res.detected} 笔，补记流水 ${res.compensated} 笔。`
+      : `差异核查完成（${res.businessDate}，未写入补记流水）：检出漏记 ${res.detected} 笔。`
+    diffDateDraft.value = reconcileDate.value
+    diffPage.value = 1
+    diffFilters.value = { businessDate: reconcileDate.value }
+    refreshToken.value++
+  } catch (error: unknown) {
+    if (error instanceof ApiError && error.status === 401) {
+      if (!expired) {
+        expired = true
+        emit('sessionExpired')
+      }
+      reconcileError.value = '登录已失效，请重新登录。'
+    } else {
+      reconcileError.value = error instanceof ApiError ? error.message : '人工对账执行失败，请重试。'
+    }
+  } finally {
+    reconcileBusy.value = false
+  }
+}
+
 const labels: Record<string, string> = {
-  DELIVERY_FEE: '派费计提',
+  DELIVERY_FEE: '每票派费',
   PENALTY_DEDUCTION: '扣减',
   APPEAL_REVERSAL: '申诉冲正',
   RECONCILE_COMPENSATION: '对账补记',
@@ -79,31 +139,39 @@ function useQuery<T>(load: (signal: AbortSignal) => Promise<T> | undefined) {
 watch(() => props.waybillNo, () => {
   ledgerPage.value = 1
 }, { flush: 'sync' })
-const { data: ledger, status: ledgerStatus } = useQuery(signal =>
-  getLedger(ledgerFilters(), ledgerPage.value, pageSize, signal))
-const { data: summary, status: summaryStatus } = useQuery(signal => getLedgerSummary(ledgerFilters(), signal))
+const { data: ledger, status: ledgerStatus } = useQuery(signal => {
+  void refreshToken.value
+  return getLedger(ledgerFilters(), ledgerPage.value, pageSize, signal)
+})
+const { data: summary, status: summaryStatus } = useQuery(signal => {
+  void refreshToken.value
+  return getLedgerSummary(ledgerFilters(), signal)
+})
 const { data: diffs, status: diffStatus } = useQuery(signal => {
+  void refreshToken.value
   if (props.waybillNo !== undefined) return
   return getReconcileDiffs(diffFilters.value.businessDate, diffPage.value, pageSize, signal)
 })
 </script>
 
 <template>
-  <section class="panel settlement" aria-label="派费结算与冲正台账">
-    <h2 v-if="waybillNo === undefined">派费结算与冲正台账</h2>
+  <section class="panel settlement" aria-label="派费流水与对账">
+    <h2 v-if="waybillNo === undefined">派费流水与对账</h2>
     <form v-if="waybillNo === undefined" class="settle-filters" @submit.prevent="applyLedgerFilters">
-      <label>运单号<input v-model="draft.waybillNo" maxlength="64" placeholder="精确匹配" /></label>
+      <label>运单号<input v-model="draft.waybillNo" maxlength="64" placeholder="精确匹配本批运单号" /></label>
       <label>配送员 ID<input v-model="draft.workerId" inputmode="numeric" pattern="[0-9]+" /></label>
       <label>开始日期<input v-model="draft.startDate" type="date" /></label>
       <label>结束日期<input v-model="draft.endDate" type="date" /></label>
-      <button type="submit">查询台账</button>
+      <button type="submit">查询流水</button>
     </form>
-    <p v-if="waybillNo === undefined" class="muted">业务日期按北京时间。日期留空时，按运单查全部历史，台账总览查当天。</p>
+    <p v-if="waybillNo === undefined" class="muted">
+      业务日期按北京时间；仅统计每票派费流水与对账，不代表实发工资。现场演示请按本批运单号查询，预置扣减与冲正仅用于独立回放。日期留空时，按运单查全部历史，总览查当天。
+    </p>
 
-    <section aria-label="结算汇总">
+    <section aria-label="派费汇总">
       <h3>筛选范围汇总</h3>
       <p v-if="summaryStatus" role="status">{{ summaryStatus }}</p>
-      <p v-else-if="summary && !summary.totals.length" role="status">筛选范围内暂无结算汇总。</p>
+      <p v-else-if="summary && !summary.totals.length" role="status">筛选范围内暂无派费汇总。</p>
       <div v-else-if="summary" class="settle-metrics">
         <div class="settle-metric"><span>净额</span><strong>{{ money(summary.netAmount, summary.currency) }}</strong></div>
         <div v-for="total in summary.totals" :key="total.bizType" class="settle-metric">
@@ -113,11 +181,11 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
       </div>
     </section>
 
-    <section aria-label="流水列表">
-      <h3>结算流水</h3>
+    <section aria-label="派费流水列表">
+      <h3>派费流水</h3>
       <p v-if="ledgerStatus" role="status">{{ ledgerStatus }}</p>
       <template v-else-if="ledger">
-        <p v-if="!ledger.items.length" role="status">筛选范围内暂无结算流水。</p>
+        <p v-if="!ledger.items.length" role="status">筛选范围内暂无派费流水。</p>
         <ul v-else-if="waybillNo !== undefined" class="parcel-ledger">
           <li v-for="row in ledger.items" :key="row.id">
             <div class="parcel-entry-head">
@@ -189,6 +257,45 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
           <button type="button" :disabled="diffs.page * diffs.pageSize >= diffs.total" @click="diffPage++">下一页</button>
         </div>
       </template>
+
+      <div v-if="canReconcile" class="reconcile-box" data-testid="manual-reconcile-panel">
+        <h4>人工对账与漏记补差</h4>
+        <p class="muted">
+          作用网点：<strong>{{ unitName || '当前网点' }}</strong> · 定时任务当前由 Spring <code>@Scheduled</code> 进程内执行（默认关闭，目标架构接入 XXL-JOB）。普通查询不会触发补偿。
+        </p>
+        <div class="settle-filters">
+          <label>
+            对账日期（北京时间）
+            <input v-model="reconcileDate" type="date" :disabled="reconcileBusy" @change="confirmCompensate = false" />
+          </label>
+          <button type="button" :disabled="reconcileBusy || !reconcileDate" @click="executeReconcile(false)">
+            核查差异（不写补记）
+          </button>
+          <button type="button" class="danger-btn" :disabled="reconcileBusy || !reconcileDate" @click="confirmCompensate = true">
+            准备执行漏记补差
+          </button>
+        </div>
+        <label v-if="isReconcilingToday" class="today-confirm">
+          <input v-model="reconcileAllowToday" type="checkbox" :disabled="reconcileBusy" />
+          所选日期为北京时间当日，确认对当日已签收运单执行核查/补差（当日仍有在途运单）
+        </label>
+        <div v-if="confirmCompensate" class="confirm-box" role="alertdialog" aria-label="确认执行人工补差">
+          <p>
+            <strong>确认执行漏记补差：</strong>
+            网点「{{ unitName || '当前网点' }}」 · 日期 <code>{{ reconcileDate }}</code> · 范围：该日全部已签收但缺派费运单。
+            影响：仅追加不可变 <code>RECONCILE_COMPENSATION</code> 流水，不改删历史记录。
+          </p>
+          <div class="confirm-actions">
+            <button type="button" class="primary" :disabled="reconcileBusy || (isReconcilingToday && !reconcileAllowToday)"
+              @click="executeReconcile(true)">
+              {{ reconcileBusy ? '执行中…' : '确认执行补差' }}
+            </button>
+            <button type="button" :disabled="reconcileBusy" @click="confirmCompensate = false">取消</button>
+          </div>
+        </div>
+        <p v-if="reconcileError" class="error" role="alert">{{ reconcileError }}</p>
+        <p v-if="reconcileFeedback" class="ok-note" role="status">{{ reconcileFeedback }}</p>
+      </div>
     </section>
   </section>
 </template>
@@ -212,4 +319,30 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
 .settle-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .settle-table th, .settle-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--c-border); white-space: nowrap; }
 .settle-table th { font-size: 12px; color: var(--c-muted); font-weight: 600; background: var(--c-surface-2); }
+.reconcile-box {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface-2);
+  display: grid;
+  gap: 8px;
+}
+.reconcile-box h4 { margin: 0; font-size: 14px; }
+.today-confirm { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--c-orange); }
+.today-confirm input { width: auto; min-height: auto; }
+.confirm-box {
+  padding: 10px 12px;
+  border: 1px solid var(--c-orange-line);
+  border-left: 3px solid var(--c-orange);
+  border-radius: var(--radius-sm);
+  background: var(--c-orange-soft);
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+.confirm-box p { margin: 0; }
+.confirm-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.danger-btn { color: var(--c-red-strong); border-color: var(--c-red-line); background: var(--c-red-soft); font-weight: 600; }
+.ok-note { margin: 0; font-size: 13px; color: var(--c-green-strong); font-weight: 600; }
 </style>

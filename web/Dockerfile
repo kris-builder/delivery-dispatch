@@ -5,8 +5,6 @@ WORKDIR /build/web
 COPY web/package.json web/package-lock.json ./
 RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi \
     && npm ci
-# Two panels import JSON from fixtures/ at the repository root.
-COPY fixtures/ /build/fixtures/
 COPY web/ ./
 RUN npm run build
 

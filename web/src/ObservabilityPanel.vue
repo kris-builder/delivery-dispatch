@@ -108,6 +108,7 @@ interface AuditReport {
   anomalies: ConsistencyAnomaly[]
 }
 
+const props = withDefaults(defineProps<{ showcase?: boolean }>(), { showcase: false })
 const emit = defineEmits<{
   sessionExpired: []
   navigate: [view: 'parcels' | 'inbound' | 'settlement', filter?: ParcelFilter]
@@ -164,17 +165,19 @@ async function loadAll() {
   }
 }
 
-async function runAction(task: () => Promise<string>) {
+async function runAction(task: () => Promise<string | (() => string)>) {
   if (actionBusy.value || unmounted) return
   actionBusy.value = true
   error.value = ''
   feedback.value = ''
   try {
-    const msg = await task()
+    const msgOrFactory = await task()
     if (unmounted) return
+    await loadAll()
+    if (unmounted) return
+    const msg = typeof msgOrFactory === 'function' ? msgOrFactory() : msgOrFactory
     feedback.value = msg
     notify(msg, 'success')
-    await loadAll()
   } catch (reason) {
     if (!unmounted) handleError(reason, '运维演练操作执行失败。')
   } finally {
@@ -184,22 +187,32 @@ async function runAction(task: () => Promise<string>) {
 
 function pauseRelay() {
   void runAction(async () => {
-    await postJson<{ paused: boolean }>('/staff/mq/relay/pause', {})
-    return '已暂停消息消费：接下来配送员签收后，派费将暂留 Outbox 待投递队列。'
+    const res = await postJson<{ paused: boolean; pendingRemaining?: number }>('/staff/mq/relay/pause', {})
+    return () => {
+      const remaining = snapshot.value?.business.outboxPendingCount ?? res.pendingRemaining
+      const suffix = typeof remaining === 'number' ? `，当前待投递 ${remaining} 条` : ''
+      return `已暂停本实例 Outbox 投递${suffix}；后续签收事件将暂留 Outbox 待投递队列。`
+    }
   })
 }
 
 function resumeRelay() {
   void runAction(async () => {
-    const res = await postJson<{ paused: boolean; relayedCount: number }>('/staff/mq/relay/resume', {})
-    return `已恢复消息消费并立即排空 ${res.relayedCount} 条待投递消息。`
+    const res = await postJson<{ paused: boolean; relayedCount: number; pendingRemaining?: number }>('/staff/mq/relay/resume', {})
+    return () => {
+      const remaining = snapshot.value?.business.outboxPendingCount ?? res.pendingRemaining ?? 0
+      return `已恢复投递：本次投递 ${res.relayedCount} 条，当前剩余待投递 ${remaining} 条。`
+    }
   })
 }
 
 function triggerRelay() {
   void runAction(async () => {
     const res = await postJson<{ relayedCount: number; pendingRemaining: number }>('/staff/mq/outbox/relay', {})
-    return `手动触发投递完成：本次投递 ${res.relayedCount} 条，剩余待投递 ${res.pendingRemaining} 条。`
+    return () => {
+      const remaining = snapshot.value?.business.outboxPendingCount ?? res.pendingRemaining
+      return `已触发本实例 Outbox 投递：本次投递 ${res.relayedCount} 条，当前剩余待投递 ${remaining} 条。`
+    }
   })
 }
 
@@ -227,26 +240,6 @@ function runConsistencyAudit() {
     return report.healthy
       ? `6 维一致性巡检通过：已核对 ${report.checkedParcels} 票，0 项异常。`
       : `巡检发现 ${report.errorCount} 项异常、${report.pendingAsyncCount} 项异步待落账（共核对 ${report.checkedParcels} 票）。`
-  })
-}
-
-function runTodayReconcile() {
-  void runAction(async () => {
-    const today = snapshot.value?.business.checkedAt?.slice(0, 10)
-      ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
-    const res = await postJson<{ detected: number; compensated: number }>('/staff/settlement/reconcile/run', {
-      businessDate: today,
-      autoCompensate: true,
-      allowToday: true,
-    })
-    return `当日对账（${today}）完成：检出漏记 ${res.detected} 笔，自动补差 ${res.compensated} 笔。`
-  })
-}
-
-function purgeExpiredProofs() {
-  void runAction(async () => {
-    const res = await postJson<{ checkedCount: number; deletedFilesCount: number }>('/staff/proofs/purge-expired', {})
-    return `过期/作废签收凭证清理完成：扫描 ${res.checkedCount} 条，删除磁盘原件 ${res.deletedFilesCount} 个。`
   })
 }
 
@@ -332,10 +325,10 @@ onUnmounted(() => {
           @click="emit('navigate', 'parcels', { displayState: 'PENDING_STATION_RETURN' })">查看待返站运单 →</button>
       </article>
       <article class="kpi-card" :class="{ 'kpi-card--danger': snapshot.business.outboxPendingCount > 0 || snapshot.business.relayPaused }">
-        <span class="kpi-label">待消费消息数量</span>
+        <span class="kpi-label">Outbox 待投递数量</span>
         <strong class="kpi-val">{{ snapshot.business.outboxPendingCount }}</strong>
         <small>
-          {{ snapshot.business.relayPaused ? '消费已暂停' : '消费运行中' }}
+          {{ snapshot.business.relayPaused ? '本实例投递已暂停' : '本实例投递运行中' }}
           · 失败 {{ snapshot.business.outboxFailedCount }} · DLQ {{ snapshot.business.dlqCount }}
         </small>
       </article>
@@ -360,30 +353,27 @@ onUnmounted(() => {
 
     <section class="panel drill-box">
       <div class="section-head">
-        <h3>故障恢复演练与排障闭环</h3>
-        <span v-if="snapshot?.business.relayPaused" class="badge badge--danger">消费已暂停（积压演练中）</span>
-        <span v-else class="badge badge--green">异步消费正常</span>
+        <h3>{{ props.showcase && snapshot?.business.faultDemoEnabled ? '故障恢复演练与排障闭环' : '排障与一致性巡检' }}</h3>
+        <span v-if="snapshot?.business.relayPaused" class="badge badge--danger">本实例 Outbox 投递已暂停</span>
+        <span v-else class="badge badge--green">本实例 Outbox 投递运行中</span>
       </div>
+      <p v-if="!props.showcase || !snapshot?.business.faultDemoEnabled" class="muted">
+        当前为常规运行模式，故障演练注入已关闭；人工对账请在「派费结算」中操作。
+      </p>
       <div class="drill-actions">
-        <button v-if="snapshot?.business.faultDemoEnabled && !snapshot.business.relayPaused"
+        <button v-if="props.showcase && snapshot?.business.faultDemoEnabled && !snapshot.business.relayPaused"
           type="button" class="danger-btn" :disabled="actionBusy" @click="pauseRelay">
-          暂停消息消费
+          暂停本实例 Outbox 投递
         </button>
-        <button v-if="snapshot?.business.faultDemoEnabled && snapshot.business.relayPaused"
+        <button v-if="props.showcase && snapshot?.business.faultDemoEnabled && snapshot.business.relayPaused"
           type="button" class="primary" :disabled="actionBusy" @click="resumeRelay">
-          恢复消费并排空积压
+          恢复投递
         </button>
         <button type="button" :disabled="actionBusy || snapshot?.business.relayPaused" @click="triggerRelay">
-          手动触发本网点投递
+          手动触发本网点 Outbox 投递
         </button>
         <button type="button" :disabled="actionBusy" @click="runConsistencyAudit">
           执行 6 维业务一致性巡检
-        </button>
-        <button type="button" :disabled="actionBusy" @click="runTodayReconcile">
-          当日结算对账与补差
-        </button>
-        <button type="button" :disabled="actionBusy" @click="purgeExpiredProofs">
-          清理过期/作废签收凭证
         </button>
       </div>
 
@@ -439,7 +429,7 @@ onUnmounted(() => {
             <td>{{ entry.retryCount }}</td>
             <td>{{ entry.sentAt ? stationTime.format(entry.sentAt) : '待投递' }}</td>
             <td>
-              <button v-if="snapshot?.business.faultDemoEnabled" type="button" :disabled="actionBusy"
+              <button v-if="props.showcase && snapshot?.business.faultDemoEnabled" type="button" :disabled="actionBusy"
                 @click="redeliverOutbox(entry)">
                 重复投递验幂等
               </button>

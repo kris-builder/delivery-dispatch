@@ -31,9 +31,14 @@ try {
   await context.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname
     const respond = (json, status = 200) => route.fulfill({ status, json })
+    if (path.startsWith('/api/v1/staff/scan-events/receipts/')) {
+      return respond({ code: 'OPERATION_NOT_FOUND', detail: '未查到提交记录' }, 404)
+    }
     switch (path) {
       case '/api/v1/auth/session':
         return respond(session)
+      case '/api/v1/auth/logout':
+        return route.fulfill({ status: 204 })
       case '/api/v1/auth/csrf':
         return respond({ headerName: 'X-CSRF-TOKEN', token: 'synthetic' })
       case '/api/v1/staff/me/pickup-items':
@@ -90,7 +95,9 @@ try {
   await panel(left).getByRole('alert').filter({ hasText: '合成服务故障' }).waitFor().catch(async error => {
     throw new Error(`同步尝试 ${attempts} 次。A ${await panel(left).innerText()} B ${await panel(right).innerText()}`, { cause: error })
   })
-  assert.deepEqual(await read(left), enqueued)
+  const afterFailure = await read(left)
+  assert.deepEqual(afterFailure.map(({ event, status }) => ({ event, status })), enqueued)
+  assert.ok(afterFailure.every(item => item.submittedUnknown === true))
 
   const syncing = left.waitForRequest('**/api/v1/staff/scan-events/batch-sync')
   await button(left, '同步队列').click()
@@ -118,8 +125,35 @@ try {
   const otherAccount = await context.newPage()
   await otherAccount.route('**/api/v1/auth/session', route => route.fulfill({ json: { ...session, employeeId: '8' } }))
   await otherAccount.goto(origin)
+  const toggleBtn = panel(otherAccount).getByTestId('toggle-offline-queue')
+  if (await toggleBtn.isVisible() && (await toggleBtn.getAttribute('aria-expanded')) === 'false') {
+    await toggleBtn.click()
+  }
   await button(otherAccount, '入队').waitFor()
   assert.equal(await panel(otherAccount).getByRole('listitem').count(), 0)
+  // A stale tab still owns the previous courier's queue, but the shared cookie has changed.
+  await left.route('**/api/v1/auth/session', route => route.fulfill({ json: { ...session, employeeId: '8' } }))
+  await button(left, '同步队列').click()
+  await panel(left).waitFor({ state: 'detached' })
+  assert.equal(attempts, 2, '禁止用新账号提交旧账号队列')
+  assert.deepEqual(ids(await read(right)), [sent[2].clientEventId, during.event.clientEventId])
+  // 另一标签页退出时，正在加载的旧会话不能重新打开旧队列。
+  const opening = await context.newPage()
+  const sessionStarted = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  await opening.route('**/api/v1/auth/session', async route => {
+    sessionStarted.resolve()
+    await release.promise
+    await route.fulfill({ json: session })
+  })
+  await opening.goto(origin)
+  await sessionStarted.promise
+  await otherAccount.getByRole('button', { name: '退出', exact: true }).click()
+  await panel(right).waitFor({ state: 'detached', timeout: 3000 })
+  release.resolve()
+  await opening.getByLabel('登录名').waitFor({ timeout: 3000 })
+  assert.equal(await panel(opening).count(), 0)
+  assert.deepEqual(ids(await read(right)), [sent[2].clientEventId, during.event.clientEventId])
   console.log('双标签页离线入队、重载恢复、原 ID 重试、提交快照、失败明细及账号隔离通过。')
 } finally {
   reply.resolve({ accepted: [], rejected: [] })

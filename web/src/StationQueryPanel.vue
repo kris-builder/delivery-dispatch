@@ -3,7 +3,6 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, requestJson } from './api'
 import StationSchedulingPanel from './StationSchedulingPanel.vue'
 import { createStationTime } from './stationTime'
-import example from '../../fixtures/station-01-query.json'
 
 interface Page<T> { items: T[]; page: number; pageSize: number; total: number }
 interface Worker { id: string; displayName: string }
@@ -19,7 +18,7 @@ const workerLoading = ref(false)
 const areaError = ref('')
 const workerError = ref('')
 const stationTime = createStationTime()
-const localInput = ref(stationTime.toInput(example.at))
+const localInput = ref(stationTime.nowInput())
 const currentAt = ref('')
 
 function reportError(reason: unknown) {
@@ -63,6 +62,11 @@ function queryWorkers() {
   void loadWorkers(1, at)
 }
 
+function queryCurrentTime() {
+  localInput.value = stationTime.nowInput()
+  queryWorkers()
+}
+
 onMounted(() => {
   void loadAreas(1)
   if (props.dispatcher) queryWorkers()
@@ -101,6 +105,7 @@ onBeforeUnmount(() => lifetime.abort())
         <form class="query" @submit.prevent="queryWorkers">
           <label>查询时间（北京时间） <input v-model="localInput" required type="datetime-local"></label>
           <button :disabled="workerLoading">查当班</button>
+          <button type="button" :disabled="workerLoading" @click="queryCurrentTime">当前时间</button>
         </form>
         <p v-if="workerLoading" role="status">正在查询当班人员</p>
         <p v-if="workerError" role="alert" class="error">{{ workerError }}</p>

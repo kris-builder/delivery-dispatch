@@ -20,6 +20,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @Service
 class CourierBatchScans {
@@ -27,16 +28,55 @@ class CourierBatchScans {
     private final JdbcClient jdbc;
     private final CourierPickups pickups;
     private final CourierDelivery delivery;
+    private final ObjectMapper json;
     private final TransactionTemplate transaction;
 
     CourierBatchScans(JdbcClient jdbc, CourierPickups pickups, CourierDelivery delivery,
-                      PlatformTransactionManager manager) {
+                      ObjectMapper json, PlatformTransactionManager manager) {
         this.jdbc = jdbc;
         this.pickups = pickups;
         this.delivery = delivery;
+        this.json = json;
         transaction = new TransactionTemplate(manager);
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
+    ReceiptLookup receipt(EmployeePrincipal employee, String key) {
+        long workerId = pickups.requireNetworkCourier(employee);
+        OperationReceipts.requireOperationKey(key);
+        String raw = jdbc.sql("""
+                SELECT result FROM operation_receipt
+                WHERE actor_type = 'EMPLOYEE' AND actor_id = :actor AND command = 'COURIER_BATCH_SCAN'
+                  AND operation_key = :key AND result IS NOT NULL
+                """).param("actor", employee.accountId()).param("key", key)
+                .query(String.class).optional()
+                .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND, "OPERATION_NOT_FOUND",
+                        "未查到这次离线扫码的已提交结果。"));
+        JsonNode root = json.readTree(raw);
+        JsonNode payload = root.has("result") && root.get("result").isObject() ? root.get("result") : root;
+        String originUnitId = textOrNull(payload.get("originUnitId"));
+        String recordedWorkerId = textOrNull(payload.get("workerId"));
+        if (!Long.toString(employee.unitId()).equals(originUnitId)
+                || !Long.toString(workerId).equals(recordedWorkerId)) {
+            throw new ApiProblems.Failure(HttpStatus.NOT_FOUND, "OPERATION_NOT_FOUND",
+                    "未查到这次离线扫码的已提交结果。");
+        }
+        String eventType = textOrNull(payload.get("eventType"));
+        if (eventType == null && payload.has("pickedUpAt")) {
+            eventType = "COURIER_PICKED_UP";
+        }
+        return new ReceiptLookup(
+                key,
+                true,
+                textOrNull(payload.get("waybillNo")),
+                eventType,
+                textOrNull(payload.get("signType")),
+                textOrNull(payload.get("reasonCode")));
+    }
+
+    private static String textOrNull(JsonNode node) {
+        return node == null || node.isNull() ? null : node.asText();
     }
 
     SyncResult sync(EmployeePrincipal employee, List<OfflineEvent> events) {
@@ -166,4 +206,6 @@ class CourierBatchScans {
     record Rejection(String clientEventId, String code, String message) {}
     record SyncResult(List<String> accepted, List<Rejection> rejected) {}
     record BatchResult(List<String> succeeded, List<Rejection> failed) {}
+    record ReceiptLookup(String clientEventId, boolean committed, String waybillNo, String eventType,
+                         String signType, String reasonCode) {}
 }

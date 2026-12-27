@@ -100,7 +100,7 @@ test('运单作用域切换丢弃迟到响应，各请求独立展示空态、�
   assert.equal(calls.find(call => call.path.includes('00Ab') && call.path.includes('/ledger?')).signal.aborted, true)
   finishOldLedger({ items: [reversal], page: 1, pageSize: 20, total: 1 })
   await render()
-  assert.match(view.text(), /筛选范围内暂无结算流水/)
+  assert.match(view.text(), /筛选范围内暂无派费流水/)
   assert.match(view.text(), /当前账号无权查看/)
   assert.doesNotMatch(view.text(), /9007199254740993|对账差异/)
 
@@ -127,8 +127,8 @@ function load(code, imports) {
   return exports
 }
 
-function mount(requestJson, props = () => ({})) {
-  const api = { ApiError, requestJson }
+function mount(requestJson, props = () => ({}), postJson = async () => ({})) {
+  const api = { ApiError, requestJson, postJson }
   const component = load(script, {
     vue: { ...vue, vModelText: {} },
     './api': api,

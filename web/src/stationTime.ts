@@ -45,6 +45,7 @@ export function createStationTime() {
 
   return {
     fromInput,
+    nowInput: (now = new Date()) => localFields(now).slice(0, 16),
     toInput: (timestamp: string) => localFields(new Date(timestamp)).slice(0, 16),
     format: (timestamp: string) => displayFormatter.format(new Date(timestamp)),
     formatRange: (start: string, end: string) => displayFormatter.formatRange(new Date(start), new Date(end)),

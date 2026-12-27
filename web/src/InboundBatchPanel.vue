@@ -8,6 +8,7 @@ import WaybillLookupPanel from './WaybillLookupPanel.vue'
 import QuarantineReviewPanel from './QuarantineReviewPanel.vue'
 import WaybillBarcodeModal from './WaybillBarcodeModal.vue'
 import { createStationTime } from './stationTime'
+import { type ParcelFilter } from './parcelBoard'
 
 
 interface BatchSummary {
@@ -69,7 +70,7 @@ interface QuarantineDraft {
 }
 
 const props = defineProps<{ dispatcher: boolean; mobile?: boolean; showcase?: boolean; accountScope?: string }>()
-const emit = defineEmits<{ sessionExpired: []; credited: [] }>()
+const emit = defineEmits<{ sessionExpired: []; credited: []; openParcels: [filter: ParcelFilter] }>()
 const root = '/staff/inbound-batches'
 const batches = ref<BatchSummary[]>([])
 const selected = ref('')
@@ -93,6 +94,7 @@ const quarantineSaving = ref(false)
 const quarantineMessage = ref('')
 const quarantineError = ref('')
 const reviewing = ref<Quarantine | null>(null)
+const quarantineDetails = ref<HTMLDetailsElement | null>(null)
 const showBarcodeSheet = ref(false)
 const barcodeItems = computed(() =>
   (detail.value?.expected ?? []).map(line => ({
@@ -103,35 +105,57 @@ const barcodeItems = computed(() =>
 const stageSegments = computed(() => {
   const total = Math.max(1, detail.value?.expectedCount ?? 0)
   const items = [
-    { key: 'delivered', label: '已签收', count: countStage('DELIVERED'), color: '#16a34a' },
-    { key: 'delivering', label: '派送中', count: countStage('OUT_FOR_DELIVERY'), color: '#2563eb' },
-    { key: 'transfer', label: '驿站/转运', count: countStage('IN_TRANSFER') + countStage('AT_PICKUP_STATION'), color: '#7c3aed' },
-    {
-      key: 'ready',
-      label: '待领/在站',
-      count: countStage('READY') + countStage('IN_STATION') + countStage('STATION_RETURNED'),
-      color: '#0ea5e9',
-    },
-    { key: 'pendingArea', label: '待补分', count: countStage('PENDING_AREA'), color: '#f59e0b' },
-    {
-      key: 'anomaly',
-      label: '待返站/隔离',
-      count: countStage('PENDING_STATION_RETURN') + countStage('QUARANTINED'),
-      color: '#dc2626',
-    },
+    { key: 'delivered', label: '已签收', count: countStage('DELIVERED'), color: '#16a34a', core: true },
+    { key: 'delivering', label: '配送中', count: countStage('OUT_FOR_DELIVERY'), color: '#2563eb', core: true },
+    { key: 'ready', label: '待领件', count: countStage('READY'), color: '#0ea5e9', core: true },
+    { key: 'pendingReturn', label: '待返站', count: countStage('PENDING_STATION_RETURN'), color: '#dc2626', core: true },
+    { key: 'stationReturned', label: '网点已收回', count: countStage('STATION_RETURNED'), color: '#0f766e', core: true },
+    { key: 'quarantined', label: '隔离待处理', count: countStage('QUARANTINED'), color: '#b45309', core: true },
+    { key: 'pendingArea', label: '待补分', count: countStage('PENDING_AREA'), color: '#f59e0b', core: false },
+    { key: 'inStation', label: '在站待安排', count: countStage('IN_STATION'), color: '#38bdf8', core: false },
+    { key: 'transfer', label: '驿站/转运', count: countStage('IN_TRANSFER') + countStage('AT_PICKUP_STATION'), color: '#7c3aed', core: false },
     {
       key: 'closed',
       label: '退回/报损',
       count: countStage('RETURNED_UPSTREAM') + countStage('DAMAGED_CLOSED'),
       color: '#64748b',
+      core: false,
     },
-    { key: 'expected', label: '待实收', count: countStage('EXPECTED'), color: '#cbd5e1' },
+    { key: 'expected', label: '待实收', count: countStage('EXPECTED'), color: '#94a3b8', core: false },
   ]
   return items.map(seg => ({ ...seg, pct: Math.round((seg.count / total) * 1000) / 10 }))
 })
+const visibleStatusBadges = computed(() =>
+  stageSegments.value.filter(seg => seg.core || seg.count > 0),
+)
 const openQuarantineCount = computed(() =>
   (detail.value?.quarantines ?? []).filter(q => q.status === 'UPSTREAM_REVIEW').length,
 )
+function jumpToAnomaly(kind: 'pendingArea' | 'pendingReturn' | 'quarantine') {
+  if (kind === 'quarantine') {
+    if (quarantineDetails.value) {
+      quarantineDetails.value.open = true
+      quarantineDetails.value.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+      return
+    }
+    if (props.dispatcher) emit('openParcels', { displayState: 'QUARANTINED' })
+    return
+  }
+  if (props.dispatcher) {
+    if (kind === 'pendingReturn') {
+      emit('openParcels', { displayState: 'PENDING_STATION_RETURN' })
+    } else {
+      const pendingLine = detail.value?.expected.find(line => line.progress === 'PENDING_AREA')
+      emit('openParcels', pendingLine && detail.value?.pendingAreaCount === 1
+        ? { q: pendingLine.waybillNo }
+        : { displayState: 'IN_STATION' })
+    }
+  } else {
+    const target = document.getElementById('op-aux')
+    if (target instanceof HTMLDetailsElement) target.open = true
+    target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  }
+}
 const batchLocked = computed(() =>
   scanning.value || sending.value || queue.value.length > 0 || !!quarantineDraft.value || !!reviewing.value,
 )
@@ -215,9 +239,9 @@ function clearLiveRequest() {
 }
 const progressLabels: Record<string, string> = {
   EXPECTED: '待实收', PENDING_AREA: '待补分', IN_STATION: '在站待安排', READY: '待领件',
-  OUT_FOR_DELIVERY: '派送中', DELIVERED: '已签收', PENDING_STATION_RETURN: '待返站',
+  OUT_FOR_DELIVERY: '配送中', DELIVERED: '已签收', PENDING_STATION_RETURN: '待返站',
   STATION_RETURNED: '网点已收回', IN_TRANSFER: '转运中', AT_PICKUP_STATION: '驿站保管',
-  QUARANTINED: '已隔离', RETURNED_UPSTREAM: '已退回', DAMAGED_CLOSED: '破损结案',
+  QUARANTINED: '隔离待处理', RETURNED_UPSTREAM: '已退回', DAMAGED_CLOSED: '破损结案',
 }
 function countStage(stage: string) {
   return detail.value?.expected.filter(line => line.progress === stage).length ?? 0
@@ -439,14 +463,14 @@ async function saveQuarantine() {
         <p>实收 <strong>{{ detail.receivedCount }}</strong></p>
         <p v-if="!mobile">已分区 <strong>{{ detail.assignedCount }}</strong></p>
         <p>待分区 <strong>{{ detail.pendingAreaCount }}</strong></p>
-        <p v-if="!mobile">有效分拣 <strong>{{ detail.sortCreditCount }}</strong></p>
+        <p v-if="!mobile">有效分拣件数 <strong>{{ detail.sortCreditCount }}</strong></p>
       </div>
-      <section v-if="dispatcher || (showcase && detail.sourceBatchNo.startsWith('LIVE-'))" class="batch-progress">
+      <section v-if="dispatcher || (showcase && detail.sourceBatchNo.startsWith('LIVE-'))" class="batch-progress" aria-label="本批履约进度">
         <div class="batch-headline">
-          <strong>本批已签收 {{ countStage('DELIVERED') }} / {{ detail.expectedCount }}</strong>
+          <strong>已签收 {{ countStage('DELIVERED') }} / {{ detail.expectedCount }}</strong>
           <code v-if="showcase && detail.sourceBatchNo.startsWith('LIVE-')">{{ detail.sourceBatchNo }}</code>
         </div>
-        <div class="stage-bar" role="img" :aria-label="`本批履约进度：已签收 ${countStage('DELIVERED')} / ${detail.expectedCount}`">
+        <div class="stage-bar" role="img" :aria-label="`已签收 ${countStage('DELIVERED')} / ${detail.expectedCount}`">
           <span
             v-for="seg in stageSegments.filter(s => s.count > 0)"
             :key="seg.key"
@@ -455,31 +479,38 @@ async function saveQuarantine() {
             :title="`${seg.label} ${seg.count} 票 (${seg.pct}%)`"
           />
         </div>
-        <div class="stage-legend">
-          <span v-for="seg in stageSegments.filter(s => s.count > 0)" :key="seg.key" class="legend-item">
-            <i :style="{ background: seg.color }" />{{ seg.label }} {{ seg.count }}
+        <div class="stage-legend" aria-label="批次状态统计">
+          <span v-for="seg in visibleStatusBadges" :key="seg.key" class="legend-item" :data-stage-count="seg.key">
+            <i :style="{ background: seg.color }" aria-hidden="true" />{{ seg.label }} {{ seg.count }}
           </span>
         </div>
-        <div v-if="detail.pendingAreaCount || countStage('PENDING_STATION_RETURN') || openQuarantineCount" class="anomaly-strip" role="status">
-          <span v-if="detail.pendingAreaCount">⚠ 待补分 {{ detail.pendingAreaCount }} 票</span>
-          <span v-if="countStage('PENDING_STATION_RETURN')">⚠ 待返站 {{ countStage('PENDING_STATION_RETURN') }} 票</span>
-          <span v-if="openQuarantineCount">⚠ 待核对隔离 {{ openQuarantineCount }} 票</span>
+        <div v-if="detail.pendingAreaCount || countStage('PENDING_STATION_RETURN') || countStage('QUARANTINED') || openQuarantineCount" class="anomaly-strip" role="status">
+          <button v-if="detail.pendingAreaCount" type="button" class="anomaly-btn" @click="jumpToAnomaly('pendingArea')">
+            待补分 {{ detail.pendingAreaCount }} 票 →
+          </button>
+          <button v-if="countStage('PENDING_STATION_RETURN')" type="button" class="anomaly-btn" @click="jumpToAnomaly('pendingReturn')">
+            待返站 {{ countStage('PENDING_STATION_RETURN') }} 票 →
+          </button>
+          <button v-if="countStage('QUARANTINED') || openQuarantineCount" type="button" class="anomaly-btn" @click="jumpToAnomaly('quarantine')">
+            隔离待处理 {{ Math.max(countStage('QUARANTINED'), openQuarantineCount) }} 票 →
+          </button>
         </div>
-        <progress :value="countStage('DELIVERED')" :max="detail.expectedCount" aria-label="本批已签收"></progress>
-        <div>待领件 {{ countStage('READY') }} · 派送中 {{ countStage('OUT_FOR_DELIVERY') }} · 待返站 {{ countStage('PENDING_STATION_RETURN') }}</div>
         <template v-if="showcase && detail.sourceBatchNo.startsWith('LIVE-')">
           <p v-if="detail.pendingAreaCount" class="batch-tip">第三票地址待核实。确认后请在「补分与返站」补分至东片区。</p>
           <p v-else-if="detail.receivedCount < detail.expectedCount" class="muted">合成预报已确认上门。开始扫码后可点选运单模拟扫码，也可手输单号回车。</p>
           <p v-else-if="countStage('DELIVERED') === detail.expectedCount" class="batch-complete">本批全部签收，可按运单核对交付方式。</p>
         </template>
-        <ul v-if="showcase && detail.sourceBatchNo.startsWith('LIVE-')" class="batch-lines">
+        <ul v-if="dispatcher || (showcase && detail.sourceBatchNo.startsWith('LIVE-'))" class="batch-lines">
           <li v-for="line in detail.expected" :key="line.waybillNo">
             <code>{{ line.waybillNo }}</code>
             <span>{{ progressLabels[line.progress] ?? '待核实' }}</span>
+            <span v-if="!mobile && (line.street || line.community)" class="line-addr">
+              {{ [line.street, line.community].filter(Boolean).join(' ') }}
+            </span>
             <button v-if="dispatcher" type="button" @click="traced = traced === line.waybillNo ? '' : line.waybillNo">
               {{ traced === line.waybillNo ? '收起追溯' : '逐票追溯' }}
             </button>
-            <button v-if="!dispatcher && scanning" type="button" :disabled="sending || !!blocked || !!queue.length"
+            <button v-if="!dispatcher && scanning && showcase && detail.sourceBatchNo.startsWith('LIVE-')" type="button" :disabled="sending || !!blocked || !!queue.length"
               @click="waybill = line.waybillNo; queueScan()">扫码</button>
           </li>
         </ul>
@@ -569,7 +600,7 @@ async function saveQuarantine() {
         </form>
         <p v-if="quarantineMessage" role="status">{{ quarantineMessage }}</p>
       </div>
-      <details v-if="detail.quarantines.length">
+      <details v-if="detail.quarantines.length" ref="quarantineDetails">
         <summary>隔离和暂存明细（{{ detail.quarantines.length }}）</summary>
         <p>{{ quarantineNames.DAMAGED }} {{ quarantineCounts.DAMAGED }} · {{ quarantineNames.MISSING_LABEL }}
           {{ quarantineCounts.MISSING_LABEL }} · {{ quarantineNames.UNLISTED }} {{ quarantineCounts.UNLISTED }}</p>
@@ -606,7 +637,7 @@ async function saveQuarantine() {
           </li>
         </ul>
       </details>
-      <details v-if="!mobile && !(showcase && detail.sourceBatchNo.startsWith('LIVE-'))" class="inbound-expected">
+      <details v-if="!mobile && !dispatcher && !(showcase && detail.sourceBatchNo.startsWith('LIVE-'))" class="inbound-expected">
         <summary>应到明细</summary>
         <ul class="expected-lines">
           <li v-for="line in detail.expected" :key="line.waybillNo">
@@ -649,9 +680,15 @@ async function saveQuarantine() {
 .legend-item { display:inline-flex; align-items:center; gap:5px; }
 .legend-item i { width:8px; height:8px; border-radius:2px; display:inline-block; }
 .anomaly-strip {
-  display:flex; flex-wrap:wrap; gap:8px 14px; padding:7px 10px; border-radius:6px;
+  display:flex; flex-wrap:wrap; gap:8px; padding:7px 10px; border-radius:6px;
   background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:12px; font-weight:600;
 }
+.anomaly-btn {
+  padding: 3px 10px; min-height: 28px; font-size: 12px; font-weight: 600;
+  color: #b91c1c; background: #fff; border: 1px solid #fca5a5; border-radius: 4px;
+}
+.anomaly-btn:hover { background: #fee2e2; }
+.line-addr { font-size: 12px; color: var(--c-muted); }
 .batch-lines { display:grid; list-style:none; padding:0; margin:0; gap:6px; }
 .batch-lines li { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:6px 0; border-top:1px solid var(--c-border); }
 .batch-lines code { flex:1; font-weight:600; }

@@ -1,17 +1,14 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError } from './api'
-import EtaPanel from './EtaPanel.vue'
-import ParcelTracePanel from './ParcelTracePanel.vue'
-import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
-import TripPositionPanel from './TripPositionPanel.vue'
+import StaffParcelDetail from './StaffParcelDetail.vue'
 import { activityLabel, elapsedLabel, getDispatchOverview, type DispatchOverview } from './dispatchOverview'
-import { actorLabel, displayMeta, eventTitle, getStaffParcel, holderLabel, type ParcelFilter, type StaffParcel } from './parcelBoard'
+import { displayMeta, eventTitle, getStaffParcel, holderLabel, type ParcelFilter, type StaffParcel } from './parcelBoard'
 import { createStationTime } from './stationTime'
 
 const emit = defineEmits<{
   'open-parcels': [filter: ParcelFilter]
-  'open-view': [view: 'inbound' | 'settlement' | 'observability']
+  'open-view': [view: 'inbound' | 'settlement']
   'session-expired': []
 }>()
 const stationTime = createStationTime()
@@ -235,26 +232,14 @@ onUnmounted(() => {
           <button type="button" @click="loadDetail(selectedWaybill)">重试查件</button>
         </template>
         <template v-else-if="detail">
-          <p>{{ displayMeta(detail.displayState).label }} · {{ holderLabel(detail.holder) }}</p>
-          <button type="button" :aria-expanded="showSettlement" @click="showSettlement = !showSettlement">结算流水</button>
-          <SettlementLedgerPanel v-if="showSettlement" :key="detail.parcelId" :waybill-no="detail.waybillNo"
-            @session-expired="emit('session-expired')" />
-          <EtaPanel v-if="detail.displayState === 'OUT_FOR_DELIVERY' || detail.displayState === 'DELIVERED'"
-            :key="detail.parcelId" :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
-          <TripPositionPanel v-if="detail.displayState === 'OUT_FOR_DELIVERY'" :key="detail.parcelId"
-            :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
-          <ParcelTracePanel :parcel-id="detail.parcelId" @session-expired="emit('session-expired')" />
-          <h3>履约轨迹</h3>
-          <p v-if="!detail.events.length" class="muted">暂无履约事件。</p>
-          <ol v-else class="v-timeline">
-            <li v-for="(event, index) in [...detail.events].reverse()" :key="index" class="v-node">
-              <div class="v-content">
-                <strong>{{ eventTitle(event.type) }}</strong>
-                <time :datetime="event.occurredAt">{{ stationTime.format(event.occurredAt) }}</time>
-                <span v-if="event.actorName || event.actorRole">{{ actorLabel(event.actorName, event.actorRole) }}</span>
-              </div>
-            </li>
-          </ol>
+          <StaffParcelDetail
+            :key="detail.parcelId"
+            :parcel="detail"
+            :can-view-settlement="true"
+            :active="!!selectedWaybill"
+            v-model:settlement-expanded="showSettlement"
+            @session-expired="sessionExpired"
+          />
         </template>
       </aside>
     </div>

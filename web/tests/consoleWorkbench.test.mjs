@@ -187,10 +187,14 @@ test('收件人详情首屏含横向四步进度', () => {
 test('运单工作台使用服务端分页并显示真实字段', () => {
   const source = readFileSync(new URL('../src/ParcelBoardPanel.vue', import.meta.url), 'utf8')
   const template = templateOf('ParcelBoardPanel.vue')
+  const detailTemplate = templateOf('StaffParcelDetail.vue')
   assert.match(source, /listStaffParcels/)
   assert.doesNotMatch(source, /inbound-batches|DEMO_ROWS|demoRows/)
-  for (const field of ['recipientName', 'maskedPhone', 'address', 'actorName', 'actorRole']) {
+  for (const field of ['recipientName', 'maskedPhone', 'address']) {
     assert.ok(template.includes(field), field)
+  }
+  for (const field of ['actorName', 'actorRole']) {
+    assert.ok(detailTemplate.includes(field), field)
   }
   assert.match(template, /上一页/)
   assert.match(template, /下一页/)
@@ -285,6 +289,7 @@ test('包裹详情渲染已授权的真实信息、取件码及人工核验分�
   const Empty = { render: () => null }
   const components = { PhoneShell: Shell, EtaPanel: Empty, ToastHost: Empty, TechDetails: Shell, AiChatPanel: Empty }
   const readyHtml = await renderTemplate('RecipientPage.vue', state, components)
+  assert.doesNotMatch(readyHtml, /parcelId：|技术详情（调试）/)
   for (const expected of ['000031', '复制取件码', '测试收件人', '100****0037', '测试路 12 号', '驿站分拣员 徐**']) {
     assert.ok(readyHtml.includes(expected), expected)
   }
@@ -398,7 +403,7 @@ test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t
   const parcelBoard = loadModule('parcelBoard', { './api': api })
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
-    './api': api, './EtaPanel.vue': {}, './TripPositionPanel.vue': {}, './SettlementLedgerPanel.vue': {}, './ParcelTracePanel.vue': {},
+    './api': api, './StaffParcelDetail.vue': {}, './SettlementLedgerPanel.vue': {},
     './etaApi': { batchStaffEstimates },
     './stationTime': { createStationTime }, './parcelBoard': parcelBoard,
   })
@@ -457,9 +462,8 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
   }
   const panel = setupPanel('DispatchOverviewPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} }, './api': api,
-    './SettlementLedgerPanel.vue': {}, './ParcelTracePanel.vue': {},
+    './StaffParcelDetail.vue': {},
     './dispatchOverview': loadModule('dispatchOverview', { './api': api }),
-    './EtaPanel.vue': {}, './TripPositionPanel.vue': {},
     './parcelBoard': loadModule('parcelBoard', { './api': api }), './stationTime': loadModule('stationTime'),
   })
   let response = json({ detail: '服务暂不可用' }, 503)
@@ -468,7 +472,7 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
     return response
   })
   await panel.loadOverview()
-  const detailPanels = { EtaPanel: {}, TripPositionPanel: {} }
+  const detailPanels = { StaffParcelDetail: {} }
   const initialFailure = await renderTemplate('DispatchOverviewPanel.vue', panel, detailPanels)
   assert.match(initialFailure, /role="alert"[^>]*>刷新概览失败。/)
   assert.doesNotMatch(initialFailure, /今日发生量|暂无返站或隔离待办/)
@@ -492,7 +496,7 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
 test('概览刷新重查当前运单，子面板重新加载并保留结算展开，忽略切单和关闭后的响应', async t => {
   const panel = setupPanel('DispatchOverviewPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} }, './api': api,
-    './SettlementLedgerPanel.vue': {}, './ParcelTracePanel.vue': {}, './EtaPanel.vue': {}, './TripPositionPanel.vue': {},
+    './StaffParcelDetail.vue': {},
     './dispatchOverview': loadModule('dispatchOverview', { './api': api }),
     './parcelBoard': loadModule('parcelBoard', { './api': api }), './stationTime': loadModule('stationTime'),
   })
@@ -506,9 +510,10 @@ test('概览刷新重查当前运单，子面板重新加载并保留结算展�
     return new Promise(resolve => requests.push({ path, signal, resolve }))
   })
   const render = () => renderTemplate('DispatchOverviewPanel.vue', panel, {
-    SettlementLedgerPanel: { props: ['waybillNo'], template: '<p>结算 {{ waybillNo }}</p>' },
-    EtaPanel: { template: '<p>估时子面板</p>' },
-    TripPositionPanel: { template: '<p>配送进度子面板</p>' },
+    StaffParcelDetail: {
+      props: ['parcel', 'settlementExpanded'],
+      template: '<p>详情 {{ parcel.waybillNo }} {{ parcel.displayState }} 结算:{{ settlementExpanded }}</p>',
+    },
   })
 
   // 从已有详情开始，避开首次点击定位焦点所需的浏览器 DOM。
@@ -516,13 +521,12 @@ test('概览刷新重查当前运单，子面板重新加载并保留结算展�
   panel.detail.value = parcel('0007', 'OUT_FOR_DELIVERY')
   panel.showSettlement.value = true
   const opened = await render()
-  assert.match(opened, /结算 0007/)
-  assert.match(opened, /配送进度子面板/)
+  assert.match(opened, /详情 0007 OUT_FOR_DELIVERY 结算:true/)
   const refresh = panel.refreshOverview()
   assert.match(requests[0].path, /waybillNo=0007$/)
   const loading = await render()
   assert.match(loading, /正在查件/)
-  assert.doesNotMatch(loading, /结算 0007|估时子面板|配送进度子面板/)
+  assert.doesNotMatch(loading, /详情 0007/)
   requests[0].resolve(json({ detail: '查件超时' }, 503))
   await refresh
   const failed = await render()
@@ -534,9 +538,8 @@ test('概览刷新重查当前运单，子面板重新加载并保留结算展�
   requests[1].resolve(json(parcel('0007', 'DELIVERED')))
   await retry
   const recovered = await render()
-  assert.match(recovered, /结算 0007/)
-  assert.match(recovered, /估时子面板/)
-  assert.doesNotMatch(recovered, /查件超时|配送进度子面板/)
+  assert.match(recovered, /详情 0007 DELIVERED 结算:true/)
+  assert.doesNotMatch(recovered, /查件超时/)
 
   const lateRefresh = panel.refreshOverview()
   const openAnother = panel.openDetail('0008')
@@ -561,7 +564,7 @@ test('概览刷新重查当前运单，子面板重新加载并保留结算展�
 test('指标下钻沿用服务器返回的业务日，查询失败不渲染空列表', async t => {
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
-    './api': api, './EtaPanel.vue': {}, './TripPositionPanel.vue': {}, './SettlementLedgerPanel.vue': {}, './ParcelTracePanel.vue': {},
+    './api': api, './StaffParcelDetail.vue': {}, './SettlementLedgerPanel.vue': {},
     './etaApi': { batchStaffEstimates },
     './stationTime': loadModule('stationTime'), './parcelBoard': loadModule('parcelBoard', { './api': api }),
   }, { initialFilter: { activity: 'DELIVERED', businessDate: '2026-12-11' } })
@@ -572,7 +575,7 @@ test('指标下钻沿用服务器返回的业务日，查询失败不渲染空�
   assert.deepEqual(Object.fromEntries(url.searchParams), {
     page: '1', pageSize: '20', activity: 'DELIVERED', businessDate: '2026-12-11',
   })
-  const html = await renderTemplate('ParcelBoardPanel.vue', panel, { EtaPanel: {}, TripPositionPanel: {} })
+  const html = await renderTemplate('ParcelBoardPanel.vue', panel, { StaffParcelDetail: {}, SettlementLedgerPanel: {} })
   assert.match(html, /role="alert"/)
   assert.match(html, /运单查询超时/)
   assert.doesNotMatch(html, /共 0 票|暂无符合筛选条件的运单/)

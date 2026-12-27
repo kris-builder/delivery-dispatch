@@ -25,7 +25,7 @@
 | 收件人服务 | 按已验证手机号查本人运单。AI 客服移至终局 Stage 8，由独立 Python（`FastAPI + LangGraph`）服务通过 Java 只读 Facade 与 Sentinel 超时降级接入，严禁直连核心库。 |
 | 异常处理 | 履约结果和网点异常待办同事务写入，实际返站后走网点暂存、跟进和退回；外部电商拦截经幂等 Webhook 并入同一异常流。保留网点有效投递次数和改投确认依据。见 ADR-021、ADR-032、ADR-043 与 ADR-047。 |
 | 在途与估时 | 基础 ETA 在 Spring Boot 内读取计划、进度、剩余停靠和历史耗时。Stage 5 引入 Redis 承接 GEO 围栏、只读缓存、Redisson 锁及趟次有效点位，按需调用高德评估估时收益。 |
-| 异步、预警与对账 | Stage 6 采用 **RocketMQ + Outbox**（按运单号分区顺序消费、延时滞留预警、消费去重与 DLQ 重放）与 **XXL-JOB**（夜间 T+1 派费对账与超时兜底）。 |
+| 异步、预警与对账 | Stage 6 采用 **RocketMQ + Outbox**（按运单号分区顺序消费、延时滞留预警、消费去重与 DLQ 重放，离线与演示环境默认使用进程内 `LocalRocketMqTransport` 替身）与定时 T+1 派费对账（**目标架构**为接入外部 **XXL-JOB** 管理端执行器，**当前实现**由 `SettlementReconcileJob` 通过 Spring `@Scheduled` 按北京时间执行、默认关闭，并保留幂等入口 `runTPlusOne()` 供后续执行器挂载）。 |
 
 ## 整体架构
 

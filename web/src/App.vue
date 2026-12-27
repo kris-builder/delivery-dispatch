@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { ApiError, postJson, requestJson, showcaseAvailable } from './api'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ApiError, postJson, requestJson, sessionChangeKey, showcaseAvailable } from './api'
 import { DEMO_ROLES, type DemoRole } from './demoData'
 import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
@@ -20,8 +20,6 @@ import DispatchOverviewPanel from './DispatchOverviewPanel.vue'
 import ObservabilityPanel from './ObservabilityPanel.vue'
 import ParcelBoardPanel from './ParcelBoardPanel.vue'
 import { listStaffParcels, type ParcelFilter } from './parcelBoard'
-import OfflineSyncPanel from './OfflineSyncPanel.vue'
-import BatchOpsPanel from './BatchOpsPanel.vue'
 import TransferDriverWorkbench from './TransferDriverWorkbench.vue'
 import PickupStationWorkbench from './PickupStationWorkbench.vue'
 
@@ -46,12 +44,8 @@ const roleNames = {
 }
 
 const employee = ref<EmployeeSession | null>(null)
-const courierScanRevision = ref(0)
 const courierWorkbench = ref<InstanceType<typeof CourierWorkbenchPanel> | null>(null)
-
-function refreshCourierWorkbench() {
-  void courierWorkbench.value?.refresh()
-}
+const showCourierLedger = ref(false)
 const recipientConnected = ref(false)
 const loading = ref(true)
 const working = ref(false)
@@ -63,7 +57,7 @@ const passwordInput = ref<HTMLInputElement | null>(null)
 const temporaryPassword = ref('')
 const newPassword = ref('')
 
-const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'transfers' | 'settlement' | 'observability'>('overview')
+const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'transfers' | 'settlement' | 'station' | 'observability'>('overview')
 const boardFilter = ref<ParcelFilter>()
 function gotoConsole(view: typeof consoleView.value, filter?: ParcelFilter) {
   boardFilter.value = filter
@@ -72,7 +66,11 @@ function gotoConsole(view: typeof consoleView.value, filter?: ParcelFilter) {
 function openParcels(filter: ParcelFilter) {
   gotoConsole('parcels', filter)
 }
-watch(() => employee.value?.employeeId, () => gotoConsole('overview'))
+watch(() => employee.value?.employeeId, () => {
+  gotoConsole('overview')
+  showCourierLedger.value = false
+  operatorHandoverPending.value = 0
+})
 
 const pendingReturnCandidates = ref<{ waybillNo: string; label: string }[]>()
 
@@ -89,8 +87,9 @@ watch([() => employee.value?.employeeId, isOperator, showcase], () => {
   void refreshReturnCandidates()
 })
 
-// 操作员手机端：今日计件 + 底部 Tab 锚点导航（单页堆叠，分拨交接保持常显以兼容连续扫码作业）
+// 操作员手机端：今日计件 + 扫码分拣 + 补分返站默认可见；交接有待办时突出提示，查件按需展开
 const operatorCredits = ref(0)
+const operatorHandoverPending = ref(0)
 const operatorTab = ref<'scan' | 'aux' | 'handover' | 'lookup'>('scan')
 const operatorInbound = ref<InstanceType<typeof InboundBatchPanel> | null>(null)
 function operatorAssigned() {
@@ -104,13 +103,17 @@ function gotoOperatorTab(tab: 'scan' | 'aux' | 'handover' | 'lookup') {
   target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
-const courierTab = ref<'work' | 'batch' | 'offline'>('work')
-function gotoCourierTab(tab: 'work' | 'batch' | 'offline') {
-  courierTab.value = tab
-  document.getElementById(`cu-${tab}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+let sessionVersion = 0
+function otherTabChangedSession(event: StorageEvent) {
+  if (event.key !== sessionChangeKey || event.storageArea !== localStorage) return
+  sessionVersion++
+  recipientConnected.value = false
+  if (employee.value) sessionExpired()
 }
 
+onUnmounted(() => window.removeEventListener('storage', otherTabChangedSession))
 onMounted(async () => {
+  window.addEventListener('storage', otherTabChangedSession)
   void showcaseAvailable().then(enabled => { showcase.value = enabled })
   try {
     await loadSession()
@@ -122,7 +125,9 @@ onMounted(async () => {
 })
 
 async function loadSession() {
+  const version = sessionVersion
   const session = await requestJson<EmployeeSession | { type: 'RECIPIENT' }>('/auth/session')
+  if (version !== sessionVersion) return
   recipientConnected.value = session.type === 'RECIPIENT'
   employee.value = session.type === 'EMPLOYEE' ? session : null
 }
@@ -242,11 +247,11 @@ async function logout() {
   <ToastHost />
   <a class="skip-link" href="#app-main">跳到主要内容</a>
 
-  <!-- 配送员手机仿真壳 -->
+  <!-- 配送员手机仿真壳：单一工作台（单票/批量共用当前趟次，离线队列内嵌折叠） -->
   <PhoneShell
     v-if="isCourier && employee"
     title="配送员工作台"
-    :subtitle="`${employee.unitName} · 小陈`"
+    :subtitle="`${employee.unitName} · 今日任务`"
   >
     <template #actions>
       <select v-if="showcase" class="role-switch" aria-label="演示切换角色" :disabled="working"
@@ -256,24 +261,20 @@ async function logout() {
       </select>
       <button type="button" :disabled="working" @click="logout">退出</button>
     </template>
-    <div id="cu-work">
-      <CourierWorkbenchPanel ref="courierWorkbench" :key="employee.employeeId" @session-expired="sessionExpired" />
-    </div>
-    <div id="cu-batch">
-      <BatchOpsPanel :key="`batch-${employee.employeeId}`" :revision="courierScanRevision"
-        @committed="refreshCourierWorkbench" @session-expired="sessionExpired" />
-    </div>
-    <div id="cu-offline">
-      <OfflineSyncPanel :key="`offline-${employee.employeeId}`"
-        :account-scope="`${employee.unitId}:${employee.employeeId}:${employee.workerId}`"
-        @synced="courierScanRevision++; refreshCourierWorkbench()" @session-expired="sessionExpired" />
-    </div>
+    <CourierWorkbenchPanel
+      ref="courierWorkbench"
+      :key="employee.employeeId"
+      :showcase="showcase"
+      :account-scope="`${employee.unitId}:${employee.employeeId}:${employee.workerId}`"
+      @session-expired="sessionExpired"
+    />
+    <details class="panel op-details" :open="showCourierLedger" @toggle="e => { showCourierLedger = (e.target as HTMLDetailsElement).open }">
+      <summary>本人派费流水</summary>
+      <div v-if="showCourierLedger" class="op-details-body">
+        <SettlementLedgerPanel :key="`cu-ledger-${employee.employeeId}`" @session-expired="sessionExpired" />
+      </div>
+    </details>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <template #footer>
-      <button type="button" :aria-pressed="courierTab === 'work'" @click="gotoCourierTab('work')">作业</button>
-      <button type="button" :aria-pressed="courierTab === 'batch'" @click="gotoCourierTab('batch')">批量</button>
-      <button type="button" :aria-pressed="courierTab === 'offline'" @click="gotoCourierTab('offline')">离线</button>
-    </template>
   </PhoneShell>
 
   <PhoneShell v-else-if="employee?.role === 'NETWORK_TRANSFER_DRIVER' && !employee.mustChangePassword"
@@ -305,7 +306,7 @@ async function logout() {
       <InboundBatchPanel ref="operatorInbound" :key="`inbound-${employee.employeeId}`" :dispatcher="false" :showcase="showcase" mobile
                          @credited="operatorCredits++" @session-expired="sessionExpired" />
     </div>
-    <details id="op-aux" class="panel op-details">
+    <details id="op-aux" class="panel op-details" open>
       <summary>补分与返站</summary>
       <div class="op-details-body">
         <AreaAssignmentPanel :scanning="false" @assigned="operatorAssigned" @session-expired="sessionExpired" />
@@ -313,9 +314,20 @@ async function logout() {
                             @returned="refreshReturnCandidates" @session-expired="sessionExpired" />
       </div>
     </details>
-    <div id="op-handover">
-      <TransferHandoverPanel :key="`handover-${employee.employeeId}`" role="operator" @session-expired="sessionExpired" />
-    </div>
+    <details id="op-handover" class="panel op-details" :class="{ 'op-handover-alert': operatorHandoverPending > 0 }" :open="operatorHandoverPending > 0">
+      <summary>
+        驿站分拨交接
+        <span v-if="operatorHandoverPending > 0" class="badge badge--orange">待交接 {{ operatorHandoverPending }} 批</span>
+      </summary>
+      <div class="op-details-body">
+        <TransferHandoverPanel
+          :key="`handover-${employee.employeeId}`"
+          role="operator"
+          @pending-count="count => { operatorHandoverPending = count }"
+          @session-expired="sessionExpired"
+        />
+      </div>
+    </details>
     <details id="op-lookup" class="panel op-details">
       <summary>查件与片区</summary>
       <div class="op-details-body">
@@ -348,15 +360,12 @@ async function logout() {
           </div>
         </div>
         <nav class="top-nav">
-          <a v-if="employee?.role === 'NETWORK_DISPATCHER' && !employee.mustChangePassword"
-             class="nav-pill primary-link" href="./planning-draft.html">配送草案</a>
           <a class="nav-pill" href="/recipient.html" target="_blank" rel="noopener noreferrer">收件人查件 ↗</a>
           <select v-if="showcase && employee" class="nav-pill role-switch-top" aria-label="演示快速切换角色" :disabled="working"
             @change="e => { const r = DEMO_ROLES.find(x => x.id === (e.target as HTMLSelectElement).value); (e.target as HTMLSelectElement).value = ''; if (r) void switchDemoRole(r) }">
             <option value="">演示切换角色…</option>
             <option v-for="role in DEMO_ROLES" :key="role.id" :value="role.id">{{ role.name }}（{{ role.badge }}）</option>
           </select>
-          <button v-if="isDispatcher" type="button" class="nav-pill" @click="gotoConsole('transfers')">驿站分拨</button>
           <button v-if="employee" type="button" class="nav-logout" :disabled="working" @click="logout">退出登录</button>
         </nav>
       </div>
@@ -391,7 +400,6 @@ async function logout() {
               <h2 id="demo-roles-title">演示快捷角色</h2>
               <p class="muted">选择合成角色。员工账号仍需输入本机演示密码。</p>
             </div>
-            <span class="badge badge--green">投屏演示就绪</span>
           </div>
           <div class="role-grid">
             <button
@@ -423,7 +431,7 @@ async function logout() {
         <button type="submit" :disabled="working">保存新密码</button>
       </form>
 
-      <!-- 调度员 PC 控制台：左侧模块导航 + 五大模块组（调研报告模块四） -->
+      <!-- 调度员 PC 控制台：核心履约一级入口 + 更多业务/基础管理按需展开 -->
       <template v-else-if="isDispatcher">
         <div class="console-shell">
           <aside class="console-side">
@@ -433,15 +441,26 @@ async function logout() {
             </div>
             <nav class="side-nav" aria-label="控制台模块导航">
               <button type="button" :aria-current="consoleView === 'overview' ? 'page' : undefined" @click="gotoConsole('overview')">调度概览</button>
-              <button type="button" :aria-current="consoleView === 'parcels' ? 'page' : undefined" @click="gotoConsole('parcels')">运单</button>
               <button type="button" :aria-current="consoleView === 'inbound' ? 'page' : undefined" @click="gotoConsole('inbound')">入站批次</button>
-              <button type="button" :aria-current="consoleView === 'transfers' ? 'page' : undefined" @click="gotoConsole('transfers')">驿站交接</button>
-              <button type="button" :aria-current="consoleView === 'settlement' ? 'page' : undefined" @click="gotoConsole('settlement')">结算与冲正</button>
-              <button type="button" :aria-current="consoleView === 'observability' ? 'page' : undefined" @click="gotoConsole('observability')">监控演练</button>
+              <button type="button" :aria-current="consoleView === 'parcels' ? 'page' : undefined" @click="gotoConsole('parcels')">运单</button>
+              <details class="side-group" :open="consoleView === 'transfers' || consoleView === 'settlement'">
+                <summary>更多业务</summary>
+                <div class="side-subnav">
+                  <a href="./planning-draft.html">人工调度（配送草案）</a>
+                  <button type="button" :aria-current="consoleView === 'transfers' ? 'page' : undefined" @click="gotoConsole('transfers')">驿站交接</button>
+                  <button type="button" :aria-current="consoleView === 'settlement' ? 'page' : undefined" @click="gotoConsole('settlement')">派费结算</button>
+                </div>
+              </details>
+              <details class="side-group" :open="consoleView === 'station'">
+                <summary>基础管理</summary>
+                <div class="side-subnav">
+                  <button type="button" :aria-current="consoleView === 'station' ? 'page' : undefined" @click="gotoConsole('station')">员工班次与片区</button>
+                </div>
+              </details>
+              <button type="button" class="side-tech-entry" :aria-current="consoleView === 'observability' ? 'page' : undefined" @click="gotoConsole('observability')">
+                {{ showcase ? '技术监控与演练' : '技术监控' }}
+              </button>
             </nav>
-            <div class="side-actions">
-              <a class="cta-btn" href="./planning-draft.html">打开配送草案 →</a>
-            </div>
           </aside>
           <div class="console-main">
             <p v-if="showcase" class="demo-banner">合成演示环境</p>
@@ -461,25 +480,31 @@ async function logout() {
             <section v-else-if="consoleView === 'inbound'" class="console-group" id="console-ops">
               <header class="group-head">
                 <h2>入站批次</h2>
-                <p class="muted">批次实收、格口分区规则与当班运力</p>
+                <p class="muted">本批预报、实收与履约追溯；需调整班次或人工调度时可进入「基础管理」或「更多业务」</p>
+              </header>
+              <InboundBatchPanel
+                id="console-inbound"
+                :key="`inbound-${employee.employeeId}`"
+                :dispatcher="true" :showcase="showcase" :account-scope="`${employee.unitId}:${employee.employeeId}`"
+                @open-parcels="openParcels"
+                @session-expired="sessionExpired"
+              />
+            </section>
+
+            <section v-else-if="consoleView === 'station'" class="console-group" id="console-station">
+              <header class="group-head">
+                <h2>员工班次与片区</h2>
+                <p class="muted">当班运力查询、班次请假管理与片区地址规则</p>
               </header>
               <div class="group-grid group-grid--ops">
-                <div class="workspace-col">
-                  <InboundBatchPanel
-                    id="console-inbound"
-                    :key="`inbound-${employee.employeeId}`"
-                    :dispatcher="true" :showcase="showcase" :account-scope="`${employee.unitId}:${employee.employeeId}`"
-                    @session-expired="sessionExpired"
-                  />
-                  <AreaRulePanel
-                    :key="`rules-${employee.employeeId}`"
-                    @session-expired="sessionExpired"
-                  />
-                </div>
                 <StationQueryPanel
                   id="console-areas"
                   :key="`station-${employee.employeeId}`"
                   :dispatcher="true"
+                  @session-expired="sessionExpired"
+                />
+                <AreaRulePanel
+                  :key="`rules-${employee.employeeId}`"
                   @session-expired="sessionExpired"
                 />
               </div>
@@ -497,18 +522,20 @@ async function logout() {
 
             <section v-else-if="consoleView === 'settlement'" class="console-group" id="console-settlement">
               <header class="group-head">
-                <h2>结算与冲正</h2>
-                <p class="muted">不可变派费流水、扣罚申诉与冲正追溯</p>
+                <h2>派费结算</h2>
+                <p class="muted">每票派费流水、人工对账差异与申诉冲正追溯</p>
               </header>
-              <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" @session-expired="sessionExpired" />
+              <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" :can-reconcile="true" :unit-name="employee.unitName" @session-expired="sessionExpired" />
             </section>
 
             <section v-else-if="consoleView === 'observability'" class="console-group" id="console-observability">
               <header class="group-head">
-                <h2>业务监控与故障演练</h2>
-                <p class="muted">10 项核心业务指标、Outbox/DLQ 故障恢复闭环、6 维一致性巡检与治理状态</p>
+                <h2>{{ showcase ? '技术监控与故障演练' : '技术监控与巡检' }}</h2>
+                <p class="muted">
+                  {{ showcase ? '核心业务指标、Outbox/DLQ 故障恢复演练、6 维一致性巡检与治理状态' : '核心业务指标、Outbox 队列观测、6 维一致性巡检与治理状态' }}
+                </p>
               </header>
-              <ObservabilityPanel :key="`obs-${employee.employeeId}`"
+              <ObservabilityPanel :key="`obs-${employee.employeeId}`" :showcase="showcase"
                 @navigate="(view, filter) => gotoConsole(view, filter)" @session-expired="sessionExpired" />
             </section>
           </div>
@@ -675,6 +702,11 @@ main.desktop { width: min(calc(100% - 32px), 1280px); }
 }
 .side-nav a:hover, .side-nav button:hover { background: var(--c-brand-soft); color: var(--c-brand-strong); border-left-color: var(--c-brand); }
 .side-nav button[aria-current="page"] { background: var(--c-brand-soft); color: var(--c-brand-strong); border-left-color: var(--c-brand); font-weight: 600; }
+.side-group { border-top: 1px solid var(--c-border); padding-top: 6px; margin-top: 4px; }
+.side-group summary { cursor: pointer; padding: 6px 8px; font-size: 12px; font-weight: 600; color: var(--c-muted); list-style: none; }
+.side-subnav { display: grid; gap: 3px; padding-left: 6px; }
+.side-tech-entry { border-top: 1px solid var(--c-border); margin-top: 4px; padding-top: 8px; color: var(--c-muted); }
+.op-handover-alert { border-left: 3px solid var(--c-orange); }
 .side-actions { display: grid; gap: 8px; }
 .console-main { display: grid; gap: 20px; min-width: 0; }
 .console-group { display: grid; gap: 12px; }
