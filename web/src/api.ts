@@ -49,7 +49,7 @@ export async function requestJson<T>(path: string, options: RequestInit = {}): P
   return body as T
 }
 
-type WriteOptions = { operationKey?: string; signal?: AbortSignal }
+type WriteOptions = { operationKey?: string; signal?: AbortSignal; beforeSend?: () => Promise<void> }
 
 export async function showcaseAvailable(): Promise<boolean> {
   try {
@@ -59,12 +59,21 @@ export async function showcaseAvailable(): Promise<boolean> {
   }
 }
 
+export const sessionChangeKey = 'delivery-session-change'
+
 export async function postJson<T>(
   path: string,
   data?: unknown,
   options: WriteOptions = {},
 ): Promise<T> {
-  return writeJson<T>('POST', path, data, options)
+  const result = await writeJson<T>('POST', path, data, options)
+  if (path === '/auth/logout' || path === '/employee-auth/login' || path === '/recipient-auth/login') {
+    // 通知同源旧标签页关闭配送队列，不在共享存储中写入账号或令牌。
+    try { localStorage.setItem(sessionChangeKey, crypto.randomUUID()) } catch {
+      // 存储被禁用时，提交前仍会向服务端核对会话。
+    }
+  }
+  return result
 }
 
 export async function patchJson<T>(path: string, data: Record<string, string | boolean>): Promise<T> {
@@ -92,6 +101,7 @@ export async function postMultipart<T>(
 
 async function writeJson<T>(method: 'POST' | 'PATCH' | 'PUT', path: string, data: unknown, options: WriteOptions): Promise<T> {
   const csrf = await requestJson<{ headerName: string; token: string }>('/auth/csrf', { signal: options.signal })
+  if (options.beforeSend) await options.beforeSend()
   const headers = new Headers({ [csrf.headerName]: csrf.token })
   // Always send JSON Content-Type (including empty bodies) so Spring Security MVC matchers do not reject with 403.
   headers.set('Content-Type', 'application/json')

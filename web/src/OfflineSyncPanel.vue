@@ -45,6 +45,8 @@ const signTypeOptions: { value: SignType; label: string }[] = [
 ]
 
 const storageKey = 'courier-scan-queue:' + props.accountScope
+const lifetime = new AbortController()
+const { signal } = lifetime
 const labels: Record<Action, string> = { PICKUP: '领件', SIGNOFF: '签收', FAILURE: '问题件' }
 const online = ref(navigator.onLine)
 const waybill = ref('')
@@ -81,6 +83,7 @@ async function updateQueue(change: (latest: QueueItem[]) => QueueItem[]) {
   // Keep the same storage key and format so pending events survive deployment.
   // The lock only surrounds local storage operations, leaving other tabs free during HTTP sync.
   await navigator.locks.request(storageKey, () => {
+    signal.throwIfAborted()
     const next = change(readQueue())
     localStorage.setItem(storageKey, JSON.stringify(next))
     queue.value = next
@@ -138,43 +141,64 @@ async function enqueue() {
   }
 }
 
+async function requireQueueOwner() {
+  signal.throwIfAborted()
+  const session = await requestJson<{
+    type: string; role: string; unitId: string; employeeId: string; workerId: string
+  }>('/auth/session', { signal, cache: 'no-store' })
+  if (session.type !== 'EMPLOYEE' || session.role !== 'NETWORK_COURIER'
+    || `${session.unitId}:${session.employeeId}:${session.workerId}` !== props.accountScope) {
+    throw new ApiError('当前账号已切换，原账号的离线记录已保留。', 401, null)
+  }
+}
+
 async function checkServerReceipt(clientEventId: string): Promise<ReceiptLookup | null> {
   try {
-    return await requestJson<ReceiptLookup>(`/staff/scan-events/receipts/${encodeURIComponent(clientEventId)}`)
+    const receipt = await requestJson<ReceiptLookup>(`/staff/scan-events/receipts/${encodeURIComponent(clientEventId)}`, { signal })
+    if (!receipt?.committed || receipt.clientEventId !== clientEventId) throw new Error('回执不匹配，请稍后重试。')
+    return receipt
   } catch (reason) {
-    if (reason instanceof ApiError && reason.status === 404) return null
+    if (reason instanceof ApiError && reason.status === 404 && reason.code === 'OPERATION_NOT_FOUND') return null
     throw reason
   }
 }
 
-async function verifyItemOnServer(item: QueueItem) {
-  if (!online.value || busy.value) return
+function acceptedItem(entry: QueueItem, receipt?: ReceiptLookup): QueueItem {
+  const type = receipt?.signType
+  const event = type && VALID_SIGN_TYPES.has(type)
+    ? { ...entry.event, payload: { ...entry.event.payload, signType: type } }
+    : entry.event
+  return { ...entry, event, status: 'accepted', submittedUnknown: false, verifiedUncommitted: false }
+}
+
+async function verifyItemOnServer(item: QueueItem, chosen?: SignType) {
+  if (busy.value) return
+  if (!online.value) {
+    error.value = '请联网核实原签收结果后再确认。'
+    return
+  }
   busy.value = true
   error.value = ''
+  const id = item.event.clientEventId
   try {
-    const receipt = await checkServerReceipt(item.event.clientEventId)
-    if (receipt?.committed) {
-      await updateQueue(latest => latest.map((entry): QueueItem => {
-        if (entry.event.clientEventId !== item.event.clientEventId || entry.status !== 'pending') return entry
-        const nextPayload = receipt.signType && VALID_SIGN_TYPES.has(receipt.signType)
-          ? { ...entry.event.payload, signType: receipt.signType }
-          : entry.event.payload
-        return {
-          ...entry,
-          event: { ...entry.event, payload: nextPayload },
-          status: 'accepted',
-          submittedUnknown: false,
-          verifiedUncommitted: false,
-        }
-      }))
-      emit('synced')
-    } else {
-      await updateQueue(latest => latest.map((entry): QueueItem => {
-        if (entry.event.clientEventId !== item.event.clientEventId || entry.status !== 'pending') return entry
-        return { ...entry, submittedUnknown: false, verifiedUncommitted: true }
-      }))
-    }
+    const receipt = await checkServerReceipt(id)
+    await requireQueueOwner()
+    await updateQueue(latest => latest.map((entry): QueueItem => {
+      if (entry.event.clientEventId !== id || entry.status !== 'pending') return entry
+      if (receipt) return acceptedItem(entry, receipt)
+      // 核实过程中其他标签页可能已经补录或发起同步，不能覆盖其载荷。
+      if (entry.submittedUnknown !== item.submittedUnknown) return entry
+      if (!chosen) return { ...entry, submittedUnknown: false, verifiedUncommitted: true }
+      if (!isMissingSignType(entry)) return entry
+      return {
+        ...entry, submittedUnknown: false, verifiedUncommitted: false,
+        event: { ...entry.event, payload: { ...entry.event.payload, signType: chosen } },
+      }
+    }))
+    if (receipt) emit('synced')
+    if (receipt || chosen) delete legacyChoices.value[id]
   } catch (reason) {
+    if (signal.aborted) return
     if (reason instanceof ApiError && reason.status === 401) emit('sessionExpired')
     error.value = reason instanceof Error ? reason.message : '查证服务端结果失败，请稍后重试。'
   } finally {
@@ -184,55 +208,8 @@ async function verifyItemOnServer(item: QueueItem) {
 
 async function confirmLegacySignType(item: QueueItem) {
   const chosen = legacyChoices.value[item.event.clientEventId]
-  if (!chosen || !VALID_SIGN_TYPES.has(chosen) || busy.value) return
-  if (item.submittedUnknown) {
-    error.value = '该记录可能已提交服务端，请先查证服务端结果，禁止篡改已提交载荷。'
-    return
-  }
-  busy.value = true
-  error.value = ''
-  try {
-    // Always verify against server before filling missing signType when online, so a previously committed receipt is never mutated.
-    if (online.value && !item.verifiedUncommitted) {
-      const receipt = await checkServerReceipt(item.event.clientEventId)
-      if (receipt?.committed) {
-        await updateQueue(latest => latest.map((entry): QueueItem => {
-          if (entry.event.clientEventId !== item.event.clientEventId || entry.status !== 'pending') return entry
-          const nextPayload = receipt.signType && VALID_SIGN_TYPES.has(receipt.signType)
-            ? { ...entry.event.payload, signType: receipt.signType }
-            : entry.event.payload
-          return {
-            ...entry,
-            event: { ...entry.event, payload: nextPayload },
-            status: 'accepted',
-            submittedUnknown: false,
-            verifiedUncommitted: false,
-          }
-        }))
-        delete legacyChoices.value[item.event.clientEventId]
-        emit('synced')
-        return
-      }
-    }
-    await updateQueue(latest => latest.map((entry): QueueItem => {
-      if (entry.event.clientEventId !== item.event.clientEventId || entry.status !== 'pending') return entry
-      if (entry.submittedUnknown) return entry
-      return {
-        ...entry,
-        event: {
-          ...entry.event,
-          payload: { ...entry.event.payload, signType: chosen },
-        },
-        verifiedUncommitted: true,
-      }
-    }))
-    delete legacyChoices.value[item.event.clientEventId]
-  } catch (reason) {
-    if (reason instanceof ApiError && reason.status === 401) emit('sessionExpired')
-    error.value = reason instanceof Error ? reason.message : '核实签收类型失败，请重试。'
-  } finally {
-    busy.value = false
-  }
+  if (!chosen || !VALID_SIGN_TYPES.has(chosen) || item.submittedUnknown || !isMissingSignType(item)) return
+  await verifyItemOnServer(item, chosen)
 }
 
 async function sync() {
@@ -253,7 +230,8 @@ async function sync() {
     const verifiedCommitted = new Map<string, ReceiptLookup>()
     const toSubmit: ScanEvent[] = []
     for (const item of candidates) {
-      if (item.submittedUnknown) {
+      // 兼容旧版本可能在离线时错误设置的 verifiedUncommitted。
+      if (item.submittedUnknown || item.verifiedUncommitted) {
         const receipt = await checkServerReceipt(item.event.clientEventId)
         if (receipt?.committed) {
           verifiedCommitted.set(item.event.clientEventId, receipt)
@@ -264,19 +242,11 @@ async function sync() {
     }
 
     if (verifiedCommitted.size > 0) {
+      await requireQueueOwner()
       await updateQueue(latest => latest.map((entry): QueueItem => {
         const receipt = verifiedCommitted.get(entry.event.clientEventId)
         if (!receipt || entry.status !== 'pending') return entry
-        const nextPayload = receipt.signType && VALID_SIGN_TYPES.has(receipt.signType)
-          ? { ...entry.event.payload, signType: receipt.signType }
-          : entry.event.payload
-        return {
-          ...entry,
-          event: { ...entry.event, payload: nextPayload },
-          status: 'accepted',
-          submittedUnknown: false,
-          verifiedUncommitted: false,
-        }
+        return acceptedItem(entry, receipt)
       }))
       emit('synced')
     }
@@ -284,26 +254,28 @@ async function sync() {
     if (!toSubmit.length) return
 
     const submitted = new Set(toSubmit.map(event => event.clientEventId))
-    // Mark as submission-outcome-unknown before sending, preserving exact event & clientEventId.
-    await updateQueue(latest => latest.map((entry): QueueItem => {
-      if (entry.status !== 'pending' || !submitted.has(entry.event.clientEventId)) return entry
-      return { ...entry, submittedUnknown: true }
-    }))
-
     const { accepted, rejected } = await postJson<{ accepted: string[]; rejected: ScanRejection[] }>(
       '/staff/scan-events/batch-sync',
       { events: toSubmit },
+      { signal, beforeSend: async () => {
+        // 先拿会话绑定的 CSRF 令牌，再核对共享 Cookie 当前对应的配送员。
+        await requireQueueOwner()
+        await updateQueue(latest => latest.map(entry =>
+          entry.status === 'pending' && submitted.has(entry.event.clientEventId)
+            ? { ...entry, submittedUnknown: true } : entry))
+      } },
     )
     const messages = new Map(rejected.map(item => [item.clientEventId, item.message]))
     await updateQueue(latest => latest.map((item): QueueItem => {
       const id = item.event.clientEventId
       if (item.status !== 'pending' || !submitted.has(id)) return item
-      if (accepted.includes(id)) return { ...item, status: 'accepted', submittedUnknown: false, verifiedUncommitted: false }
+      if (accepted.includes(id)) return acceptedItem(item)
       if (messages.has(id)) return { ...item, status: 'rejected', message: messages.get(id), submittedUnknown: false, verifiedUncommitted: false }
       return { ...item, submittedUnknown: false }
     }))
     if (accepted.some(id => submitted.has(id))) emit('synced')
   } catch (reason) {
+    if (signal.aborted) return
     if (reason instanceof ApiError && reason.status === 401) emit('sessionExpired')
     error.value = reason instanceof Error ? reason.message : '同步失败，请先查证服务端结果或用原队列重试。'
   } finally {
@@ -349,6 +321,7 @@ onMounted(() => {
   window.addEventListener('offline', netChanged)
 })
 onUnmounted(() => {
+  lifetime.abort()
   window.removeEventListener('storage', storageChanged)
   window.removeEventListener('online', netChanged)
   window.removeEventListener('offline', netChanged)
@@ -401,7 +374,7 @@ onUnmounted(() => {
       <button type="submit" class="primary" :disabled="busy || enqueuing || queue.length >= 100">入队</button>
     </form>
     <p v-if="legacyPending.length" class="legacy-warn" role="status">
-      检测到 {{ legacyPending.length }} 条旧离线签收记录缺少签收类型，已暂停自动提交，不会静默按本人签收处理；请先查证服务端或核实签收方式。
+      检测到 {{ legacyPending.length }} 条旧离线签收记录缺少签收类型，已暂停自动提交，不会静默按本人签收处理；请联网核实签收方式。
     </p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="queue.length >= 100">队列已满。同步后清除已处理记录即可继续入队。</p>
@@ -432,7 +405,7 @@ onUnmounted(() => {
             </select>
             <button
               type="button"
-              :disabled="busy || !legacyChoices[item.event.clientEventId]"
+              :disabled="busy || !online || !legacyChoices[item.event.clientEventId]"
               @click="confirmLegacySignType(item)"
             >
               确认类型

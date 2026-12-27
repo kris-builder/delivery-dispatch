@@ -289,6 +289,7 @@ test('包裹详情渲染已授权的真实信息、取件码及人工核验分�
   const Empty = { render: () => null }
   const components = { PhoneShell: Shell, EtaPanel: Empty, ToastHost: Empty, TechDetails: Shell, AiChatPanel: Empty }
   const readyHtml = await renderTemplate('RecipientPage.vue', state, components)
+  assert.doesNotMatch(readyHtml, /parcelId：|技术详情（调试）/)
   for (const expected of ['000031', '复制取件码', '测试收件人', '100****0037', '测试路 12 号', '驿站分拣员 徐**']) {
     assert.ok(readyHtml.includes(expected), expected)
   }

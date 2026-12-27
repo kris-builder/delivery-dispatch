@@ -9,7 +9,6 @@ import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
 import AiChatPanel from './AiChatPanel.vue'
-import TechDetails from './TechDetails.vue'
 import {
   getRecipientParcel, getRecipientPickupCode, listRecipientParcels, putRecipientPreference,
   type ContactPreference, type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
@@ -110,12 +109,7 @@ const readyAt = computed(() => pickupFact.value?.eventType === 'STATION_PICKUP_R
 const visiblePickup = computed(() =>
   readyAt.value && pickup.value?.parcelId === detail.value?.parcelId ? pickup.value : null,
 )
-const recipientSubtitle = computed(() => {
-  if (session.value?.type !== 'RECIPIENT') return '江岸末端配送 · 实时追踪'
-  // 列表接口可只返回运单摘要。仅在有真实收件信息时显示姓名和掩码号码。
-  const parcel = detail.value
-  return [parcel?.recipientName, parcel?.maskedPhone].filter(Boolean).join(' · ') || '我的包裹'
-})
+const recipientSubtitle = computed(() => session.value?.type === 'RECIPIENT' ? '我的包裹' : '江岸末端配送 · 实时追踪')
 
 watch([() => detail.value?.parcelId, readyAt], async ([parcelId, ready], _, onCleanup) => {
   pickup.value = null
@@ -415,16 +409,12 @@ function logout() {
               <span class="muted">运单号</span>
               <strong class="waybill-code">{{ detail.waybillNo }}</strong>
             </div>
-            <span
-              class="badge"
-              :class="`badge--${classifyFromEventType(detail.timeline.at(-1)?.eventType).tone}`"
-            >
-              {{ classifyFromEventType(detail.timeline.at(-1)?.eventType).label }}
-            </span>
           </div>
           <p class="hero-line">
             <strong class="hero-status">{{ classifyFromEventType(heroEvent?.eventType).label }}</strong>
-            <span class="hero-sub">{{ heroEvent ? nodeTitle(heroEvent) : '暂无可公开的进度' }}</span>
+            <span v-if="!heroEvent || nodeTitle(heroEvent) !== classifyFromEventType(heroEvent.eventType).label" class="hero-sub">
+              {{ heroEvent ? nodeTitle(heroEvent) : '暂无可公开的进度' }}
+            </span>
           </p>
           <ol class="h-stepper" aria-label="履约进度">
             <li
@@ -444,9 +434,6 @@ function logout() {
             收件人：{{ detail.recipientName }} {{ detail.maskedPhone }}
           </p>
           <p v-if="detail.address" class="detail-meta">收货地址：{{ detail.address }}</p>
-          <TechDetails>
-            <span translate="no">parcelId：{{ detail.parcelId }}</span>
-          </TechDetails>
         </div>
 
         <EtaPanel :estimate="detail.eta" :actual-delivery="detail.actualDelivery" :refresh-error="etaFailed"

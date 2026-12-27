@@ -138,14 +138,17 @@ test('1.2 离线签收保留代收类型，旧缺类型记录不静默按本人�
   let failNextSync = false
   let committedReceipts = new Map()
   let syncedEmits = 0
+  let unmount
+  let onLookup
 
   const mountOffline = (accountScope = '1:7:3') => {
     let onMountedCb = null
     const panel = setupPanel('OfflineSyncPanel.vue', {
-      vue: { ...vue, onMounted: fn => { onMountedCb = fn }, onUnmounted: () => {} },
+      vue: { ...vue, onMounted: fn => { onMountedCb = fn }, onUnmounted: fn => { unmount = fn } },
       './api': {
         ApiError: api.ApiError,
-        postJson: async (path, body) => {
+        postJson: async (path, body, options) => {
+          await options?.beforeSend?.()
           assert.equal(path, '/staff/scan-events/batch-sync')
           syncedBatches.push(JSON.parse(JSON.stringify(body.events)))
           if (failNextSync) {
@@ -158,6 +161,10 @@ test('1.2 离线签收保留代收类型，旧缺类型记录不静默按本人�
           }
         },
         requestJson: async path => {
+          if (path === '/auth/session') {
+            return { type: 'EMPLOYEE', role: 'NETWORK_COURIER', unitId: '1', employeeId: '7', workerId: '3' }
+          }
+          onLookup?.()
           receiptChecks.push(path)
           const id = decodeURIComponent(path.split('/').pop())
           if (committedReceipts.has(id)) return committedReceipts.get(id)
@@ -237,6 +244,44 @@ test('1.2 离线签收保留代收类型，旧缺类型记录不静默按本人�
   assert.equal(syncedBatches.length, 2)
   assert.equal(syncedBatches[1][0].clientEventId, 'legacy-sign-1')
   assert.equal(syncedBatches[1][0].payload.signType, 'GUARD')
+
+  // 旧版本可能丢过响应，断网时不得将未查询的记录标记成“确认未提交”。
+  const lost = { ...legacyRow, event: { ...legacyRow.event, clientEventId: 'lost-receipt' } }
+  storage.set(scopeKey, JSON.stringify([lost]))
+  committedReceipts.set('lost-receipt', {
+    clientEventId: 'lost-receipt', committed: true, waybillNo: lost.event.waybillNo, signType: 'SELF',
+  })
+  const offline = mountOffline()
+  offline.online.value = false
+  offline.legacyChoices.value['lost-receipt'] = 'GUARD'
+  await offline.confirmLegacySignType(lost)
+  assert.equal(offline.queue.value[0].event.payload.signType, undefined)
+  assert.ok(!offline.queue.value[0].verifiedUncommitted)
+  offline.online.value = true
+  await offline.confirmLegacySignType(offline.queue.value[0])
+  await offline.sync()
+  assert.equal(offline.queue.value[0].status, 'accepted')
+  assert.equal(offline.queue.value[0].event.payload.signType, 'SELF')
+  assert.equal(syncedBatches.length, 2, '已有回执的旧记录不能再次提交')
+
+  // 兼容修复前已经被离线补录并误标记为未提交的数据。
+  storage.set(scopeKey, JSON.stringify([{
+    ...lost, verifiedUncommitted: true, event: { ...lost.event, payload: { signType: 'GUARD' } },
+  }]))
+  const migrated = mountOffline()
+  await migrated.sync()
+  assert.equal(migrated.queue.value[0].event.payload.signType, 'SELF')
+  assert.equal(syncedBatches.length, 2)
+
+  // 旧页面在回执返回前卸载，即便请求未能及时取消也不能继续写入。
+  const interrupted = { ...lost, submittedUnknown: true,
+    event: { ...lost.event, clientEventId: 'interrupted', payload: { signType: 'FAMILY' } } }
+  storage.set(scopeKey, JSON.stringify([interrupted]))
+  const leaving = mountOffline()
+  onLookup = () => unmount()
+  await leaving.sync()
+  assert.equal(syncedBatches.length, 2)
+  assert.deepEqual(JSON.parse(storage.get(scopeKey)), [interrupted])
 
   // Different account has isolated empty queue
   const other = mountOffline('1:8:4')

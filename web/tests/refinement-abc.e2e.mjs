@@ -2,7 +2,7 @@
 // Runs against an isolated -SetupOnly Docker Compose demo project. No SQL writes.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -43,13 +43,33 @@ async function pollUntil(fn, timeoutMs = 15000, label = 'condition') {
   throw new Error(`Poll timeout (${timeoutMs}ms) waiting for ${label}; last=${JSON.stringify(last)}`)
 }
 
-// 1x1 valid synthetic PNG for proof upload test
-const SYNTHETIC_PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-  'base64',
-)
-const proofFilePath = resolve(output, 'synthetic-proof.png')
-writeFileSync(proofFilePath, SYNTHETIC_PNG)
+// A clearly labelled synthetic receipt, uploaded through the same file input as a real proof.
+async function sampleReceipt(page, waybill) {
+  const data = await page.evaluate(no => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 660
+    canvas.height = 450
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#f1f6fb'
+    ctx.fillRect(0, 0, 660, 450)
+    ctx.fillStyle = '#124c47'
+    ctx.fillRect(0, 0, 660, 106)
+    ctx.fillStyle = 'white'
+    ctx.font = 'bold 44px sans-serif'
+    ctx.fillText('交付回执', 36, 70)
+    ctx.font = '32px sans-serif'
+    ctx.fillText('合成样例', 486, 68)
+    ctx.fillStyle = '#172a40'
+    ctx.font = 'bold 48px monospace'
+    ctx.fillText(no, 36, 210, 585)
+    ctx.font = '40px sans-serif'
+    ctx.fillText('上门配送  ·  家人代收', 36, 304)
+    ctx.font = '30px sans-serif'
+    ctx.fillText('仅用于测试凭证上传和查验', 36, 397)
+    return canvas.toDataURL().split(',')[1]
+  }, waybill)
+  return { name: 'synthetic-proof.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64') }
+}
 
 const { chromium } = await import(playwright ? pathToFileURL(resolve(playwright)).href : 'playwright')
 const launchOpts = { headless: true }
@@ -169,7 +189,7 @@ try {
   // Upload synthetic PNG proof on 3rd parcel & sign as FAMILY
   const itemA3 = row(courier, batchA.bills[2])
   const uploadRes = await waitPost(courier, '/proof', async () => {
-    await itemA3.locator('input[type="file"]').setInputFiles(proofFilePath)
+    await itemA3.locator('input[type="file"]').setInputFiles(await sampleReceipt(courier, batchA.bills[2]))
   }, 200)
   assert.ok(uploadRes.objectKey)
   evidence.scenarioA.proofObjectKey = uploadRes.objectKey
@@ -206,6 +226,9 @@ try {
   const zhangProofResp = await zhang.request.get(`/api/v1/me/parcels/${parcelA3Id}/proof`)
   assert.equal(zhangProofResp.status(), 200)
   evidence.scenarioA.zhangProofHttp = zhangProofResp.status()
+  await zhang.getByAltText('签收凭证预览').evaluate(img => img.decode())
+  await zhang.locator('.toast').first().waitFor({ state: 'hidden' })
+  assert.equal(await zhang.getByText(/100\*+0101/).count(), 1, '详情页仅展示一次收件人信息')
   await zhang.screenshot({ path: output + '/scenario-a-recipient-proof.png' })
   if (saveDocsScreens) {
     await zhang.screenshot({ path: 'docs/screenshots/23-recipient-family-proof.png' })
@@ -241,12 +264,20 @@ try {
 
   await courierPickupAll(courier, batchB.bills)
 
-  // Sign first 2 parcels normally
-  for (let i = 0; i < 2; i++) {
-    const item = row(courier, batchB.bills[i])
-    await waitPost(courier, '/delivery-results', () => button(item, '确认交给收件人').click())
-    await item.locator('.signoff-btn').waitFor({ state: 'detached' })
-  }
+  // Select the future return, hide it, then sign only the matching parcel.
+  const filter = courier.getByLabel('按地址或运单号筛选待送件')
+  await courier.getByTestId('toggle-batch-mode').click()
+  await courier.getByLabel('选择 ' + batchB.bills[2], { exact: true }).check()
+  await filter.fill(batchB.bills[0])
+  await courier.getByLabel('选择 ' + batchB.bills[0], { exact: true }).check()
+  const signed = await waitPost(courier, '/delivery-signoffs/batch', () => courier.getByTestId('batch-signoff-btn').click())
+  assert.equal(signed.succeeded.length, 1)
+  assert.deepEqual(signed.failed, [])
+  await filter.clear()
+  await courier.getByTestId('toggle-batch-mode').click()
+  const second = row(courier, batchB.bills[1])
+  await waitPost(courier, '/delivery-results', () => button(second, '确认交给收件人').click())
+  await second.locator('.signoff-btn').waitFor({ state: 'detached' })
 
   // Register delivery failure on 3rd parcel
   const itemB3 = row(courier, batchB.bills[2])
@@ -354,7 +385,6 @@ try {
     await resumeBtn.waitFor()
     const resumed = await waitPost(dispatcher, '/mq/relay/resume', () => resumeBtn.click(), 200)
     assert.equal(resumed.paused, false)
-    assert.ok(resumed.relayedCount >= 1)
 
     // Poll until 1 fee is accrued
     const feeAfterResume = await pollUntil(() => {
@@ -362,6 +392,7 @@ try {
       return { ok: val === '1\t1.50', value: val }
     }, 15000, 'Scenario C fee after resume')
     evidence.scenarioC.afterResume = { relayedCount: resumed.relayedCount, feeSql: feeAfterResume }
+    assert.equal(sql(`SELECT status FROM outbox_event WHERE id=${outboxId}`), 'SENT')
 
     // Controlled redelivery of the exact same outbox event via UI button
     await button(dispatcher, '立即刷新').click()
@@ -370,8 +401,10 @@ try {
     const redelivered = await waitPost(dispatcher, `/mq/outbox/${outboxId}/redeliver`,
       () => button(outboxTr, '重复投递验幂等').click(), 200)
     assert.equal(redelivered.deliveryFeeCount, 1)
+    assert.equal(redelivered.consumeResult, 'DONE')
 
     const dedupStatus = sql(`SELECT consume_status, attempt_count FROM mq_consume_dedup WHERE biz_key='outbox:${outboxId}'`)
+    assert.equal(dedupStatus, 'DONE\t1')
     const feeAfterRedeliver = sql(`SELECT COUNT(*), SUM(amount) FROM settlement_ledger WHERE waybill_no='${billC1}' AND biz_type='DELIVERY_FEE'`)
     assert.equal(feeAfterRedeliver, '1\t1.50')
     evidence.scenarioC.afterRedeliver = { consumeResult: redelivered.consumeResult, dedupSql: dedupStatus, feeSql: feeAfterRedeliver }
@@ -380,7 +413,7 @@ try {
     // Always ensure Outbox relay is resumed before exit
     const resumeBtn = button(dispatcher, '恢复投递')
     if (await resumeBtn.isVisible().catch(() => false)) {
-      await waitPost(dispatcher, '/mq/relay/resume', () => resumeBtn.click(), 200).catch(() => {})
+      await waitPost(dispatcher, '/mq/relay/resume', () => resumeBtn.click(), 200)
     }
   }
 
@@ -390,8 +423,7 @@ try {
     await waitPost(courier, '/closures', () => courier.getByTestId('close-trip-btn').click(), 200)
   }
 
-  const remainingPending = sql(`SELECT COUNT(*) FROM outbox_event WHERE status='PENDING'`)
-  evidence.scenarioC.finalPendingOutbox = remainingPending
+  evidence.scenarioC.pendingDueNow = sql(`SELECT COUNT(*) FROM outbox_event WHERE status='PENDING' AND deliver_after <= NOW()`)
   assert.deepEqual(pageErrors, [], 'Page errors detected: ' + pageErrors.join('; '))
   console.log('SCENARIO C PASSED:', JSON.stringify(evidence.scenarioC))
   console.log('ALL A/B/C EVIDENCE:', JSON.stringify(evidence, null, 2))

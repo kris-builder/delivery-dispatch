@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { ApiError, postJson, requestJson, showcaseAvailable } from './api'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ApiError, postJson, requestJson, sessionChangeKey, showcaseAvailable } from './api'
 import { DEMO_ROLES, type DemoRole } from './demoData'
 import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
@@ -103,7 +103,17 @@ function gotoOperatorTab(tab: 'scan' | 'aux' | 'handover' | 'lookup') {
   target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
+let sessionVersion = 0
+function otherTabChangedSession(event: StorageEvent) {
+  if (event.key !== sessionChangeKey || event.storageArea !== localStorage) return
+  sessionVersion++
+  recipientConnected.value = false
+  if (employee.value) sessionExpired()
+}
+
+onUnmounted(() => window.removeEventListener('storage', otherTabChangedSession))
 onMounted(async () => {
+  window.addEventListener('storage', otherTabChangedSession)
   void showcaseAvailable().then(enabled => { showcase.value = enabled })
   try {
     await loadSession()
@@ -115,7 +125,9 @@ onMounted(async () => {
 })
 
 async function loadSession() {
+  const version = sessionVersion
   const session = await requestJson<EmployeeSession | { type: 'RECIPIENT' }>('/auth/session')
+  if (version !== sessionVersion) return
   recipientConnected.value = session.type === 'RECIPIENT'
   employee.value = session.type === 'EMPLOYEE' ? session : null
 }

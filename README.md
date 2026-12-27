@@ -84,18 +84,35 @@ flowchart TD
 
 ```powershell
 # 1. 前端单测 + 类型检查与生产构建
-Set-Location web; npm ci; node --test tests/*.test.*; npm run build
+Push-Location web
+try { npm ci && node --test tests/*.test.* && npm run build } finally { Pop-Location }
 
 # 2. 后端集成测试（真实 MySQL/Redis Testcontainers，全量 verify 或 -Dtest=<测试类>）
-Set-Location delivery; .\mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' verify
+Push-Location delivery
+try { .\mvnw.cmd -B -ntp '-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1' verify } finally { Pop-Location }
 
 # 3. Python AI 客服单测与离线评测
-Set-Location ai-agent-service; python -m pytest; python eval/run_eval.py --mode offline
+Push-Location ai-agent-service
+try { python -m pytest && python eval/run_eval.py --mode offline } finally { Pop-Location }
 
-# 4. 文档目录校验 & 容器冒烟 & 现场三场景 E2E
+# 4. 文档目录校验与独立容器冒烟
 node scripts/sync-doc-toc.mjs --check
 pwsh -File scripts/demo.ps1 -Action Smoke -WebPort 5533
 ```
+
+### 浏览器回归
+
+在仓库根目录使用独立的离线演示项目。脚本会创建合成运单，并短暂暂停该实例的 Outbox 投递。需要 Playwright 和 Chromium。若 Playwright 安装在仓库外，将 `LIVE_PLAYWRIGHT` 设为其 `index.mjs` 的绝对路径。使用已安装的 Edge 时设置 `$env:LIVE_CHANNEL = 'msedge'`。
+
+```powershell
+$env:LIVE_PROJECT = 'delivery-interview-check'
+$env:LIVE_ENV = '.env.demo-check'
+pwsh -File scripts/demo.ps1 -SetupOnly -ProjectName $env:LIVE_PROJECT -EnvFile $env:LIVE_ENV -WebPort 5595
+if ($LASTEXITCODE -ne 0) { throw '演示环境启动失败' }
+node web/tests/refinement-abc.e2e.mjs
+```
+
+脚本依次核对三票签收和凭证归属、筛选后批量签收与异常返站、恢复投递和重复消息去重。截图在 `logs/refinement-abc-screens/`。同一手机号重复登录有一分钟间隔，连续执行其他查件脚本时请留出间隔。
 
 源码本地冒烟（非容器）启动顺序：复制 `.env.example` 为 `.env` 填本地随机密码 → `docker compose up -d --wait mysql redis` → `delivery/` 执行 `.\mvnw.cmd '-Dspring-boot.run.profiles=local,identity-demo' spring-boot:run` → `web/` 执行 `npm ci && npm run dev`。
 

@@ -248,19 +248,13 @@ function isBatchEligible(item: TripParcelItem): boolean {
   return item.stage === 'OUT_FOR_DELIVERY' && item.deliveryMethod === 'HOME'
 }
 
-const eligibleDeliveryItems = computed(() =>
-  (trip.value?.items ?? []).filter(isBatchEligible),
-)
 const visibleEligibleItems = computed(() =>
   (visibleTripGroups.value.find(g => g.key === 'OUT_FOR_DELIVERY')?.items ?? []).filter(isBatchEligible),
 )
-const eligibleIdSet = computed(() => new Set(eligibleDeliveryItems.value.map(item => item.parcelId)))
-const visibleSelectedCount = computed(() =>
-  visibleEligibleItems.value.filter(item => selectedBatchIds.value.has(item.parcelId)).length,
-)
+const eligibleIdSet = computed(() => new Set(visibleEligibleItems.value.map(item => item.parcelId)))
 const allVisibleSelected = computed(() => {
   const cap = Math.min(visibleEligibleItems.value.length, BATCH_LIMIT)
-  return cap > 0 && visibleSelectedCount.value >= cap
+  return cap > 0 && selectedBatchIds.value.size >= cap
 })
 
 function pruneBatchSelection() {
@@ -313,7 +307,7 @@ function toggleBatchMode() {
 }
 
 function toggleBatchItem(item: TripParcelItem) {
-  if (batchBusy.value || batchSubmission.value || !isBatchEligible(item)) return
+  if (batchBusy.value || batchSubmission.value || !eligibleIdSet.value.has(item.parcelId)) return
   batchLimitWarning.value = ''
   const next = new Set(selectedBatchIds.value)
   if (next.has(item.parcelId)) {
@@ -351,7 +345,7 @@ function toggleSelectAllVisible() {
 async function submitBatch(operation: BatchOperation) {
   if (batchBusy.value || loading.value) return
   if (!batchSubmission.value) {
-    const picked = eligibleDeliveryItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
+    const picked = visibleEligibleItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
     if (!picked.length) return
     if (picked.length > BATCH_LIMIT) {
       batchLimitWarning.value = `已选 ${picked.length} 件，超过单次批量上限 ${BATCH_LIMIT} 件，请缩减后分批提交。`
@@ -1318,6 +1312,7 @@ function goToPage(nextPage: number) {
         <div class="delivery-tools">
           <input
             v-model="deliveryFilter"
+            :disabled="batchBusy || !!batchSubmission"
             class="delivery-filter"
             type="search"
             maxlength="64"
@@ -1325,7 +1320,7 @@ function goToPage(nextPage: number) {
             aria-label="按地址或运单号筛选待送件"
           >
           <button
-            v-if="eligibleDeliveryItems.length || batchMode || batchSubmission"
+            v-if="visibleEligibleItems.length || batchMode || batchSubmission"
             type="button"
             data-testid="toggle-batch-mode"
             :aria-pressed="batchMode"
@@ -1339,7 +1334,7 @@ function goToPage(nextPage: number) {
 
       <div v-if="batchMode" class="batch-bar" role="region" aria-label="批量作业控制栏" data-testid="batch-bar">
         <p class="batch-note">
-          批量本人签收仅适用于已交给收件人本人签收的派送中上门件；家人或门卫代收请切回单票逐票登记。单次接口上限 {{ BATCH_LIMIT }} 件。
+          筛选会取消隐藏运单的勾选。仅本人收件可批量签收，代收请逐票登记。
         </p>
         <div class="batch-bar-row">
           <label class="batch-all">

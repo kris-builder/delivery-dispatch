@@ -159,7 +159,7 @@ test('2.2 单一趟次数据源：单票领件后切批量、部分失败回单�
   assert.equal(panel.selectedBatchIds.value.has('1'), false, '成功项应退出选择')
   assert.equal(panel.selectedBatchIds.value.has('2'), true, '失败项保留可见并展示原因')
   assert.equal(panel.batchFailedByParcel.value['2'], '包裹状态已变更')
-  assert.equal(panel.eligibleDeliveryItems.value.some(i => i.parcelId === '1'), false)
+  assert.equal(panel.visibleEligibleItems.value.some(i => i.parcelId === '1'), false)
 
   // Return to single mode -> state matches refreshed server trip
   panel.toggleBatchMode()
@@ -176,6 +176,36 @@ test('2.2 单一趟次数据源：单票领件后切批量、部分失败回单�
   await flush()
   assert.equal(panel.selectedBatchIds.value.size, 0, '切换趟次后必须清空旧选择')
   assert.equal(panel.batchMode.value, false)
+})
+
+test('切换筛选后，批量签收和登记失败都只提交可见的选中件，清空筛选不恢复隐藏选择', async () => {
+  const items = [makeTripItem(1, '0008001'), makeTripItem(2, '0008002')]
+  const posts = []
+  const panel = loadCourierPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], total: 0 }
+      return { trip: { tripId: '88', items, processedItems: [] } }
+    },
+    async postJson(path, body) {
+      posts.push([path, body.items.map(item => item.parcelId)])
+      return { succeeded: body.items.map(item => item.clientEventId), failed: [] }
+    },
+  })
+  await panel.loadAll(1)
+  panel.toggleBatchMode()
+  for (const operation of ['signoffs', 'failures']) {
+    panel.toggleBatchItem(items[0])
+    panel.deliveryFilter.value = '0008002'
+    panel.toggleBatchItem(items[1])
+    await panel.submitBatch(operation)
+    assert.deepEqual(posts.at(-1), [`/staff/delivery-${operation}/batch`, ['2']])
+    panel.deliveryFilter.value = ''
+    assert.equal(panel.selectedBatchIds.value.size, 0)
+  }
+  panel.toggleSelectAllVisible()
+  panel.deliveryFilter.value = '不存在的运单'
+  await panel.submitBatch('signoffs')
+  assert.equal(posts.length, 2)
 })
 
 test('2.3 批量上限 100 条可见且超限时明确提示不静默截断，4xx 业务拒绝不入离线队列', async () => {
