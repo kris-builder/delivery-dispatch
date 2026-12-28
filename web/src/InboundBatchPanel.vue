@@ -38,6 +38,7 @@ interface Scan {
   waybillNo: string
   key: string
   quarantineKey?: string
+  autoResolved?: boolean
 }
 
 const quarantineNames = { DAMAGED: '已识别破损', MISSING_LABEL: '缺单号', UNLISTED: '清单外暂存' }
@@ -304,11 +305,11 @@ function addResult(scan: Scan, message: string, errorCode?: string | null) {
 async function sendQueued() {
   if (sending.value || blocked.value || awaitingQuarantineConfirmation.value || !queue.value.length || props.dispatcher) return
   sending.value = true
-  const path = `${root}/${selected.value}`
   let creditsChanged = false
   try {
     while (queue.value.length) {
       const scan = queue.value[0]
+      const path = `${root}/${selected.value}`
       let receipt: Receipt
       try {
         const body = scan.quarantineKey
@@ -327,6 +328,20 @@ async function sendQueued() {
           const note = reason instanceof ApiError ? reason.message : '提交结果待确认。'
           blocked.value = `${scan.waybillNo} · ${note}`
           return
+        }
+        // 扫到另一批次的应到件：自动定位对应批次并重试，免去手工选批次。
+        if (reason.status === 409 && reason.code === 'INBOUND_BATCH_MISMATCH' && !scan.autoResolved) {
+          const target = await resolveBatchForWaybill(scan.waybillNo)
+          if (target) {
+            scan.autoResolved = true
+            selected.value = target
+            try {
+              detail.value = await requestJson<BatchDetail>(`${root}/${target}`, { signal: AbortSignal.timeout(5000) })
+            } catch (refreshFailure) {
+              showError(refreshFailure)
+            }
+            continue
+          }
         }
         addResult(scan, reason.message, reason.code ?? 'REQUEST_FAILED')
         if (reason.status === 409 && reason.code === 'WAYBILL_NOT_EXPECTED' && !scan.quarantineKey) {
@@ -353,6 +368,27 @@ async function sendQueued() {
       emit('credited')
     }
   }
+}
+
+// 缓存各批次应到运单集合，扫码命中其他批次时据此自动切换（应到清单静态，可缓存）。
+const batchWaybills = new Map<string, Set<string>>()
+async function resolveBatchForWaybill(waybillNo: string): Promise<string | null> {
+  for (const batch of batches.value) {
+    if (batch.id === selected.value) continue
+    let set = batchWaybills.get(batch.id)
+    if (!set) {
+      try {
+        const candidate = await requestJson<BatchDetail>(`${root}/${batch.id}`, { signal: AbortSignal.timeout(5000) })
+        set = new Set(candidate.expected.map(line => line.waybillNo))
+        batchWaybills.set(batch.id, set)
+      } catch (reason) {
+        if (reason instanceof ApiError && reason.status === 401) emit('sessionExpired')
+        continue
+      }
+    }
+    if (set.has(waybillNo)) return batch.id
+  }
+  return null
 }
 
 function confirmUnlisted() {
