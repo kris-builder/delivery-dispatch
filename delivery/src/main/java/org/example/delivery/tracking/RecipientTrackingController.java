@@ -18,11 +18,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 class RecipientTrackingController {
     private final RecipientParcels parcels;
-    private final AiSupportFacadeService support;
+    private final RecipientBusinessContacts contacts;
 
-    RecipientTrackingController(RecipientParcels parcels, AiSupportFacadeService support) {
+    RecipientTrackingController(RecipientParcels parcels, RecipientBusinessContacts contacts) {
         this.parcels = parcels;
-        this.support = support;
+        this.contacts = contacts;
     }
 
     @GetMapping("/api/v1/me/parcels")
@@ -40,7 +40,7 @@ class RecipientTrackingController {
             // 业务联系方式随详情一起返回并刷新，保管方变化时同步更新，无需独立请求。
             var withContact = new RecipientParcels.Detail(d.parcelId(), d.waybillNo(), d.agreedMethod(), d.timeline(),
                     d.actualDelivery(), d.homeOnly(), d.recipientName(), d.maskedPhone(), d.address(),
-                    support.contact(parcelId));
+                    contacts.contact(parcelId));
             return ResponseEntity.ok(withContact);
         }
         return missingParcel();

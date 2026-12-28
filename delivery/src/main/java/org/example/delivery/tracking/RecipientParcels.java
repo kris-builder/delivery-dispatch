@@ -241,7 +241,7 @@ class RecipientParcels {
     record Detail(String parcelId, String waybillNo, String agreedMethod, List<Event> timeline,
                   DeliveryOutcomes.ActualDelivery actualDelivery, boolean homeOnly,
                   String recipientName, String maskedPhone, String address,
-                  AiSupportFacadeService.BusinessContact businessContact) {}
+                  RecipientBusinessContacts.BusinessContact businessContact) {}
     record PreferenceUpdate(boolean homeOnly) {}
     record PreferenceView(String parcelId, boolean homeOnly) {}
 }

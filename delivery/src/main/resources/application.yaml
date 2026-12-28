@@ -68,6 +68,8 @@ delivery:
     timeout-ms: ${AI_SUPPORT_TIMEOUT_MS:5000}
     scope-ttl-seconds: ${AI_SUPPORT_SCOPE_TTL_SECONDS:30}
     service-hotline: ${AI_SUPPORT_SERVICE_HOTLINE:400-800-0101}
+  recipient-contact:
+    service-hotline: ${RECIPIENT_CONTACT_SERVICE_HOTLINE:400-800-0101}
   sentinel:
     inbound-scan: &sentinel-defaults
       qps: 100
