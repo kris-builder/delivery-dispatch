@@ -38,7 +38,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ActiveProfiles("identity-demo")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "delivery.demo.temporary-password=TempPass!2026",
-        "delivery.ai-support.enabled=false",
         "delivery.rocketmq.enabled=false",
         "delivery.sentinel.inbound-scan.qps=2000",
         "delivery.sentinel.tracking-recipient.qps=2000",

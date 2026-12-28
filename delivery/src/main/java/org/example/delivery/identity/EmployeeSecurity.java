@@ -84,9 +84,6 @@ class EmployeeSecurity {
                         auth.requestMatchers(request -> request.getDispatcherType() == DispatcherType.ASYNC
                                 && request.getRequestURI().equals(request.getContextPath() + "/api/v1/staff/me/intercept-events")
                                 && Boolean.TRUE.equals(request.getAttribute("courierInterceptStreamAdmitted"))).permitAll()
-                        .requestMatchers(request -> request.getDispatcherType() == DispatcherType.ASYNC
-                                && request.getMethod().equals("POST")
-                                && Boolean.TRUE.equals(request.getAttribute("recipientAiSupportStreamAdmitted"))).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf", "/api/v1/system/health",
                                 "/api/v1/system/health/readiness").permitAll();
                         if (!prod) {
@@ -102,7 +99,6 @@ class EmployeeSecurity {
                         .access((authentication, request) -> new AuthorizationDecision(
                                 authentication.get().getPrincipal() instanceof EmployeePrincipal employee
                                         && "NETWORK_DISPATCHER".equals(employee.role())))
-                        .requestMatchers(HttpMethod.GET, "/api/v1/internal/ai-support/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/employee-auth/login")
                         .access((authentication, request) -> new AuthorizationDecision(
                                 !(authentication.get().getPrincipal() instanceof RecipientPrincipal)))

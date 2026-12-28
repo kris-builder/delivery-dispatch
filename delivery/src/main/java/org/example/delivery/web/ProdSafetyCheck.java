@@ -83,30 +83,10 @@ public class ProdSafetyCheck implements InitializingBean {
         if (!dbPassword.isEmpty() && isWeakOrPlaceholder(dbPassword)) {
             throw new IllegalStateException("prod profile 检测到弱密码或占位数据库密码，请通过环境变量显式配置强口令。");
         }
-        String internal = environment.getProperty("delivery.ai-support.internal-token", "").trim();
-        if ("local-ai-internal-token".equals(internal) || isPlaceholder(internal)) {
-            throw new IllegalStateException("prod profile 检测到默认内部服务令牌，请通过环境变量显式配置。");
-        }
-        String scopeSecret = environment.getProperty("delivery.ai-support.scope-secret", "").trim();
-        if ("local-ai-scope-secret".equals(scopeSecret) || isPlaceholder(scopeSecret)) {
-            throw new IllegalStateException("prod profile 检测到默认 AI 作用域签名密钥，请通过环境变量显式配置。");
-        }
-        if (environment.getProperty("delivery.ai-support.enabled", Boolean.class, false)) {
-            if (internal.isBlank()) {
-                throw new IllegalStateException("prod profile 启用 AI 客服时必须配置 INTERNAL_SERVICE_TOKEN。");
-            }
-            if (scopeSecret.isBlank()) {
-                throw new IllegalStateException("prod profile 启用 AI 客服时必须配置 AI_SUPPORT_SCOPE_SECRET。");
-            }
-        }
     }
 
     private static boolean isWeakOrPlaceholder(String value) {
         String lower = value.toLowerCase(Locale.ROOT);
         return WEAK_PASSWORDS.contains(lower) || lower.startsWith("replace-with-");
-    }
-
-    private static boolean isPlaceholder(String value) {
-        return value.toLowerCase(Locale.ROOT).startsWith("replace-with-");
     }
 }

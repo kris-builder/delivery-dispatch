@@ -60,14 +60,6 @@ logging:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS,Asia/Shanghai} %-5level [%thread] %logger{36} [traceId=%X{traceId:-}] - %msg%n"
 
 delivery:
-  ai-support:
-    enabled: ${AI_SUPPORT_ENABLED:false}
-    base-url: ${AI_SUPPORT_BASE_URL:http://127.0.0.1:18081}
-    internal-token: ${INTERNAL_SERVICE_TOKEN:}
-    scope-secret: ${AI_SUPPORT_SCOPE_SECRET:}
-    timeout-ms: ${AI_SUPPORT_TIMEOUT_MS:5000}
-    scope-ttl-seconds: ${AI_SUPPORT_SCOPE_TTL_SECONDS:30}
-    service-hotline: ${AI_SUPPORT_SERVICE_HOTLINE:400-800-0101}
   recipient-contact:
     service-hotline: ${RECIPIENT_CONTACT_SERVICE_HOTLINE:400-800-0101}
   sentinel:
@@ -83,8 +75,6 @@ delivery:
     webhook-intercept:
       <<: *sentinel-defaults
     settlement-query:
-      <<: *sentinel-defaults
-    ai-support:
       <<: *sentinel-defaults
     pickup-verify:
       <<: *sentinel-defaults
