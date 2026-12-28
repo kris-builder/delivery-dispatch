@@ -207,21 +207,43 @@ class CourierTripLifecycle {
 
         String finalAuthStatus = authOpt.map(LockedAuthorization::status).orElse(null);
         String finalAuthVersion = authOpt.map(a -> Long.toString(a.version())).orElse(null);
+        String earliestPickupDateText = null;
         if (deferNextDay) {
-            int revoked = jdbc.sql("""
-                    UPDATE parcel_authorization
-                    SET status = 'REVOKED', version = version + 1
-                    WHERE parcel_id = :parcel AND status = 'USED'
-                    """).param("parcel", parcel.id()).update();
-            if (revoked == 1 && authOpt.isPresent()) {
-                finalAuthStatus = "REVOKED";
-                finalAuthVersion = Long.toString(authOpt.get().version() + 1);
+            boolean hasIntercept = intercepts.hasOpenIntercept(parcel.id());
+            if (!hasIntercept
+                    && authOpt.isPresent()
+                    && "HOME_PICKUP".equals(authOpt.get().kind())
+                    && "USED".equals(authOpt.get().status())
+                    && authOpt.get().unitId() == unitId
+                    && authOpt.get().authorizedWorkerId() == workerId
+                    && authOpt.get().source().equals(receivedSource)) {
+                LocalDate earliestDate = now.toLocalDate().plusDays(1);
+                long nextAuthVersion = authOpt.get().version() + 1;
+                jdbc.sql("""
+                        UPDATE parcel_authorization
+                        SET status = 'ACTIVE', earliest_pickup_date = :earliestDate, version = :nextVersion
+                        WHERE parcel_id = :parcel AND status = 'USED'
+                        """).param("earliestDate", earliestDate).param("nextVersion", nextAuthVersion)
+                        .param("parcel", parcel.id()).update();
+                finalAuthStatus = "ACTIVE";
+                finalAuthVersion = Long.toString(nextAuthVersion);
+                earliestPickupDateText = earliestDate.toString();
+            } else if (hasIntercept) {
+                int revoked = jdbc.sql("""
+                        UPDATE parcel_authorization
+                        SET status = 'REVOKED', earliest_pickup_date = NULL, version = version + 1
+                        WHERE parcel_id = :parcel AND status = 'USED'
+                        """).param("parcel", parcel.id()).update();
+                if (revoked == 1 && authOpt.isPresent()) {
+                    finalAuthStatus = "REVOKED";
+                    finalAuthVersion = Long.toString(authOpt.get().version() + 1);
+                }
             }
         } else if (restoreAuth) {
             long nextAuthVersion = authOpt.get().version() + 1;
             jdbc.sql("""
                     UPDATE parcel_authorization
-                    SET status = 'ACTIVE', version = :nextVersion
+                    SET status = 'ACTIVE', earliest_pickup_date = NULL, version = :nextVersion
                     WHERE parcel_id = :parcel
                     """).param("nextVersion", nextAuthVersion).param("parcel", parcel.id()).update();
             finalAuthStatus = "ACTIVE";
@@ -239,6 +261,9 @@ class CourierTripLifecycle {
         if (finalAuthStatus != null) {
             details.put("authorizationStatus", finalAuthStatus);
             details.put("authorizationVersion", finalAuthVersion);
+        }
+        if (earliestPickupDateText != null) {
+            details.put("earliestPickupDate", earliestPickupDateText);
         }
         long closedEventId = events.writeEvent(employee, parcel.id(), operation.id(), now,
                 EVENT_LOAD_RETURNED, details);
@@ -285,7 +310,8 @@ class CourierTripLifecycle {
                 Long.toString(latest.receivedEventId()),
                 Long.toString(closedEventId),
                 pickedUpCount,
-                reasonCode);
+                reasonCode,
+                earliestPickupDateText);
         LoadReturnOperation response = new LoadReturnOperation(200, result);
         operations.completeOperation(operation.id(), response, now);
         return response;
@@ -432,14 +458,17 @@ class CourierTripLifecycle {
                                                           LockedParcel parcel, LockedAuthorization auth,
                                                           LockedTripParcel latest, long operationId) {
         var closedEvent = jdbc.sql("""
-                SELECT occurred_at, actor_employee_id, JSON_UNQUOTE(JSON_EXTRACT(details, '$.reasonCode')) AS reason_code
+                SELECT occurred_at, actor_employee_id,
+                       JSON_UNQUOTE(JSON_EXTRACT(details, '$.reasonCode')) AS reason_code,
+                       JSON_UNQUOTE(JSON_EXTRACT(details, '$.earliestPickupDate')) AS earliest_pickup_date
                 FROM parcel_event
                 WHERE id = :eventId
                 """).param("eventId", latest.closedEventId())
                 .query((row, index) -> new EventStamp(
                         BeijingTime.fromDatabase(row.getObject("occurred_at", LocalDateTime.class)),
                         row.getString("actor_employee_id"),
-                        row.getString("reason_code")))
+                        row.getString("reason_code"),
+                        row.getString("earliest_pickup_date")))
                 .single();
         int pickedUpCount = queries.countActiveTripParcels(trip.id());
         Area area = parcel.addressAreaId() == null ? null
@@ -467,7 +496,9 @@ class CourierTripLifecycle {
                 Long.toString(latest.closedEventId()),
                 pickedUpCount,
                 closedEvent.reasonCode() == null || closedEvent.reasonCode().isBlank()
-                        ? REASON_LOAD_RETURN : closedEvent.reasonCode());
+                        ? REASON_LOAD_RETURN : closedEvent.reasonCode(),
+                closedEvent.earliestPickupDate() == null || "null".equals(closedEvent.earliestPickupDate())
+                        ? null : closedEvent.earliestPickupDate());
         LoadReturnOperation response = new LoadReturnOperation(200, result);
         operations.completeOperation(operationId, response, BeijingTime.now());
         return response;
@@ -546,5 +577,6 @@ class CourierTripLifecycle {
                                         LocalDateTime openedAt, long version) {}
     private record LockedTripParcel(long id, long receivedEventId, Long closedEventId, String outcome) {}
     private record LockedTripParcelSummary(long id, long parcelId, Long closedEventId, String outcome) {}
-    private record EventStamp(OffsetDateTime occurredAt, String actorEmployeeId, String reasonCode) {}
+    private record EventStamp(OffsetDateTime occurredAt, String actorEmployeeId, String reasonCode,
+                              String earliestPickupDate) {}
 }

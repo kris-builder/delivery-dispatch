@@ -102,11 +102,11 @@ public class HomePickupAuthorizations {
                            long operation, LocalDateTime now, LocalDateTime validUntil, boolean automatic) {
         jdbc.sql("""
                 INSERT INTO parcel_authorization
-                    (parcel_id, kind, status, unit_id, authorized_worker_id, shift_id, release_id, auto_operation_id, valid_until)
-                VALUES (:parcel, 'HOME_PICKUP', 'ACTIVE', :unit, :worker, :shift, :release, :autoOperation, :until)
+                    (parcel_id, kind, status, unit_id, authorized_worker_id, shift_id, release_id, auto_operation_id, valid_until, earliest_pickup_date)
+                VALUES (:parcel, 'HOME_PICKUP', 'ACTIVE', :unit, :worker, :shift, :release, :autoOperation, :until, NULL)
                 ON DUPLICATE KEY UPDATE kind = 'HOME_PICKUP', status = 'ACTIVE', unit_id = :unit,
                     authorized_worker_id = :worker, shift_id = :shift, release_id = :release, valid_until = :until,
-                    auto_operation_id = :autoOperation, target_unit_id = NULL, transfer_item_id = NULL,
+                    auto_operation_id = :autoOperation, earliest_pickup_date = NULL, target_unit_id = NULL, transfer_item_id = NULL,
                     version = parcel_authorization.version + 1
                 """).param("parcel", parcel).param("unit", employee.unitId()).param("worker", worker)
                 .param("shift", shift).param("release", release).param("autoOperation", automatic ? operation : null)

@@ -34,6 +34,8 @@ class WaybillLookup {
             FROM parcel p
             LEFT JOIN inbound_receipt r ON r.active_parcel_id = p.id
             LEFT JOIN inbound_batch b ON b.id = r.batch_id AND b.network_id = p.network_id
+            LEFT JOIN parcel_authorization pa ON pa.parcel_id = p.id AND pa.kind = 'HOME_PICKUP' AND pa.status <> 'REVOKED'
+            LEFT JOIN worker_profile aw ON aw.id = pa.authorized_worker_id AND aw.unit_id = p.network_id
             """ + HOLDER_JOINS + " WHERE p.network_id = :unit ";
     private static final String READY = """
             p.stage = 'AT_PICKUP_STATION' AND EXISTS (
@@ -66,8 +68,12 @@ class WaybillLookup {
             END AS holder_name
             """;
     private static final String SELECT = """
-            SELECT p.id, p.waybill_no, p.address_area_id, p.address_area_name, p.pending_area_reason, p.stage,
-                   r.received_at, b.id AS batch_id, b.source_batch_no, p.recipient_name, p.recipient_phone,
+            SELECT p.id, p.waybill_no, p.version AS parcel_version, p.address_area_id, p.address_area_name,
+                   p.pending_area_reason, p.stage, r.received_at, b.id AS batch_id, b.source_batch_no,
+                   p.recipient_name, p.recipient_phone,
+                   pa.authorized_worker_id AS assignee_worker_id, aw.display_name AS assignee_worker_name,
+                   pa.status AS assignee_auth_status, pa.version AS assignee_auth_version,
+                   pa.earliest_pickup_date,
             """ + DISPLAY_STATE + " AS display_state, " + HOLDER + ", " + ParcelReadFields.ADDRESS;
     private static final String EVENT_SCOPE = """
             (e.actor_unit_id = p.network_id OR EXISTS (
@@ -257,7 +263,8 @@ class WaybillLookup {
         return parcels.stream().map(p -> new Result(Long.toString(p.id()), p.waybillNo(), p.status(),
                 p.firstReceivedAt(), p.receivedBatch(), p.area(), p.pendingAreaReason(),
                 expected.getOrDefault(p.id(), List.of()), events.getOrDefault(p.id(), List.of()),
-                p.recipientName(), p.maskedPhone(), p.address(), eta.get(p.id()), p.displayState(), p.holder())).toList();
+                p.recipientName(), p.maskedPhone(), p.address(), eta.get(p.id()), p.displayState(), p.holder(),
+                Long.toString(p.parcelVersion()), p.assignee())).toList();
     }
 
     private static Parcel parcel(ResultSet row, int index) throws SQLException {
@@ -265,13 +272,21 @@ class WaybillLookup {
         String batch = row.getString("batch_id");
         String area = row.getString("address_area_id");
         String reason = row.getString("pending_area_reason");
-        return new Parcel(row.getLong("id"), row.getString("waybill_no"), row.getString("stage"),
+        String assigneeId = row.getString("assignee_worker_id");
+        LocalDate earliest = row.getObject("earliest_pickup_date", LocalDate.class);
+        Assignee assignee = assigneeId == null ? null : new Assignee(
+                assigneeId, row.getString("assignee_worker_name"),
+                row.getString("assignee_auth_status"), row.getString("assignee_auth_version"),
+                earliest == null ? null : earliest.toString());
+        return new Parcel(row.getLong("id"), row.getString("waybill_no"), row.getLong("parcel_version"),
+                row.getString("stage"),
                 received == null ? null : BeijingTime.fromDatabase(received),
                 batch == null ? null : new Batch(batch, row.getString("source_batch_no")),
                 received == null || area == null ? null : new ReceiptArea(area, row.getString("address_area_name")),
                 received == null || reason == null ? null : PendingReason.valueOf(reason),
                 row.getString("recipient_name"), ParcelReadFields.maskedPhone(row.getString("recipient_phone")),
-                row.getString("parcel_address"), DisplayState.valueOf(row.getString("display_state")), holder(row));
+                row.getString("parcel_address"), DisplayState.valueOf(row.getString("display_state")), holder(row),
+                assignee);
     }
 
     private static Holder holder(ResultSet row) throws SQLException {
@@ -305,10 +320,13 @@ class WaybillLookup {
     record WorkItem(String waybillNo, DisplayState displayState, Holder holder, String lastEventType,
                     OffsetDateTime lastEventAt) {}
     record Holder(String kind, String name) {}
+    record Assignee(String workerId, String workerName, String authorizationStatus, String authorizationVersion,
+                    String earliestPickupDate) {}
     enum Status { EXPECTED, PENDING_AREA, RECEIVED, QUARANTINED, RETURNED_UPSTREAM, DAMAGED_CLOSED }
-    private record Parcel(long id, String waybillNo, String stage, OffsetDateTime firstReceivedAt, Batch receivedBatch,
-                          ReceiptArea area, PendingReason pendingAreaReason, String recipientName, String maskedPhone,
-                          String address, DisplayState displayState, Holder holder) {
+    private record Parcel(long id, String waybillNo, long parcelVersion, String stage, OffsetDateTime firstReceivedAt,
+                          Batch receivedBatch, ReceiptArea area, PendingReason pendingAreaReason, String recipientName,
+                          String maskedPhone, String address, DisplayState displayState, Holder holder,
+                          Assignee assignee) {
         Status status() {
             return switch (stage) {
                 case "QUARANTINED" -> Status.QUARANTINED;
@@ -323,6 +341,6 @@ class WaybillLookup {
     record Result(String parcelId, String waybillNo, Status status, OffsetDateTime firstReceivedAt, Batch receivedBatch,
                   ReceiptArea area, PendingReason pendingAreaReason, List<Batch> expectedBatches, List<Event> events,
                   String recipientName, String maskedPhone, String address, RouteEstimates.EstimateView estimate,
-                  DisplayState displayState, Holder holder) {}
+                  DisplayState displayState, Holder holder, String parcelVersion, Assignee assignee) {}
     record Page(List<Result> items, int page, int pageSize, long total) {}
 }

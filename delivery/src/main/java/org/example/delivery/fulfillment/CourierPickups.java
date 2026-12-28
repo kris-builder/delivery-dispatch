@@ -45,6 +45,7 @@ public class CourierPickups {
             WHERE a.kind = 'HOME_PICKUP'
               AND a.status = 'ACTIVE'
               AND a.unit_id = :unit
+              AND (a.earliest_pickup_date IS NULL OR a.earliest_pickup_date <= :today)
               AND EXISTS (
                   SELECT 1
                   FROM duty_shift ds
@@ -242,6 +243,9 @@ public class CourierPickups {
         queries.requireLockedActiveCourier(workerId, unitId);
         LocalDateTime preTripNow = BeijingTime.now();
         LocalDate preTripDay = preTripNow.toLocalDate();
+        if (auth.earliestPickupDate() != null && preTripDay.isBefore(auth.earliestPickupDate())) {
+            throw deferredUntilNextDay(auth.earliestPickupDate());
+        }
         long activeShiftId = queries.lockDailyOnDutyShiftForShare(unitId, workerId, preTripDay)
                 .orElseThrow(CourierPickups::expiredAuthorization);
 
@@ -254,6 +258,9 @@ public class CourierPickups {
         LocalDateTime now = BeijingTime.now();
         if (!now.toLocalDate().equals(preTripDay)) {
             throw expiredAuthorization();
+        }
+        if (auth.earliestPickupDate() != null && now.toLocalDate().isBefore(auth.earliestPickupDate())) {
+            throw deferredUntilNextDay(auth.earliestPickupDate());
         }
         if (!trip.created() && wasLoadReturnedInTrip(trip.tripId(), parcel.id())) {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "TRIP_LOAD_RETURNED_PARCEL_CONFLICT",
@@ -275,7 +282,7 @@ public class CourierPickups {
         long nextAuthVersion = auth.version() + 1;
         jdbc.sql("""
                 UPDATE parcel_authorization
-                SET status = 'USED', version = :nextVersion
+                SET status = 'USED', earliest_pickup_date = NULL, version = :nextVersion
                 WHERE parcel_id = :parcel
                 """).param("nextVersion", nextAuthVersion).param("parcel", parcel.id()).update();
 
@@ -465,6 +472,11 @@ public class CourierPickups {
                 "当前班次或领件授权已失效，无法领件。");
     }
 
+    private static ApiProblems.Failure deferredUntilNextDay(LocalDate earliestDate) {
+        return new ApiProblems.Failure(HttpStatus.CONFLICT, "PICKUP_DEFERRED_UNTIL_NEXT_DAY",
+                "该运单已留仓待次日派送，最早可领日期为 " + earliestDate + "。");
+    }
+
     private static ApiProblems.Failure stateConflict() {
         return new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT",
                 "该运单当前状态不满足领件条件，请核对网点台账。");
@@ -482,7 +494,10 @@ public class CourierPickups {
     public record PickupItem(String parcelId, String waybillNo, String authorizationVersion, String releaseId,
                              String shiftId, String shiftCode, Area area, String deliveryMethod,
                              String homeAddress, OffsetDateTime validUntil) {}
-    public record PickupItemPage(List<PickupItem> items, int page, int pageSize, long total) {}
+    public record DeferredItem(String parcelId, String waybillNo, Area area, String homeAddress,
+                               String earliestPickupDate) {}
+    public record PickupItemPage(List<PickupItem> items, int page, int pageSize, long total,
+                                 long deferredTotal, List<DeferredItem> deferredItems) {}
     public record TripParcelItem(String tripParcelId, String parcelId, String waybillNo, Area area,
                                  String deliveryMethod, String homeAddress, String stage,
                                  OffsetDateTime pickedUpAt, String receivedEventId, int attemptCount, String outcome,
@@ -503,7 +518,7 @@ public class CourierPickups {
                                    String parcelVersion, String authorizationStatus, String authorizationVersion,
                                    boolean authorizationRestored, OffsetDateTime returnedAt, String returnedBy,
                                    String receivedEventId, String closedEventId, int pickedUpCount,
-                                   String reasonCode) {}
+                                   String reasonCode, String earliestPickupDate) {}
     public record LoadReturnOperation(int status, LoadReturnResult result) {}
     public record TripClosureResult(String status, String tripId, String originUnitId, String workerId,
                                     String shiftId, String shiftCode, OffsetDateTime openedAt,

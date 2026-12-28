@@ -1012,17 +1012,16 @@ class CourierTripClosureHttpTests {
     }
 
     @Test
-    void defersNextDayByRevokingUsedAuthorizationAllowsReauthorizationOnNextShiftAndClosesTrip() throws Exception {
+    void defersNextDayPreservingAssigneeAndEarliestPickupDateAndClosesTrip() throws Exception {
         String deferWaybill = "000726070081";
         String failedWaybill = "000726070082";
+        java.time.LocalDate today = BeijingTime.today();
+        java.time.LocalDate tomorrow = today.plusDays(1);
         releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
                 Map.of("waybillNo", deferWaybill, "street", "江岸关趟街", "community", "关趟东区小区"),
                 Map.of("waybillNo", failedWaybill, "street", "江岸关趟街", "community", "关趟东区小区")));
-        String batchId = jdbc.sql("""
-                SELECT CAST(r.batch_id AS CHAR) FROM inbound_receipt r JOIN parcel p ON p.id = r.parcel_id
-                WHERE p.waybill_no = :waybill AND r.voided_at IS NULL
-                """).param("waybill", deferWaybill).query(String.class).single();
-        String nextShiftId = null;
+        String nextShiftId = createShiftForDate("JIANGAN-DEMO", "TC-NEXT-DAY-" + seq.getAndIncrement(),
+                tomorrow, List.of("courier-chen"));
 
         try (var chen = login(port, "tc-chen-acc"); var operator = login(port, "operator-xu");
              var dispatcher = login(port, "dispatcher-zhou")) {
@@ -1045,7 +1044,7 @@ class CourierTripClosureHttpTests {
                     Map.of("waybillNo", failedWaybill, "reasonCode", "DEFER_NEXT_DAY"),
                     chen.csrf(), "tc-defer-on-failed")).path("code").asText());
 
-            // Mark first parcel as DEFER_NEXT_DAY: returns custody to NETWORK/IN_STATION and revokes USED authorization.
+            // Mark first parcel as DEFER_NEXT_DAY: returns custody to NETWORK/IN_STATION, keeps ACTIVE assignee with earliest_pickup_date = tomorrow.
             var deferred = expect(200, chen.post(loadReturnPath(tripId),
                     Map.of("waybillNo", deferWaybill, "reasonCode", "DEFER_NEXT_DAY"),
                     chen.csrf(), "tc-defer-81"));
@@ -1054,8 +1053,9 @@ class CourierTripClosureHttpTests {
             assertEquals("IN_STATION", deferred.path("parcelStage").asText());
             assertEquals("NETWORK", deferred.path("holderKind").asText());
             assertFalse(deferred.path("authorizationRestored").asBoolean());
-            assertEquals("REVOKED", deferred.path("authorizationStatus").asText());
+            assertEquals("ACTIVE", deferred.path("authorizationStatus").asText());
             assertEquals("2", deferred.path("authorizationVersion").asText());
+            assertEquals(tomorrow.toString(), deferred.path("earliestPickupDate").asText());
 
             // Same key replays identically; mutating reasonCode under same key is rejected.
             assertEquals(deferred, expect(200, chen.post(loadReturnPath(tripId),
@@ -1065,13 +1065,15 @@ class CourierTripClosureHttpTests {
                     Map.of("waybillNo", deferWaybill, "reasonCode", "LOAD_RETURN"),
                     chen.csrf(), "tc-defer-81")).path("code").asText());
 
-            // Verify MySQL state: custody back to NETWORK/IN_STATION, auth REVOKED, event reasonCode persisted, no attempt/fee.
+            // Verify MySQL state: custody back to NETWORK/IN_STATION, auth ACTIVE with earliest_pickup_date = tomorrow, no attempt/fee.
             assertEquals("IN_STATION", jdbc.sql("SELECT stage FROM parcel WHERE id = :id")
                     .param("id", deferParcelId).query(String.class).single());
             assertEquals("NETWORK", jdbc.sql("SELECT holder_kind FROM parcel WHERE id = :id")
                     .param("id", deferParcelId).query(String.class).single());
-            assertEquals("REVOKED", jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :id")
+            assertEquals("ACTIVE", jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :id")
                     .param("id", deferParcelId).query(String.class).single());
+            assertEquals(tomorrow, jdbc.sql("SELECT earliest_pickup_date FROM parcel_authorization WHERE parcel_id = :id")
+                    .param("id", deferParcelId).query(java.time.LocalDate.class).single());
             assertEquals("DEFER_NEXT_DAY", jdbc.sql("""
                     SELECT JSON_UNQUOTE(JSON_EXTRACT(details, '$.reasonCode')) FROM parcel_event
                     WHERE parcel_id = :id AND event_type = 'COURIER_LOAD_RETURNED' ORDER BY id DESC LIMIT 1
@@ -1090,50 +1092,168 @@ class CourierTripClosureHttpTests {
             assertEquals(2, closed.path("settledParcelCount").asInt());
             assertEquals(1, closed.path("loadReturnedCount").asInt());
 
-            // Deferred parcel does NOT pop back into current-shift pickup items after closure.
-            assertFalse(expect(200, chen.get(PICKUP_ITEMS)).path("items").findValues("waybillNo").stream()
+            // Deferred parcel does NOT pop into today's pickup items, appears in deferredItems, and same-day scan is rejected.
+            var todayList = expect(200, chen.get(PICKUP_ITEMS));
+            assertFalse(todayList.path("items").findValues("waybillNo").stream()
                     .map(JsonNode::asText).anyMatch(deferWaybill::equals));
+            assertTrue(todayList.path("deferredItems").findValues("waybillNo").stream()
+                    .map(JsonNode::asText).anyMatch(deferWaybill::equals));
+            assertEquals("PICKUP_DEFERRED_UNTIL_NEXT_DAY", expect(409, chen.post(PICKUPS,
+                    Map.of("waybillNo", deferWaybill), chen.csrf(), "tc-defer-same-day-rescan")).path("code").asText());
 
             // Cross-domain consistency audit remains completely healthy for the deferred parcel.
             var audit = expect(200, dispatcher.get("/staff/consistency/audit?waybillNo=" + deferWaybill));
             assertTrue(audit.path("healthy").asBoolean());
             assertEquals(0, audit.path("errorCount").asInt());
 
-            // Next shift can re-authorize and release the deferred parcel cleanly, and courier can pick it up again.
-            nextShiftId = createActiveShift("JIANGAN-DEMO", "TC-NEXT-DAY-" + seq.getAndIncrement(),
-                    List.of("courier-chen"));
-            var nowText = BeijingTime.fromDatabase(BeijingTime.now()).toString();
-            var nextPlan = expect(201, dispatcher.post(PLANS,
-                    Map.of("batchId", batchId, "shiftId", nextShiftId, "at", nowText), dispatcher.csrf()));
-            Map<String, String> targetSelection = null;
-            for (var group : nextPlan.path("groups")) {
-                for (var item : group.path("items")) {
-                    if (deferWaybill.equals(item.path("waybillNo").asText())) {
-                        targetSelection = Map.of(
-                                "parcelId", item.path("parcelId").asText(),
-                                "expectedParcelVersion", item.path("parcelVersion").asText());
-                    }
-                }
-            }
-            assertNotNull(targetSelection, "Deferred parcel should appear in next shift draft candidates");
-            expect(200, dispatcher.post(PLANS + "/" + nextPlan.path("id").asText() + "/releases",
-                    Map.of("expectedVersion", "0", "items", List.of(targetSelection)),
-                    dispatcher.csrf(), "tc-defer-release-next"));
-            assertEquals("ACTIVE", jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :id")
-                    .param("id", deferParcelId).query(String.class).single());
-            assertEquals(nextShiftId, jdbc.sql("SELECT CAST(shift_id AS CHAR) FROM parcel_authorization WHERE parcel_id = :id")
-                    .param("id", deferParcelId).query(String.class).single());
-
+            // Advance Beijing clock across midnight WITHOUT creating/releasing any new plan or touching parcel_authorization.
+            BeijingTime.useFixedClock(tomorrow.atTime(8, 30));
+            assertTrue(expect(200, chen.get(PICKUP_ITEMS)).path("items").findValues("waybillNo").stream()
+                    .map(JsonNode::asText).anyMatch(deferWaybill::equals));
             var nextPickup = expect(201, chen.post(PICKUPS,
                     Map.of("waybillNo", deferWaybill), chen.csrf(), "tc-defer-repick-next"));
             assertTrue(nextPickup.path("tripCreated").asBoolean());
             assertEquals(nextShiftId, nextPickup.path("shiftId").asText());
         } finally {
+            BeijingTime.resetClock();
             closeOpenTrips();
-            if (nextShiftId != null) {
-                jdbc.sql("DELETE FROM shift_member WHERE shift_id = :shift").param("shift", nextShiftId).update();
-            }
+            jdbc.sql("DELETE FROM shift_member WHERE shift_id = :shift").param("shift", nextShiftId).update();
         }
+    }
+
+    @Test
+    void fiveDeferredParcelsReappearNextDayWithoutReleasingPlanAndRespectLeaveAndAreaChange() throws Exception {
+        java.time.LocalDate dayD = BeijingTime.today().plusDays(20);
+        java.time.LocalDate dayD1 = dayD.plusDays(1);
+        java.time.LocalDate dayD2 = dayD.plusDays(2);
+        String shiftD = createShiftForDate("JIANGAN-DEMO", "DEFER5-D", dayD, List.of("courier-chen", "courier-liu"));
+        String shiftD1 = createShiftForDate("JIANGAN-DEMO", "DEFER5-D1", dayD1, List.of("courier-chen", "courier-liu"));
+        String shiftD2 = createShiftForDate("JIANGAN-DEMO", "DEFER5-D2", dayD2, List.of("courier-chen", "courier-liu"));
+        List<String> waybills = List.of("000726079101", "000726079102", "000726079103", "000726079104", "000726079105");
+        Long originalEastWorkerId = jdbc.sql("""
+                SELECT d.worker_id FROM area_duty d JOIN delivery_area a ON a.id = d.area_id
+                JOIN org_unit u ON u.id = a.network_id
+                WHERE u.code = 'JIANGAN-DEMO' AND a.code = 'EAST'
+                """).query(Long.class).single();
+        Long liuWorkerId = jdbc.sql("""
+                SELECT w.id FROM worker_profile w JOIN org_unit u ON u.id = w.unit_id
+                WHERE u.code = 'JIANGAN-DEMO' AND w.worker_no = 'courier-liu'
+                """).query(Long.class).single();
+
+        try (var chen = login(port, "tc-chen-acc"); var liu = login(port, "tc-liu-acc")) {
+            BeijingTime.useFixedClock(dayD.atTime(9, 0));
+            releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", shiftD,
+                    waybills.stream().map(wb -> Map.of("waybillNo", wb, "street", "江岸关趟街", "community", "关趟东区小区")).toList());
+
+            // Day D: Chen picks up all 5 parcels, defers all 5, and closes the trip.
+            String tripD = null;
+            for (String wb : waybills) {
+                var picked = expect(201, chen.post(PICKUPS, Map.of("waybillNo", wb), chen.csrf(), "d5-pick-" + wb));
+                tripD = picked.path("tripId").asText();
+            }
+            for (String wb : waybills) {
+                var def = expect(200, chen.post(loadReturnPath(tripD),
+                        Map.of("waybillNo", wb, "reasonCode", "DEFER_NEXT_DAY"), chen.csrf(), "d5-defer-" + wb));
+                assertEquals("ACTIVE", def.path("authorizationStatus").asText());
+                assertEquals(dayD1.toString(), def.path("earliestPickupDate").asText());
+            }
+            expect(200, chen.post(closurePath(tripD), Map.of("expectedVersion", "0"), chen.csrf(), "d5-close-d"));
+
+            // Day D: re-scanning any deferred parcel fails; none in today's items, all 5 in deferredItems.
+            assertEquals("PICKUP_DEFERRED_UNTIL_NEXT_DAY", expect(409, chen.post(PICKUPS,
+                    Map.of("waybillNo", waybills.get(0)), chen.csrf(), "d5-same-day-fail")).path("code").asText());
+            var dList = expect(200, chen.get(PICKUP_ITEMS));
+            assertEquals(0, dList.path("items").findValues("waybillNo").stream()
+                    .map(JsonNode::asText).filter(waybills::contains).count());
+            assertEquals(5, dList.path("deferredItems").findValues("waybillNo").stream()
+                    .map(JsonNode::asText).filter(waybills::contains).count());
+
+            // Change EAST area regular courier to Liu — existing assignments must NOT be overwritten.
+            jdbc.sql("""
+                    UPDATE area_duty d JOIN delivery_area a ON a.id = d.area_id JOIN org_unit u ON u.id = a.network_id
+                    SET d.worker_id = :liu WHERE u.code = 'JIANGAN-DEMO' AND a.code = 'EAST'
+                    """).param("liu", liuWorkerId).update();
+
+            // Advance clock across Beijing midnight to Day D+1 (NO plan creation, NO auth write, NO seed).
+            // Variant: Chen is ON_LEAVE on D+1 -> assignee stays Chen, Chen cannot pick up, Liu cannot see them.
+            jdbc.sql("""
+                    UPDATE shift_member m JOIN worker_profile w ON w.id = m.worker_id
+                    SET m.duty_status = 'ON_LEAVE' WHERE m.shift_id = :shift AND w.worker_no = 'courier-chen'
+                    """).param("shift", shiftD1).update();
+            BeijingTime.useFixedClock(dayD1.atTime(8, 30));
+            assertEquals(0, expect(200, chen.get(PICKUP_ITEMS)).path("items").findValues("waybillNo").stream()
+                    .map(JsonNode::asText).filter(waybills::contains).count());
+            assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, chen.post(PICKUPS,
+                    Map.of("waybillNo", waybills.get(0)), chen.csrf(), "d5-d1-leave-fail")).path("code").asText());
+            assertEquals(0, expect(200, liu.get(PICKUP_ITEMS)).path("items").findValues("waybillNo").stream()
+                    .map(JsonNode::asText).filter(waybills::contains).count());
+            assertEquals(5, jdbc.sql("""
+                    SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id = a.parcel_id
+                    WHERE p.waybill_no IN (:wbs) AND a.authorized_worker_id = :chen AND a.status = 'ACTIVE'
+                    """).param("wbs", waybills).param("chen", originalEastWorkerId).query(Integer.class).single());
+
+            // Advance clock to Day D+2 where Chen is ON_DUTY -> all 5 automatically appear in Chen's pickup list.
+            BeijingTime.useFixedClock(dayD2.atTime(8, 30));
+            var d2ChenList = expect(200, chen.get(PICKUP_ITEMS)).path("items").findValues("waybillNo").stream()
+                    .map(JsonNode::asText).filter(waybills::contains).toList();
+            assertEquals(5, d2ChenList.size());
+            assertEquals(0, expect(200, liu.get(PICKUP_ITEMS)).path("items").findValues("waybillNo").stream()
+                    .map(JsonNode::asText).filter(waybills::contains).count());
+
+            // Custody is still NETWORK before actual scan.
+            assertEquals(5, jdbc.sql("SELECT COUNT(*) FROM parcel WHERE waybill_no IN (:wbs) AND holder_kind = 'NETWORK'")
+                    .param("wbs", waybills).query(Integer.class).single());
+
+            // Chen scans all 5 on D+2 -> custody moves to WORKER, handover history intact, 0 settlement fees before delivery.
+            for (String wb : waybills) {
+                var repick = expect(201, chen.post(PICKUPS, Map.of("waybillNo", wb), chen.csrf(), "d5-d2-pick-" + wb));
+                assertEquals(shiftD2, repick.path("shiftId").asText());
+            }
+            assertEquals(5, jdbc.sql("SELECT COUNT(*) FROM parcel WHERE waybill_no IN (:wbs) AND holder_kind = 'WORKER'")
+                    .param("wbs", waybills).query(Integer.class).single());
+            assertEquals(0, jdbc.sql("""
+                    SELECT COUNT(*) FROM settlement_ledger sl JOIN parcel p ON p.id = sl.parcel_id
+                    WHERE p.waybill_no IN (:wbs)
+                    """).param("wbs", waybills).query(Integer.class).single());
+            for (String wb : waybills) {
+                int handovers = jdbc.sql("""
+                        SELECT COUNT(*) FROM custody_handover h JOIN parcel_event e ON e.id = h.event_id
+                        JOIN parcel p ON p.id = e.parcel_id WHERE p.waybill_no = :wb
+                        """).param("wb", wb).query(Integer.class).single();
+                assertTrue(handovers >= 3, "Expected pickup -> defer return -> next-day pickup handovers for " + wb);
+            }
+        } finally {
+            BeijingTime.resetClock();
+            closeOpenTrips();
+            jdbc.sql("""
+                    UPDATE area_duty d JOIN delivery_area a ON a.id = d.area_id JOIN org_unit u ON u.id = a.network_id
+                    SET d.worker_id = :orig WHERE u.code = 'JIANGAN-DEMO' AND a.code = 'EAST'
+                    """).param("orig", originalEastWorkerId).update();
+            jdbc.sql("DELETE FROM shift_member WHERE shift_id IN (:s1, :s2, :s3)")
+                    .param("s1", shiftD).param("s2", shiftD1).param("s3", shiftD2).update();
+        }
+    }
+
+    private String createShiftForDate(String unitCode, String code, java.time.LocalDate day, List<String> workers) {
+        LocalDateTime start = day.atTime(8, 0);
+        LocalDateTime end = day.atTime(18, 0);
+        jdbc.sql("""
+                INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
+                SELECT id, :day, :code, :start, :end FROM org_unit WHERE code = :unit
+                """).param("day", day).param("code", code).param("start", start).param("end", end)
+                .param("unit", unitCode).update();
+        String shiftId = jdbc.sql("""
+                SELECT CAST(s.id AS CHAR) FROM duty_shift s JOIN org_unit u ON u.id = s.unit_id
+                WHERE u.code = :unit AND s.service_date = :day AND s.code = :code
+                """).param("unit", unitCode).param("day", day).param("code", code).query(String.class).single();
+        for (String worker : workers) {
+            jdbc.sql("""
+                    INSERT INTO shift_member (shift_id, worker_id, duty_status)
+                    SELECT :shift, w.id, 'ON_DUTY' FROM worker_profile w JOIN org_unit u ON u.id = w.unit_id
+                    WHERE u.code = :unit AND w.worker_no = :worker
+                    """).param("shift", shiftId).param("unit", unitCode).param("worker", worker).update();
+        }
+        return shiftId;
     }
 
     @Test

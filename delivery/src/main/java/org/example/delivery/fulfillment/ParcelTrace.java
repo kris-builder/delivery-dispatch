@@ -56,7 +56,8 @@ class ParcelTrace {
     private Authorization authorization(Map<String, Long> scope) {
         return jdbc.sql("""
                 SELECT a.kind, a.status, w.id AS worker_id, w.kind AS worker_kind, station.id AS target_unit_id,
-                       CASE WHEN p.stage='AT_PICKUP_STATION' THEN pt.id END AS point_id
+                       CASE WHEN p.stage='AT_PICKUP_STATION' THEN pt.id END AS point_id,
+                       a.earliest_pickup_date
                 FROM parcel_authorization a
                 JOIN parcel p ON p.id=a.parcel_id AND p.network_id=a.unit_id
                 JOIN worker_profile w ON w.id=a.authorized_worker_id AND w.unit_id=p.network_id
@@ -85,10 +86,12 @@ class ParcelTrace {
                 """).params(scope).param("now", BeijingTime.now())
                 .query((row, index) -> {
                     String pointId = row.getString("point_id");
+                    var earliest = row.getObject("earliest_pickup_date", java.time.LocalDate.class);
                     return new Authorization(row.getString("kind"), row.getString("status"),
                             pointId == null ? row.getString("worker_id") : null,
                             pointId == null ? row.getString("worker_kind") : null,
-                            row.getString("target_unit_id"), pointId);
+                            row.getString("target_unit_id"), pointId,
+                            earliest == null ? null : earliest.toString());
                 }).optional().orElse(null);
     }
 
@@ -172,7 +175,7 @@ class ParcelTrace {
                   List<Failure> failedAttempts, List<ExceptionCase> exceptions) {}
     record Party(String kind, String unitId, String workerId, String workerKind, String pointId) {}
     record Authorization(String kind, String status, String workerId, String workerKind, String targetUnitId,
-                         String pointId) {}
+                         String pointId, String earliestPickupDate) {}
     record Handover(String eventId, String eventType, OffsetDateTime occurredAt, Party from, Party to) {}
     record Failure(String id, int attemptNo, OffsetDateTime attemptedAt, String reasonCode) {}
     record ExceptionCase(String id, String kind, String status, OffsetDateTime discoveredAt, String responsibleUnitId,
