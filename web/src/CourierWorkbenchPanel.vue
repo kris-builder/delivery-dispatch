@@ -51,6 +51,9 @@ const error = ref('')
 let refreshGeneration = 0
 let manualRefreshGeneration = 0
 let activeRefreshController: AbortController | null = null
+// 组件卸载后停止后续提交与自动重试，避免退出页面仍发请求；查证/留仓请求随该控制器中止。
+let disposed = false
+const operationController = new AbortController()
 
 const scanMode = ref<ScanMode>('idle')
 const scanning = computed(() => scanMode.value !== 'idle')
@@ -474,6 +477,7 @@ async function confirmBatchDefer() {
   const entries: BatchDeferResultEntry[] = []
   const nextSelected = new Set(selectedBatchIds.value)
   for (const item of picked) {
+    if (disposed) break
     const key = crypto.randomUUID()
     const targetTripId = item.tripId || trip.value?.tripId || ''
     try {
@@ -485,7 +489,7 @@ async function confirmBatchDefer() {
           tripParcelId: item.tripParcelId,
           receivedEventId: item.receivedEventId,
         },
-        { operationKey: key, signal: AbortSignal.timeout(8000) },
+        { operationKey: key, signal: AbortSignal.any([AbortSignal.timeout(8000), operationController.signal]) },
       )
       nextSelected.delete(item.parcelId)
       entries.push({
@@ -531,14 +535,18 @@ async function confirmBatchDefer() {
     }
   }
   selectedBatchIds.value = nextSelected
-  batchDeferResults.value = entries
+  // 保留上一批仍未确认/失败的逐票记录，不被本批结果覆盖丢失。
+  const priorUnsettled = batchDeferResults.value.filter(
+    e => e.status !== 'succeeded' && !entries.some(n => n.parcelId === e.parcelId),
+  )
+  batchDeferResults.value = [...priorUnsettled, ...entries]
   const okCount = entries.filter(e => e.status === 'succeeded').length
   const failCount = entries.filter(e => e.status === 'failed').length
   const pendingCount = entries.filter(e => e.status === 'unconfirmed').length
   batchStatus.value = `已交回明日再派：成功 ${okCount} 件${failCount ? `，失败 ${failCount} 件` : ''}${pendingCount ? `，待确认 ${pendingCount} 件` : ''}。`
   emitToast(batchStatus.value, failCount || pendingCount ? 'warning' : 'info')
   batchBusy.value = false
-  await refreshQuietly('load_return')
+  if (!disposed) await refreshQuietly('load_return')
 }
 
 async function verifyBatchDeferEntry(entry: BatchDeferResultEntry) {
@@ -550,6 +558,7 @@ async function verifyBatchDeferEntry(entry: BatchDeferResultEntry) {
       entry.key,
       '未查到已提交结果，请重试。',
       '网络异常，结果待确认，请重试。',
+      operationController.signal,
     )
     if (outcome.kind === 'unauthorized') {
       emit('sessionExpired')
@@ -582,7 +591,7 @@ async function retryBatchDeferEntry(entry: BatchDeferResultEntry) {
         tripParcelId: entry.tripParcelId,
         receivedEventId: entry.receivedEventId,
       },
-      { operationKey: entry.key, signal: AbortSignal.timeout(8000) },
+      { operationKey: entry.key, signal: AbortSignal.any([AbortSignal.timeout(8000), operationController.signal]) },
     )
     entry.status = 'succeeded'
     entry.message = formatLoadReturnOutcome(result)
@@ -632,6 +641,7 @@ async function submitDelivery(submission: DeliverySubmission) {
       // 网络抖动自动重试一次（同一操作键幂等），仍失败才交给配送员手动重试。
       if (!needsDeliveryRetry(first)) throw first
       await new Promise(resolve => setTimeout(resolve, 600))
+      if (disposed) return
       result = await recordDelivery(
         submission.parcelId,
         submission.reason,
@@ -646,7 +656,7 @@ async function submitDelivery(submission: DeliverySubmission) {
     const signed = { SELF: '已交给收件人。', FAMILY: '已登记家人代收。', GUARD: '已登记门卫或物业代收。' }
     deliveryFeedback.value = `${result.waybillNo} ${submission.reason ? '已登记失败，待返站。' : signed[submission.signType]}`
     emitToast(deliveryFeedback.value, submission.reason ? 'warning' : 'success')
-    await loadAll()
+    if (!disposed) await loadAll()
   } catch (reason) {
     if (needsDeliveryRetry(reason)) {
       pendingDelivery.value = submission
@@ -715,7 +725,7 @@ async function submitDeferNextDay(
   tripParcelId?: string | null,
   receivedEventId?: string | null,
 ) {
-  if (deferringParcelId.value) return
+  if (deferringParcelId.value || disposed) return
   deferringParcelId.value = parcelId
   deliveryFeedback.value = ''
   try {
@@ -727,7 +737,7 @@ async function submitDeferNextDay(
       body,
       {
         operationKey: key,
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.any([AbortSignal.timeout(8000), operationController.signal]),
       },
     )
     pendingDefer.value = null
@@ -795,6 +805,7 @@ async function verifyPendingDefer() {
       pending.key,
       '未查到已提交结果，请重试。',
       '网络异常，结果待确认，请重试。',
+      operationController.signal,
     )
     if (outcome.kind === 'unauthorized') {
       emit('sessionExpired')
@@ -910,6 +921,8 @@ onMounted(() => {
   ageTimer = setInterval(() => { nowTick.value = Date.now() }, 30000)
 })
 onUnmounted(() => {
+  disposed = true
+  operationController.abort()
   stopInterceptEvents()
   activeRefreshController?.abort()
   clearInterval(ageTimer)
@@ -1122,6 +1135,7 @@ async function verifyPendingScan() {
       pending.scan.key,
       '未查到已提交结果，请重试。',
       '网络异常，结果待确认，请重试。',
+      operationController.signal,
     )
     if (outcome.kind === 'unauthorized') {
       emit('sessionExpired')

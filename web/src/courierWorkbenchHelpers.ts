@@ -221,13 +221,15 @@ export async function verifyOperationReceipt<T>(
   key: string,
   notFoundNote: string,
   networkNote: string,
+  signal?: AbortSignal,
 ): Promise<VerifyReceiptOutcome<T>> {
   // 网络抖动时自动重试查证（同一操作键幂等），避免让配送员手工反复点「查证」。
   for (let attempt = 0; ; attempt += 1) {
+    if (signal?.aborted) return { kind: 'unverified', note: networkNote }
     try {
       const operation = await requestJson<T>(
         `/operations/${command}/${encodeURIComponent(key)}`,
-        { signal: AbortSignal.timeout(8000) },
+        { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) },
       )
       return { kind: 'committed', operation }
     } catch (reason) {
@@ -240,6 +242,7 @@ export async function verifyOperationReceipt<T>(
       if (reason instanceof ApiError) {
         return { kind: 'unverified', note: reason.message }
       }
+      if (signal?.aborted) return { kind: 'unverified', note: networkNote }
       if (attempt < 2) {
         await new Promise(resolve => setTimeout(resolve, 700 * (attempt + 1)))
         continue
@@ -259,6 +262,10 @@ export function formatPickupOutcome(result: PickupResult, verified = false): str
 
 export function formatLoadReturnOutcome(result: LoadReturnResult, verified = false): string {
   const prefix = verified ? '已确认 · ' : ''
+  // 授权已撤销（如拦截/退款）时不能再承诺复领或明日再派，统一交由网点处理。
+  if (result.authorizationStatus === 'REVOKED') {
+    return `${prefix}已回交网点 · 授权已撤销，需网点处理后才能再领`
+  }
   if (result.reasonCode === 'DEFER_NEXT_DAY') {
     if (result.status === 'ALREADY_LOAD_RETURNED') {
       return `${prefix}已标记明日再派（重复提交未重复扣减）`
