@@ -10,7 +10,7 @@ const { DISPLAY_STATES, displayMeta, eventTitle, holderLabel, sortRows,
   listStaffParcels, getStaffParcel, actorLabel } = loadModule('parcelBoard', { './api': api })
 
 const recipientApi = loadModule('recipientApi', { './api': api })
-const { getRecipientPickupCode, putRecipientPreference } = recipientApi
+const { getRecipientPickupCode } = recipientApi
 const { batchStaffOutcomes } = loadModule('deliveryOutcomeApi', { './api': api })
 
 function loadModule(name, dependencies = {}) {
@@ -240,28 +240,19 @@ test('员工分页、精确查件及批量实际交付使用不同的请求契�
   assert.equal(fetch.mock.callCount(), 4)
 })
 
-test('收件人取件码保留前导零，409 和送货要求经现有 HTTP/CSRF 契约处理', async t => {
+test('收件人取件码保留前导零，409 经现有 HTTP/CSRF 契约处理', async t => {
   const pickup = { parcelId: '7', waybillNo: '000007', pickupCode: '000031',
     stationName: '东驿站', stationAddress: '测试路 12 号', readyAt: '2026-12-08T18:00:00+08:00' }
-  const preference = { parcelId: '7', homeOnly: false }
   let ready = true
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     assert.equal(options.credentials, 'same-origin')
     if (path === '/api/v1/auth/csrf') return json({ headerName: 'X-XSRF-TOKEN', token: 'csrf' })
-    if (path === '/api/v1/me/parcels/7/pickup-code') {
-      return ready ? json(pickup) : json({ code: 'PICKUP_CODE_UNAVAILABLE' }, 409)
-    }
-    assert.equal(path, '/api/v1/recipient/preferences')
-    assert.equal(options.method, 'PUT')
-    assert.equal(options.headers.get('X-XSRF-TOKEN'), 'csrf')
-    const body = JSON.parse(options.body)
-    assert.deepEqual(body, preference)
-    return json(body)
+    assert.equal(path, '/api/v1/me/parcels/7/pickup-code')
+    return ready ? json(pickup) : json({ code: 'PICKUP_CODE_UNAVAILABLE' }, 409)
   })
   assert.deepEqual(await getRecipientPickupCode('7'), pickup)
   ready = false
   await assert.rejects(getRecipientPickupCode('7'), { status: 409, code: 'PICKUP_CODE_UNAVAILABLE' })
-  assert.deepEqual(await putRecipientPreference(preference), preference)
 })
 
 test('包裹详情渲染已授权的真实信息、取件码及人工核验分支', async () => {
@@ -269,13 +260,12 @@ test('包裹详情渲染已授权的真实信息、取件码及人工核验分�
   const pickupFact = { eventType: 'STATION_PICKUP_READY', label: '驿站已备好',
     occurredAt: readyAt, actorName: '徐**', actorRole: 'PICKUP_STATION_SORTER' }
   const state = {
-    recipientSubtitle: '我的包裹', loading: false, busy: false, chatOpen: false, error: '',
-    savingPreference: false, homeOnly: true,
+    recipientSubtitle: '我的包裹', loading: false, busy: false, error: '',
     contact: { contactName: '江岸网点', businessPhone: '027-12345678' },
-    closeParcel() {}, savePreference() {},
+    closeParcel() {},
     session: { type: 'RECIPIENT' }, detail: { parcelId: '7', waybillNo: '000007',
       recipientName: '测试收件人', maskedPhone: '100****0037', address: '测试路 12 号',
-      timeline: [pickupFact] },
+      homeOnly: true, timeline: [pickupFact] },
     heroEvent: pickupFact, stepper: [], pickupFact, pickupLoading: false,
     visiblePickup: { pickupCode: '000031', stationName: '东驿站', readyAt },
     timelineDesc: [pickupFact], actorLabel,
@@ -291,7 +281,8 @@ test('包裹详情渲染已授权的真实信息、取件码及人工核验分�
     assert.ok(readyHtml.includes(expected), expected)
   }
   assert.match(readyHtml, /必须送货上门/)
-  assert.match(readyHtml, /允许驿站或柜自取/)
+  assert.match(readyHtml, /当前要求/)
+  assert.doesNotMatch(readyHtml, /保存送货要求|允许驿站或柜自取/)
   assert.match(readyHtml, /联系 江岸网点：027-12345678/)
   assert.match(readyHtml, /href="tel:027-12345678"/)
   assert.doesNotMatch(readyHtml, /node-raw|UTC\+08:00|配送时间|联系偏好|允许放门口/)
@@ -301,7 +292,7 @@ test('包裹详情渲染已授权的真实信息、取件码及人工核验分�
   assert.doesNotMatch(fallbackHtml, /000031|复制取件码/)
 })
 
-test('收件页按履约状态加载取件码并用服务端保存结果回显偏好', async t => {
+test('收件页按履约状态加载取件码并只读回显送货要求', async t => {
   const parcelBoard = loadModule('parcelBoard', { './api': api })
   const scope = vue.effectScope()
   t.after(() => scope.stop())
@@ -316,18 +307,13 @@ test('收件页按履约状态加载取件码并用服务端保存结果回显�
     parcelId: '7', waybillNo: '000007', timeline: [readyEvent], homeOnly: false,
     businessContact: { contactName: '江岸网点', businessPhone: '027-12345678' },
   }
-  const write = { parcelId: '7', homeOnly: true }
   let pickupRequests = 0
-  t.mock.method(globalThis, 'fetch', async (path, options) => {
+  t.mock.method(globalThis, 'fetch', async (path) => {
     if (path === '/api/v1/me/parcels/7/pickup-code') {
       pickupRequests++
       return json({ code: 'PICKUP_CODE_UNAVAILABLE' }, 409)
     }
     if (path === '/api/v1/auth/csrf') return json({ headerName: 'X-XSRF-TOKEN', token: 'csrf' })
-    if (path === '/api/v1/recipient/preferences') {
-      assert.deepEqual(JSON.parse(options.body), write)
-      return json(write)
-    }
     assert.equal(path, '/api/v1/me/parcels/7')
     return json(parcel)
   })
@@ -336,13 +322,8 @@ test('收件页按履约状态加载取件码并用服务端保存结果回显�
   assert.equal(pickupRequests, 1)
   assert.equal(panel.pickupLoading.value, false)
   assert.equal(panel.visiblePickup.value, null)
-  assert.equal(panel.homeOnly.value, false)
+  assert.equal(panel.detail.value.homeOnly, false)
   assert.equal(panel.contact.value.businessPhone, '027-12345678')
-  panel.homeOnly.value = true
-  await panel.savePreference()
-  assert.equal(panel.detail.value.homeOnly, true)
-  assert.equal(panel.homeOnly.value, true)
-  assert.equal(pickupRequests, 1)
   parcel.timeline = [{ ...readyEvent, eventType: 'STATION_PICKED_UP' }]
   await panel.openParcel('7')
   assert.equal(pickupRequests, 1)

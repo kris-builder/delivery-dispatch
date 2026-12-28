@@ -10,8 +10,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -82,33 +80,11 @@ class RecipientTrackingController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(code.get());
     }
 
-    @PutMapping("/api/v1/recipient/preferences")
-    ResponseEntity<?> preference(@AuthenticationPrincipal RecipientPrincipal recipient, @RequestBody Preference input) {
-        if (input.parcelId() == null || !input.parcelId().matches("[1-9][0-9]{0,18}") || input.homeOnly() == null) {
-            throw invalidPreference();
-        }
-        long parcelId;
-        try {
-            parcelId = Long.parseLong(input.parcelId());
-        } catch (NumberFormatException failure) {
-            throw invalidPreference();
-        }
-        var saved = parcels.updatePreference(recipient.normalizedPhone(), parcelId,
-                new RecipientParcels.PreferenceUpdate(input.homeOnly()));
-        return saved.isPresent() ? ResponseEntity.ok(saved.get()) : missingParcel();
-    }
-
-    private static ApiProblems.Failure invalidPreference() {
-        return new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请检查运单标识和送货要求。");
-    }
-
     private static ResponseEntity<MissingParcel> missingParcel() {
         // Keep request correlation in the header so both kinds of misses have identical bodies.
         return ResponseEntity.status(HttpStatus.NOT_FOUND).contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .body(new MissingParcel("about:blank", "Not Found", 404, "未找到运单。", "RESOURCE_NOT_FOUND"));
     }
-
-    record Preference(String parcelId, Boolean homeOnly) {}
 
     private record MissingParcel(String type, String title, int status, String detail, String code) {}
 }

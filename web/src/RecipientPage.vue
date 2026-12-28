@@ -9,7 +9,7 @@ import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
 import {
-  getRecipientParcel, getRecipientPickupCode, listRecipientParcels, putRecipientPreference,
+  getRecipientParcel, getRecipientPickupCode, listRecipientParcels,
   type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
   type RecipientPickupCode,
 } from './recipientApi'
@@ -33,37 +33,12 @@ const challenge = ref<Challenge | null>(null)
 const error = ref('')
 const parcels = ref<RecipientParcelPage | null>(null)
 const detail = ref<RecipientParcelDetail | null>(null)
-const homeOnly = ref(false)
 const pickup = ref<RecipientPickupCode | null>(null)
 const pickupLoading = ref(false)
-const savingPreference = ref(false)
-function setPreferenceForm(parcel: RecipientParcelDetail | null) {
-  homeOnly.value = parcel?.homeOnly ?? false
-}
-
-watch(() => detail.value?.parcelId, () => setPreferenceForm(detail.value))
 
 // M10：业务联系方式随详情返回并刷新，保管方变化时同步更新（不再单独请求、不再仅监听 parcelId）。
 const contact = computed(() => detail.value?.businessContact ?? null)
 
-async function savePreference() {
-  const parcelId = detail.value?.parcelId
-  if (!parcelId || savingPreference.value) return
-  savingPreference.value = true
-  try {
-    const saved = await putRecipientPreference({ parcelId, homeOnly: homeOnly.value })
-    if (detail.value?.parcelId === saved.parcelId) {
-      detail.value = { ...detail.value, homeOnly: saved.homeOnly }
-      setPreferenceForm(detail.value)
-    }
-    notify('送货要求已保存。', 'success')
-  } catch (reason) {
-    if (reason instanceof ApiError && reason.status === 401) showError(reason)
-    else notify(reason instanceof Error ? reason.message : '保存送货要求失败。', 'error')
-  } finally {
-    savingPreference.value = false
-  }
-}
 // 倒序时间轴：最新节点置顶（对标商用查件页）
 const timelineDesc = computed(() => [...(detail.value?.timeline ?? [])].reverse())
 const heroEvent = computed(() => detail.value?.timeline.at(-1))
@@ -162,7 +137,7 @@ watch(() => detail.value?.parcelId, (parcelId, _, onCleanup) => {
   let pending: AbortController | undefined
   const stopRefresh = startOutcomeRefresh(async () => {
     const current = detail.value
-    if (pending || busy.value || savingPreference.value
+    if (pending || busy.value
         || !current || current.parcelId !== parcelId || current.actualDelivery) return
     const request = new AbortController()
     pending = request
@@ -447,13 +422,10 @@ function logout() {
         <details class="panel preference-card" aria-label="送货要求" data-testid="recipient-preferences">
           <summary>送货要求</summary>
           <div class="stack preference-body">
-            <label class="preference-option">送货要求
-              <select v-model="homeOnly" :disabled="savingPreference">
-                <option :value="false">允许驿站或柜自取</option>
-                <option :value="true">必须送货上门</option>
-              </select>
-            </label>
-            <button type="button" class="primary" :disabled="savingPreference" @click="savePreference">保存送货要求</button>
+            <p class="preference-readonly" data-testid="home-only-readonly">
+              当前要求：<strong>{{ detail.homeOnly ? '必须送货上门' : '按约定方式交付' }}</strong>
+            </p>
+            <p class="muted">送货要求由网点按已有约定执行；如需改上门，请联系当前保管方登记诉求。</p>
           </div>
         </details>
       </template>
@@ -674,19 +646,7 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 .skeleton-stack { display: grid; gap: 8px; }
 .skeleton-list { display: grid; gap: 10px; }
 .detail-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.preference-options { display: grid; gap: 8px; }
-.preference-option {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  font-size: 14px;
-  font-weight: 500;
-  background: var(--c-surface-2);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-sm);
-}
-.preference-option input { width: auto; min-height: auto; }
+.preference-readonly { font-size: 14px; font-weight: 500; }
 
 /* 纵向履约时间轴 */
 .v-timeline {

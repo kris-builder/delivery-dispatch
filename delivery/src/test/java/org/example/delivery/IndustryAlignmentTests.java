@@ -47,7 +47,6 @@ class IndustryAlignmentTests {
     private static final String OTHER_PHONE = "+8610000000102";
     private static final String PARCELS = "/staff/parcels";
     private static final String BATCH_OUTCOME = "/staff/delivery-outcomes:batch";
-    private static final String PREFERENCES = "/recipient/preferences";
 
     @TempDir static Path inbox;
     @LocalServerPort int port;
@@ -210,21 +209,9 @@ class IndustryAlignmentTests {
             assertEquals("/synthetic/proof-s9", expect(200, employee.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(own)),
                     employee.csrf())).at("/items/" + own + "/actualDelivery/proofUrl").asText());
 
-            // 终态（已签收）包裹禁止再修改送货要求。
-            assertEquals("PREFERENCE_LOCKED", expect(409, owner.put(PREFERENCES,
-                    Map.of("parcelId", own, "homeOnly", true), owner.csrf())).path("code").asText());
-            expect(400, owner.put(PREFERENCES, Map.of("parcelId", own), owner.csrf()));
-            // 在站件可设置必须上门并落库，取消后清除。
-            String inStation = parcel("S9-PREF-HOME", PHONE.substring(3), "IN_STATION", "JIANGAN-DEMO");
-            event(inStation, "INBOUND_RECEIVED", "operator-xu");
-            var saved = expect(200, owner.put(PREFERENCES, Map.of("parcelId", inStation, "homeOnly", true), owner.csrf()));
-            assertTrue(saved.path("homeOnly").asBoolean());
-            assertTrue(jdbc.sql("SELECT preference_home_only FROM parcel WHERE id=:id")
-                    .param("id", inStation).query(Boolean.class).single());
-            expect(200, owner.put(PREFERENCES, Map.of("parcelId", inStation, "homeOnly", false), owner.csrf()));
-            assertFalse(jdbc.sql("SELECT preference_home_only FROM parcel WHERE id=:id")
-                    .param("id", inStation).query(Boolean.class).single());
-            // M10：业务联系方式随详情一起返回并刷新，无需独立请求或经 AI 客服会话。
+            // 送货要求只读回显（主动修改表单已退役，必须上门约定由履约分拨规则强制）。
+            assertTrue(detail.has("homeOnly"));
+            // M10：业务联系方式随详情一起返回并刷新，无需独立请求。
             var detailWithContact = expect(200, owner.get("/me/parcels/" + own));
             assertFalse(detailWithContact.at("/businessContact/contactName").asText().isBlank());
             assertFalse(detailWithContact.at("/businessContact/businessPhone").asText().isBlank());

@@ -49,7 +49,6 @@ class RecipientParcels {
                       AND CAST(recorded.event_type AS BINARY) NOT IN ('INTERCEPT_REFUND', 'REROUTE_REQUEST'))
             """;
     private static final String OWN_WITH_FULFILLMENT = OWN_PHONE + " AND " + HAS_FULFILLMENT;
-    private static final List<String> TERMINAL_STAGES = List.of("DELIVERED", "RETURNED_UPSTREAM", "DAMAGED_CLOSED");
 
     private final JdbcClient jdbc;
 
@@ -171,38 +170,6 @@ class RecipientParcels {
                 HttpStatus.CONFLICT, "PICKUP_CODE_UNAVAILABLE", "当前运单没有可用的取件码。")));
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Optional<PreferenceView> updatePreference(String phone, long parcelId, PreferenceUpdate input) {
-        var owned = ownedQuery("""
-                SELECT p.id FROM parcel p FORCE INDEX (ix_parcel_recipient_phone)
-                WHERE p.id = :id AND
-                """ + OWN_WITH_FULFILLMENT, phone).param("id", parcelId).query(Long.class).optional();
-        if (owned.isEmpty()) {
-            return Optional.empty();
-        }
-        // Recheck under the primary row lock used by inbound writes and transfer publication.
-        var lockedStage = ownedQuery("""
-                SELECT p.stage FROM parcel p FORCE INDEX (PRIMARY) WHERE p.id = :id AND
-                """ + OWN_WITH_FULFILLMENT + " FOR UPDATE", phone).param("id", parcelId)
-                .query(String.class).optional();
-        if (lockedStage.isEmpty()) {
-            return Optional.empty();
-        }
-        if (TERMINAL_STAGES.contains(lockedStage.get())) {
-            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "PREFERENCE_LOCKED",
-                    "包裹已完成交付或结案，不能再修改送货要求。");
-        }
-        jdbc.sql("""
-                UPDATE parcel SET preference_home_only = :homeOnly
-                WHERE id = :id
-                """).param("id", parcelId).param("homeOnly", input.homeOnly()).update();
-        return jdbc.sql("""
-                SELECT id, preference_home_only
-                FROM parcel WHERE id = :id
-                """).param("id", parcelId).query((row, index) -> new PreferenceView(row.getString("id"),
-                        row.getBoolean("preference_home_only"))).optional();
-    }
-
     private JdbcClient.StatementSpec ownedQuery(String sql, String phone) {
         // Older manifests may store the same verified mainland number without the +86 prefix.
         return jdbc.sql(sql).param("phone", phone).param("localPhone", phone.substring(3));
@@ -242,6 +209,4 @@ class RecipientParcels {
                   DeliveryOutcomes.ActualDelivery actualDelivery, boolean homeOnly,
                   String recipientName, String maskedPhone, String address,
                   RecipientBusinessContacts.BusinessContact businessContact) {}
-    record PreferenceUpdate(boolean homeOnly) {}
-    record PreferenceView(String parcelId, boolean homeOnly) {}
 }

@@ -1,4 +1,4 @@
-import { putJson, requestJson } from './api'
+import { requestJson } from './api'
 import type { ActualDelivery } from './deliveryOutcomeApi'
 
 import type { ParcelRecipient, TimelineActor } from './parcelBoard'
@@ -43,11 +43,6 @@ export type RecipientPickupCode = {
   readyAt: string
 }
 
-export type RecipientPreference = {
-  parcelId: string
-  homeOnly: boolean
-}
-
 export type RecipientContact = {
   contactName: string
   businessPhone: string
@@ -55,10 +50,6 @@ export type RecipientContact = {
 
 export function getRecipientPickupCode(parcelId: string, signal?: AbortSignal) {
   return requestJson<RecipientPickupCode>(`/me/parcels/${encodeURIComponent(parcelId)}/pickup-code`, { signal })
-}
-
-export function putRecipientPreference(preference: RecipientPreference) {
-  return putJson<RecipientPreference>('/recipient/preferences', preference)
 }
 
 export function listRecipientParcels(page: number) {
