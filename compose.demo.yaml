@@ -45,13 +45,9 @@ services:
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      AI_SUPPORT_BASE_URL: http://ai:18081
-      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env}
-      AI_SUPPORT_SCOPE_SECRET: ${AI_SUPPORT_SCOPE_SECRET:?set AI_SUPPORT_SCOPE_SECRET in .env}
       DELIVERY_DEMO_TEMPORARY_PASSWORD: ${DELIVERY_DEMO_TEMPORARY_PASSWORD:?set DELIVERY_DEMO_TEMPORARY_PASSWORD}
       DELIVERY_API_DOCS_ENABLED: ${DELIVERY_API_DOCS_ENABLED:-true}
       DELIVERY_PROOF_ROOT: /data/delivery-proofs
-      AI_SUPPORT_ENABLED: "true"
     volumes:
       - proof-demo-data:/data/delivery-proofs
     healthcheck:
@@ -60,26 +56,6 @@ services:
       timeout: 5s
       retries: 40
       start_period: 40s
-
-  ai:
-    build: ./ai-agent-service
-    depends_on:
-      backend:
-        condition: service_healthy
-    environment:
-      JAVA_CORE_BASE_URL: http://backend:8080
-      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set INTERNAL_SERVICE_TOKEN in .env}
-      LLM_ENABLED: ${LLM_ENABLED:-1}
-      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
-      LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_MODEL: ${LLM_MODEL:-}
-      LLM_PROXY: ${LLM_PROXY:-}
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:18081/health')"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-      start_period: 15s
 
   web:
     build:

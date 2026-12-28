@@ -111,8 +111,6 @@ class EmployeeSecurity {
                         .requestMatchers(HttpMethod.GET, "/api/v1/recipient-auth/session").hasAuthority(RECIPIENT_AUTHORITY)
                         .requestMatchers(HttpMethod.PUT, "/api/v1/recipient/preferences").hasAuthority(RECIPIENT_AUTHORITY)
                         .requestMatchers(HttpMethod.GET, "/api/v1/me/**").hasAuthority(RECIPIENT_AUTHORITY)
-                        .requestMatchers(HttpMethod.POST, "/api/v1/me/parcels/*/support-messages",
-                                "/api/v1/me/parcels/*/support-messages/stream").hasAuthority(RECIPIENT_AUTHORITY)
                         .requestMatchers(HttpMethod.POST, "/api/v1/employee-auth/password-changes")
                         .hasAuthority(EMPLOYEE_AUTHORITY)
                         .requestMatchers("/api/v1/staff/**", "/api/v1/operations/INBOUND_RECEIPT/**",

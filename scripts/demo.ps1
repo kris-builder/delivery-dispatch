@@ -30,23 +30,16 @@ function New-DemoSecret {
     [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
 }
 
-function New-DemoConfig([string]$Path, [string]$Instance, [int]$Port, [switch]$Offline) {
-    $llmEnabled = if ($Offline) { '0' } else { '1' }
+function New-DemoConfig([string]$Path, [string]$Instance, [int]$Port) {
     $configuration = @"
 DEMO_INSTANCE=$Instance
 MYSQL_DATABASE=delivery_demo_$Instance
 MYSQL_USER=delivery_app
 MYSQL_PASSWORD=$(New-DemoSecret)
 MYSQL_ROOT_PASSWORD=$(New-DemoSecret)
-INTERNAL_SERVICE_TOKEN=$(New-DemoSecret)
-AI_SUPPORT_SCOPE_SECRET=$(New-DemoSecret)
 DELIVERY_DEMO_TEMPORARY_PASSWORD=$(New-DemoSecret)
 DELIVERY_API_DOCS_ENABLED=true
 WEB_HOST_PORT=$Port
-LLM_ENABLED=$llmEnabled
-LLM_API_KEY=
-LLM_MODEL=
-LLM_PROXY=
 "@
     $options = [IO.FileStreamOptions]::new()
     $options.Mode = [IO.FileMode]::CreateNew
@@ -70,7 +63,6 @@ function Read-DemoConfig([string]$Path) {
     $config = ($json -join "`n") | ConvertFrom-Json
     $mysql = $config.services.mysql.environment
     $backend = $config.services.backend.environment
-    $ai = $config.services.ai.environment
     $volume = $config.volumes.'mysql-demo-data'
     $instance = $volume.labels.'delivery.demo.instance'
     $port = $config.services.web.ports[0]
@@ -83,21 +75,18 @@ function Read-DemoConfig([string]$Path) {
     if ($mysql.MYSQL_USER -cnotmatch '^[a-zA-Z][a-zA-Z0-9_]{0,31}$' -or $mysql.MYSQL_USER -eq 'root') {
         throw 'MYSQL_USER 必须是独立的演示应用账号。'
     }
-    $secrets = @($mysql.MYSQL_PASSWORD, $mysql.MYSQL_ROOT_PASSWORD, $backend.INTERNAL_SERVICE_TOKEN, $backend.AI_SUPPORT_SCOPE_SECRET)
+    $secrets = @($mysql.MYSQL_PASSWORD, $mysql.MYSQL_ROOT_PASSWORD)
     foreach ($secret in $secrets) {
-        if ($secret -notmatch '^\S{32,}$' -or $secret -match '^(replace-with-|local-ai-)') {
-            throw 'MySQL 和 AI 需要各自的随机凭据。请检查演示配置及当前终端变量。'
+        if ($secret -notmatch '^\S{32,}$' -or $secret -match '^replace-with-') {
+            throw 'MySQL 需要各自的随机凭据。请检查演示配置及当前终端变量。'
         }
     }
     if (@($secrets | Sort-Object -CaseSensitive -Unique).Count -ne $secrets.Count -or
         $backend.DELIVERY_DEMO_TEMPORARY_PASSWORD -notmatch '^\S{12,72}$' -or
         [Text.Encoding]::UTF8.GetByteCount($backend.DELIVERY_DEMO_TEMPORARY_PASSWORD) -gt 72 -or
-        $backend.DELIVERY_DEMO_TEMPORARY_PASSWORD -match '^(replace-with-|local-ai-)' -or
+        $backend.DELIVERY_DEMO_TEMPORARY_PASSWORD -match '^replace-with-' -or
         $secrets -ccontains $backend.DELIVERY_DEMO_TEMPORARY_PASSWORD) {
-        throw '演示员工密码必须独立设置，MySQL 和 AI 的随机凭据也必须各不相同。'
-    }
-    if ([bool]$ai.LLM_API_KEY.Trim() -ne [bool]$ai.LLM_MODEL.Trim()) {
-        throw 'LLM_API_KEY 和 LLM_MODEL 必须同时配置或同时留空。'
+        throw '演示员工密码必须独立设置，MySQL 的随机凭据也必须各不相同。'
     }
     return @{
         Compose = $compose
@@ -168,8 +157,8 @@ $overrides = @{}
 try {
     # Compose gives process variables priority over --env-file. Keep this stack on its own file.
     $overrideNames = @('DEMO_INSTANCE', 'MYSQL_DATABASE', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_ROOT_PASSWORD',
-            'INTERNAL_SERVICE_TOKEN', 'AI_SUPPORT_SCOPE_SECRET', 'DELIVERY_DEMO_TEMPORARY_PASSWORD',
-            'DELIVERY_API_DOCS_ENABLED', 'WEB_HOST_PORT', 'LLM_ENABLED', 'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL', 'LLM_PROXY', 'NPM_REGISTRY')
+            'DELIVERY_DEMO_TEMPORARY_PASSWORD', 'DELIVERY_API_DOCS_ENABLED', 'WEB_HOST_PORT',
+            'RECIPIENT_CONTACT_SERVICE_HOTLINE', 'NPM_REGISTRY')
     if ($smoke) { $overrideNames += @(Get-ChildItem Env:COMPOSE_* | ForEach-Object Name) }
     foreach ($name in $overrideNames) {
         $overrides[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
@@ -185,7 +174,7 @@ try {
         }
         $port = if ($WebPort) { $WebPort } else { 5533 }
         $id = (New-DemoSecret).Substring(0, 12)
-        New-DemoConfig $envPath $id $port -Offline
+        New-DemoConfig $envPath $id $port
         $smokeEnvCreated = $true
         $config = Read-DemoConfig $envPath
         Assert-DemoVolume $config
@@ -212,7 +201,7 @@ try {
         $compose = $config.Compose
         docker compose @compose ps -a
         if ($LASTEXITCODE -ne 0) { throw '无法读取 Compose 服务健康状态。' }
-        foreach ($service in @('mysql','redis','backend','ai','web')) {
+        foreach ($service in @('mysql','redis','backend','web')) {
             $container = $running | Where-Object { $_.Config.Labels.'com.docker.compose.service' -eq $service }
             if ($container.State.Health.Status -ne 'healthy') { throw "服务 $service 未就绪。" }
         }
