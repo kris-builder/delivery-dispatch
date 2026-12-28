@@ -213,6 +213,7 @@ public class CourierPickups {
         }
 
         if (expectedAuthVersion != null && auth.version() != expectedAuthVersion) {
+            queries.requireNetworkCourier(employee);
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "AUTHORIZATION_VERSION_CONFLICT",
                     "该运单的领件授权已更新，请刷新候领清单后再扫。");
         }
@@ -347,6 +348,7 @@ public class CourierPickups {
 
     private Operation recordDuplicatePickup(EmployeePrincipal employee, long workerId, LockedParcel parcel,
                                             LockedAuthorization auth, long operationId) {
+        queries.requireLockedActiveCourier(workerId, employee.unitId());
         var existing = jdbc.sql("""
                 SELECT tp.id AS trip_parcel_id, t.id AS trip_id, t.origin_unit_id, t.worker_id, t.shift_id,
                        tp.received_event_id, e.occurred_at, e.actor_employee_id,

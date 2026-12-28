@@ -139,7 +139,7 @@ public class HomePickupAuthorizations {
         if (authorization.isEmpty() || !"ACTIVE".equals(authorization.get().status())) {
             return false;
         }
-        jdbc.sql("UPDATE parcel_authorization SET status = 'REVOKED', version = version + 1 WHERE parcel_id = :parcel")
+        jdbc.sql("UPDATE parcel_authorization SET status = 'REVOKED', earliest_pickup_date = NULL, version = version + 1 WHERE parcel_id = :parcel")
                 .param("parcel", parcel).update();
         var details = json.createObjectNode().put("planId", Long.toString(plan))
                 .put("releaseId", Long.toString(authorization.get().releaseId()));

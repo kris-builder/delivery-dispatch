@@ -183,6 +183,7 @@ async function load(targetPage = page.value) {
     page.value = result.page
     pageSize.value = result.pageSize
     total.value = result.total
+    selectedIds.value = new Set()
     etaByParcel.value = {}
     rows.value = result.items.map(parcel => {
       const last = parcel.events.at(-1)

@@ -192,7 +192,7 @@ class TransferBatches {
                 ON DUPLICATE KEY UPDATE kind = 'STATION_TRANSFER', status = 'ACTIVE', unit_id = :unit,
                     authorized_worker_id = :driver, target_unit_id = :target, transfer_item_id = :item,
                     shift_id = NULL, release_id = NULL, auto_operation_id = NULL, valid_until = NULL,
-                    version = parcel_authorization.version + 1
+                    earliest_pickup_date = NULL, version = parcel_authorization.version + 1
                 """).param("parcel", parcel).param("unit", employee.unitId()).param("driver", request.driverId())
                 .param("target", request.targetUnitId()).param("item", item).update();
         var details = json.createObjectNode().put("batchId", Long.toString(batch))

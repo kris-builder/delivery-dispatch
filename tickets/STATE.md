@@ -6,7 +6,8 @@
 
 - **里程碑**：MVP–Stage 8（V27）及 **V28 业界对齐升级**（`ui-v2` 合并 PR #34–#35 + 全量运单分页检索/收件人资料与脱敏/时间线操作人与凭证/驿站 6 位取件码签发核销/结构化偏好/演示 2h 会话 + 前端真实接线 PR #36）已全部合入并归档。
 - **活跃子票**　面试改造 A–F 和 V30–V33 已合入，现场批次见 [fulfillment/07](active/fulfillment/07-live-batch.md)。演示预报与历史返站分项目和卷运行。在岗授权依据实际班次。扫码枪、真实承运商签名、高德实网、外部 RocketMQ、XXL-JOB 管理端与真实模型仍需外部验证。
-- **基线迁移版本**：`V34__create_delivery_proof_metadata.sql`。
+- **基线迁移版本**：`V35__add_earliest_pickup_date_to_parcel_authorization.sql`。
+- **精简任务批次（`refactor/delivery-simplification`，Task 01–04）**：普通上门配送按网点+北京时间业务日+配送员判断在岗（去普通班次时分机械限制、兼容同日多班次与请假冲突保守拦截）；留仓次日派保留 `parcel_authorization` 负责人并写入 `earliest_pickup_date`（跨零点无需重发计划）；新增调度逐票/批量改派 `POST /api/v1/staff/parcels/reassignments`（保留留仓日期、与领件同锁序串行）；`EmployeeAccounts.isCurrent` 去密码哈希读取、合并配送员资格校验与行锁、前端 `api.ts` 内存复用与合并 CSRF 请求并在会话变更时按代际失效。
 - **工程打磨批次（PR #45–#50）**：已完成多实例 Redis Lua 取件码防爆破与核心并发验证（PR #45）、Outbox 故障恢复演练与 6 维业务一致性巡检（PR #46）、真实签收凭证上传/归属校验/下载/作废与清理（PR #47）、Prometheus 业务指标与监控演练面板（PR #48）、6 场景可复现真实 MySQL/Redis 性能与并发对照实验报告（PR #49，见 `docs/PERFORMANCE_EXPERIMENTS.md`），以及前端演示体验与大类重构。
 - **精简与现场演示改造（`refactor/delivery-refinement`，Batch 1–5）**：完成在岗当前北京时间查询与 fixtures 构建解耦、离线代收签收与回执查证、批次状态分清与本实例 Outbox 演练措辞统一、配送员单一工作台（合并批量/折叠离线并删除 `BatchOpsPanel.vue`）、调度/查件/收件人界面收敛与共享 `StaffParcelDetail.vue`、业务与技术演练分离（人工对账移入结算、日常 UI 移除物理删凭证、定时对账兼容 `delivery.settlement.reconcile-schedule.*`/`delivery.xxl-job.*` 并如实标注 Spring `@Scheduled`、片区分页 2 vs 200 行 3 轮复测保留缓存）、README/截图/三场景 A/B/C E2E 更新。
 

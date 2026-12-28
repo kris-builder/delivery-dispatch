@@ -108,7 +108,7 @@ public class ExternalIntercepts {
     private boolean revokeUncollectedAuthorization(long network, Parcel parcel) {
         return "NETWORK".equals(parcel.holderKind()) && Long.valueOf(network).equals(parcel.holderUnitId())
                 && jdbc.sql("""
-                        UPDATE parcel_authorization SET status='REVOKED', version=version+1
+                        UPDATE parcel_authorization SET status='REVOKED', earliest_pickup_date=NULL, version=version+1
                         WHERE parcel_id=:parcel AND unit_id=:network AND status='ACTIVE'
                         """).param("parcel", parcel.id()).param("network", network).update() == 1;
 

@@ -158,6 +158,24 @@ class QueryCountBenchmarkTests {
             } finally {
                 jdbc.sql("UPDATE employee_account SET status = 'ACTIVE' WHERE login_name = 'bench-chen'").update();
             }
+
+            // Verify inactive worker_profile is rejected with 403 even on different-key duplicate pickup.
+            expect(200, chen.login("bench-chen", UPDATED));
+            String wbDup = "000726099901";
+            String dupBatch = expect(201, dispatcher.post(BATCHES, Map.of(
+                    "targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", "BENCH-DUP-GUARD",
+                    "parcels", List.of(Map.of("waybillNo", wbDup, "street", "基准测试街", "community", "基准东区小区"))),
+                    dispatcher.csrf())).path("id").asText();
+            DraftPlanHttpTests.confirmHome(jdbc, wbDup);
+            expect(201, operator.post(BATCHES + "/" + dupBatch + "/receipts",
+                    Map.of("waybillNo", wbDup), operator.csrf(), "bench-dup-in"));
+            expect(201, chen.post(PICKUPS, Map.of("waybillNo", wbDup), chen.csrf(), "bench-dup-p1"));
+            jdbc.sql("UPDATE worker_profile SET active = FALSE WHERE worker_no = 'courier-chen'").update();
+            try {
+                expect(403, chen.post(PICKUPS, Map.of("waybillNo", wbDup), chen.csrf(), "bench-dup-p2-inactive"));
+            } finally {
+                jdbc.sql("UPDATE worker_profile SET active = TRUE WHERE worker_no = 'courier-chen'").update();
+            }
         }
     }
 
