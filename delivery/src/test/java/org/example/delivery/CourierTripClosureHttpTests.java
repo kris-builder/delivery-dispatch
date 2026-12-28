@@ -364,7 +364,7 @@ class CourierTripClosureHttpTests {
                             winnerCsrf, "race-winner" + suffix));
                     try {
                         // The first request has locked the parcel when it reaches the worker lock.
-                        awaitRunningSql("SELECT id FROM worker_profile WHERE id = ", "FOR UPDATE");
+                        awaitRunningSql("FROM worker_profile", "FOR UPDATE");
                         var loser = pool.submit(() -> chen.post(path + race.loserAction(), loserBody,
                                 courierCsrf, "race-loser" + suffix));
                         awaitRunningSql("FROM parcel WHERE id = " + parcel + " AND network_id = ", "FOR UPDATE");
