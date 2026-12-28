@@ -50,7 +50,7 @@ class StationQueryController {
         if (at != null) {
             return at;
         }
-        return BeijingTime.now().toInstant(BeijingTime.OFFSET);
+        throw new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请提供查询日期或时间。");
     }
 
     static void requireValidPage(int page, int pageSize) {

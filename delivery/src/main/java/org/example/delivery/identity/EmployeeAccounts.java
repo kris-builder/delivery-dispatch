@@ -13,6 +13,30 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class EmployeeAccounts {
+    private static final String CURRENT_ACCOUNT_CHECK = """
+            SELECT 1
+            FROM employee_account a
+            JOIN org_unit u ON u.id = a.unit_id AND u.active = TRUE
+                AND u.kind = CASE
+                    WHEN a.role_code IN ('NETWORK_DISPATCHER', 'NETWORK_OPERATOR', 'NETWORK_COURIER',
+                                         'NETWORK_TRANSFER_DRIVER') THEN 'NETWORK'
+                    WHEN a.role_code IN ('PICKUP_STATION_LEADER', 'PICKUP_STATION_SORTER') THEN 'PICKUP_STATION'
+                END
+            JOIN org_unit n ON n.id = COALESCE(u.parent_id, u.id) AND n.kind = 'NETWORK' AND n.active = TRUE
+                AND (u.kind <> 'NETWORK' OR u.parent_id IS NULL)
+            LEFT JOIN worker_profile w ON w.id = a.worker_id AND w.unit_id = u.id
+                AND w.kind = CASE WHEN a.role_code = 'NETWORK_TRANSFER_DRIVER' THEN 'TRANSFER_DRIVER' ELSE a.role_code END
+            WHERE a.id = :id
+              AND a.status = 'ACTIVE'
+              AND a.role_code = :role
+              AND a.unit_id = :unitId
+              AND n.id = :networkId
+              AND a.worker_id <=> :workerId
+              AND a.must_change_password = :mustChange
+              AND a.session_version = :sessionVersion
+              AND (a.worker_id IS NULL OR w.id IS NOT NULL)
+            """;
+
     private static final String ACTIVE_ACCOUNTS = """
             SELECT a.id, a.role_code, a.worker_id, a.password_hash, a.must_change_password, a.session_version,
                    u.id AS unit_id, u.name AS unit_name, u.timezone, n.id AS network_id
@@ -53,8 +77,18 @@ public class EmployeeAccounts {
     }
 
     public boolean isCurrent(EmployeePrincipal principal) {
-        return findActive("a.id", principal.accountId()).map(Account::principal)
-                .filter(principal::equals).isPresent();
+        if (principal == null) {
+            return false;
+        }
+        return jdbc.sql(CURRENT_ACCOUNT_CHECK)
+                .param("id", principal.accountId())
+                .param("role", principal.role())
+                .param("unitId", principal.unitId())
+                .param("networkId", principal.networkId())
+                .param("workerId", principal.workerId())
+                .param("mustChange", principal.mustChangePassword())
+                .param("sessionVersion", principal.sessionVersion())
+                .query(Integer.class).optional().isPresent();
     }
 
     @Transactional

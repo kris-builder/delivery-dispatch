@@ -95,14 +95,16 @@ class StationAuthorizationTests {
     }
 
     @Test
-    void queryRejectsInvalidTimeAndPaginationAndUsesHalfOpenShiftInterval() throws Exception {
+    void queryRejectsInvalidTimeAndPaginationAndUsesBeijingBusinessDay() throws Exception {
         try (var dispatcher = loggedIn("dispatcher-zhou")) {
             expect(400, dispatcher.get("/staff/workers?at=invalid"));
             expect(400, dispatcher.get("/staff/workers"));
             expect(400, dispatcher.get(AREAS + "?pageSize=101"));
-            assertEquals(0, expect(200, dispatcher.get("/staff/workers?at=2026-11-24T23:59:59Z")).path("total").asInt());
+            assertEquals(0, expect(200, dispatcher.get("/staff/workers?at=2026-11-24T15:59:59Z")).path("total").asInt());
+            assertEquals(2, expect(200, dispatcher.get("/staff/workers?at=2026-11-24T23:59:59Z")).path("total").asInt());
             assertEquals(2, expect(200, dispatcher.get(WORKERS)).path("total").asInt());
-            assertEquals(0, expect(200, dispatcher.get("/staff/workers?at=2026-11-25T04:00:00Z")).path("total").asInt());
+            assertEquals(2, expect(200, dispatcher.get("/staff/workers?at=2026-11-25T04:00:00Z")).path("total").asInt());
+            assertEquals(0, expect(200, dispatcher.get("/staff/workers?at=2026-11-25T16:00:00Z")).path("total").asInt());
         }
     }
 

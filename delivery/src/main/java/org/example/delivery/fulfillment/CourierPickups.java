@@ -149,6 +149,14 @@ public class CourierPickups {
         return queries.requireNetworkCourier(employee);
     }
 
+    long requireNetworkCourierRole(EmployeePrincipal employee) {
+        return CourierPickupQueries.requireNetworkCourierRole(employee);
+    }
+
+    void requireLockedActiveCourier(long workerId, long unitId) {
+        queries.requireLockedActiveCourier(workerId, unitId);
+    }
+
     void closeIfSettled(long tripId, LocalDateTime now) {
         queries.closeIfSettled(tripId, now);
     }
@@ -161,7 +169,7 @@ public class CourierPickups {
 
     Operation pickup(EmployeePrincipal employee, JsonNode waybillNode, JsonNode expectedAuthVersionNode,
                      String key, BatchScan scan) {
-        long workerId = queries.requireNetworkCourier(employee);
+        long workerId = CourierPickupQueries.requireNetworkCourierRole(employee);
         OperationReceipts.requireOperationKey(key);
         String waybillNo = InboundBatches.requiredText(waybillNode, 64, "运单号");
         Long expectedAuthVersion = optionalNonNegativeDecimal(expectedAuthVersionNode, "授权版本");
@@ -171,6 +179,7 @@ public class CourierPickups {
         var operation = scan == null ? operations.reserveOperation(employee.accountId(), COMMAND, key, hash)
                 : scan.reserve(operations, json, employee.accountId());
         if (operation.result() != null) {
+            queries.requireNetworkCourier(employee);
             Operation replayed = json.readValue(operation.result(), Operation.class);
             CourierPickupQueries.verifyOwnership(employee, workerId,
                     replayed.result().originUnitId(), replayed.result().workerId());

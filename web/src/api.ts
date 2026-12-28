@@ -5,15 +5,24 @@ export interface ApiConflict {
 }
 
 export class ApiError extends Error {
+  readonly status: number
+  readonly requestId: string | null
+  readonly code: string | null
+  readonly conflicts: ApiConflict[]
+
   constructor(
     message: string,
-    readonly status: number,
-    readonly requestId: string | null,
-    readonly code: string | null = null,
-    readonly conflicts: ApiConflict[] = [],
+    status: number,
+    requestId: string | null,
+    code: string | null = null,
+    conflicts: ApiConflict[] = [],
   ) {
     super(message)
     this.name = 'ApiError'
+    this.status = status
+    this.requestId = requestId
+    this.code = code
+    this.conflicts = conflicts
   }
 }
 
@@ -61,13 +70,58 @@ export async function showcaseAvailable(): Promise<boolean> {
 
 export const sessionChangeKey = 'delivery-session-change'
 
+type CsrfToken = { headerName: string; token: string }
+let cachedCsrf: CsrfToken | null = null
+let csrfInFlight: Promise<CsrfToken> | null = null
+let csrfEpoch = 0
+
+export function clearCsrfCache() {
+  csrfEpoch += 1
+  cachedCsrf = null
+  csrfInFlight = null
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === sessionChangeKey) clearCsrfCache()
+  })
+}
+
+async function getCsrfToken(signal?: AbortSignal): Promise<CsrfToken> {
+  signal?.throwIfAborted()
+  if (cachedCsrf) return cachedCsrf
+  if (!csrfInFlight) {
+    const epoch = csrfEpoch
+    const request = requestJson<CsrfToken>('/auth/csrf')
+      .then((token) => {
+        if (epoch === csrfEpoch) cachedCsrf = token
+        return token
+      })
+      .finally(() => {
+        if (csrfInFlight === request) csrfInFlight = null
+      })
+    csrfInFlight = request
+  }
+  const token = await csrfInFlight
+  signal?.throwIfAborted()
+  return token
+}
+
+const SESSION_MUTATION_PATHS = new Set([
+  '/auth/logout',
+  '/employee-auth/login',
+  '/recipient-auth/login',
+  '/employee-auth/password-changes',
+])
+
 export async function postJson<T>(
   path: string,
   data?: unknown,
   options: WriteOptions = {},
 ): Promise<T> {
   const result = await writeJson<T>('POST', path, data, options)
-  if (path === '/auth/logout' || path === '/employee-auth/login' || path === '/recipient-auth/login') {
+  if (SESSION_MUTATION_PATHS.has(path)) {
+    clearCsrfCache()
     // 通知同源旧标签页关闭配送队列，不在共享存储中写入账号或令牌。
     try { localStorage.setItem(sessionChangeKey, crypto.randomUUID()) } catch {
       // 存储被禁用时，提交前仍会向服务端核对会话。
@@ -89,27 +143,41 @@ export async function postMultipart<T>(
   formData: FormData,
   options: { signal?: AbortSignal } = {},
 ): Promise<T> {
-  const csrf = await requestJson<{ headerName: string; token: string }>('/auth/csrf', { signal: options.signal })
+  const csrf = await getCsrfToken(options.signal)
   const headers = new Headers({ [csrf.headerName]: csrf.token })
-  return requestJson<T>(path, {
-    method: 'POST',
-    headers,
-    body: formData,
-    signal: options.signal,
-  })
+  try {
+    return await requestJson<T>(path, {
+      method: 'POST',
+      headers,
+      body: formData,
+      signal: options.signal,
+    })
+  } catch (reason) {
+    if (reason instanceof ApiError && (reason.status === 401 || reason.code === 'CSRF_INVALID')) {
+      clearCsrfCache()
+    }
+    throw reason
+  }
 }
 
 async function writeJson<T>(method: 'POST' | 'PATCH' | 'PUT', path: string, data: unknown, options: WriteOptions): Promise<T> {
-  const csrf = await requestJson<{ headerName: string; token: string }>('/auth/csrf', { signal: options.signal })
+  const csrf = await getCsrfToken(options.signal)
   if (options.beforeSend) await options.beforeSend()
   const headers = new Headers({ [csrf.headerName]: csrf.token })
   // Always send JSON Content-Type (including empty bodies) so Spring Security MVC matchers do not reject with 403.
   headers.set('Content-Type', 'application/json')
   if (options.operationKey) headers.set('Idempotency-Key', options.operationKey)
-  return requestJson<T>(path, {
-    method,
-    headers,
-    body: data ? JSON.stringify(data) : undefined,
-    signal: options.signal,
-  })
+  try {
+    return await requestJson<T>(path, {
+      method,
+      headers,
+      body: data ? JSON.stringify(data) : undefined,
+      signal: options.signal,
+    })
+  } catch (reason) {
+    if (reason instanceof ApiError && (reason.status === 401 || reason.code === 'CSRF_INVALID')) {
+      clearCsrfCache()
+    }
+    throw reason
+  }
 }

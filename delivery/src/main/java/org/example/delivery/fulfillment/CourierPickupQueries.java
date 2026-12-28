@@ -194,13 +194,18 @@ class CourierPickupQueries {
         return stored;
     }
 
-    long requireNetworkCourier(EmployeePrincipal employee) {
+    static long requireNetworkCourierRole(EmployeePrincipal employee) {
         if (employee == null
                 || !"NETWORK_COURIER".equals(employee.role())
                 || employee.unitId() != employee.networkId()
                 || employee.workerId() == null) {
             throw new SecurityException("Courier pickup operations require a network courier");
         }
+        return employee.workerId();
+    }
+
+    long requireNetworkCourier(EmployeePrincipal employee) {
+        long workerId = requireNetworkCourierRole(employee);
         boolean active = jdbc.sql("""
                 SELECT EXISTS (
                     SELECT 1
@@ -209,12 +214,12 @@ class CourierPickupQueries {
                     WHERE u.id = :unit AND u.kind = 'NETWORK' AND u.active = TRUE
                       AND w.id = :worker AND w.kind = 'NETWORK_COURIER' AND w.active = TRUE
                 )
-                """).param("unit", employee.unitId()).param("worker", employee.workerId())
+                """).param("unit", employee.unitId()).param("worker", workerId)
                 .query(Boolean.class).single();
         if (!active) {
             throw new SecurityException("Active network courier profile is required");
         }
-        return employee.workerId();
+        return workerId;
     }
 
     Optional<LockedParcel> lockParcelForUpdate(long unitId, String waybillNo) {
@@ -262,9 +267,11 @@ class CourierPickupQueries {
 
     void requireLockedActiveCourier(long workerId, long unitId) {
         boolean activeWorker = jdbc.sql("""
-                SELECT id FROM worker_profile
-                WHERE id = :worker AND unit_id = :unit AND kind = 'NETWORK_COURIER' AND active = TRUE
-                FOR UPDATE
+                SELECT w.id
+                FROM worker_profile w
+                JOIN org_unit u ON u.id = w.unit_id AND u.kind = 'NETWORK' AND u.active = TRUE
+                WHERE w.id = :worker AND w.unit_id = :unit AND w.kind = 'NETWORK_COURIER' AND w.active = TRUE
+                FOR UPDATE OF w
                 """).param("worker", workerId).param("unit", unitId).query(Long.class).optional().isPresent();
         if (!activeWorker) {
             throw new SecurityException("Active network courier profile is required");
