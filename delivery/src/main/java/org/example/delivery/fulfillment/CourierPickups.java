@@ -26,13 +26,12 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Facade & pickup write coordinator for network courier operations; read queries live in {@link CourierPickupQueries}
- * and load-return / trip-closure flows live in {@link CourierTripLifecycle}.
+ * and load-return flows live in {@link CourierTripLifecycle}.
  */
 @Service
 public class CourierPickups {
     public static final String COMMAND = "COURIER_PICKUP";
     public static final String LOAD_RETURN_COMMAND = "COURIER_LOAD_RETURN";
-    public static final String TRIP_CLOSURE_COMMAND = "COURIER_TRIP_CLOSURE";
 
     static final String ELIGIBLE_PICKUPS = """
             FROM parcel_authorization a
@@ -72,16 +71,6 @@ public class CourierPickups {
               AND p.pending_area_reason IS NULL
               AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = p.id)
               AND NOT EXISTS (SELECT 1 FROM trip_parcel tp WHERE tp.active_parcel_id = p.id)
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM delivery_trip t
-                  JOIN trip_parcel tp ON tp.trip_id = t.id
-                  WHERE t.active_worker_id = a.authorized_worker_id
-                    AND t.origin_unit_id = :unit
-                    AND t.status = 'OPEN'
-                    AND tp.parcel_id = p.id
-                    AND tp.outcome = 'LOAD_RETURNED'
-              )
             """;
 
     private final OutboxEventService outbox;
@@ -126,23 +115,19 @@ public class CourierPickups {
                 op -> op.result().originUnitId(), op -> op.result().workerId());
     }
 
-    public TripClosureOperation tripClosureOperation(EmployeePrincipal employee, String key) {
-        return queries.findCommittedOperation(employee, TRIP_CLOSURE_COMMAND, key, TripClosureOperation.class,
-                op -> op.result().originUnitId(), op -> op.result().workerId());
-    }
-
     public LoadReturnOperation loadReturn(EmployeePrincipal employee, long tripId, JsonNode waybillNode, String key) {
-        return lifecycle.loadReturn(employee, tripId, waybillNode, null, key);
+        return lifecycle.loadReturn(employee, tripId, waybillNode, null, null, null, key);
     }
 
     public LoadReturnOperation loadReturn(EmployeePrincipal employee, long tripId, JsonNode waybillNode,
                                           JsonNode reasonNode, String key) {
-        return lifecycle.loadReturn(employee, tripId, waybillNode, reasonNode, key);
+        return lifecycle.loadReturn(employee, tripId, waybillNode, reasonNode, null, null, key);
     }
 
-    public TripClosureOperation closeTrip(EmployeePrincipal employee, long tripId,
-                                          JsonNode expectedVersionNode, String key) {
-        return lifecycle.closeTrip(employee, tripId, expectedVersionNode, key);
+    public LoadReturnOperation loadReturn(EmployeePrincipal employee, long tripId, JsonNode waybillNode,
+                                          JsonNode reasonNode, JsonNode tripParcelIdNode,
+                                          JsonNode receivedEventIdNode, String key) {
+        return lifecycle.loadReturn(employee, tripId, waybillNode, reasonNode, tripParcelIdNode, receivedEventIdNode, key);
     }
 
     public long requireNetworkCourier(EmployeePrincipal employee) {
@@ -157,8 +142,8 @@ public class CourierPickups {
         queries.requireLockedActiveCourier(workerId, unitId);
     }
 
-    void closeIfSettled(long tripId, LocalDateTime now) {
-        queries.closeIfSettled(tripId, now);
+    boolean closeIfSettled(long tripId, LocalDateTime now) {
+        return queries.closeIfSettled(tripId, now);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -272,10 +257,6 @@ public class CourierPickups {
         if (auth.earliestPickupDate() != null && now.toLocalDate().isBefore(auth.earliestPickupDate())) {
             throw deferredUntilNextDay(auth.earliestPickupDate());
         }
-        if (!trip.created() && wasLoadReturnedInTrip(trip.tripId(), parcel.id())) {
-            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "TRIP_LOAD_RETURNED_PARCEL_CONFLICT",
-                    "该运单已在本趟装车回库，请留给后续趟次再领件。");
-        }
         if (trip.created()) {
             jdbc.sql("UPDATE delivery_trip SET opened_at = :now WHERE id = :id")
                     .param("now", now).param("id", trip.tripId()).update();
@@ -360,7 +341,7 @@ public class CourierPickups {
                 WHERE tp.active_parcel_id = :parcel
                   AND t.origin_unit_id = :unit
                   AND t.worker_id = :worker
-                  AND t.status = 'OPEN'
+                  AND t.status IN ('OPEN', 'ROLLED_OVER')
                 """).param("parcel", parcel.id()).param("unit", employee.unitId()).param("worker", workerId)
                 .query((row, index) -> new ExistingTripParcel(
                         row.getLong("trip_parcel_id"),
@@ -441,20 +422,6 @@ public class CourierPickups {
                 .optional();
     }
 
-    private boolean wasLoadReturnedInTrip(long tripId, long parcelId) {
-        return jdbc.sql("""
-                SELECT EXISTS (
-                    SELECT 1
-                    FROM trip_parcel
-                    WHERE trip_id = :tripId
-                      AND parcel_id = :parcel
-                      AND outcome = :outcome
-                )
-                """).param("tripId", tripId).param("parcel", parcelId)
-                .param("outcome", CourierTripLifecycle.OUTCOME_LOAD_RETURNED)
-                .query(Boolean.class).single();
-    }
-
     private static Long optionalNonNegativeDecimal(JsonNode node, String label) {
         if (node == null || node.isNull()) {
             return null;
@@ -531,9 +498,4 @@ public class CourierPickups {
                                    String receivedEventId, String closedEventId, int pickedUpCount,
                                    String reasonCode, String earliestPickupDate) {}
     public record LoadReturnOperation(int status, LoadReturnResult result) {}
-    public record TripClosureResult(String status, String tripId, String originUnitId, String workerId,
-                                    String shiftId, String shiftCode, OffsetDateTime openedAt,
-                                    OffsetDateTime closedAt, String closedBy, String version,
-                                    int settledParcelCount, int loadReturnedCount) {}
-    public record TripClosureOperation(int status, TripClosureResult result) {}
 }

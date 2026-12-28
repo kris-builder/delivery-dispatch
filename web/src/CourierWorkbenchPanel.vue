@@ -3,12 +3,12 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import TripStopOrderPanel from './TripStopOrderPanel.vue'
 import TripPositionReport from './TripPositionReport.vue'
 import OfflineSyncPanel from './OfflineSyncPanel.vue'
-import { type ApiConflict, ApiError, postJson, requestJson } from './api'
+import { ApiError, postJson, requestJson } from './api'
 import { failureReasons as batchFailureReasons, type ScanRejection } from './batchScanApi'
 import { failureReasons, type FailureReason, needsDeliveryRetry, recordDelivery, uploadDeliveryProof } from './courierDeliveryApi'
 import {
+  type BatchDeferResultEntry,
   buildTripGroups,
-  type ClosureFeedback,
   computeSignAge,
   type CurrentTripResponse,
   type DeliverySubmission,
@@ -22,7 +22,7 @@ import {
   isNonRetryableApiError,
   type LoadReturnOperation,
   type LoadReturnResult,
-  type PendingClosureConfirmation,
+  overnightLabel,
   type PendingConfirmation,
   type PendingDeferConfirmation,
   type PickupItem,
@@ -33,8 +33,6 @@ import {
   retryableFailureNote,
   type ScanHistoryEntry,
   type ScanMode,
-  type TripClosureOperation,
-  type TripClosureResult,
   type TripDetail,
   type TripParcelItem,
   verifyOperationReceipt,
@@ -64,15 +62,13 @@ const scanQueue = ref<QueuedScan[]>([])
 const sending = ref(false)
 const pendingConfirmation = ref<PendingConfirmation | null>(null)
 const scanHistory = ref<ScanHistoryEntry[]>([])
-const closingTrip = ref(false)
-const pendingClosure = ref<PendingClosureConfirmation | null>(null)
-const closureFeedback = ref<ClosureFeedback | null>(null)
 const failureDraft = ref<{ parcelId: string; reason: FailureReason | '' } | null>(null)
 const sendingDelivery = ref(false)
 const deliveryFeedback = ref('')
 const deferringParcelId = ref<string | null>(null)
 const pendingDefer = ref<PendingDeferConfirmation | null>(null)
 const simulatedWaybill = ref('')
+const deferredOpen = ref(true)
 
 // 语音播报交接区（对标商用共配混扫的格口播报）；嘈杂环境可一键关闭。
 const voiceEnabled = ref(true)
@@ -185,6 +181,15 @@ let ageTimer: ReturnType<typeof setInterval> | undefined
 function signAge(item: TripParcelItem) {
   return computeSignAge(item.pickedUpAt, nowTick.value)
 }
+function overnightBadge(item: TripParcelItem) {
+  return overnightLabel(item.pickedUpAt, nowTick.value)
+}
+function jumpToSection(id: string, openDeferred = false) {
+  if (openDeferred) deferredOpen.value = true
+  void nextTick(() => {
+    globalThis.document?.getElementById?.(id)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  })
+}
 
 // 待送列表按地址/运单号模糊筛单（仅影响展示，不改动 tripGroups 数据）。
 const deliveryFilter = ref('')
@@ -231,15 +236,16 @@ const unsettledOutForDeliveryCount = computed(() =>
 const unsettledPendingReturnCount = computed(() =>
   (trip.value?.items ?? []).filter(item => item.stage === 'PENDING_STATION_RETURN').length,
 )
-const hasRolledOverItems = computed(() =>
-  trip.value?.status === 'ROLLED_OVER'
-  || (trip.value?.items ?? []).some(item => !!item.tripId && item.tripId !== trip.value?.tripId),
+const totalUnsettledCount = computed(() =>
+  unsettledOutForDeliveryCount.value + unsettledPendingReturnCount.value,
 )
-function findTripItemByParcelId(parcelId: string): TripParcelItem | undefined {
-  return trip.value?.items.find(item => item.parcelId === parcelId)
-}
+const processedItems = computed(() => trip.value?.processedItems ?? [])
+const hasOpenRoute = computed(() =>
+  !!trip.value?.tripId && (trip.value.items ?? []).some(item => item.stage === 'OUT_FOR_DELIVERY' && item.tripId === trip.value?.tripId),
+)
 // 展示层：待送按接手时间升序（最紧急在前）并支持地址/运单号筛单；tripGroups 原始数据不变。
 const visibleTripGroups = computed(() => filterVisibleTripGroups(tripGroups.value, deliveryFilter.value))
+const visibleUnsettledGroups = computed(() => visibleTripGroups.value.filter(g => g.key !== 'PROCESSED'))
 const latestScan = computed(() => scanHistory.value[0] ?? null)
 
 // 批量选择模式：与单票共用同一 trip 数据源和筛单结果，移除独立批量面板的重复请求。
@@ -259,6 +265,8 @@ const batchError = ref('')
 const batchLimitWarning = ref('')
 const batchFailedByParcel = ref<Record<string, string>>({})
 const batchFailedList = ref<{ parcelId: string; waybillNo: string; message: string }[]>([])
+const batchDeferConfirming = ref(false)
+const batchDeferResults = ref<BatchDeferResultEntry[]>([])
 
 function isBatchEligible(item: TripParcelItem): boolean {
   return item.stage === 'OUT_FOR_DELIVERY' && item.deliveryMethod === 'HOME'
@@ -298,10 +306,11 @@ function resetBatchState() {
   batchLimitWarning.value = ''
   batchFailedByParcel.value = {}
   batchFailedList.value = []
+  batchDeferConfirming.value = false
 }
 
 watch(() => trip.value?.tripId, (nextId, prevId) => {
-  if (prevId != null && nextId !== prevId) {
+  if (prevId != null && nextId != null && nextId !== prevId) {
     resetBatchState()
   }
 }, { flush: 'sync' })
@@ -446,6 +455,163 @@ async function submitBatch(operation: BatchOperation) {
   }
 }
 
+function requestBatchDeferConfirm() {
+  if (batchBusy.value || loading.value || !selectedBatchIds.value.size) return
+  batchDeferConfirming.value = true
+}
+
+function cancelBatchDeferConfirm() {
+  batchDeferConfirming.value = false
+}
+
+async function confirmBatchDefer() {
+  if (batchBusy.value || loading.value) return
+  const picked = visibleEligibleItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
+  if (!picked.length) {
+    batchDeferConfirming.value = false
+    return
+  }
+  batchDeferConfirming.value = false
+  batchBusy.value = true
+  batchError.value = ''
+  batchStatus.value = ''
+  batchLimitWarning.value = ''
+  const entries: BatchDeferResultEntry[] = []
+  const nextSelected = new Set(selectedBatchIds.value)
+  for (const item of picked) {
+    const key = crypto.randomUUID()
+    const targetTripId = item.tripId || trip.value?.tripId || ''
+    try {
+      const result = await postJson<LoadReturnResult>(
+        `/staff/delivery-trips/${encodeURIComponent(targetTripId)}/load-returns`,
+        {
+          waybillNo: item.waybillNo,
+          reasonCode: 'DEFER_NEXT_DAY',
+          tripParcelId: item.tripParcelId,
+          receivedEventId: item.receivedEventId,
+        },
+        { operationKey: key, signal: AbortSignal.timeout(8000) },
+      )
+      nextSelected.delete(item.parcelId)
+      entries.push({
+        tripId: targetTripId,
+        parcelId: item.parcelId,
+        waybillNo: item.waybillNo,
+        tripParcelId: item.tripParcelId,
+        receivedEventId: item.receivedEventId,
+        key,
+        status: 'succeeded',
+        message: formatLoadReturnOutcome(result),
+      })
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) {
+        emit('sessionExpired')
+        batchBusy.value = false
+        return
+      }
+      if (isNonRetryableApiError(reason)) {
+        entries.push({
+          tripId: targetTripId,
+          parcelId: item.parcelId,
+          waybillNo: item.waybillNo,
+          tripParcelId: item.tripParcelId,
+          receivedEventId: item.receivedEventId,
+          key,
+          status: 'failed',
+          message: reason.message,
+        })
+      } else {
+        entries.push({
+          tripId: targetTripId,
+          parcelId: item.parcelId,
+          waybillNo: item.waybillNo,
+          tripParcelId: item.tripParcelId,
+          receivedEventId: item.receivedEventId,
+          key,
+          status: 'unconfirmed',
+          message: retryableFailureNote(reason),
+          verifying: false,
+        })
+      }
+    }
+  }
+  selectedBatchIds.value = nextSelected
+  batchDeferResults.value = entries
+  const okCount = entries.filter(e => e.status === 'succeeded').length
+  const failCount = entries.filter(e => e.status === 'failed').length
+  const pendingCount = entries.filter(e => e.status === 'unconfirmed').length
+  batchStatus.value = `已交回明日再派：成功 ${okCount} 件${failCount ? `，失败 ${failCount} 件` : ''}${pendingCount ? `，待确认 ${pendingCount} 件` : ''}。`
+  emitToast(batchStatus.value, failCount || pendingCount ? 'warning' : 'info')
+  batchBusy.value = false
+  await refreshQuietly('load_return')
+}
+
+async function verifyBatchDeferEntry(entry: BatchDeferResultEntry) {
+  if (entry.verifying || batchBusy.value) return
+  entry.verifying = true
+  try {
+    const outcome = await verifyOperationReceipt<LoadReturnOperation>(
+      'COURIER_LOAD_RETURN',
+      entry.key,
+      '未查到已提交回执，请使用原操作标识重试。',
+      '查证回执时网络异常，可再次查证或原键重试。',
+    )
+    if (outcome.kind === 'unauthorized') {
+      emit('sessionExpired')
+      return
+    }
+    if (outcome.kind === 'committed') {
+      entry.status = 'succeeded'
+      entry.message = formatLoadReturnOutcome(outcome.operation.result, true)
+      const nextSelected = new Set(selectedBatchIds.value)
+      nextSelected.delete(entry.parcelId)
+      selectedBatchIds.value = nextSelected
+      await refreshQuietly('load_return')
+    } else {
+      entry.message = outcome.note
+    }
+  } finally {
+    entry.verifying = false
+  }
+}
+
+async function retryBatchDeferEntry(entry: BatchDeferResultEntry) {
+  if (entry.verifying || batchBusy.value) return
+  entry.verifying = true
+  try {
+    const result = await postJson<LoadReturnResult>(
+      `/staff/delivery-trips/${encodeURIComponent(entry.tripId)}/load-returns`,
+      {
+        waybillNo: entry.waybillNo,
+        reasonCode: 'DEFER_NEXT_DAY',
+        tripParcelId: entry.tripParcelId,
+        receivedEventId: entry.receivedEventId,
+      },
+      { operationKey: entry.key, signal: AbortSignal.timeout(8000) },
+    )
+    entry.status = 'succeeded'
+    entry.message = formatLoadReturnOutcome(result)
+    const nextSelected = new Set(selectedBatchIds.value)
+    nextSelected.delete(entry.parcelId)
+    selectedBatchIds.value = nextSelected
+    await refreshQuietly('load_return')
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 401) {
+      emit('sessionExpired')
+      return
+    }
+    if (isNonRetryableApiError(reason)) {
+      entry.status = 'failed'
+      entry.message = reason.message
+      if (reason.status === 409) await refreshQuietly('load_return')
+    } else {
+      entry.message = retryableFailureNote(reason)
+    }
+  } finally {
+    entry.verifying = false
+  }
+}
+
 function onOfflineSynced() {
   void runRefresh(page.value, {
     manual: false,
@@ -532,14 +698,24 @@ function startDelivery(item: TripParcelItem, reason: FailureReason | null) {
   })
 }
 
-async function submitDeferNextDay(tripId: string, parcelId: string, waybillNo: string, key: string) {
+async function submitDeferNextDay(
+  tripId: string,
+  parcelId: string,
+  waybillNo: string,
+  key: string,
+  tripParcelId?: string | null,
+  receivedEventId?: string | null,
+) {
   if (deferringParcelId.value) return
   deferringParcelId.value = parcelId
   deliveryFeedback.value = ''
   try {
+    const body: Record<string, string> = { waybillNo, reasonCode: 'DEFER_NEXT_DAY' }
+    if (tripParcelId) body.tripParcelId = tripParcelId
+    if (receivedEventId) body.receivedEventId = receivedEventId
     const result = await postJson<LoadReturnResult>(
       `/staff/delivery-trips/${encodeURIComponent(tripId)}/load-returns`,
-      { waybillNo, reasonCode: 'DEFER_NEXT_DAY' },
+      body,
       {
         operationKey: key,
         signal: AbortSignal.timeout(8000),
@@ -563,6 +739,8 @@ async function submitDeferNextDay(tripId: string, parcelId: string, waybillNo: s
         tripId,
         parcelId,
         waybillNo,
+        tripParcelId: tripParcelId ?? null,
+        receivedEventId: receivedEventId ?? null,
         key,
         note: retryableFailureNote(reason),
         verifying: false,
@@ -584,10 +762,18 @@ async function submitDeferNextDay(tripId: string, parcelId: string, waybillNo: s
 }
 
 function deferNextDay(item: TripParcelItem) {
-  if (!trip.value || item.stage !== 'OUT_FOR_DELIVERY') return
+  if (item.stage !== 'OUT_FOR_DELIVERY') return
   if (deferringParcelId.value || pendingDefer.value || sendingDelivery.value || pendingDelivery.value) return
-  const targetTripId = item.tripId || trip.value.tripId
-  return submitDeferNextDay(targetTripId, item.parcelId, item.waybillNo, crypto.randomUUID())
+  const targetTripId = item.tripId || trip.value?.tripId
+  if (!targetTripId) return
+  return submitDeferNextDay(
+    targetTripId,
+    item.parcelId,
+    item.waybillNo,
+    crypto.randomUUID(),
+    item.tripParcelId,
+    item.receivedEventId,
+  )
 }
 
 async function verifyPendingDefer() {
@@ -622,9 +808,9 @@ async function verifyPendingDefer() {
 async function retryPendingDefer() {
   const pending = pendingDefer.value
   if (!pending || pending.verifying || deferringParcelId.value) return
-  const { tripId, parcelId, waybillNo, key } = pending
+  const { tripId, parcelId, waybillNo, key, tripParcelId, receivedEventId } = pending
   pendingDefer.value = null
-  await submitDeferNextDay(tripId, parcelId, waybillNo, key)
+  await submitDeferNextDay(tripId, parcelId, waybillNo, key, tripParcelId, receivedEventId)
 }
 
 const groupedPending = computed(() => groupPendingByArea(pickupPage.value.items))
@@ -682,16 +868,7 @@ async function runRefresh(targetPage: number, options: { manual: boolean; fallba
     page.value = items.page
     trip.value = current.trip
     if (interceptEvents) void reloadInterceptTasks()
-    const feedback = closureFeedback.value
-    if (feedback?.kind === 'blocked') {
-      const activeTrip = current.trip
-      const blockingConflicts = activeTrip?.tripId === feedback.tripId && activeTrip.pickedUpCount > 0
-        ? feedback.blockingConflicts?.filter(conflict =>
-          activeTrip.items.some(item => item.parcelId === conflict.parcelId))
-        : []
-      closureFeedback.value = blockingConflicts?.length ? { ...feedback, blockingConflicts } : null
-    }
-    if (!current.trip && scanMode.value === 'load_return') {
+    if (!current.trip?.tripId && !current.trip?.items.some(item => item.stage === 'OUT_FOR_DELIVERY') && scanMode.value === 'load_return') {
       scanMode.value = 'idle'
     }
     error.value = ''
@@ -712,7 +889,7 @@ async function runRefresh(targetPage: number, options: { manual: boolean; fallba
 async function loadAll(targetPage = page.value) {
   await runRefresh(targetPage, {
     manual: true,
-    fallbackError: '读取候领清单与当前趟次失败，请重试。',
+    fallbackError: '读取待领清单与派件状态失败，请重试。',
   })
 }
 
@@ -735,7 +912,7 @@ function startScanning() {
 }
 
 function startLoadReturnScanning() {
-  if (!trip.value) return
+  if (!unsettledOutForDeliveryCount.value && !trip.value?.tripId) return
   scanMode.value = 'load_return'
   void nextTick(() => scanInput.value?.focus())
 }
@@ -748,11 +925,15 @@ function queueScan() {
   const value = waybillInput.value.trim()
   if (!value || scanMode.value === 'idle') return
   if (scanMode.value === 'load_return') {
-    if (!trip.value) return
+    const matched = trip.value?.items.find(item => item.waybillNo === value && item.stage === 'OUT_FOR_DELIVERY')
+    const targetTripId = matched?.tripId ?? trip.value?.tripId ?? null
+    if (!targetTripId) return
     scanQueue.value.push({
       mode: 'load_return',
-      tripId: trip.value.items.find(item => item.waybillNo === value)?.tripId ?? trip.value.tripId,
+      tripId: targetTripId,
       waybillNo: value,
+      tripParcelId: matched?.tripParcelId ?? null,
+      receivedEventId: matched?.receivedEventId ?? null,
       expectedAuthorizationVersion: null,
       key: crypto.randomUUID(),
     })
@@ -775,123 +956,13 @@ function pushHistory(entry: ScanHistoryEntry) {
   scanHistory.value = [entry, ...scanHistory.value].slice(0, 12)
 }
 
-function refreshQuietly(mode: 'pickup' | 'load_return' | 'closure' = 'pickup') {
+function refreshQuietly(mode: 'pickup' | 'load_return' = 'pickup') {
   return runRefresh(page.value, {
     manual: false,
-    fallbackError: mode === 'closure'
-      ? '关趟状态已更新，但刷新清单失败，请手动刷新。'
-      : mode === 'load_return'
-        ? '装车回库已提交，但刷新清单失败，请手动刷新。'
-        : '领件已提交，但刷新清单失败，请手动刷新。',
+    fallbackError: mode === 'load_return'
+      ? '装车回库已提交，但刷新清单失败，请手动刷新。'
+      : '领件已提交，但刷新清单失败，请手动刷新。',
   })
-}
-
-async function completeTripClosure(result: TripClosureResult, verified: boolean) {
-  pendingClosure.value = null
-  if (trip.value?.tripId === result.tripId) {
-    trip.value = null
-    if (scanMode.value === 'load_return') {
-      scanMode.value = 'idle'
-    }
-  }
-  const prefix = verified ? '已查证生效 · ' : ''
-  closureFeedback.value = {
-    kind: 'closed',
-    tripId: result.tripId,
-    message: `${prefix}趟次 #${result.tripId} 已关闭`,
-    closedAt: result.closedAt,
-    settledParcelCount: result.settledParcelCount,
-    loadReturnedCount: result.loadReturnedCount,
-  }
-  await runRefresh(1, {
-    manual: false,
-    fallbackError: '关趟已提交，但刷新当前趟次与候领清单失败，请手动刷新。',
-  })
-}
-
-async function submitTripClosure(tripId: string, expectedVersion: string, key: string) {
-  if (closingTrip.value) return
-  closingTrip.value = true
-  closureFeedback.value = null
-  try {
-    const result = await postJson<TripClosureResult>(
-      `/staff/delivery-trips/${encodeURIComponent(tripId)}/closures`,
-      { expectedVersion },
-      {
-        operationKey: key,
-        signal: AbortSignal.timeout(8000),
-      },
-    )
-    await completeTripClosure(result, false)
-  } catch (reason) {
-    if (reason instanceof ApiError && reason.status === 401) {
-      emit('sessionExpired')
-      return
-    }
-    if (!isNonRetryableApiError(reason)) {
-      pendingClosure.value = { tripId, expectedVersion, key, note: retryableFailureNote(reason), verifying: false }
-      return
-    }
-    if (reason.status === 409 && reason.code === 'TRIP_UNSETTLED_PARCELS') {
-      closureFeedback.value = {
-        kind: 'blocked',
-        tripId,
-        message: reason.message,
-        blockingConflicts: reason.conflicts,
-      }
-      void refreshQuietly('closure')
-      return
-    }
-    const message = reason.requestId ? `${reason.message}（请求号 ${reason.requestId}）` : reason.message
-    closureFeedback.value = {
-      kind: 'error',
-      tripId,
-      message,
-    }
-    if (reason.status === 409) {
-      void refreshQuietly('closure')
-    }
-  } finally {
-    closingTrip.value = false
-  }
-}
-
-async function closeCurrentTrip() {
-  if (!trip.value || closingTrip.value || pendingClosure.value) return
-  await submitTripClosure(trip.value.tripId, trip.value.version, crypto.randomUUID())
-}
-
-async function verifyPendingClosure() {
-  const pending = pendingClosure.value
-  if (!pending || pending.verifying || closingTrip.value) return
-  pending.verifying = true
-  try {
-    const outcome = await verifyOperationReceipt<TripClosureOperation>(
-      'COURIER_TRIP_CLOSURE',
-      pending.key,
-      '未查到已提交关趟回执，结果待确认，请使用原操作标识重试。',
-      '查证关趟回执时网络异常，可再次查证或使用原操作标识重试。',
-    )
-    if (outcome.kind === 'unauthorized') {
-      emit('sessionExpired')
-      return
-    }
-    if (outcome.kind === 'committed') {
-      await completeTripClosure(outcome.operation.result, true)
-    } else {
-      pending.note = outcome.note
-    }
-  } finally {
-    if (pendingClosure.value) pendingClosure.value.verifying = false
-  }
-}
-
-async function retryPendingClosure() {
-  const pending = pendingClosure.value
-  if (!pending || pending.verifying || closingTrip.value) return
-  const { tripId, expectedVersion, key } = pending
-  pendingClosure.value = null
-  await submitTripClosure(tripId, expectedVersion, key)
 }
 
 async function processQueue() {
@@ -907,19 +978,22 @@ async function processQueue() {
             key: scan.key,
             mode: 'load_return',
             waybillNo: scan.waybillNo,
-            message: '当前无开放趟次，无法办理装车回库。',
+            message: '当前没有可回库的派送中包裹。',
             areaName: null,
             pickedUpAt: null,
-            errorCode: 'NO_ACTIVE_TRIP',
+            errorCode: 'NO_ACTIVE_PARCEL',
           })
           scanQueue.value.shift()
           continue
         }
         let result: LoadReturnResult
         try {
+          const loadReturnBody: Record<string, string> = { waybillNo: scan.waybillNo }
+          if (scan.tripParcelId) loadReturnBody.tripParcelId = scan.tripParcelId
+          if (scan.receivedEventId) loadReturnBody.receivedEventId = scan.receivedEventId
           result = await postJson<LoadReturnResult>(
             `/staff/delivery-trips/${encodeURIComponent(targetTripId)}/load-returns`,
-            { waybillNo: scan.waybillNo },
+            loadReturnBody,
             {
               operationKey: scan.key,
               signal: AbortSignal.timeout(8000),
@@ -1100,36 +1174,39 @@ function goToPage(nextPage: number) {
   <section class="panel courier-workbench" aria-label="配送员领件工作台">
     <div class="workbench-header">
       <div>
-        <h2>今日派送任务</h2>
-        <p class="subtitle">
-          <template v-if="trip">
-            今日任务 · 班次 {{ formatShiftCode(trip.shiftCode) }} · 开始
-            <time :datetime="trip.openedAt">{{ stationTime.format(trip.openedAt) }}</time>
-          </template>
-          <template v-else>
-            还没有今日任务，首笔领件扫码后自动开始
-          </template>
-        </p>
+        <h2>我的派件</h2>
+        <p class="subtitle">只处理未送完的包裹，送完可直接离开</p>
       </div>
       <button type="button" data-testid="refresh-btn" :disabled="loading" @click="loadAll(page)">刷新</button>
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi-card">
-        <span class="kpi-label">今日可领</span>
+      <button type="button" class="kpi-card" @click="jumpToSection('section-pending')">
+        <span class="kpi-label">待领</span>
         <strong class="kpi-value" data-testid="pending-count">{{ pickupPage.total }}</strong>
-      </div>
-      <div class="kpi-card">
+      </button>
+      <button type="button" class="kpi-card" @click="jumpToSection('section-delivering')">
+        <span class="kpi-label">派送中</span>
+        <strong class="kpi-value" data-testid="picked-up-count">{{ unsettledOutForDeliveryCount }}</strong>
+      </button>
+      <button type="button" class="kpi-card" @click="jumpToSection('section-pending-return')">
+        <span class="kpi-label">待返站</span>
+        <strong class="kpi-value" data-testid="pending-return-count">{{ unsettledPendingReturnCount }}</strong>
+      </button>
+      <button type="button" class="kpi-card" @click="jumpToSection('section-deferred', true)">
         <span class="kpi-label">留仓待次日</span>
         <strong class="kpi-value" data-testid="deferred-count">{{ pickupPage.deferredTotal ?? 0 }}</strong>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">已领件</span>
-        <strong class="kpi-value" data-testid="picked-up-count">{{ trip ? trip.pickedUpCount : 0 }}</strong>
-      </div>
+      </button>
     </div>
 
-    <details v-if="pickupPage.deferredItems?.length" class="deferred-section" data-testid="deferred-section" open>
+    <details
+      v-if="pickupPage.deferredItems?.length"
+      id="section-deferred"
+      class="deferred-section"
+      data-testid="deferred-section"
+      :open="deferredOpen"
+      @toggle="deferredOpen = ($event.target as HTMLDetailsElement).open"
+    >
       <summary>留仓待次日（{{ pickupPage.deferredTotal ?? pickupPage.deferredItems.length }} 件，仍由本人负责，次日在岗可领）</summary>
       <ul class="deferred-list">
         <li v-for="item in pickupPage.deferredItems" :key="item.parcelId">
@@ -1140,163 +1217,34 @@ function goToPage(nextPage: number) {
       </ul>
     </details>
 
-    <div v-if="trip || pendingClosure || pendingDefer || closureFeedback" class="trip-closure-section">
-      <div v-if="trip" class="trip-action-bar" data-testid="trip-closure-bar">
-        <div class="trip-bar-summary">
-          <span class="meta">今日任务 · 已领 {{ trip.pickedUpCount }} 件
-            <span v-if="hasRolledOverItems" class="tag">含跨班次顺延</span>
-            <details class="tech-details"><summary>技术信息</summary><span class="tech-details-body" translate="no">趟次 #{{ trip.tripId }} · 版本 {{ trip.version }}</span></details>
-          </span>
-          <p class="meta trip-unsettled-summary" data-testid="trip-unsettled-summary">
-            <template v-if="trip.pickedUpCount > 0">
-              未结清 {{ trip.pickedUpCount }} 件：
-              <template v-if="unsettledOutForDeliveryCount > 0">
-                派送中 {{ unsettledOutForDeliveryCount }} 件（可签收或留仓次日派）
-              </template>
-              <template v-if="unsettledOutForDeliveryCount > 0 && unsettledPendingReturnCount > 0"> · </template>
-              <template v-if="unsettledPendingReturnCount > 0">
-                待返站 {{ unsettledPendingReturnCount }} 件（需网点操作员扫码实收）
-              </template>
-            </template>
-            <template v-else>
-              本趟包裹已全部结清，可直接结束今日派送。
-            </template>
-          </p>
-        </div>
+    <div
+      v-if="pendingDefer"
+      class="pending-banner"
+      role="alert"
+      data-testid="pending-defer-confirmation"
+    >
+      <p class="error">
+        明日再派运单 <code>{{ pendingDefer.waybillNo }}</code> 结果待确认：{{ pendingDefer.note }}
+      </p>
+      <p class="op-key">原操作标识：<code>{{ pendingDefer.key }}</code></p>
+      <div class="pending-actions">
         <button
           type="button"
-          class="close-trip-btn"
-          data-testid="close-trip-btn"
-          :disabled="loading || closingTrip || !!pendingClosure || !!deferringParcelId || !!pendingDefer"
-          @click="closeCurrentTrip"
+          data-testid="verify-defer-receipt-btn"
+          :disabled="pendingDefer.verifying || !!deferringParcelId"
+          @click="verifyPendingDefer"
         >
-          {{ closingTrip ? '正在结束…' : '结束今日派送' }}
+          {{ pendingDefer.verifying ? '正在查证…' : '查证回执' }}
+        </button>
+        <button
+          type="button"
+          data-testid="retry-defer-btn"
+          :disabled="pendingDefer.verifying || !!deferringParcelId"
+          @click="retryPendingDefer"
+        >
+          原键重试
         </button>
       </div>
-
-      <div
-        v-if="pendingDefer"
-        class="pending-banner"
-        role="alert"
-        data-testid="pending-defer-confirmation"
-      >
-        <p class="error">
-          留仓次日派运单 <code>{{ pendingDefer.waybillNo }}</code> 结果待确认：{{ pendingDefer.note }}
-        </p>
-        <p class="op-key">原操作标识：<code>{{ pendingDefer.key }}</code></p>
-        <div class="pending-actions">
-          <button
-            type="button"
-            data-testid="verify-defer-receipt-btn"
-            :disabled="pendingDefer.verifying || !!deferringParcelId"
-            @click="verifyPendingDefer"
-          >
-            {{ pendingDefer.verifying ? '正在查证…' : '查证回执' }}
-          </button>
-          <button
-            type="button"
-            data-testid="retry-defer-btn"
-            :disabled="pendingDefer.verifying || !!deferringParcelId"
-            @click="retryPendingDefer"
-          >
-            原键重试
-          </button>
-        </div>
-      </div>
-
-      <div
-        v-if="pendingClosure"
-        class="pending-banner"
-        role="alert"
-        data-testid="pending-closure-confirmation"
-      >
-        <p class="error">
-          今日任务结束结果待确认：{{ pendingClosure.note }}
-        </p>
-        <p class="op-key">原操作标识：<code>{{ pendingClosure.key }}</code></p>
-        <div class="pending-actions">
-          <button
-            type="button"
-            data-testid="verify-closure-receipt-btn"
-            :disabled="pendingClosure.verifying || closingTrip"
-            @click="verifyPendingClosure"
-          >
-            {{ pendingClosure.verifying ? '正在查证…' : '查证回执' }}
-          </button>
-          <button
-            type="button"
-            data-testid="retry-closure-btn"
-            :disabled="pendingClosure.verifying || closingTrip"
-            @click="retryPendingClosure"
-          >
-            原键重试
-          </button>
-        </div>
-      </div>
-
-      <div
-        v-if="closureFeedback && closureFeedback.kind === 'blocked'"
-        class="pending-banner"
-        role="alert"
-        data-testid="closure-blocked-banner"
-      >
-        <p class="error">{{ closureFeedback.message }}</p>
-        <ul
-          v-if="closureFeedback.blockingConflicts && closureFeedback.blockingConflicts.length"
-          class="blocking-list"
-          data-testid="closure-blocking-waybills"
-        >
-          <li v-for="conflict in closureFeedback.blockingConflicts" :key="conflict.parcelId">
-            <code class="waybill">{{ conflict.waybillNo ?? conflict.parcelId }}</code>
-            <div class="blocking-item-actions">
-              <template v-if="findTripItemByParcelId(conflict.parcelId)?.stage === 'OUT_FOR_DELIVERY'">
-                <span class="meta">派送中 · 可签收或留仓次日派</span>
-                <button
-                  type="button"
-                  data-testid="defer-blocking-btn"
-                  :disabled="!!deferringParcelId || !!pendingDefer || sendingDelivery || !!pendingDelivery"
-                  @click="findTripItemByParcelId(conflict.parcelId) && deferNextDay(findTripItemByParcelId(conflict.parcelId)!)"
-                >
-                  {{ deferringParcelId === conflict.parcelId ? '正在留仓…' : '留仓次日派' }}
-                </button>
-              </template>
-              <span
-                v-else-if="findTripItemByParcelId(conflict.parcelId)?.stage === 'PENDING_STATION_RETURN'"
-                class="meta"
-              >
-                失败待返站 · 需网点操作员扫码实收
-              </span>
-              <span v-else class="meta">本趟未结清</span>
-            </div>
-          </li>
-        </ul>
-      </div>
-
-      <div
-        v-else-if="closureFeedback && closureFeedback.kind === 'closed'"
-        class="closure-success-banner"
-        role="status"
-        data-testid="closure-success-banner"
-      >
-        <p class="ok">
-          <strong>{{ closureFeedback.message }}</strong>
-          <template v-if="closureFeedback.closedAt">
-            · 关趟时间 <time :datetime="closureFeedback.closedAt">{{ stationTime.format(closureFeedback.closedAt) }}</time>
-          </template>
-        </p>
-        <p class="meta">
-          本趟已结清 {{ closureFeedback.settledParcelCount }} 件，其中装车回库 {{ closureFeedback.loadReturnedCount }} 件。
-        </p>
-      </div>
-
-      <p
-        v-else-if="closureFeedback && closureFeedback.kind === 'error'"
-        class="error"
-        role="alert"
-        data-testid="closure-error-banner"
-      >
-        {{ closureFeedback.message }}
-      </p>
     </div>
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -1336,7 +1284,7 @@ function goToPage(nextPage: number) {
               v-if="scanMode !== 'load_return'"
               type="button"
               data-testid="start-load-return-btn"
-              :disabled="loading || !trip"
+              :disabled="loading || !unsettledOutForDeliveryCount"
               @click="startLoadReturnScanning"
             >
               进入回库模式
@@ -1397,7 +1345,7 @@ function goToPage(nextPage: number) {
         >
           <option value="">
             {{ scanMode === 'load_return'
-              ? `点选本趟待送件回库（${simulatedScanOptions.length} 件）`
+              ? `点选待送件回库（${simulatedScanOptions.length} 件）`
               : `点选待领运单一键领件（${simulatedScanOptions.length} 件）` }}
           </option>
           <option v-for="opt in simulatedScanOptions" :key="opt.waybillNo" :value="opt.waybillNo">
@@ -1455,9 +1403,9 @@ function goToPage(nextPage: number) {
       </div>
     </div>
 
-    <div class="list-section">
+    <div id="section-pending" class="list-section">
       <div class="section-head">
-        <h3>本人当班候领清单</h3>
+        <h3>待领清单</h3>
         <div v-if="totalPages > 1" class="pager">
           <button type="button" :disabled="page <= 1 || loading" @click="goToPage(page - 1)">上一页</button>
           <span>{{ page }} / {{ totalPages }}</span>
@@ -1499,9 +1447,9 @@ function goToPage(nextPage: number) {
       @session-expired="emit('sessionExpired')"
     />
 
-    <div class="list-section">
+    <div id="section-delivering" class="list-section">
       <div class="section-head">
-        <h3>本趟投递</h3>
+        <h3>我的派件</h3>
         <div class="delivery-tools">
           <input
             v-model="deliveryFilter"
@@ -1527,7 +1475,7 @@ function goToPage(nextPage: number) {
 
       <div v-if="batchMode" class="batch-bar" role="region" aria-label="批量作业控制栏" data-testid="batch-bar">
         <p class="batch-note">
-          筛选会取消隐藏运单的勾选。仅本人收件可批量签收，代收请逐票登记。
+          筛选会取消隐藏运单的勾选。仅本人收件可批量签收，代收请逐票登记；已交回网点的包裹可多选确认「已交回，明日再派」。
         </p>
         <div class="batch-bar-row">
           <label class="batch-all">
@@ -1573,6 +1521,14 @@ function goToPage(nextPage: number) {
               </button>
               <button
                 type="button"
+                data-testid="batch-defer-btn"
+                :disabled="!selectedBatchIds.size || batchBusy || loading"
+                @click="requestBatchDeferConfirm"
+              >
+                已交回，明日再派（{{ selectedBatchIds.size }}）
+              </button>
+              <button
+                type="button"
                 class="danger-outline"
                 data-testid="batch-failure-btn"
                 :disabled="!selectedBatchIds.size || batchBusy || loading"
@@ -1581,6 +1537,23 @@ function goToPage(nextPage: number) {
                 批量登记失败（{{ selectedBatchIds.size }}）
               </button>
             </template>
+          </div>
+        </div>
+        <div v-if="batchDeferConfirming" class="defer-confirm-box" role="alert" data-testid="batch-defer-confirm-box">
+          <p class="defer-confirm-text">
+            确认已将选中的 <strong>{{ selectedBatchIds.size }}</strong> 件实物交回网点？确认后转为网点保管，仍由本人负责，最早北京时间次日可领。
+          </p>
+          <div class="pending-actions">
+            <button
+              type="button"
+              class="primary"
+              data-testid="batch-defer-confirm-btn"
+              :disabled="batchBusy"
+              @click="confirmBatchDefer"
+            >
+              确认已交回，明日再派
+            </button>
+            <button type="button" :disabled="batchBusy" @click="cancelBatchDeferConfirm">取消</button>
           </div>
         </div>
         <p v-if="batchLimitWarning" class="warn-note" role="status">{{ batchLimitWarning }}</p>
@@ -1592,31 +1565,58 @@ function goToPage(nextPage: number) {
           </li>
         </ul>
       </div>
-      <TripPositionReport v-if="trip" :key="'position-' + trip.tripId" :trip-id="trip.tripId"
+      <ul v-if="batchDeferResults.length" class="batch-defer-results" data-testid="batch-defer-results" aria-label="明日再派逐票结果">
+        <li v-for="entry in batchDeferResults" :key="entry.key" :class="'defer-res-' + entry.status">
+          <div class="row-top">
+            <code class="waybill">{{ entry.waybillNo }}</code>
+            <span class="badge" :class="entry.status === 'succeeded' ? 'badge--green' : entry.status === 'failed' ? 'badge--red' : 'badge--orange'">
+              {{ entry.status === 'succeeded' ? '已交回明日再派' : entry.status === 'failed' ? '失败' : '结果待确认' }}
+            </span>
+          </div>
+          <p class="meta">{{ entry.message }}</p>
+          <div v-if="entry.status === 'unconfirmed'" class="pending-actions">
+            <button type="button" data-testid="batch-defer-verify-btn" :disabled="entry.verifying || batchBusy" @click="verifyBatchDeferEntry(entry)">
+              {{ entry.verifying ? '正在查证…' : '查证回执' }}
+            </button>
+            <button type="button" data-testid="batch-defer-retry-btn" :disabled="entry.verifying || batchBusy" @click="retryBatchDeferEntry(entry)">
+              原键重试
+            </button>
+          </div>
+        </li>
+      </ul>
+      <TripPositionReport v-if="trip?.tripId" :key="'position-' + trip.tripId" :trip-id="trip.tripId"
         @session-expired="emit('sessionExpired')" />
-      <TripStopOrderPanel v-if="trip && tripGroups[0]?.items.length" :key="trip.tripId" :trip-id="trip.tripId"
-        :trip-version="trip.version" @session-expired="emit('sessionExpired')" />
+      <TripStopOrderPanel v-if="hasOpenRoute && trip?.tripId" :key="trip.tripId" :trip-id="trip.tripId"
+        :trip-version="trip.version ?? '0'" @session-expired="emit('sessionExpired')" />
       <p v-if="deliveryFeedback" role="status">{{ deliveryFeedback }}</p>
       <button v-if="pendingDelivery" :disabled="sendingDelivery" @click="submitDelivery(pendingDelivery)">
         重试本次登记
       </button>
-      <p v-if="tripGroups.every(group => !group.items.length)" class="empty-note" data-testid="trip-empty">
-        本趟暂无已领包裹。
+      <p v-if="!totalUnsettledCount" class="empty-note" data-testid="trip-empty">
+        当前没有待处理的包裹
       </p>
-      <p v-else-if="deliveryFilter.trim() && visibleTripGroups.every(group => !group.items.length)" class="empty-note">
+      <p v-else-if="deliveryFilter.trim() && visibleUnsettledGroups.every(group => !group.items.length)" class="empty-note">
         没有匹配「{{ deliveryFilter.trim() }}」的待送运单。
       </p>
-      <section v-for="group in visibleTripGroups.filter(group => group.items.length)" :key="group.key" class="trip-group">
+      <section
+        v-for="group in visibleUnsettledGroups.filter(group => group.items.length)"
+        :key="group.key"
+        :id="group.key === 'PENDING_STATION_RETURN' ? 'section-pending-return' : undefined"
+        class="trip-group"
+      >
         <div class="group-head">
           <h4>{{ group.label }}</h4>
           <span
             class="badge"
-            :class="group.key === 'OUT_FOR_DELIVERY' ? 'badge--orange' : group.key === 'PENDING_STATION_RETURN' ? 'badge--red' : 'badge--green'"
+            :class="group.key === 'OUT_FOR_DELIVERY' ? 'badge--orange' : 'badge--red'"
           >
-            {{ group.key === 'OUT_FOR_DELIVERY' ? '派送中' : group.key === 'PENDING_STATION_RETURN' ? '失败待返站' : '已结清' }} · {{ group.items.length }}
+            {{ group.key === 'OUT_FOR_DELIVERY' ? '派送中' : '失败待返站' }} · {{ group.items.length }}
           </span>
         </div>
-        <ul class="parcel-list" :data-testid="group.key === 'OUT_FOR_DELIVERY' ? 'trip-items' : undefined">
+        <p v-if="group.key === 'PENDING_STATION_RETURN'" class="meta" data-testid="pending-return-hint">
+          实物仍在手中，等网点操作员扫码收回，不能按普通留仓处理。
+        </p>
+        <ul class="parcel-list" :data-testid="group.key === 'OUT_FOR_DELIVERY' ? 'trip-items' : 'pending-return-items'">
         <li v-for="item in group.items" :key="item.tripParcelId">
           <div class="row-top">
             <label v-if="batchMode" class="batch-check">
@@ -1632,21 +1632,18 @@ function goToPage(nextPage: number) {
             <span v-if="batchMode && !isBatchEligible(item)" class="tag">不可批量</span>
             <span v-if="item.area" class="tag">{{ item.area.name }}</span>
             <span
+              v-if="group.key === 'OUT_FOR_DELIVERY' && overnightBadge(item)"
+              class="badge badge--orange"
+              data-testid="overnight-badge"
+            >
+              {{ overnightBadge(item) }}
+            </span>
+            <span
               v-if="group.key === 'OUT_FOR_DELIVERY' && signAge(item)"
               class="badge"
               :class="signAge(item)?.tone === 'red' ? 'badge--red' : 'badge--orange'"
             >
               {{ signAge(item)?.label }}
-            </span>
-            <span
-              v-if="item.outcome"
-              class="badge"
-              :class="item.outcome === 'DELIVERED_TO_RECIPIENT' ? 'badge--green' : 'badge--blue'"
-            >
-              {{ item.outcome === 'DELIVERED_TO_RECIPIENT' ? '已签收' : '网点已收回' }}
-              <template v-if="item.outcome === 'DELIVERED_TO_RECIPIENT' && item.signType">
-                · {{ { SELF: '本人签收', FAMILY: '家人代收', GUARD: '门卫或物业代收' }[item.signType] }}
-              </template>
             </span>
           </div>
           <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
@@ -1680,7 +1677,7 @@ function goToPage(nextPage: number) {
               @click="failureDraft = { parcelId: item.parcelId, reason: '' }">登记投递失败</button>
             <button type="button" data-testid="defer-next-day-btn"
               :disabled="sendingDelivery || !!pendingDelivery || !!deferringParcelId || !!pendingDefer"
-              @click="deferNextDay(item)">{{ deferringParcelId === item.parcelId ? '正在留仓…' : '留仓次日派' }}</button>
+              @click="deferNextDay(item)">{{ deferringParcelId === item.parcelId ? '正在提交…' : '已交回，明日再派' }}</button>
           </div>
           <form v-if="failureDraft?.parcelId === item.parcelId && group.key === 'OUT_FOR_DELIVERY'" class="mode-actions"
             @submit.prevent="failureDraft.reason && startDelivery(item, failureDraft.reason)">
@@ -1697,6 +1694,33 @@ function goToPage(nextPage: number) {
         </li>
         </ul>
       </section>
+
+      <details v-if="processedItems.length" class="processed-details" data-testid="processed-section">
+        <summary>今日已处理（{{ processedItems.length }} 件）</summary>
+        <ul class="parcel-list">
+          <li v-for="item in processedItems" :key="item.tripParcelId">
+            <div class="row-top">
+              <code class="waybill">{{ item.waybillNo }}</code>
+              <span v-if="item.area" class="tag">{{ item.area.name }}</span>
+              <span
+                v-if="item.outcome"
+                class="badge"
+                :class="item.outcome === 'DELIVERED_TO_RECIPIENT' ? 'badge--green' : 'badge--blue'"
+              >
+                {{ item.outcome === 'DELIVERED_TO_RECIPIENT' ? '已签收' : '网点已收回' }}
+                <template v-if="item.outcome === 'DELIVERED_TO_RECIPIENT' && item.signType">
+                  · {{ { SELF: '本人签收', FAMILY: '家人代收', GUARD: '门卫或物业代收' }[item.signType] }}
+                </template>
+              </span>
+            </div>
+            <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
+            <p class="meta">
+              接手时间 <time :datetime="item.pickedUpAt">{{ stationTime.format(item.pickedUpAt) }}</time>
+              · 有效投递尝试 {{ item.attemptCount }} 次
+            </p>
+          </li>
+        </ul>
+      </details>
     </div>
 
     <!-- 拦截件红屏强警：锁定连扫，确认转入异常处理后才继续（错误码扩展点待后端接入） -->
@@ -1742,6 +1766,11 @@ function goToPage(nextPage: number) {
   background: var(--c-surface-2);
   display: grid;
   gap: 4px;
+  text-align: left;
+  cursor: pointer;
+}
+.kpi-card:hover {
+  border-color: var(--c-brand);
 }
 .kpi-label {
   font-size: 12px;
@@ -1865,62 +1894,47 @@ function goToPage(nextPage: number) {
   display: grid;
   gap: 8px;
 }
-.trip-closure-section { display: grid; gap: 10px; }
-.trip-action-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+.defer-confirm-box {
   padding: 10px 12px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--c-orange-line);
+  border-left: 3px solid var(--c-orange);
   border-radius: var(--radius-sm);
-  background: var(--c-surface-2);
-}
-.trip-bar-summary {
+  background: var(--c-orange-soft);
   display: grid;
-  gap: 4px;
-}
-.trip-unsettled-summary {
-  margin: 0;
-}
-.blocking-item-actions {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
 }
-.close-trip-btn {
-  min-height: 44px;
-  color: var(--c-red-strong);
-  border-color: var(--c-red-line);
+.defer-confirm-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--c-text);
 }
-.close-trip-btn:hover:not(:disabled) { background: var(--c-red-soft); border-color: var(--c-red); }
-.closure-success-banner {
-  padding: 12px;
-  border: 1px solid var(--c-green-line);
-  border-left: 3px solid var(--c-green);
-  border-radius: var(--radius-sm);
-  background: var(--c-green-soft);
-  display: grid;
-  gap: 6px;
-}
-.blocking-list {
+.batch-defer-results {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
   gap: 6px;
 }
-.blocking-list li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
+.batch-defer-results li {
+  padding: 8px 10px;
   border-radius: var(--radius-sm);
-  background: #fff;
-  border: 1px solid var(--c-red-line);
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  display: grid;
+  gap: 4px;
+}
+.processed-details {
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: var(--c-surface-2);
+  display: grid;
+  gap: 10px;
+}
+.processed-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 14px;
 }
 .pending-actions { justify-content: flex-start; }
 .op-key,

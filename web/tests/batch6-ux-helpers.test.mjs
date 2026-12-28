@@ -95,6 +95,8 @@ test('CourierWorkbenchHelpers 正确计算 6h/18h/24h 签收时效预警与分�
     },
   ], '东片区')
   assert.deepEqual(filtered[0].items.map(i => i.waybillNo), ['WB-EARLY'])
-  assert.match(helpers.formatPickupOutcome({ status: 'PICKED_UP', tripCreated: true }, true), /已查证生效.*已建立本趟/)
+  assert.match(helpers.formatPickupOutcome({ status: 'PICKED_UP', tripCreated: true }, true), /已查证生效.*领件成功/)
   assert.match(helpers.formatLoadReturnOutcome({ status: 'ALREADY_LOAD_RETURNED' }), /已回库/)
+  assert.equal(helpers.overnightLabel('2026-12-23T15:00:00+08:00', Date.parse('2026-12-24T09:00:00+08:00')), '昨日未处理')
+  assert.equal(helpers.overnightLabel('2026-12-24T08:00:00+08:00', Date.parse('2026-12-24T09:00:00+08:00')), null)
 })

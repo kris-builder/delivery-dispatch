@@ -1,4 +1,4 @@
-import { type ApiConflict, ApiError, requestJson } from './api'
+import { ApiError, requestJson } from './api'
 import { type FailureReason } from './courierDeliveryApi'
 
 export interface Area {
@@ -53,14 +53,14 @@ export interface TripParcelItem {
 }
 
 export interface TripDetail {
-  tripId: string
+  tripId: string | null
   originUnitId: string
   workerId: string
-  shiftId: string
-  shiftCode: string
-  status: string
-  openedAt: string
-  version: string
+  shiftId: string | null
+  shiftCode: string | null
+  status: string | null
+  openedAt: string | null
+  version: string | null
   pickedUpCount: number
   items: TripParcelItem[]
   processedItems: TripParcelItem[]
@@ -125,52 +125,28 @@ export interface PendingDeferConfirmation {
   tripId: string
   parcelId: string
   waybillNo: string
+  tripParcelId?: string | null
+  receivedEventId?: string | null
   key: string
   note: string
   verifying: boolean
+}
+
+export interface BatchDeferResultEntry {
+  tripId: string
+  parcelId: string
+  waybillNo: string
+  tripParcelId: string
+  receivedEventId: string
+  key: string
+  status: 'succeeded' | 'failed' | 'unconfirmed'
+  message: string
+  verifying?: boolean
 }
 
 export interface LoadReturnOperation {
   status: number
   result: LoadReturnResult
-}
-
-export interface TripClosureResult {
-  status: 'CLOSED'
-  tripId: string
-  originUnitId: string
-  workerId: string
-  shiftId: string
-  shiftCode: string
-  openedAt: string
-  closedAt: string
-  closedBy: string
-  version: string
-  settledParcelCount: number
-  loadReturnedCount: number
-}
-
-export interface TripClosureOperation {
-  status: number
-  result: TripClosureResult
-}
-
-export interface PendingClosureConfirmation {
-  tripId: string
-  expectedVersion: string
-  key: string
-  note: string
-  verifying: boolean
-}
-
-export interface ClosureFeedback {
-  kind: 'closed' | 'blocked' | 'error'
-  tripId: string
-  message: string
-  closedAt?: string | null
-  settledParcelCount?: number
-  loadReturnedCount?: number
-  blockingConflicts?: ApiConflict[]
 }
 
 export type ScanMode = 'idle' | 'pickup' | 'load_return'
@@ -179,6 +155,8 @@ export interface QueuedScan {
   mode: 'pickup' | 'load_return'
   tripId: string | null
   waybillNo: string
+  tripParcelId?: string | null
+  receivedEventId?: string | null
   expectedAuthorizationVersion: string | null
   key: string
 }
@@ -238,7 +216,7 @@ export type VerifyReceiptOutcome<T> =
   | { kind: 'unverified'; note: string }
 
 export async function verifyOperationReceipt<T>(
-  command: 'COURIER_PICKUP' | 'COURIER_LOAD_RETURN' | 'COURIER_TRIP_CLOSURE',
+  command: 'COURIER_PICKUP' | 'COURIER_LOAD_RETURN',
   key: string,
   notFoundNote: string,
   networkNote: string,
@@ -266,23 +244,37 @@ export async function verifyOperationReceipt<T>(
 export function formatPickupOutcome(result: PickupResult, verified = false): string {
   const prefix = verified ? '已查证生效 · ' : ''
   if (result.status === 'ALREADY_PICKED_UP') {
-    return `${prefix}已在本趟（重复扫码未重复计件）`
+    return `${prefix}已在派送清单（重复扫码未重复计件）`
   }
-  return result.tripCreated ? `${prefix}领件成功 · 已建立本趟` : `${prefix}领件成功`
+  return `${prefix}领件成功`
 }
 
 export function formatLoadReturnOutcome(result: LoadReturnResult, verified = false): string {
   const prefix = verified ? '已查证生效 · ' : ''
   if (result.reasonCode === 'DEFER_NEXT_DAY') {
     if (result.status === 'ALREADY_LOAD_RETURNED') {
-      return `${prefix}已标记留仓次日派（重复提交未重复扣减）`
+      return `${prefix}已标记明日再派（重复提交未重复扣减）`
     }
-    return `${prefix}已留仓次日派 · 实物已回交网点`
+    return `${prefix}已交回，明日再派 · 实物已回交网点`
   }
   if (result.status === 'ALREADY_LOAD_RETURNED') {
     return `${prefix}已回库（未出库 · 重复复扫未重复扣减）`
   }
-  return `${prefix}装车回库成功 · 已恢复未出库`
+  return `${prefix}装车回库成功 · 当天可再领`
+}
+
+export function beijingDateKey(isoOrMs: string | number): string {
+  const ms = typeof isoOrMs === 'number' ? isoOrMs : Date.parse(isoOrMs)
+  if (!Number.isFinite(ms)) return ''
+  return new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10)
+}
+
+export function overnightLabel(pickedUpAt: string, nowMs: number): string | null {
+  const pickupDay = beijingDateKey(pickedUpAt)
+  const today = beijingDateKey(nowMs)
+  if (!pickupDay || !today || pickupDay >= today) return null
+  const yesterday = beijingDateKey(nowMs - 24 * 3600 * 1000)
+  return pickupDay === yesterday ? '昨日未处理' : `原领件 ${pickupDay}`
 }
 
 export function computeSignAge(pickedUpAt: string, nowMs: number): { label: string; tone: 'orange' | 'red' } | null {
@@ -309,7 +301,7 @@ export function buildTripGroups(trip: TripDetail | null) {
   return [
     { key: 'OUT_FOR_DELIVERY', label: '派送中', items: (trip?.items ?? []).filter(item => item.stage === 'OUT_FOR_DELIVERY') },
     { key: 'PENDING_STATION_RETURN', label: '待返站', items: (trip?.items ?? []).filter(item => item.stage === 'PENDING_STATION_RETURN') },
-    { key: 'PROCESSED', label: '已处理', items: trip?.processedItems ?? [] },
+    { key: 'PROCESSED', label: '今日已处理', items: trip?.processedItems ?? [] },
   ]
 }
 

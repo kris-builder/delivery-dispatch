@@ -56,7 +56,7 @@ function snapshot(label) {
     FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id JOIN operation_receipt o ON o.id=e.operation_receipt_id
     LEFT JOIN custody_handover c ON c.event_id=e.id WHERE p.waybill_no='${target}' ORDER BY occurred_at,e.id;
     SELECT command,COUNT(*) FROM operation_receipt
-    WHERE command IN ('STATION_RETURN_RECEIVED','COURIER_TRIP_CLOSURE') GROUP BY command ORDER BY command;
+    WHERE command = 'STATION_RETURN_RECEIVED' GROUP BY command ORDER BY command;
   `)
   checks.mysql[label] = facts
   return facts
@@ -241,12 +241,9 @@ try {
     { reasonCode: 'RECIPIENT_UNREACHABLE' }, 200, `showcase-fail-${target}`)
   assert.equal(attempt.parcelStage, 'PENDING_STATION_RETURN')
   assert.equal(attempt.holderKind, 'WORKER')
-  const blocked = await action(courier, 'unsettled closure', '/closures', () => courier.getByTestId('close-trip-btn').click(), 409)
-  const problem = await blocked.json()
-  assert.equal(problem.code, 'TRIP_UNSETTLED_PARCELS')
-  assert.deepEqual(problem.conflicts.map(item => item.waybillNo), [target])
-  await courier.getByTestId('closure-blocking-waybills').getByText(target, { exact: true }).waitFor()
-  await capture(courier, '04-close-blocked-390', courier.getByTestId('closure-blocked-banner'))
+  assert.equal(await courier.getByTestId('close-trip-btn').count(), 0)
+  await courier.getByTestId('pending-return-hint').waitFor()
+  await capture(courier, '04-pending-return-390', courier.getByTestId('pending-return-hint'))
 
   // Showcase has no foreign operator. Bind one synthetic account only in the guarded demo database.
   sql(`INSERT INTO employee_account (unit_id, login_name, password_hash, role_code, must_change_password)
@@ -280,7 +277,7 @@ try {
   assert.equal(first.eventType, 'STATION_RETURN_RECEIVED')
   assert.match(first.occurredAt, /\+08:00$/)
   const committed = snapshot('after-commit-before-retry')
-  assert.match(committed, /000726080003\tSTATION_RETURNED\tNETWORK\tJIANGAN-DEMO\t-\t\d+\tOPEN\tSTATION_RETURN_RECEIVED\t\d+\t1\t1/)
+  assert.match(committed, /000726080003\tSTATION_RETURNED\tNETWORK\tJIANGAN-DEMO\t-\t\d+\tCLOSED\tSTATION_RETURN_RECEIVED\t\d+\t1\t1/)
   assert.match(committed, /STATION_RETURN_RECEIVED\t[^\t]+\tWORKER\tNETWORK\t1\t\d+/)
   await capture(operator, '05-return-uncertain-390', retry)
 
@@ -312,6 +309,8 @@ try {
   await capture(dispatcher, '07-dispatch-returned-1366')
 
   await courier.getByTestId('refresh-btn').click()
+  await courier.getByTestId('trip-empty').waitFor()
+  await courier.getByTestId('processed-section').locator('summary').click()
   await row(courier, target).getByText('网点已收回').waitFor()
   await recipient.reload()
   await button(recipient, new RegExp(target)).click()
@@ -320,9 +319,8 @@ try {
   await capture(recipient, '08-recipient-returned-390')
   await ask(recipient, '09-support-network-390', 'NETWORK', /当前保管方是网点/)
 
-  await action(courier, 'settled closure', '/closures', () => courier.getByTestId('close-trip-btn').click())
-  await capture(courier, '10-trip-closed-390', courier.getByTestId('closure-success-banner'))
-  assert.match(snapshot('after-closure'), /000726080003\tSTATION_RETURNED\tNETWORK\tJIANGAN-DEMO\t-\t\d+\tCLOSED\t/)
+  await capture(courier, '10-auto-settled-390', courier.getByTestId('trip-empty'))
+  assert.match(snapshot('after-auto-settled'), /000726080003\tSTATION_RETURNED\tNETWORK\tJIANGAN-DEMO\t-\t\d+\tCLOSED\t/)
   assert.deepEqual(pageErrors, [])
   checks.ready = true
   console.log('E browser regression passed: four roles plus foreign operator, 390px, 1366×768, 1440×900')

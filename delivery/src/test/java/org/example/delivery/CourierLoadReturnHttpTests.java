@@ -184,38 +184,19 @@ class CourierLoadReturnHttpTests {
                     """).query(String.class).list();
             assertEquals(List.of("COURIER_PICKED_UP", "COURIER_LOAD_RETURNED"), eventTypes);
 
-            // Current trip shows 1 remaining parcel; pending list hides the parcel returned from this open trip
-            // so the courier is not misled into re-picking it into the same open trip.
+            // Current trip shows 1 remaining parcel; pending list immediately includes the load-returned parcel
+            // so the courier can re-pick it later the same day even while still holding other parcels.
             var currentTrip = expect(200, chen.get(CURRENT_TRIP)).path("trip");
             assertEquals(1, currentTrip.path("pickedUpCount").asInt());
             assertEquals(List.of("000726060001"),
                     currentTrip.path("items").findValues("waybillNo").stream().map(JsonNode::asText).toList());
             var pending = expect(200, chen.get(PICKUP_ITEMS));
-            assertEquals(1, pending.path("total").asInt());
-            assertEquals(List.of("000726060003"),
+            assertEquals(2, pending.path("total").asInt());
+            assertEquals(List.of("000726060002", "000726060003"),
                     pending.path("items").findValues("waybillNo").stream().map(JsonNode::asText).toList());
 
-            // Same open trip must reject re-picking the load-returned parcel (both without version and with current version "2"),
-            // rolling back cleanly without mutating parcel, authorization, trip_parcel, events, or operation_receipt.
-            var snapshotAfterReturn = parcelCustodySnapshot("000726060002");
-            long pickupEventsBeforeReject = countParcelEvents("000726060002", "COURIER_PICKED_UP");
-            long pickupHandoversBeforeReject = jdbc.sql("SELECT COUNT(*) FROM custody_handover WHERE from_kind = 'NETWORK' AND to_kind = 'WORKER'")
-                    .query(Long.class).single();
-            assertEquals("TRIP_LOAD_RETURNED_PARCEL_CONFLICT", expect(409, chen.post(PICKUPS,
-                    Map.of("waybillNo", "000726060002"),
-                    chen.csrf(), "lr-same-trip-repick-no-ver")).path("code").asText());
-            assertEquals("TRIP_LOAD_RETURNED_PARCEL_CONFLICT", expect(409, chen.post(PICKUPS,
-                    Map.of("waybillNo", "000726060002", "expectedAuthorizationVersion", "2"),
-                    chen.csrf(), "lr-same-trip-repick-v2")).path("code").asText());
-            expect(404, chen.get("/operations/COURIER_PICKUP/lr-same-trip-repick-no-ver"));
-            expect(404, chen.get("/operations/COURIER_PICKUP/lr-same-trip-repick-v2"));
-            assertEquals(snapshotAfterReturn, parcelCustodySnapshot("000726060002"));
-            assertEquals(pickupEventsBeforeReject, countParcelEvents("000726060002", "COURIER_PICKED_UP"));
-            assertEquals(pickupHandoversBeforeReject, jdbc.sql("SELECT COUNT(*) FROM custody_handover WHERE from_kind = 'NETWORK' AND to_kind = 'WORKER'")
-                    .query(Long.class).single());
-            assertEquals(1, expect(200, chen.get(CURRENT_TRIP)).path("trip").path("pickedUpCount").asInt());
-
             // Re-scanning old load-return on the still-open trip (same key and new key) does not change physical facts.
+            var snapshotAfterReturn = parcelCustodySnapshot("000726060002");
             var sameKeyReplay = expect(200, chen.post(loadReturnPath(tripId),
                     Map.of("waybillNo", "000726060002"), chen.csrf(), "lr-return-0002"));
             assertEquals(returned, sameKeyReplay);
@@ -227,41 +208,33 @@ class CourierLoadReturnHttpTests {
             assertLoadReturnDelta(countsBefore, 1, 1);
             assertEquals(snapshotAfterReturn, parcelCustodySnapshot("000726060002"));
 
-            // Simulate closing trip 1 (trip closure is out of scope); once closed, returned parcel reappears in pending
-            // list and can be picked up into a subsequent trip with its valid restored authorization.
-            jdbc.sql("UPDATE delivery_trip SET status = 'CLOSED', closed_at = :now WHERE id = :id")
-                    .param("now", BeijingTime.now()).param("id", Long.parseLong(tripId)).update();
-
-            var pendingAfterClose = expect(200, chen.get(PICKUP_ITEMS));
-            assertEquals(2, pendingAfterClose.path("total").asInt());
-            assertEquals(List.of("000726060002", "000726060003"),
-                    pendingAfterClose.path("items").findValues("waybillNo").stream().map(JsonNode::asText).toList());
-
             // Stale version "0" from before pickup/return is rejected.
             assertEquals("AUTHORIZATION_VERSION_CONFLICT", expect(409, chen.post(PICKUPS,
                     Map.of("waybillNo", "000726060002", "expectedAuthorizationVersion", "0"),
-                    chen.csrf(), "lr-stale-next-pick")).path("code").asText());
+                    chen.csrf(), "lr-stale-same-trip-pick")).path("code").asText());
 
-            // Reusing the previously rolled-back key "lr-same-trip-repick-v2" succeeds cleanly on the new trip (T2),
-            // confirming rollback left no stale operation receipt.
-            var nextTripPickup = expect(201, chen.post(PICKUPS,
+            // Same-day re-pickup into the still-open trip succeeds with version "2".
+            var sameTripRepick = expect(201, chen.post(PICKUPS,
                     Map.of("waybillNo", "000726060002", "expectedAuthorizationVersion", "2"),
                     chen.csrf(), "lr-same-trip-repick-v2"));
-            assertTrue(nextTripPickup.path("tripCreated").asBoolean());
-            assertNotEquals(tripId, nextTripPickup.path("tripId").asText());
-            assertEquals(1, nextTripPickup.path("pickedUpCount").asInt());
+            assertFalse(sameTripRepick.path("tripCreated").asBoolean());
+            assertEquals(tripId, sameTripRepick.path("tripId").asText());
+            assertEquals(2, sameTripRepick.path("pickedUpCount").asInt());
 
-            // Re-scanning old load-return on closed trip 1 (same key replays receipt; new key gets 409 TRIP_NOT_OPEN)
-            // never affects T2 custody or writes extra events/handovers.
-            var snapshotInT2 = parcelCustodySnapshot("000726060002");
+            // Replaying first load-return with same key returns cached old result; stale different-key targeting
+            // first tripParcelId/receivedEventId is rejected with 409 PARCEL_STATE_CONFLICT and NEVER returns the new pickup.
+            var snapshotAfterRepick = parcelCustodySnapshot("000726060002");
             assertEquals(returned, expect(200, chen.post(loadReturnPath(tripId),
                     Map.of("waybillNo", "000726060002"), chen.csrf(), "lr-return-0002")));
-            assertEquals("TRIP_NOT_OPEN", expect(409, chen.post(loadReturnPath(tripId),
-                    Map.of("waybillNo", "000726060002"), chen.csrf(), "lr-return-0002-after-t2")).path("code").asText());
+            assertEquals("PARCEL_STATE_CONFLICT", expect(409, chen.post(loadReturnPath(tripId),
+                    Map.of("waybillNo", "000726060002",
+                            "tripParcelId", p2.path("tripParcelId").asText(),
+                            "receivedEventId", p2.path("receivedEventId").asText()),
+                    chen.csrf(), "lr-stale-diff-key-after-repick")).path("code").asText());
             assertLoadReturnDelta(countsBefore, 1, 1);
-            assertEquals(snapshotInT2, parcelCustodySnapshot("000726060002"));
+            assertEquals(snapshotAfterRepick, parcelCustodySnapshot("000726060002"));
 
-            // Both trip_parcel records exist in DB: T1 closed with LOAD_RETURNED, T2 active.
+            // Both trip_parcel records exist in DB on the same trip: first closed with LOAD_RETURNED, second active.
             var tripRows = jdbc.sql("""
                     SELECT tp.trip_id, tp.outcome, tp.closed_event_id IS NOT NULL AS is_closed
                     FROM trip_parcel tp JOIN parcel p ON p.id = tp.parcel_id
@@ -369,12 +342,12 @@ class CourierLoadReturnHttpTests {
                     Map.of("waybillNo", "000726060014", "expectedAuthorizationVersion", "2"),
                     liu.csrf(), "lr-liu-picks-0014"));
             assertEquals("PICKED_UP", liuPickup.path("status").asText());
-            // While Chen's original trip is still OPEN, re-scanning 000726060014 on Chen's trip is rejected even after Liu returns it.
-            assertEquals("PARCEL_STATE_CONFLICT", expect(409, chen.post(loadReturnPath(tripId),
+            // Chen's original trip auto-closed when 000726060014 was returned; stale re-scans on Chen's trip are rejected with 409 TRIP_NOT_OPEN.
+            assertEquals("TRIP_NOT_OPEN", expect(409, chen.post(loadReturnPath(tripId),
                     Map.of("waybillNo", "000726060014"), chen.csrf(), "lr-chen-stale-while-liu-holds")).path("code").asText());
             expect(200, liu.post(loadReturnPath(liuPickup.path("tripId").asText()),
                     Map.of("waybillNo", "000726060014"), liu.csrf(), "lr-liu-returns-0014"));
-            assertEquals("PARCEL_STATE_CONFLICT", expect(409, chen.post(loadReturnPath(tripId),
+            assertEquals("TRIP_NOT_OPEN", expect(409, chen.post(loadReturnPath(tripId),
                     Map.of("waybillNo", "000726060014"), chen.csrf(), "lr-chen-stale-after-liu-returns")).path("code").asText());
         } finally {
             closeOpenTrips();
@@ -702,7 +675,8 @@ class CourierLoadReturnHttpTests {
             assertLoadReturnDelta(before, 5, 5);
 
             // 4b. Concurrent load-return + pickup WITHOUT expectedAuthorizationVersion on SAME parcel (000726060047):
-            // must NEVER re-pick into activeTripId regardless of lock commit order.
+            // Either pickup ran first (200 ALREADY_PICKED_UP) before load-return -> final stage IN_STATION,
+            // or load-return ran first and pickup re-picked it (201 PICKED_UP) -> final stage OUT_FOR_DELIVERY.
             var start4b = new CountDownLatch(1);
             var c4bret = pool.submit(() -> {
                 start4b.await();
@@ -718,11 +692,13 @@ class CourierLoadReturnHttpTests {
             assertEquals("LOAD_RETURNED", r4bret.path("status").asText());
             if (r4bpickRes.statusCode() == 200) {
                 assertEquals("ALREADY_PICKED_UP", expect(200, r4bpickRes).path("status").asText());
+                assertEquals("IN_STATION", jdbc.sql("SELECT stage FROM parcel WHERE waybill_no = '000726060047'").query(String.class).single());
+                assertEquals(1L, countParcelEvents("000726060047", "COURIER_PICKED_UP"));
             } else {
-                assertEquals("TRIP_LOAD_RETURNED_PARCEL_CONFLICT", expect(409, r4bpickRes).path("code").asText());
+                assertEquals("PICKED_UP", expect(201, r4bpickRes).path("status").asText());
+                assertEquals("OUT_FOR_DELIVERY", jdbc.sql("SELECT stage FROM parcel WHERE waybill_no = '000726060047'").query(String.class).single());
+                assertEquals(2L, countParcelEvents("000726060047", "COURIER_PICKED_UP"));
             }
-            assertEquals("IN_STATION", jdbc.sql("SELECT stage FROM parcel WHERE waybill_no = '000726060047'").query(String.class).single());
-            assertEquals(1L, countParcelEvents("000726060047", "COURIER_PICKED_UP"));
             assertLoadReturnDelta(before, 6, 6);
 
             // 5. Business day crosses Beijing midnight while waiting on delivery_trip lock: return still succeeds, auth NOT resurrected.
@@ -763,7 +739,9 @@ class CourierLoadReturnHttpTests {
                 assertEquals("LOAD_RETURNED", r46.path("status").asText());
                 assertFalse(r46.path("authorizationRestored").asBoolean());
                 assertEquals("USED", r46.path("authorizationStatus").asText());
-                assertEquals(0, r46.path("pickedUpCount").asInt());
+                int expectedRemaining = "OUT_FOR_DELIVERY".equals(jdbc.sql("SELECT stage FROM parcel WHERE waybill_no = '000726060047'")
+                        .query(String.class).single()) ? 1 : 0;
+                assertEquals(expectedRemaining, r46.path("pickedUpCount").asInt());
                 assertLoadReturnDelta(before, 7, 7);
             } finally {
                 BeijingTime.resetClock();

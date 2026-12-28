@@ -120,8 +120,7 @@ class EmployeeSecurity {
                         .requestMatchers(HttpMethod.POST, "/api/v1/employee-auth/password-changes")
                         .hasAuthority(EMPLOYEE_AUTHORITY)
                         .requestMatchers("/api/v1/staff/**", "/api/v1/operations/INBOUND_RECEIPT/**",
-                                "/api/v1/operations/COURIER_PICKUP/**", "/api/v1/operations/COURIER_LOAD_RETURN/**",
-                                "/api/v1/operations/COURIER_TRIP_CLOSURE/**")
+                                "/api/v1/operations/COURIER_PICKUP/**", "/api/v1/operations/COURIER_LOAD_RETURN/**")
                         .hasAuthority(EMPLOYEE_AUTHORITY)
                         .anyRequest().denyAll();
                 })

@@ -3,6 +3,8 @@ package org.example.delivery.fulfillment;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
@@ -109,31 +111,49 @@ class CourierPickupQueries {
     CurrentTripResponse currentTrip(EmployeePrincipal employee) {
         long workerId = requireNetworkCourier(employee);
         long unitId = employee.unitId();
-        var header = jdbc.sql("""
-                SELECT t.id, t.origin_unit_id, t.worker_id, t.shift_id, s.code AS shift_code,
-                       t.status, t.opened_at, t.version
-                FROM delivery_trip t
-                JOIN duty_shift s ON s.id = t.shift_id
-                WHERE t.worker_id = :worker AND t.origin_unit_id = :unit
-                  AND (t.status = 'OPEN' OR (t.status='ROLLED_OVER' AND EXISTS (
-                    SELECT 1 FROM trip_parcel tp WHERE tp.trip_id=t.id AND tp.closed_event_id IS NULL)))
-                ORDER BY CASE WHEN t.status='OPEN' THEN 0 ELSE 1 END, t.id DESC LIMIT 1
+        LocalDate today = BeijingTime.today();
+        LocalDateTime todayStart = today.atStartOfDay();
+        LocalDateTime tomorrowStart = today.plusDays(1).atStartOfDay();
+
+        var items = jdbc.sql("""
+                SELECT tp.id AS trip_parcel_id, tp.trip_id, p.id AS parcel_id, p.waybill_no,
+                       p.address_area_id, p.address_area_name,
+                       ag.method AS delivery_method, ag.home_address,
+                       p.stage, e.occurred_at AS picked_up_at, tp.received_event_id,
+                       (SELECT COUNT(*) FROM delivery_attempt da WHERE da.parcel_id = p.id
+                        AND da.agreement_id = ag.id AND da.counts_as_attempt) AS attempt_count
+                FROM trip_parcel tp
+                JOIN delivery_trip owner ON owner.id = tp.trip_id
+                JOIN parcel p ON p.id = tp.parcel_id
+                JOIN parcel_event e ON e.id = tp.received_event_id
+                LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id
+                WHERE owner.worker_id = :worker AND owner.origin_unit_id = :unit
+                  AND owner.status IN ('OPEN', 'ROLLED_OVER')
+                  AND tp.closed_event_id IS NULL
+                  AND p.network_id = :unit
+                  AND p.holder_kind = 'WORKER'
+                  AND p.holder_worker_id = :worker
+                  AND p.stage IN ('OUT_FOR_DELIVERY', 'PENDING_STATION_RETURN')
+                ORDER BY e.occurred_at, tp.id
                 """).param("worker", workerId).param("unit", unitId)
-                .query((row, index) -> new TripHeader(
-                        row.getLong("id"),
-                        row.getString("origin_unit_id"),
-                        row.getString("worker_id"),
-                        row.getString("shift_id"),
-                        row.getString("shift_code"),
-                        row.getString("status"),
-                        BeijingTime.fromDatabase(row.getObject("opened_at", LocalDateTime.class)),
-                        row.getString("version")))
-                .optional();
-        if (header.isEmpty()) {
-            return new CurrentTripResponse(null);
-        }
-        var trip = header.get();
-        var tripItems = jdbc.sql("""
+                .query((row, index) -> {
+                    String areaId = row.getString("address_area_id");
+                    Area area = areaId == null ? null : new Area(areaId, row.getString("address_area_name"));
+                    return new TripParcelItem(
+                            row.getString("trip_parcel_id"),
+                            row.getString("parcel_id"),
+                            row.getString("waybill_no"),
+                            area,
+                            row.getString("delivery_method"),
+                            row.getString("home_address"),
+                            row.getString("stage"),
+                            BeijingTime.fromDatabase(row.getObject("picked_up_at", LocalDateTime.class)),
+                            row.getString("received_event_id"),
+                            row.getInt("attempt_count"),
+                            null, row.getString("trip_id"), null);
+                }).list();
+
+        var rawProcessed = jdbc.sql("""
                 SELECT tp.id AS trip_parcel_id, tp.trip_id, p.id AS parcel_id, p.waybill_no,
                        p.address_area_id, p.address_area_name,
                        ag.method AS delivery_method, ag.home_address,
@@ -141,17 +161,18 @@ class CourierPickupQueries {
                        (SELECT COUNT(*) FROM delivery_attempt da WHERE da.parcel_id = p.id
                         AND da.agreement_id = ag.id AND da.counts_as_attempt) AS attempt_count
                 FROM trip_parcel tp
-                JOIN delivery_trip owner ON owner.id=tp.trip_id
+                JOIN delivery_trip owner ON owner.id = tp.trip_id
                 JOIN parcel p ON p.id = tp.parcel_id
                 JOIN parcel_event e ON e.id = tp.received_event_id
+                JOIN parcel_event closed ON closed.id = tp.closed_event_id
                 LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id
-                LEFT JOIN delivery_result dr ON dr.event_id=tp.closed_event_id AND dr.kind='DELIVERED_TO_RECIPIENT'
-                WHERE (tp.trip_id = :tripId OR (owner.worker_id=:worker AND owner.origin_unit_id=:unit
-                    AND owner.status='ROLLED_OVER' AND tp.closed_event_id IS NULL))
-                    AND (tp.closed_event_id IS NULL
-                    OR tp.outcome IN ('DELIVERED_TO_RECIPIENT', 'STATION_RETURN_RECEIVED'))
-                ORDER BY e.occurred_at, tp.id
-                """).param("tripId", trip.id()).param("worker", workerId).param("unit", unitId)
+                LEFT JOIN delivery_result dr ON dr.event_id = tp.closed_event_id AND dr.kind = 'DELIVERED_TO_RECIPIENT'
+                WHERE owner.worker_id = :worker AND owner.origin_unit_id = :unit
+                  AND tp.outcome IN ('DELIVERED_TO_RECIPIENT', 'STATION_RETURN_RECEIVED')
+                  AND closed.occurred_at >= :todayStart AND closed.occurred_at < :tomorrowStart
+                ORDER BY closed.occurred_at DESC, tp.id DESC
+                """).param("worker", workerId).param("unit", unitId)
+                .param("todayStart", todayStart).param("tomorrowStart", tomorrowStart)
                 .query((row, index) -> {
                     String areaId = row.getString("address_area_id");
                     Area area = areaId == null ? null : new Area(areaId, row.getString("address_area_name"));
@@ -168,12 +189,54 @@ class CourierPickupQueries {
                             row.getInt("attempt_count"),
                             row.getString("outcome"), row.getString("trip_id"), row.getString("sign_type"));
                 }).list();
-        var items = tripItems.stream().filter(item -> item.outcome() == null).toList();
-        var processedItems = tripItems.stream().filter(item -> item.outcome() != null).toList();
+
+        var activeParcelIds = new HashSet<String>();
+        for (var item : items) {
+            activeParcelIds.add(item.parcelId());
+        }
+        var seenProcessed = new HashSet<String>();
+        var processedItems = new ArrayList<TripParcelItem>();
+        for (var item : rawProcessed) {
+            if (!activeParcelIds.contains(item.parcelId()) && seenProcessed.add(item.parcelId())) {
+                processedItems.add(item);
+            }
+        }
+
+        var header = items.isEmpty() ? Optional.<TripHeader>empty() : jdbc.sql("""
+                SELECT t.id, t.origin_unit_id, t.worker_id, t.shift_id, s.code AS shift_code,
+                       t.status, t.opened_at, t.version
+                FROM delivery_trip t
+                JOIN duty_shift s ON s.id = t.shift_id
+                WHERE t.worker_id = :worker AND t.origin_unit_id = :unit
+                  AND t.status = 'OPEN'
+                  AND EXISTS (SELECT 1 FROM trip_parcel tp WHERE tp.trip_id = t.id AND tp.closed_event_id IS NULL)
+                ORDER BY t.id DESC LIMIT 1
+                """).param("worker", workerId).param("unit", unitId)
+                .query((row, index) -> new TripHeader(
+                        row.getLong("id"),
+                        row.getString("origin_unit_id"),
+                        row.getString("worker_id"),
+                        row.getString("shift_id"),
+                        row.getString("shift_code"),
+                        row.getString("status"),
+                        BeijingTime.fromDatabase(row.getObject("opened_at", LocalDateTime.class)),
+                        row.getString("version")))
+                .optional();
+
+        if (items.isEmpty() && processedItems.isEmpty()) {
+            return new CurrentTripResponse(null);
+        }
+        var trip = header.orElse(null);
         return new CurrentTripResponse(new TripDetail(
-                Long.toString(trip.id()), trip.originUnitId(), trip.workerId(),
-                trip.shiftId(), trip.shiftCode(), trip.status(), trip.openedAt(),
-                trip.version(), items.size(), items, processedItems));
+                trip == null ? null : Long.toString(trip.id()),
+                Long.toString(unitId),
+                Long.toString(workerId),
+                trip == null ? null : trip.shiftId(),
+                trip == null ? null : trip.shiftCode(),
+                trip == null ? null : trip.status(),
+                trip == null ? null : trip.openedAt(),
+                trip == null ? null : trip.version(),
+                items.size(), items, List.copyOf(processedItems)));
     }
 
     @Transactional(readOnly = true)
@@ -307,12 +370,12 @@ class CourierPickupQueries {
                 .param("trip", tripId).query(Integer.class).single();
     }
 
-    void closeIfSettled(long tripId, LocalDateTime now) {
-        jdbc.sql("""
+    boolean closeIfSettled(long tripId, LocalDateTime now) {
+        return jdbc.sql("""
                 UPDATE delivery_trip SET status='CLOSED', closed_at=:now, version=version+1
-                WHERE id=:trip AND status='ROLLED_OVER'
+                WHERE id=:trip AND status IN ('OPEN', 'ROLLED_OVER')
                   AND NOT EXISTS (SELECT 1 FROM trip_parcel WHERE trip_id=:trip AND closed_event_id IS NULL)
-                """).param("trip", tripId).param("now", now).update();
+                """).param("trip", tripId).param("now", now).update() > 0;
     }
 
     static void verifyOwnership(EmployeePrincipal employee, long workerId, String originUnitId, String ownerWorkerId) {

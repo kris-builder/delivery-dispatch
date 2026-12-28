@@ -38,7 +38,7 @@
 
 ### 核心接口目录
 
-操作账号、执行单位和角色由服务端会话解析。表内出现的 `*Id` 用于指定目标资源。以 `GET /operations/{command}/{operationKey}` 查询本人的操作回执（已落地命令：`INBOUND_RECEIPT`、`COURIER_PICKUP`、`COURIER_LOAD_RETURN`、`COURIER_TRIP_CLOSURE`），敏感的登录、验证码和客服请求使用各自的校验与重试策略。
+操作账号、执行单位和角色由服务端会话解析。表内出现的 `*Id` 用于指定目标资源。以 `GET /operations/{command}/{operationKey}` 查询本人的操作回执（已落地命令：`INBOUND_RECEIPT`、`COURIER_PICKUP`、`COURIER_LOAD_RETURN`），敏感的登录、验证码和客服请求使用各自的校验与重试策略。
 
 | 模块 | 方法与路径 | 主要输入与可核对结果 |
 | --- | --- | --- |
@@ -62,7 +62,7 @@
 | 配送 | `POST /staff/parcels/{parcelId}/delivery-attempts`、`POST /staff/parcels/{parcelId}/delivery-results`、`POST /staff/parcels/{parcelId}/station-returns`、`POST /staff/station-returns` | 登记实际尝试、交付结果及网点返站收回（支持按 `parcelId` 与按 `waybillNo` 扫码两种入口）。失败待返站保留原持有人。 |
 | 配送 | `POST /staff/scan-events/batch-sync` | 网点配送员提交 `{events: [{clientEventId, waybillNo, action, occurredAt, payload}]}`，按输入顺序逐条提交。返回 `200 {accepted, rejected: [{clientEventId, code, message}]}`，`accepted` 为成功的 ID 数组。 |
 | 配送 | `POST /staff/delivery-signoffs/batch`、`POST /staff/delivery-failures/batch` | 网点配送员提交 `{items: [{clientEventId, parcelId, reasonCode?}]}`。问题件必填 `reasonCode`。按 `parcelId` 数值升序逐票提交。返回 `200 {succeeded, failed: [{clientEventId, code, message}]}`，`succeeded` 为成功的 ID 数组。 |
-| 配送 | `POST /staff/courier-transfers`、`POST /staff/courier-transfers/{id}/handoffs`、`POST /staff/courier-transfers/{id}/receipts`、`POST /staff/delivery-trips/{tripId}/closures` | 调度确认转交方案，原配送员确认交出，接手人扫码接收。关趟返回未结清运单或已结清结果。 |
+| 配送 | `POST /staff/courier-transfers`、`POST /staff/courier-transfers/{id}/handoffs`、`POST /staff/courier-transfers/{id}/receipts` | 调度确认转交方案，原配送员确认交出，接手人扫码接收。网点上门派送已取消人工关趟，最后一票实物交接后内部记录自动收尾。 |
 | 分拨 | `GET /staff/transfer-batches`、`GET /staff/transfer-batches/candidates`、`POST /staff/transfer-batches`、`GET /staff/transfer-batches/{batchId}`、`GET /staff/transfer-batches/{id}/handover`、`POST /staff/transfer-batches/{id}/loads` | 调度查合格自取候选、按岗位/单位查交接中批次、发布分拨与网点操作员装车实发（均已交付）；驿站候选扫码或发布选中「必须上门」的件时返回 `409 PREFERENCE_HOME_ONLY`；详情分别展示应收、实发、实收及差异。 |
 | 分拨 | `GET /staff/transfer-driver/batches`、`GET /staff/transfer-driver/batches/{id}`、`POST /staff/transfer-driver/batches/{id}/load-confirmations`、`POST /staff/transfer-driver/batches/{id}/arrival-confirmations`、`POST /staff/transfer-driver/batches/{id}/return-confirmations`、`POST /staff/transfer-batches/{id}/receipts`、`POST /staff/transfer-batches/{id}/return-receipts` | 司机本人批次与装车/到站/带回确认、站长批签与逐票差异、原网点操作员扫码收回实退件（均已交付；`MISSING` 绝不伪造回交，所有写请求须 `Idempotency-Key`）。 |
 | 驿站 | `GET /staff/pickup-stations/{stationId}/inventory`、`POST /staff/pickup-stations/{stationId}/shelvings`、`POST /staff/pickup-stations/{stationId}/pickup-confirmations`、`POST /staff/pickup-stations/{stationId}/home-delivery-requests` | 站长/分拣员查本站实收库存并上架备货；仅站长核销自取（写 `delivery_result` 并释放授权）与登记改上门诉求（保持原自取约定与保管；均已交付，写请求须 `Idempotency-Key`）。 |

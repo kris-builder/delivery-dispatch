@@ -56,16 +56,8 @@ class CourierController {
                                                                @PathVariable long tripId,
                                                                @RequestBody LoadReturnInput input,
                                                                @RequestHeader("Idempotency-Key") String key) {
-        var operation = pickups.loadReturn(employee, tripId, input.waybillNo(), input.reasonCode(), key);
-        return ResponseEntity.status(operation.status()).body(operation.result());
-    }
-
-    @PostMapping("/staff/delivery-trips/{tripId}/closures")
-    ResponseEntity<CourierPickups.TripClosureResult> closeTrip(@AuthenticationPrincipal EmployeePrincipal employee,
-                                                               @PathVariable long tripId,
-                                                               @RequestBody TripClosureInput input,
-                                                               @RequestHeader("Idempotency-Key") String key) {
-        var operation = pickups.closeTrip(employee, tripId, input.expectedVersion(), key);
+        var operation = pickups.loadReturn(employee, tripId, input.waybillNo(), input.reasonCode(),
+                input.tripParcelId(), input.receivedEventId(), key);
         return ResponseEntity.status(operation.status()).body(operation.result());
     }
 
@@ -106,16 +98,9 @@ class CourierController {
         return pickups.loadReturnOperation(employee, key);
     }
 
-    @GetMapping("/operations/COURIER_TRIP_CLOSURE/{key}")
-    CourierPickups.TripClosureOperation tripClosureOperation(@AuthenticationPrincipal EmployeePrincipal employee,
-                                                             @PathVariable String key) {
-        return pickups.tripClosureOperation(employee, key);
-    }
-
     record PickupInput(JsonNode waybillNo, JsonNode expectedAuthorizationVersion) {}
-    record LoadReturnInput(JsonNode waybillNo, JsonNode reasonCode) {}
+    record LoadReturnInput(JsonNode waybillNo, JsonNode reasonCode, JsonNode tripParcelId, JsonNode receivedEventId) {}
     record WaybillInput(JsonNode waybillNo) {}
     record DeliveryAttemptInput(JsonNode reasonCode) {}
     record DeliveryResultInput(JsonNode signType, JsonNode proofUrl) {}
-    record TripClosureInput(JsonNode expectedVersion) {}
 }

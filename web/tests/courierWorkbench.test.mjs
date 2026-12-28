@@ -141,7 +141,7 @@ test('候领按交接区分组，连续扫码保留前导零并保持输入框�
   assert.equal(panel.pickupPage.value.total, 0)
   assert.equal(panel.scanHistory.value[0].waybillNo, '000726050002')
   assert.equal(panel.scanHistory.value[1].waybillNo, '000726050001')
-  assert.match(panel.scanHistory.value[1].message, /已建立本趟/)
+  assert.match(panel.scanHistory.value[1].message, /领件成功/)
 })
 
 test('领件超时后展示结果待确认，先查证回执未命中再用原操作标识重试', async () => {
@@ -652,10 +652,14 @@ test('进入装车回库模式复扫保留前导零并保持焦点，回库与�
   await flushAsync()
 
   assert.equal(posts.length, 1)
-  assert.deepEqual(posts[0].body, { waybillNo: '000726050002' })
+  assert.deepEqual(posts[0].body, {
+    waybillNo: '000726050002',
+    tripParcelId: '202',
+    receivedEventId: '302',
+  })
   assert.equal(panel.trip.value.pickedUpCount, 1)
   assert.equal(panel.pickupPage.value.total, 2)
-  assert.match(panel.scanHistory.value[0].message, /未出库/)
+  assert.match(panel.scanHistory.value[0].message, /当天可再领/)
 
   // Duplicate load-return scan with a new key does not change counts.
   panel.waybillInput.value = '000726050002'
@@ -799,36 +803,25 @@ test('回库超时后查证回执 COURIER_LOAD_RETURN 未命中再用原操作�
   assert.match(panel.scanHistory.value[0].message, /已查证生效/)
 })
 
-test('部分回库缩减阻断名单，全部回库清除提示', () => checkClosureRefresh(true))
-test('候领第 2 页关趟后不将首页授权归因为本趟回库', () => checkClosureRefresh(false))
-
-async function checkClosureRefresh(checkBlockingRefresh) {
-  let closed = false
+test('派送中多选「已交回，明日再派」逐票展示成功、失败与待确认，并仅对未确认票用原键查证或重试', async () => {
   const posts = []
-  const restoredItem = {
-    parcelId: '101',
-    waybillNo: '000726070001',
-    authorizationVersion: '2',
-    releaseId: '5',
-    shiftId: '9',
-    shiftCode: 'MORNING',
+  const verifiedPaths = []
+  let verifyHit = false
+  const makeItem = (id, wb, tpId, evId) => ({
+    tripId: '95',
+    tripParcelId: tpId,
+    parcelId: id,
+    waybillNo: wb,
     area: { id: '2', name: '东片区' },
     deliveryMethod: 'HOME',
-    homeAddress: '江岸关趟路 1 号',
-    validUntil: '2026-12-01T18:00:00+08:00',
-  }
-  const existingCandidate = {
-    parcelId: '102',
-    waybillNo: '000726070002',
-    authorizationVersion: '0',
-    releaseId: '5',
-    shiftId: '9',
-    shiftCode: 'MORNING',
-    area: { id: '2', name: '东片区' },
-    deliveryMethod: 'HOME',
-    homeAddress: '江岸关趟路 2 号',
-    validUntil: '2026-12-01T18:00:00+08:00',
-  }
+    homeAddress: '江岸路 1 号',
+    stage: 'OUT_FOR_DELIVERY',
+    pickedUpAt: '2026-12-01T08:15:00+08:00',
+    receivedEventId: evId,
+    attemptCount: 0,
+    outcome: null,
+    signType: null,
+  })
   let tripState = {
     tripId: '95',
     originUnitId: '1',
@@ -838,280 +831,152 @@ async function checkClosureRefresh(checkBlockingRefresh) {
     status: 'OPEN',
     openedAt: '2026-12-01T08:15:00+08:00',
     version: '0',
-    pickedUpCount: 1,
+    pickedUpCount: 3,
     items: [
-      {
-        tripParcelId: '201',
-        parcelId: '101',
-        waybillNo: '000726070001',
-        area: { id: '2', name: '东片区' },
-        deliveryMethod: 'HOME',
-        homeAddress: '江岸关趟路 1 号',
-        stage: 'OUT_FOR_DELIVERY',
-        pickedUpAt: '2026-12-01T08:15:00+08:00',
-        receivedEventId: '301',
-      },
+      makeItem('101', '000726070001', '201', '301'),
+      makeItem('102', '000726070002', '202', '302'),
+      makeItem('103', '000726070003', '203', '303'),
     ],
+    processedItems: [],
   }
-
-  let settled = false
   const panel = loadPanel({
     async requestJson(path) {
-      if (path.startsWith('/staff/me/pickup-items')) {
-        const items = closed ? [restoredItem, existingCandidate] : [existingCandidate]
-        if (path.includes('page=2')) {
-          const pageTwoCandidate = { ...existingCandidate, parcelId: '202', waybillNo: '000726070102' }
-          return { items: [pageTwoCandidate], page: 2, pageSize: 100, total: 101 }
-        }
-        return { items, page: 1, pageSize: 100, total: items.length }
-      }
-      if (path === '/staff/me/delivery-trips/current') {
-        return { trip: closed ? null : tripState }
-      }
-      throw new Error('unexpected GET ' + path)
-    },
-    async postJson(path, body, options) {
-      assert.equal(path, '/staff/delivery-trips/95/closures')
-      posts.push({ path, body, key: options.operationKey })
-      if (!settled) {
-        throw new MockApiError(
-          '本趟仍有未结清包裹，请先结清后再关趟。',
-          409,
-          'req-unsettled',
-          'TRIP_UNSETTLED_PARCELS',
-          [
-            { parcelId: '101', waybillNo: '000726070001', reason: 'UNSETTLED_IN_TRIP' },
-            { parcelId: '103', waybillNo: '000726070003', reason: 'UNSETTLED_IN_TRIP' },
-          ],
-        )
-      }
-      closed = true
-      return {
-        status: 'CLOSED',
-        tripId: '95',
-        originUnitId: '1',
-        workerId: '3',
-        shiftId: '9',
-        shiftCode: 'MORNING',
-        openedAt: '2026-12-01T08:15:00+08:00',
-        closedAt: '2026-12-01T09:30:00+08:00',
-        closedBy: '7',
-        version: '1',
-        settledParcelCount: 1,
-        loadReturnedCount: 1,
-      }
-    },
-  })
-
-  const [first] = tripState.items
-  tripState = { ...tripState, pickedUpCount: 2, items: [
-    first, { ...first, tripParcelId: '203', parcelId: '103', waybillNo: '000726070003' },
-  ] }
-  await panel.loadAll(2)
-  if (checkBlockingRefresh) {
-    await panel.closeCurrentTrip()
-    await flushAsync()
-    assert.equal(posts.length, 1)
-    assert.deepEqual(posts[0].body, { expectedVersion: '0' })
-    assert.equal(panel.closureFeedback.value.kind, 'blocked')
-    assert.deepEqual(panel.closureFeedback.value.blockingConflicts.map(item => item.waybillNo),
-      ['000726070001', '000726070003'])
-    assert.ok(panel.trip.value)
-
-    tripState = { ...tripState, pickedUpCount: 1, items: [first] }
-    await panel.loadAll(2)
-    assert.deepEqual(panel.closureFeedback.value.blockingConflicts.map(item => item.parcelId), ['101'])
-  }
-
-  settled = true
-  tripState = { ...tripState, pickedUpCount: 0, items: [] }
-  await panel.loadAll(2)
-  assert.equal(panel.closureFeedback.value, null)
-  await panel.closeCurrentTrip()
-  await flushAsync()
-
-  assert.equal(posts.length, checkBlockingRefresh ? 2 : 1)
-  if (checkBlockingRefresh) assert.notEqual(posts[0].key, posts[1].key)
-  assert.equal(panel.trip.value, null)
-  assert.equal(panel.pickupPage.value.total, 2)
-  assert.equal(panel.closureFeedback.value.kind, 'closed')
-  assert.equal(panel.closureFeedback.value.closedAt, '2026-12-01T09:30:00+08:00')
-  assert.equal(panel.pickupPage.value.page, 1)
-  assert.equal(panel.closureFeedback.value.restoredWaybills, undefined)
-}
-
-test('刷新后清除另一会话已结束或已换趟的阻断提示', async () => {
-  for (const replacement of [null, { tripId: '98', pickedUpCount: 1, items: [{ parcelId: '101' }] }]) {
-    let trip = { tripId: '97', version: '0', pickedUpCount: 1, items: [{ parcelId: '101' }] }
-    const panel = loadPanel({
-      async requestJson(path) {
-        return path.startsWith('/staff/me/pickup-items')
-          ? { items: [], page: 1, pageSize: 100, total: 0 }
-          : { trip }
-      },
-      async postJson() {
-        throw new MockApiError('仍有未结清包裹', 409, 'req-blocked', 'TRIP_UNSETTLED_PARCELS',
-          [{ parcelId: '101', waybillNo: '000726070001', reason: 'UNSETTLED_IN_TRIP' }])
-      },
-    })
-    await panel.loadAll(1)
-    await panel.closeCurrentTrip()
-    await flushAsync()
-    assert.equal(panel.closureFeedback.value.kind, 'blocked')
-    trip = replacement
-    await panel.loadAll(1)
-    assert.equal(panel.closureFeedback.value, null)
-  }
-})
-
-for (const refreshFails of [false, true]) {
-  test(`查证关趟回执后立即移除旧趟次，后续刷新${refreshFails ? '失败' : '延迟'}`, async () => {
-    const refresh = Promise.withResolvers()
-    let confirmed = false
-    let posts = 0
-    const trip = { tripId: '96', version: '0', pickedUpCount: 0, items: [] }
-    const panel = loadPanel({
-      async requestJson(path) {
-        if (path.startsWith('/operations/COURIER_TRIP_CLOSURE/')) {
-          confirmed = true
-          return { result: { status: 'CLOSED', tripId: '96', settledParcelCount: 1, loadReturnedCount: 1 } }
-        }
-        if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, total: 0 }
-        return confirmed ? refresh.promise : { trip }
-      },
-      async postJson() {
-        posts++
-        throw new Error('response lost')
-      },
-    })
-    await panel.loadAll(1)
-    panel.scanMode.value = 'load_return'
-    await panel.closeCurrentTrip()
-    const verification = panel.verifyPendingClosure()
-    await flushAsync()
-    const immediateTrip = panel.trip.value
-    const immediateFeedback = panel.closureFeedback.value
-    await panel.closeCurrentTrip()
-    if (refreshFails) refresh.reject(new Error('refresh failed'))
-    else refresh.resolve({ trip: null })
-    await verification
-    assert.equal(immediateTrip, null)
-    assert.equal(immediateFeedback.kind, 'closed')
-    assert.equal(panel.trip.value, null)
-    assert.equal(panel.scanMode.value, 'idle')
-    assert.equal(panel.pendingClosure.value, null)
-    assert.equal(panel.closureFeedback.value.kind, 'closed')
-    assert.equal(posts, 1)
-  })
-}
-
-test('关趟超时提示结果待确认，支持查证 COURIER_TRIP_CLOSURE 回执未命中后原键重试与命中直接完成', async () => {
-  const posts = []
-  const verifiedPaths = []
-  let attempt = 0
-  let closed = false
-  let verifyHit = false
-
-  const tripState = {
-    tripId: '96',
-    originUnitId: '1',
-    workerId: '3',
-    shiftId: '9',
-    shiftCode: 'MORNING',
-    status: 'OPEN',
-    openedAt: '2026-12-01T08:15:00+08:00',
-    version: '0',
-    pickedUpCount: 0,
-    items: [],
-  }
-
-  const panel = loadPanel({
-    async requestJson(path) {
-      if (path.startsWith('/operations/COURIER_TRIP_CLOSURE/')) {
+      if (path.startsWith('/operations/COURIER_LOAD_RETURN/')) {
         verifiedPaths.push(path)
         if (!verifyHit) {
           throw new MockApiError('未查到这次操作的已提交结果。', 404, 'req-404', 'OPERATION_NOT_FOUND')
         }
-        closed = true
+        tripState = { ...tripState, tripId: null, pickedUpCount: 0, items: [] }
         return {
           status: 200,
           result: {
-            status: 'CLOSED',
-            tripId: '96',
-            originUnitId: '1',
-            workerId: '3',
-            shiftId: '9',
-            shiftCode: 'MORNING',
-            openedAt: '2026-12-01T08:15:00+08:00',
-            closedAt: '2026-12-01T10:00:00+08:00',
-            closedBy: '7',
-            version: '1',
-            settledParcelCount: 1,
-            loadReturnedCount: 1,
+            status: 'LOAD_RETURNED',
+            reasonCode: 'DEFER_NEXT_DAY',
+            tripId: '95',
+            waybillNo: '000726070003',
+            earliestPickupDate: '2026-12-02',
           },
         }
       }
       if (path.startsWith('/staff/me/pickup-items')) {
-        return { items: [], page: 1, pageSize: 100, total: 0 }
+        return { items: [], page: 1, pageSize: 100, total: 0, deferredTotal: 2, deferredItems: [] }
       }
-      return { trip: closed ? null : tripState }
+      return { trip: tripState }
     },
     async postJson(path, body, options) {
-      assert.equal(path, '/staff/delivery-trips/96/closures')
-      posts.push({ body, key: options.operationKey })
-      attempt++
-      if (attempt <= 2) {
-        throw new Error('The operation was aborted due to timeout')
+      assert.equal(path, '/staff/delivery-trips/95/load-returns')
+      posts.push({ path, body, key: options.operationKey })
+      if (body.waybillNo === '000726070001') {
+        return {
+          status: 'LOAD_RETURNED',
+          reasonCode: 'DEFER_NEXT_DAY',
+          tripId: '95',
+          waybillNo: '000726070001',
+          earliestPickupDate: '2026-12-02',
+        }
       }
-      closed = true
-      return {
-        status: 'CLOSED',
-        tripId: '96',
-        originUnitId: '1',
-        workerId: '3',
-        shiftId: '9',
-        shiftCode: 'MORNING',
-        openedAt: '2026-12-01T08:15:00+08:00',
-        closedAt: '2026-12-01T10:00:00+08:00',
-        closedBy: '7',
-        version: '1',
-        settledParcelCount: 1,
-        loadReturnedCount: 1,
+      if (body.waybillNo === '000726070002') {
+        throw new MockApiError('该运单当前状态不满足装车回库条件', 409, 'req-409', 'PARCEL_STATE_CONFLICT')
       }
+      throw new Error('The operation was aborted due to timeout')
     },
   })
 
   await panel.loadAll(1)
-  await panel.closeCurrentTrip()
+  panel.toggleBatchMode()
+  panel.toggleSelectAllVisible()
+  assert.equal(panel.selectedBatchIds.value.size, 3)
+
+  panel.requestBatchDeferConfirm()
+  assert.equal(panel.batchDeferConfirming.value, true)
+  await panel.confirmBatchDefer()
   await flushAsync()
 
-  assert.ok(panel.pendingClosure.value)
-  assert.match(panel.pendingClosure.value.note, /结果待确认/)
-  const originalKey = panel.pendingClosure.value.key
+  assert.equal(posts.length, 3)
+  assert.deepEqual(posts[0].body, {
+    waybillNo: '000726070001',
+    reasonCode: 'DEFER_NEXT_DAY',
+    tripParcelId: '201',
+    receivedEventId: '301',
+  })
+  assert.equal(panel.batchDeferResults.value.length, 3)
+  assert.equal(panel.batchDeferResults.value[0].status, 'succeeded')
+  assert.equal(panel.batchDeferResults.value[1].status, 'failed')
+  assert.equal(panel.batchDeferResults.value[2].status, 'unconfirmed')
 
-  // Receipt query misses -> stays pending with guidance.
-  await panel.verifyPendingClosure()
-  assert.equal(verifiedPaths.length, 1)
-  assert.equal(verifiedPaths[0], '/operations/COURIER_TRIP_CLOSURE/' + encodeURIComponent(originalKey))
-  assert.ok(panel.pendingClosure.value)
-  assert.match(panel.pendingClosure.value.note, /未查到已提交关趟回执/)
+  const unconfirmed = panel.batchDeferResults.value[2]
+  const originalKey = unconfirmed.key
+  await panel.verifyBatchDeferEntry(unconfirmed)
+  assert.equal(verifiedPaths[0], '/operations/COURIER_LOAD_RETURN/' + encodeURIComponent(originalKey))
+  assert.equal(unconfirmed.status, 'unconfirmed')
 
-  // Retry reuses exact original Idempotency-Key (attempt 2 also times out).
-  await panel.retryPendingClosure()
-  await flushAsync()
-  assert.equal(posts.length, 2)
-  assert.equal(posts[1].key, originalKey)
-  assert.ok(panel.pendingClosure.value)
+  // Retry unconfirmed item reuses exact original key & tripParcelId/receivedEventId.
+  await panel.retryBatchDeferEntry(unconfirmed)
+  assert.equal(posts.length, 4)
+  assert.equal(posts[3].key, originalKey)
+  assert.equal(posts[3].body.tripParcelId, '203')
+  assert.equal(posts[3].body.receivedEventId, '303')
 
-  // Now server committed; verifyPendingClosure resolves directly without another POST.
+  // Verify hit resolves entry to succeeded without extra POST.
   verifyHit = true
-  await panel.verifyPendingClosure()
+  await panel.verifyBatchDeferEntry(unconfirmed)
   await flushAsync()
-  assert.equal(panel.pendingClosure.value, null)
-  assert.equal(posts.length, 2)
-  assert.equal(panel.trip.value, null)
-  assert.equal(panel.closureFeedback.value.kind, 'closed')
-  assert.match(panel.closureFeedback.value.message, /已查证生效/)
+  assert.equal(unconfirmed.status, 'succeeded')
+  assert.equal(posts.length, 4)
+})
+
+test('在手包裹清空后无当前路线但今日已处理仍可查，全程零次 /closures 请求', async () => {
+  const seenPaths = []
+  const panel = loadPanel({
+    async requestJson(path) {
+      seenPaths.push(path)
+      if (path.startsWith('/staff/me/pickup-items')) {
+        return { items: [], page: 1, pageSize: 100, total: 0, deferredTotal: 0, deferredItems: [] }
+      }
+      return {
+        trip: {
+          tripId: null,
+          originUnitId: '1',
+          workerId: '3',
+          shiftId: null,
+          shiftCode: null,
+          status: null,
+          openedAt: null,
+          version: null,
+          pickedUpCount: 0,
+          items: [],
+          processedItems: [
+            {
+              tripId: '95',
+              tripParcelId: '201',
+              parcelId: '101',
+              waybillNo: '000726070001',
+              area: { id: '2', name: '东片区' },
+              deliveryMethod: 'HOME',
+              homeAddress: '江岸路 1 号',
+              stage: 'DELIVERED',
+              pickedUpAt: '2026-12-01T08:15:00+08:00',
+              receivedEventId: '301',
+              attemptCount: 0,
+              outcome: 'DELIVERED_TO_RECIPIENT',
+              signType: 'FAMILY',
+            },
+          ],
+        },
+      }
+    },
+    async postJson(path) {
+      seenPaths.push(path)
+      throw new Error('unexpected POST ' + path)
+    },
+  })
+
+  await panel.loadAll(1)
+  assert.equal(panel.totalUnsettledCount.value, 0)
+  assert.equal(panel.hasOpenRoute.value, false)
+  assert.equal(panel.processedItems.value.length, 1)
+  assert.equal(panel.processedItems.value[0].signType, 'FAMILY')
+  assert.ok(seenPaths.every(p => !p.includes('/closures')))
 })
 
 for (const reason of [null, 'ACCESS_BLOCKED']) {
@@ -1295,7 +1160,7 @@ test('拦截信号重载待办，过期响应无法恢复旧强警，确认不�
   }
 })
 
-test('关趟前分类统计未结件，单票留仓次日派按 item.tripId 携带 DEFER_NEXT_DAY，拒绝待返站件且支持超时查证后关趟', async () => {
+test('分类统计派送中与待返站件，单票明日再派按 item.tripId 携带 DEFER_NEXT_DAY 与领件明细，拒绝待返站件且支持超时查证', async () => {
   const posts = []
   const verifiedPaths = []
   const outItem = {
@@ -1337,7 +1202,6 @@ test('关趟前分类统计未结件，单票留仓次日派按 item.tripId 携�
   }
   let deferAttempt = 0
   let verifyHit = false
-  let closed = false
 
   const panel = loadPanel({
     async requestJson(path) {
@@ -1364,7 +1228,7 @@ test('关趟前分类统计未结件，单票留仓次日派按 item.tripId 携�
             holderKind: 'NETWORK',
             holderUnitId: '1',
             parcelVersion: '3',
-            authorizationStatus: 'REVOKED',
+            authorizationStatus: 'ACTIVE',
             authorizationVersion: '2',
             authorizationRestored: false,
             returnedAt: '2026-12-01T18:00:00+08:00',
@@ -1378,7 +1242,7 @@ test('关趟前分类统计未结件，单票留仓次日派按 item.tripId 携�
       if (path.startsWith('/staff/me/pickup-items')) {
         return { items: [], page: 1, pageSize: 100, total: 0 }
       }
-      return { trip: closed ? null : tripState }
+      return { trip: tripState }
     },
     async postJson(path, body, options) {
       posts.push({ path, body, key: options.operationKey })
@@ -1388,23 +1252,6 @@ test('关趟前分类统计未结件，单票留仓次日派按 item.tripId 携�
           throw new Error('The operation was aborted due to timeout')
         }
       }
-      if (path === '/staff/delivery-trips/95/closures') {
-        closed = true
-        return {
-          status: 'CLOSED',
-          tripId: '95',
-          originUnitId: '1',
-          workerId: '3',
-          shiftId: '9',
-          shiftCode: 'MORNING',
-          openedAt: '2026-12-01T08:15:00+08:00',
-          closedAt: '2026-12-01T18:05:00+08:00',
-          closedBy: '7',
-          version: '1',
-          settledParcelCount: 2,
-          loadReturnedCount: 1,
-        }
-      }
       throw new Error('unexpected POST ' + path)
     },
   })
@@ -1412,18 +1259,22 @@ test('关趟前分类统计未结件，单票留仓次日派按 item.tripId 携�
   await panel.loadAll(1)
   assert.equal(panel.unsettledOutForDeliveryCount.value, 1)
   assert.equal(panel.unsettledPendingReturnCount.value, 1)
-  assert.equal(panel.hasRolledOverItems.value, true)
 
   // PENDING_STATION_RETURN item cannot be deferred by courier.
   await panel.deferNextDay(failedItem)
   assert.equal(posts.length, 0)
 
-  // OUT_FOR_DELIVERY item posts to its own item.tripId (77) with DEFER_NEXT_DAY and Idempotency-Key.
+  // OUT_FOR_DELIVERY item posts to its own item.tripId (77) with DEFER_NEXT_DAY, tripParcelId, receivedEventId and Idempotency-Key.
   await panel.deferNextDay(outItem)
   await flushAsync()
   assert.equal(posts.length, 1)
   assert.equal(posts[0].path, '/staff/delivery-trips/77/load-returns')
-  assert.deepEqual(posts[0].body, { waybillNo: '000726070081', reasonCode: 'DEFER_NEXT_DAY' })
+  assert.deepEqual(posts[0].body, {
+    waybillNo: '000726070081',
+    reasonCode: 'DEFER_NEXT_DAY',
+    tripParcelId: '501',
+    receivedEventId: '301',
+  })
   assert.ok(posts[0].key)
   assert.ok(panel.pendingDefer.value)
   const originalKey = panel.pendingDefer.value.key
@@ -1437,18 +1288,13 @@ test('关趟前分类统计未结件，单票留仓次日派按 item.tripId 携�
   assert.equal(posts.length, 2)
   assert.equal(posts[1].key, originalKey)
 
-  // Once receipt is found, pendingDefer clears and subsequent trip closure succeeds.
+  // Once receipt is found, pendingDefer clears without requiring any manual trip closure.
   verifyHit = true
   await panel.verifyPendingDefer()
   await flushAsync()
   assert.equal(panel.pendingDefer.value, null)
-  assert.match(panel.deliveryFeedback.value, /已留仓次日派/)
+  assert.match(panel.deliveryFeedback.value, /已交回，明日再派/)
   assert.equal(panel.unsettledOutForDeliveryCount.value, 0)
-
-  await panel.closeCurrentTrip()
-  await flushAsync()
-  assert.equal(panel.trip.value, null)
-  assert.equal(panel.closureFeedback.value.kind, 'closed')
 })
 
 async function flushAsync() {
