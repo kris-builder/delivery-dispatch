@@ -428,7 +428,7 @@ async function submitBatch(operation: BatchOperation) {
     batchSubmission.value = null
     await runRefresh(page.value, {
       manual: false,
-      fallbackError: '批量提交已完成，但刷新当前趟次失败，请手动刷新。',
+      fallbackError: '批量提交已完成，但刷新待送列表失败，请手动刷新。',
     })
   } catch (reason) {
     if (reason instanceof ApiError && reason.status === 401) {
@@ -442,7 +442,7 @@ async function submitBatch(operation: BatchOperation) {
       if (reason.status === 409) {
         await runRefresh(page.value, {
           manual: false,
-          fallbackError: '刷新当前趟次失败，请手动刷新。',
+          fallbackError: '刷新待送列表失败，请手动刷新。',
         })
       }
     } else {
@@ -619,7 +619,7 @@ async function retryBatchDeferEntry(entry: BatchDeferResultEntry) {
 function onOfflineSynced() {
   void runRefresh(page.value, {
     manual: false,
-    fallbackError: '离线同步已完成，但刷新当前趟次失败，请手动刷新。',
+    fallbackError: '离线同步已完成，但刷新待送列表失败，请手动刷新。',
   })
 }
 
@@ -669,7 +669,7 @@ async function submitDelivery(submission: DeliverySubmission) {
         deliveryFeedback.value = reason.message
         await runRefresh(page.value, {
           manual: false,
-          fallbackError: '刷新当前趟次失败，请手动刷新。',
+          fallbackError: '刷新待送列表失败，请手动刷新。',
         })
       } else {
         if (reason instanceof ApiError && reason.code === 'INVALID_PROOF_OWNER') delete proofKeys.value[submission.parcelId]
