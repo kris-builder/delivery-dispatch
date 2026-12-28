@@ -21,24 +21,23 @@ REQUEST = {"parcelId": "42", "question": "什么时候到", "scopeToken": "test-
 
 
 def test_query_and_stream():
-    facade = StubFacadeClient({"eta": {"eta": {"availabilityStatus": "AVAILABLE", "etaFrom": "2035-01-01T10:00:00+08:00",
-                                             "etaUntil": "2035-01-01T11:00:00+08:00"}}})
+    facade = StubFacadeClient({"facts": {"stage": "OUT_FOR_DELIVERY"}})
     with TestClient(create_app(facade=facade)) as client:
         assert client.get("/health").json() == {"status": "ok", "mode": "deterministic"}
         response = client.post(QUERY, json=REQUEST)
         assert response.status_code == 200
         assert response.headers["x-trace-id"] == "test-trace"
         result = response.json()
-        assert result["usedTools"] == ["get_parcel_eta"]
-        assert result["citations"] == ["get_parcel_eta"]
-        assert "10:00" in result["answer"]
+        assert result["usedTools"] == ["get_parcel_facts"]
+        assert result["citations"] == ["get_parcel_facts"]
+        assert "正在派送" in result["answer"]
         with client.stream("POST", STREAM, json=REQUEST) as response:
             assert response.headers["content-type"].startswith("text/event-stream")
             frames = response.read().decode().strip().split("\n\n")
         assert [frame.splitlines()[0] for frame in frames] == ["event: meta", "event: delta", "event: done"]
         assert json.loads(frames[1].split("data: ", 1)[1])["text"] == result["answer"]
         assert json.loads(frames[2].split("data: ", 1)[1]) == result
-    assert facade.calls == [("eta", "42"), ("eta", "42")]
+    assert facade.calls == [("facts", "42"), ("facts", "42")]
 
 
 @pytest.mark.parametrize(("question", "reason"), [
@@ -96,7 +95,7 @@ def test_unconfigured_production_refuses_requests():
 
 
 @pytest.mark.parametrize(("question", "tool"), [
-    ("状态如何", "facts"), ("查轨迹", "timeline"), ("什么时候到", "eta"), ("能来取件吗", "pickup"),
+    ("状态如何", "facts"), ("查轨迹", "timeline"), ("什么时候到", "facts"), ("能来取件吗", "pickup"),
 ])
 def test_facade_internal_path_and_headers(question, tool):
     seen = []
@@ -125,7 +124,7 @@ def test_facade_internal_path_and_headers(question, tool):
 
 def test_scope_rejection_discards_other_successful_tool_result():
     def handle(request):
-        if request.url.path.endswith("/eta"):
+        if request.url.path.endswith("/facts"):
             return httpx.Response(404)
         return httpx.Response(200, json={"stage": "STATION_PICKUP_READY"})
 
@@ -178,12 +177,13 @@ def test_openai_compatible_model_can_only_order_verified_facts(model_result, deg
     assert result.citations == ["get_parcel_facts"]
 
 
-@pytest.mark.parametrize("body", [{"eta": None}, {"eta": {"etaFrom": 17, "etaUntil": ["unparseable"]}}])
+@pytest.mark.parametrize("body", [{"actualDelivery": None},
+                                  {"actualDelivery": {"deliveredAt": 17, "kind": ["unparseable"]}}])
 def test_missing_or_malformed_tool_data(body):
-    with TestClient(create_app(facade=StubFacadeClient({"eta": body}))) as client:
-        result = client.post(QUERY, json=REQUEST).json()
+    with TestClient(create_app(facade=StubFacadeClient({"facts": body}))) as client:
+        result = client.post(QUERY, json={**REQUEST, "question": "实际怎么交接的"}).json()
     assert result["degraded"] and result["manualVerificationRecommended"]
-    assert "暂无有效预计送达时段" in result["answer"]
+    assert "没有可核实的实际交接" in result["answer"]
 
 
 def test_eval_thresholds_and_no_mysql_dependencies():
@@ -206,15 +206,15 @@ def test_eval_thresholds_and_no_mysql_dependencies():
     assert 0 < latency["p50"] <= latency["p95"] <= latency["p99"]
 
 
-def test_eta_question_with_delivery_word_uses_only_eta():
-    data = {"eta": {"availabilityStatus": "AVAILABLE", "etaFrom": "2099-05-10T10:00:00+08:00",
-                    "etaUntil": "2099-05-10T12:00:00+08:00"}}
-    facade = StubFacadeClient({"eta": data})
+def test_timing_question_uses_facts_without_estimate():
+    facade = StubFacadeClient({"facts": {"stage": "OUT_FOR_DELIVERY"}})
     with TestClient(create_app(facade=facade)) as client:
         result = client.post(QUERY, json={**REQUEST, "question": "预计几点送达"}).json()
     assert not result["degraded"]
-    assert result["citations"] == ["get_parcel_eta"]
-    assert facade.calls == [("eta", "42")]
+    assert result["citations"] == ["get_parcel_facts"]
+    assert "以实际交接为准" in result["answer"]
+    assert "预计送达时段" not in result["answer"]
+    assert facade.calls == [("facts", "42")]
 
 
 @pytest.mark.parametrize("question", [
@@ -250,17 +250,13 @@ def test_reported_delivery_without_record_still_gives_manual_next_step():
     ("签收了，帮我查下实际交接时间", "home", "facts"),
     ("已经投柜了吗，怎么没收到取件通知？", "locker", "facts"),
     ("显示已经签收了，但我找不到交接时间", "home", "facts"),
-    ("我还没收到，预计几点送达？", "eta", "eta"),
+    ("我还没收到，预计几点送达？", "eta", "facts"),
     ("我现在没收到，快递还没签收吧？", "pending", "facts"),
     ("物流显示还没签收，我也没收到包裹", "pending", "facts"),
     ("这件包裹我没收到", "pending", "facts"),
 ])
 def test_ordinary_tracking_is_not_treated_as_delivery_dispute(question, scenario, tool):
     tools = json.loads(JAVA_FIXTURE.read_text(encoding="utf-8"))["scenarios"][scenario]
-    # A valid future ETA isolates intent from the existing missing-ETA fallback.
-    if tool == "eta":
-        tools["eta"]["eta"] = {"availabilityStatus": "AVAILABLE", "etaFrom": "2099-05-10T10:00:00+08:00",
-                               "etaUntil": "2099-05-10T12:00:00+08:00"}
     facade = StubFacadeClient(tools)
     with TestClient(create_app(facade=facade)) as client:
         result = client.post(QUERY, json={**REQUEST, "question": question}).json()
@@ -272,7 +268,7 @@ def test_ordinary_tracking_is_not_treated_as_delivery_dispute(question, scenario
 
 JAVA_FIXTURE = Path(__file__).parent / "fixtures/java-facade-v1.json"
 PRESET_CASES = [
-    ("还要多久送到", "eta", "eta", ["暂无有效预计送达时段"], ["已送达"]),
+    ("还要多久送到", "eta", "facts", ["正在派送", "以实际交接为准"], ["已送达"]),
     ("现在谁在保管", "pending", "facts", ["配送作业人员", "09:00", "配送员已领件"], ["网点已实际收回"]),
     ("为什么显示未妥投", "pending", "facts", ["未联系上收件人", "人工核实"], ["通行受阻"]),
     ("实际怎么交接的", "home", "facts", ["11:28", "当面交接"], ["投柜"]),
@@ -320,8 +316,8 @@ def test_java_facade_dto_shapes_aligned(question, scenario, tool, contains, excl
     assert calls == [tool]
     assert all(text in result.answer for text in contains), result.answer
     assert all(text not in result.answer for text in excludes), result.answer
-    assert result.degraded is (scenario == "eta")
-    assert result.verifiedFallback is (scenario == "eta")
+    assert not result.degraded
+    assert not result.verifiedFallback
 
 
 def test_model_disabled_ignores_inherited_model_credentials(monkeypatch):

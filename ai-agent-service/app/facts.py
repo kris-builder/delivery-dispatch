@@ -6,6 +6,7 @@ from app.schemas import Tool
 
 BEIJING = timezone(timedelta(hours=8))
 ACTUAL = re.compile(r"实际交接|怎么交接|怎么给|送达|签收|当面|投柜|柜子|放柜|谁接的|交给谁")
+ETA = re.compile(r"预计|估时|几点|什么时候到|何时到|何时送|多久|还要等|几时|啥时候到|几天到|今天.{0,4}到|今天.{0,4}送到")
 REPORTED_DELIVERY = re.compile(
     r"(?:已(?:经)?|(?:显示|写着|说是|标记为)(?:包裹|快递|这票|该件|为|是|\s|[:：]){0,4})"
     r"(?:交接|送达|签收|妥投|投柜|领取)"
@@ -118,17 +119,7 @@ def actual_delivery_sentence(data: dict, now: datetime) -> str | None:
 
 def read_facts(tool: Tool, data: dict, now: datetime, question: str = "") -> tuple[list[str], bool]:
     """Project only typed timestamps and known domain values into approved answer sentences."""
-    actual_sentence = actual_delivery_sentence(data, now) if tool in {"facts", "eta"} else None
-    if tool == "eta":
-        if actual_sentence:
-            return [actual_sentence], True
-        eta = obj(data.get("eta")) if "eta" in data else data
-        start = instant(eta.get("etaFrom"))
-        end = instant(eta.get("etaUntil"))
-        if (eta.get("availabilityStatus") == "AVAILABLE" and start and end and start <= end
-                and end > now):
-            return [f"预计送达时段为北京时间 {format_time(start)} 至 {format_time(end)}。"], True
-        return ["当前暂无有效预计送达时段。"], False
+    actual_sentence = actual_delivery_sentence(data, now) if tool == "facts" else None
 
     if tool == "timeline":
         events = data.get("timeline", data.get("events"))
@@ -142,6 +133,12 @@ def read_facts(tool: Tool, data: dict, now: datetime, question: str = "") -> tup
     status = lookup(STAGES, stage)
     sentences = [status] if status else []
     usable = bool(status)
+    if tool == "facts" and ETA.search(question):
+        if actual_sentence:
+            sentences = [actual_sentence]
+            usable = True
+        else:
+            sentences.append("具体送达时间以实际交接为准。")
     reported_dispute = reported_delivery_dispute(question)
     if tool == "facts" and (ACTUAL.search(question) or reported_dispute
                             or (actual_sentence and NOT_IN_HAND.search(question))):

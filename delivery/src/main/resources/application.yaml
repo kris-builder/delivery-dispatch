@@ -84,8 +84,6 @@ delivery:
       <<: *sentinel-defaults
     ai-support:
       <<: *sentinel-defaults
-    eta-amap:
-      <<: *sentinel-defaults
     pickup-verify:
       <<: *sentinel-defaults
       qps: 20

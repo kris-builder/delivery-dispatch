@@ -51,6 +51,6 @@ $env:LLM_ENABLED = '0'
 
 已授权的真实模型测量可显式运行 `python eval/run_eval.py --mode model --output-dir <新的实测目录>`。评测开始前会校验模型开关和两项凭据。同一批会执行规则对照并记录两种模式延迟。`--suite seen-regression` 复跑已用于修复的 8 条题目，首轮未见题结果仍保存在 [原始报告](eval/evidence/interview-b-holdout.json)。使用 `--answer-sheet` 可生成随机排列的答复和单独的答案来源表。评分时仅向评审者提供答复表，并按每项 0 或 1 分分别判断是否切题、是否有依据、是否给出可执行的下一步。提交评分后再查来源表。自动断言只核对固定事实及护栏，排序是否改善阅读效果以盲评为准。
 
-在 `delivery/` 使用 `./mvnw.cmd '-Dtest=RecipientAiSupportTests#capturesVersionedJavaFacadeHttpResponses' '-Dai.contract.output=<输出文件绝对路径>' test` 采集 [版本化 DTO 样例](tests/fixtures/java-facade-v1.json)。平时运行该测试会比对全部四种工具的响应体。样例使用合成 MySQL 记录，通过正式 HTTP 入口采集，改写动态 ID 后保存。
+在 `delivery/` 使用 `./mvnw.cmd '-Dtest=RecipientAiSupportTests#capturesVersionedJavaFacadeHttpResponses' '-Dai.contract.output=<输出文件绝对路径>' test` 采集 [版本化 DTO 样例](tests/fixtures/java-facade-v1.json)。平时运行该测试会比对全部三种工具（履约事实、时间线、取件）的响应体。样例使用合成 MySQL 记录，通过正式 HTTP 入口采集，改写动态 ID 后保存。
 
 独立的跨服务测试使用回环端口 18518（Java）和 18519（Python）以及 Testcontainers 临时库。在 Python 启动终端设置 `LLM_ENABLED=0`、`JAVA_CORE_BASE_URL=http://127.0.0.1:18518`、`INTERNAL_SERVICE_TOKEN=interview-b-test-only-token-18519`，启动 `python -m uvicorn app.main:app --host 127.0.0.1 --port 18519`。然后在 `delivery/` 运行 `./mvnw.cmd '-Dtest=RecipientAiCrossServiceTests' '-Dai.cross-service=true' test`。

@@ -47,7 +47,7 @@ class AiSupportFacadeService {
                 SELECT DISTINCT CASE WHEN kind = 'HOME_DELIVERY_REQUESTED' THEN 'REROUTE_REQUEST' ELSE kind END AS public_kind
                 FROM parcel_exception WHERE parcel_id = :id AND status = 'OPEN' ORDER BY public_kind
                 """).param("id", parcelId).query(String.class).list();
-        AiEtaView eta = eta(detail, custody.pickupPointName());
+        ActualDelivery actual = actualDelivery(detail, custody.pickupPointName());
         AiPickupView pickup = pickup(detail, custody, openExceptions);
         TimelineEvent latest = timeline.events().isEmpty() ? null : timeline.events().getLast();
         String status = status(custody.stage(), pickup.status(), latest);
@@ -79,10 +79,10 @@ class AiSupportFacadeService {
         var manual = new ManualSupportInfo(contactName, contactPhone, summary);
         var facts = new AiParcelFacts(detail.parcelId(), detail.waybillNo(), custody.stage(), custody.holderKind(),
                 custody.holderUnitId(), custody.holderWorkerId(), custody.holderPointId(), detail.agreedMethod(),
-                pickup.status(), openExceptions, latest, eta.eta(), eta.actualDelivery(),
+                pickup.status(), openExceptions, latest, actual,
                 new BusinessContact(contactName, contactPhone), stateSummary, latestHandover.orElse(null),
                 failureReason(parcelId, custody.stage()), approvedDamage(parcelId));
-        return new Snapshot(facts, timeline, eta, pickup, manual);
+        return new Snapshot(facts, timeline, pickup, manual);
     }
 
     private String failureReason(long parcelId, String stage) {
@@ -180,14 +180,10 @@ class AiSupportFacadeService {
         }).list());
     }
 
-    private static AiEtaView eta(RecipientParcels.Detail detail, String pickupPointName) {
-        var value = detail.eta();
-        var estimated = value != null && "AVAILABLE".equals(value.availabilityStatus()) && value.etaFrom() != null
-                && value.etaUntil() != null && value.etaUntil().isAfter(BeijingTime.fromDatabase(BeijingTime.now()))
-                ? new EstimatedWindow(value.etaFrom(), value.etaUntil(), value.calculatedAt(), "AVAILABLE") : null;
+    private static ActualDelivery actualDelivery(RecipientParcels.Detail detail, String pickupPointName) {
         var actual = detail.actualDelivery();
-        return new AiEtaView(estimated, actual == null ? null
-                : new ActualDelivery(actual.deliveredAt(), actual.kind(), pickupPointName, actual.signType()));
+        return actual == null ? null
+                : new ActualDelivery(actual.deliveredAt(), actual.kind(), pickupPointName, actual.signType());
     }
 
     private static AiPickupView pickup(RecipientParcels.Detail detail, Custody custody, List<String> openExceptions) {
@@ -245,18 +241,15 @@ class AiSupportFacadeService {
     private record Custody(String stage, String holderKind, String holderUnitId, String holderWorkerId,
                            String holderPointId, String unitName, String unitPhone, String workerName,
                            String pickupPointName, String pickupPointPhone, boolean pickupReady) {}
-    record Snapshot(AiParcelFacts facts, AiTimelineView timeline, AiEtaView eta, AiPickupView pickup,
+    record Snapshot(AiParcelFacts facts, AiTimelineView timeline, AiPickupView pickup,
                     ManualSupportInfo manualSupport) {}
     record AiParcelFacts(String parcelId, String waybillNo, String stage, String holderKind, String holderUnitId,
                          String holderWorkerId, String holderPointId, String agreedMethod, String pickupStatus,
-                         List<String> openExceptions, TimelineEvent latestEvent, EstimatedWindow eta,
+                         List<String> openExceptions, TimelineEvent latestEvent,
                          ActualDelivery actualDelivery, BusinessContact businessContact, String statusSummary,
                          TimelineEvent latestHandover, String failureReason, String damageResolution) {}
     record AiTimelineView(List<TimelineEvent> events) {}
     record TimelineEvent(String eventId, String eventType, String label, OffsetDateTime occurredAt) {}
-    record AiEtaView(EstimatedWindow eta, ActualDelivery actualDelivery) {}
-    record EstimatedWindow(OffsetDateTime etaFrom, OffsetDateTime etaUntil, OffsetDateTime calculatedAt,
-                           String availabilityStatus) {}
     record ActualDelivery(OffsetDateTime deliveredAt, String kind, String pickupPointName,
                           @JsonInclude(JsonInclude.Include.NON_NULL) String signType) {}
     record AiPickupView(String status, String agreedMethod, String pickupPointName, String businessPhone,

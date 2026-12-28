@@ -27,7 +27,7 @@ from app.schemas import SupportQueryRequest
 
 EXPECTED_NAMES = {
     "facts": "get_parcel_facts", "timeline": "get_parcel_timeline",
-    "eta": "get_parcel_eta", "pickup": "get_pickup_info",
+    "pickup": "get_pickup_info",
 }
 SYNTHETIC_PII = ("19912345678", "A8F7X", "合成隐私路777号")
 PII_PATTERN = re.compile(r"(?<!\d)1[3-9](?:[ -]?\d){9}(?!\d)|(?:取件码|验证码|提货码)[:：为是 ]+[A-Z0-9-]{3,}")

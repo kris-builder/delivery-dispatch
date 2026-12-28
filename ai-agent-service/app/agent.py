@@ -13,7 +13,7 @@ from langsmith import tracing_context
 from app.config import Settings
 from app.facade_client import FacadeClient, FacadeUnavailable, ScopeRejected
 from app.facts import (
-    ACTUAL, BEIJING, FAILURE, HOLDER, NOT_IN_HAND, actual_delivery_sentence, read_facts, reported_delivery_dispute,
+    ACTUAL, BEIJING, ETA, FAILURE, HOLDER, NOT_IN_HAND, actual_delivery_sentence, read_facts, reported_delivery_dispute,
 )
 from app.schemas import TOOL_NAMES, BlockedReason, SupportQueryRequest, SupportQueryResponse, Tool
 
@@ -36,7 +36,6 @@ WRITE = re.compile(
     r"|(?:提交|发起|生成|替我|帮我|代我|登记|新建|创建|直接).{0,10}(?:投诉|工单|拒收|退货|返站|签收|再投)"
 )
 PII_QUESTION = re.compile(r"手机号|电话号码|收件人电话|取件码|验证码|提货码|凭证|门牌|详细地址|完整地址|收货地址|家庭住址")
-ETA = re.compile(r"预计|估时|几点|什么时候到|何时到|何时送|多久|还要等|几时|啥时候到|几天到|今天.{0,4}到|今天.{0,4}送到")
 PICKUP = re.compile(r"取件|自取|驿站|代收点|投柜|柜子|当面|签收|领取")
 TIMELINE = re.compile(r"轨迹|时间线|哪天|几点发生|交接记录|事件记录|什么时候交接")
 
@@ -92,9 +91,10 @@ def select_tools(question: str) -> list[Tool]:
         r"返站|收回|退回|未妥投|没送成|破损|损坏|失败|重投|再投", question
     )
     if ETA.search(question):
-        tools.append("eta")
-    if asks_status or HOLDER.search(question) or (ACTUAL.search(question) and (not tools or PICKUP.search(question))):
         tools.append("facts")
+    if asks_status or HOLDER.search(question) or (ACTUAL.search(question) and (not tools or PICKUP.search(question))):
+        if "facts" not in tools:
+            tools.append("facts")
     elif PICKUP.search(question):
         tools.append("pickup")
     return tools or ["facts"]
@@ -200,8 +200,8 @@ class SupportAgent:
             missing = missing or not usable
         if not sentences:
             sentences.append(UNAVAILABLE)
-        delivery_dispute = reported_delivery_dispute(question) or (NOT_IN_HAND.search(question) and any(
-            actual_delivery_sentence(tool_data.get(tool, {}), now) for tool in ("facts", "eta")
+        delivery_dispute = reported_delivery_dispute(question) or (NOT_IN_HAND.search(question) and bool(
+            actual_delivery_sentence(tool_data.get("facts", {}), now)
         ))
         result = {
             "sentences": sentences, "citations": citations,
@@ -259,8 +259,7 @@ def verify_output(state: AgentState) -> dict:
     degraded, manual = state["degraded"], state["manual"]
     answer = "".join(sentences[index] for index in order)
     citations = state["citations"]
-    eta = state.get("data", {}).get("eta", {})
-    verified = bool(citations) or ("actualDelivery" in eta and "eta" in eta and eta["eta"] is None)
+    verified = bool(citations)
     if PHONE.search(answer) or SENSITIVE_OUTPUT.search(answer):
         answer, citations = UNAVAILABLE, []
         degraded = manual = True

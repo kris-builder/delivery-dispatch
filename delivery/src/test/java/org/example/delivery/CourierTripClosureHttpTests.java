@@ -607,14 +607,6 @@ class CourierTripClosureHttpTests {
             long parcelAId = pickA1.path("parcelId").asLong();
             long parcelBId = pickB.path("parcelId").asLong();
 
-            // Confirm stop order for A and B.
-            expect(200, chen.post("/staff/delivery-trips/" + tripId + "/stop-orders", Map.of(
-                    "expectedRouteVersion", "0",
-                    "stops", List.of(
-                            Map.of("displayName", "Stop A", "parcelIds", List.of(Long.toString(parcelAId))),
-                            Map.of("displayName", "Stop B", "parcelIds", List.of(Long.toString(parcelBId))))),
-                    csrf, "s3-route-1"));
-
             // Normal LOAD_RETURN for A while holding B.
             var retA1 = expect(200, chen.post(loadReturnPath(tripId), Map.of(
                     "waybillNo", wbA,
@@ -640,15 +632,11 @@ class CourierTripClosureHttpTests {
                     "receivedEventId", pickA1.path("receivedEventId").asText()), csrf, "s3-lr-a1-stale")
             ).path("code").asText());
 
-            // A and B are both still OUT_FOR_DELIVERY held by courier; route view has no duplicate A.
+            // A and B are both still OUT_FOR_DELIVERY held by courier.
             assertEquals("OUT_FOR_DELIVERY", jdbc.sql("SELECT stage FROM parcel WHERE id = :id")
                     .param("id", parcelAId).query(String.class).single());
             assertEquals("OUT_FOR_DELIVERY", jdbc.sql("SELECT stage FROM parcel WHERE id = :id")
                     .param("id", parcelBId).query(String.class).single());
-            var routeView = expect(200, chen.get("/staff/delivery-trips/" + tripId + "/stop-orders"));
-            long aCountInRoute = routeView.findValues("parcelId").stream()
-                    .map(JsonNode::asText).filter(id -> id.equals(Long.toString(parcelAId))).count();
-            assertEquals(1L, aCountInRoute);
 
             // Deliver A and B: exactly 1 settlement fee per parcel, trip auto-closes, and old load-return receipt remains verifiable.
             expect(200, chen.post("/staff/parcels/" + parcelAId + "/delivery-results", Map.of(), csrf, "s3-del-a"));
@@ -819,16 +807,10 @@ class CourierTripClosureHttpTests {
             assertEquals("OUT_FOR_DELIVERY", jdbc.sql("SELECT stage FROM parcel WHERE waybill_no = :wb")
                     .param("wb", wb3).query(String.class).single());
 
-            // 4. Confirm route & ETA for wb3, then deliver wb3 -> trip auto-closes, old ETA superseded, processedItems still queryable with tripId = null.
-            expect(200, chenA.post("/staff/delivery-trips/" + p3Trip + "/stop-orders", Map.of(
-                    "expectedRouteVersion", "0",
-                    "stops", List.of(Map.of("displayName", "Stop 3", "parcelIds", List.of(p3.path("parcelId").asText())))),
-                    chenA.csrf(), "s5-route-3"));
+            // 4. Deliver wb3 -> trip auto-closes, processedItems still queryable with tripId = null.
             expect(200, chenA.post("/staff/parcels/" + p3.path("parcelId").asText() + "/delivery-results",
                     Map.of(), chenA.csrf(), "s5-del-3"));
             assertEquals("CLOSED", readTripRow(Long.parseLong(p3Trip)).get("status"));
-            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM eta_estimate WHERE trip_id = :trip AND superseded_at IS NULL")
-                    .param("trip", Long.parseLong(p3Trip)).query(Integer.class).single());
             var settledView = expect(200, chenA.get(CURRENT_TRIP)).path("trip");
             assertFalse(settledView.isNull());
             assertTrue(settledView.path("tripId").isNull());

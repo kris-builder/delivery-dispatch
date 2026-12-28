@@ -85,8 +85,8 @@ INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
 SELECT id, '2024-12-01', 'AI-CONTRACT', '2024-12-01 08:00:00', '2024-12-01 18:00:00'
 FROM org_unit WHERE code = 'JIANGAN-DEMO';
 
-INSERT INTO delivery_trip (origin_unit_id, worker_id, shift_id, opened_at, route_version)
-SELECT s.unit_id, MIN(w.id), s.id, '2024-12-01 09:00:00', 1
+INSERT INTO delivery_trip (origin_unit_id, worker_id, shift_id, opened_at)
+SELECT s.unit_id, MIN(w.id), s.id, '2024-12-01 09:00:00'
 FROM duty_shift s JOIN worker_profile w ON w.unit_id = s.unit_id AND w.kind = 'NETWORK_COURIER'
 WHERE s.code = 'AI-CONTRACT' GROUP BY s.id, s.unit_id;
 
@@ -106,18 +106,3 @@ SELECT p.id, a.id, tp.id, 'ai-failed', 1, e.occurred_at, 'FAILED', 'RECIPIENT_UN
 FROM parcel p JOIN delivery_agreement a ON a.parcel_id = p.id
 JOIN trip_parcel tp ON tp.parcel_id = p.id JOIN parcel_event e ON e.parcel_id = p.id
 WHERE p.waybill_no = 'AI-PENDING' AND e.event_type = 'DELIVERY_FAILED';
-
-INSERT INTO trip_stop (trip_id, route_version, stop_no, display_name, confirmed_at, multi_parcel)
-SELECT t.id, t.route_version, 1, '合成停靠点', '2024-12-01 09:00:00', FALSE
-FROM delivery_trip t JOIN duty_shift s ON s.id = t.shift_id AND s.code = 'AI-CONTRACT';
-
-INSERT INTO trip_stop_item (trip_id, route_version, stop_no, parcel_id)
-SELECT s.trip_id, s.route_version, s.stop_no, tp.parcel_id
-FROM trip_stop s JOIN trip_parcel tp ON tp.trip_id = s.trip_id JOIN parcel p ON p.id = tp.parcel_id
-WHERE p.waybill_no = 'AI-ETA';
-
-INSERT INTO eta_estimate (trip_id, route_version, parcel_id, calculated_at, remaining_stops,
-                          eta_from, eta_until, availability_status, fallback_level, basis_json)
-SELECT s.trip_id, s.route_version, s.parcel_id, '2024-12-01 09:00:00', 1,
-       '2024-12-01 11:00:00', '2024-12-01 12:00:00', 'AVAILABLE', 'WIDE', JSON_OBJECT()
-FROM trip_stop_item s JOIN parcel p ON p.id = s.parcel_id WHERE p.waybill_no = 'AI-ETA';

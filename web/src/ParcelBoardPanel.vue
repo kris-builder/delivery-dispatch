@@ -3,7 +3,6 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError, requestJson } from './api'
 import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
 import StaffParcelDetail from './StaffParcelDetail.vue'
-import { batchStaffEstimates, type EtaEstimate } from './etaApi'
 import { createStationTime } from './stationTime'
 import {
   DISPLAY_STATES, displayMeta, eventTitle, holderLabel, listStaffParcels, reassignHomeParcels, sortRows,
@@ -40,7 +39,6 @@ const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 const sortDir = ref<'asc' | 'desc'>('desc')
-const etaByParcel = ref<Record<string, EtaEstimate>>({})
 const closeBtn = ref<HTMLButtonElement | null>(null)
 const couriers = ref<{ id: string; displayName: string }[]>([])
 const selectedIds = ref<Set<string>>(new Set())
@@ -150,14 +148,6 @@ watch(() => props.initialFilter, initialFilter => {
   applyFilters()
 })
 
-function etaLabel(row: BoardRow) {
-  const estimate = row.parcel.estimate ?? etaByParcel.value[row.parcelId]
-  if (estimate?.availabilityStatus === 'AVAILABLE' && estimate.etaFrom && estimate.etaUntil) {
-    return stationTime.formatRange(estimate.etaFrom, estimate.etaUntil)
-  }
-  return row.bucket === 'OUT_FOR_DELIVERY' ? '估时暂不可用' : '—'
-}
-
 async function load(targetPage = page.value) {
   pending?.abort()
   const request = new AbortController()
@@ -184,7 +174,6 @@ async function load(targetPage = page.value) {
     pageSize.value = result.pageSize
     total.value = result.total
     selectedIds.value = new Set()
-    etaByParcel.value = {}
     rows.value = result.items.map(parcel => {
       const last = parcel.events.at(-1)
       const meta = displayMeta(parcel.displayState)
@@ -202,16 +191,6 @@ async function load(targetPage = page.value) {
         address: parcel.address || '—',
       }
     })
-    const missingEstimates = rows.value
-      .filter(row => row.bucket === 'OUT_FOR_DELIVERY' && !row.parcel.estimate)
-      .map(row => row.parcelId)
-    if (missingEstimates.length) {
-      void batchStaffEstimates(missingEstimates, request.signal).then(response => {
-        if (!request.signal.aborted) etaByParcel.value = response.items
-      }).catch(() => {
-        // 列表已可操作，估时请求失败时保留「估时暂不可用」。
-      })
-    }
   } catch (reason) {
     if (request.signal.aborted) return
     rows.value = []
@@ -336,7 +315,6 @@ onUnmounted(() => {
               <th scope="col">负责人</th>
               <th scope="col">当前保管方</th>
               <th scope="col">最新进度</th>
-              <th scope="col">预计送达</th>
               <th scope="col">片区</th>
               <th scope="col" :aria-sort="sortDir === 'desc' ? 'descending' : 'ascending'">
                 <button type="button" class="th-sort" title="排序当前页" @click="toggleSort">
@@ -370,7 +348,6 @@ onUnmounted(() => {
               <td>{{ assigneeLabel(row) }}</td>
               <td>{{ holderLabel(row.parcel.holder) }}</td>
               <td>{{ row.latestTitle }}</td>
-              <td class="cell-eta">{{ etaLabel(row) }}</td>
               <td>{{ row.areaName }}</td>
               <td>
                 <time v-if="row.latestAt" :datetime="row.latestAt">{{ stationTime.format(row.latestAt) }}</time>
@@ -392,7 +369,6 @@ onUnmounted(() => {
             <button type="button" :aria-pressed="detailView === 'settlement'" @click="detailView = 'settlement'">派费流水</button>
           </div>
           <template v-if="detailView === 'tracking'">
-            <p v-if="detail.bucket === 'OUT_FOR_DELIVERY'" class="detail-meta">预计送达：{{ etaLabel(detail) }}</p>
             <StaffParcelDetail
               :key="detail.parcelId"
               :parcel="detail.parcel"
@@ -484,7 +460,6 @@ onUnmounted(() => {
 .th-sort { padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
 .th-sort:hover { color: var(--c-brand-strong); }
 .cell-addr { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cell-eta { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .board-table td { padding: 9px 10px; border-bottom: 1px solid var(--c-hair); vertical-align: top; }
 .board-table tbody tr { cursor: pointer; transition: background var(--motion-state, 200ms) ease-out; }
 .board-table tbody tr:hover, .board-table tbody tr:focus-visible { background: var(--c-surface-2); }

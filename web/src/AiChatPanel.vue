@@ -224,7 +224,6 @@ onBeforeUnmount(() => {
                 <span>{{ msg.reply.facts.statusSummary }}</span>
                 <span v-if="msg.reply.facts.holderKind">当前保管：{{ msg.reply.facts.holderKind === 'RECIPIENT' ? '收件人' : holderText(msg.reply.facts.holderKind) }}</span>
                 <span v-if="msg.reply.facts.latestEvent">最新节点：{{ msg.reply.facts.latestEvent.label }} · {{ fmt(msg.reply.facts.latestEvent.occurredAt) }}</span>
-                <span v-if="msg.reply.facts.eta">预计送达：{{ fmt(msg.reply.facts.eta.etaFrom) }} – {{ fmt(msg.reply.facts.eta.etaUntil) }}</span>
                 <span v-if="msg.reply.facts.actualDelivery">实际交接：{{ deliveryKinds[msg.reply.facts.actualDelivery.kind] ?? '履约交接' }} · {{ fmt(msg.reply.facts.actualDelivery.deliveredAt) }}</span>
                 <span v-if="msg.reply.facts.openExceptions.length">未结异常：{{ msg.reply.facts.openExceptions.length }} 项</span>
                 <span v-if="msg.traceId" translate="no">TraceID：{{ msg.traceId }}</span>

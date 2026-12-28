@@ -80,12 +80,13 @@ class RecipientAiCrossServiceTests {
                     Map.of("question", "为什么显示未妥投"), recipient.csrf()));
             assertTrue(failure.path("answer").asText().contains("未联系上收件人"));
             assertTrue(failure.path("answer").asText().contains("人工核实"));
-            String expired = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = 'AI-ETA'").query(String.class).single();
-            var eta = expect(200, recipient.post("/me/parcels/" + expired + "/support-messages",
+            String timing = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = 'AI-ETA'").query(String.class).single();
+            var when = expect(200, recipient.post("/me/parcels/" + timing + "/support-messages",
                     Map.of("question", "还要多久送到"), recipient.csrf()));
-            assertTrue(eta.path("degraded").asBoolean());
-            assertTrue(eta.path("answer").asText().contains("暂无有效预计送达时段"));
-            assertTrue(eta.at("/facts/eta").isNull());
+            assertFalse(when.path("degraded").asBoolean());
+            assertTrue(when.path("answer").asText().contains("正在派送"));
+            assertTrue(when.path("answer").asText().contains("以实际交接为准"));
+            assertTrue(when.at("/facts/eta").isMissingNode());
         }
     }
 }

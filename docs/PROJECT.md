@@ -42,10 +42,9 @@
 | 能力 | 业务结果 |
 | --- | --- |
 | 核心业务 | 网点运营、入站分拣、直派、异常处理和实际履约追踪。驿站补齐分拨验收、拒收回交、本站保管、备货与核销。 |
-| 智能预测 | 基础动态 ETA 根据计划、配送进度、剩余停靠、片区及历史耗时估算送达时段。增强阶段接入 Redis 最近位置，评估地图路程与耗时的预测收益。 |
-| AI 应用 | 收件人用自然语言查本人包裹，客服通过只读工具查询实际履约、有效 ETA 和取件信息，并评估回答质量。 |
+| AI 应用 | 收件人用自然语言查本人包裹，客服通过只读工具查询实际履约和取件信息，并评估回答质量。 |
 
-依次完成网点直派 MVP、驿站轻量协作、基础 ETA、状态机与多品牌拦截收口、Redis 在途/围栏治理、RocketMQ 异步与派费红冲对账、工程压测治理，最后在 Stage 8 交付独立 Python AI 客服。各阶段验收和当前进度见[路线图](ROADMAP.md)。
+依次完成网点直派 MVP、驿站轻量协作、状态机与多品牌拦截收口、Redis 围栏治理、RocketMQ 异步与派费红冲对账、工程压测治理，最后在 Stage 8 交付独立 Python AI 客服。ETA 预计送达与在途位置曾按阶段交付，已在体验精简中整体移除（V36）：网点不做送达时间承诺，收件人与员工都以实际履约进度和实际交接时间为准。各阶段验收和当前进度见[路线图](ROADMAP.md)。
 
 端到端演示先走直派送达和失败实际返站。驿站阶段再演示同一分拨批次的正常实收、拒收回交、缺件待查及备货自取。逐票核对保管、实际去向和收件人可见时间线。 [履约设计](MODULES.md#履约状态与计划发布)
 
@@ -53,8 +52,6 @@
 
 - 从 Fleet-Ops 借鉴任务、司机、配送清单、执行结果和送达凭证的工作流。 [Fleet-Ops 核心概念](https://fleetbase.io/docs/fleet-ops/getting-started/core-concepts)
 - 从 Onfleet 借鉴班次、预约时段、趟次限制和批次调度规则。 [Onfleet 批次调度](https://docs.onfleet.com/reference/team-auto-dispatch)
-- 路线优化可参考 jsprit 的容量和时间窗约束示例，用合成运单、班次和可复放的耗时数据做对比。 [jsprit 约束](https://github.com/graphhopper/jsprit/blob/master/docs/Walkthrough%20%20%20Constraints.md)
-- ETA 使用公开历史数据做留出评估，仓库保留数据来源、处理方式和可公开样例。出站估时和途中更新各按对应的预测时点核对可用输入。 [菜鸟 LaDe-D](https://huggingface.co/datasets/Cainiao-AI/LaDe-D)
 
 ### 实现时回查的源码
 

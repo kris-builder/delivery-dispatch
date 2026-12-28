@@ -1,5 +1,5 @@
 import { putJson, requestJson } from './api'
-import type { ActualDelivery, EtaEstimate } from './etaApi'
+import type { ActualDelivery } from './deliveryOutcomeApi'
 
 import type { ParcelRecipient, TimelineActor } from './parcelBoard'
 
@@ -32,7 +32,6 @@ export type RecipientParcelDetail = ParcelRecipient & {
   waybillNo: string
   agreedMethod: 'HOME' | 'PICKUP' | null
   timeline: TrackingEvent[]
-  eta: EtaEstimate | null
   actualDelivery: ActualDelivery | null
   preferenceTimeWindow?: string | null
   preferenceLeaveAtDoor?: boolean

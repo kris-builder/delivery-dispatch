@@ -973,7 +973,6 @@ test('在手包裹清空后无当前路线但今日已处理仍可查，全程�
 
   await panel.loadAll(1)
   assert.equal(panel.totalUnsettledCount.value, 0)
-  assert.equal(panel.hasOpenRoute.value, false)
   assert.equal(panel.processedItems.value.length, 1)
   assert.equal(panel.processedItems.value[0].signType, 'FAMILY')
   assert.ok(seenPaths.every(p => !p.includes('/closures')))
@@ -1313,8 +1312,6 @@ function loadPanel(api, filename = 'CourierWorkbenchPanel.vue', onMounted = () =
     vue: { ...vue, onMounted, onUnmounted },
     './api': { ApiError: MockApiError, ...api },
     './stationTime': stationTime,
-    './TripStopOrderPanel.vue': { default: {} },
-    './TripPositionReport.vue': { default: {} },
     './OfflineSyncPanel.vue': { default: {} },
   }
   const batchScanSource = readFileSync(new URL('../src/batchScanApi.ts', import.meta.url), 'utf8')

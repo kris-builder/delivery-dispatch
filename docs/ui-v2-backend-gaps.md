@@ -43,6 +43,7 @@
 - 建议契约：Preference 扩展 `timeWindow`、`leaveAtDoor`、`contactPreference` 等可选字段并落库。
 
 ## 6. staff ETA 只有单票接口（已对接，但列表化缺批量契约）
+- **更新（体验精简）**：ETA 已整体移除（V36，ADR-048），本节仅存历史基线；工作台「预计送达」列同步删除，签收后展示实际交付。
 - 证据：`eta/RouteEstimateController.java:56-60` `GET /parcels/{parcelId}/route-estimate` 单票。
 - 现状：本轮工作台已为派送中运单限并发对接该接口（预计送达列 + 详情行），功能不缺；
   但若要把 ETA 铺到全部状态桶或下推到列表接口，需要批量估时契约以避免 N+1。
@@ -57,6 +58,6 @@
 ## 前端本轮已自洽补齐（不依赖上述缺口）
 - 待取件独立状态桶（修正 STATION_PICKUP_READY 误归已签收，与收件端口径对齐）+ 概览待取件指标卡直达。
 - 工作台搜索框（运单号/地址子串）、更新时间列排序（aria-sort）、收件地址列（批次 expected 真实数据）、
-  预计送达列（staff route-estimate 真实对接）、计数 footer、sticky 表头、选中行高亮、Esc 关闭、开详情焦点落关闭按钮。
+  预计送达列（曾对接 staff route-estimate，已随 V36 移除）、计数 footer、sticky 表头、选中行高亮、Esc 关闭、开详情焦点落关闭按钮。
 - 宽屏详情改不遮罩右侧栏（ShipStation 式，aria-modal=false），窄屏保留底部 sheet（aria-modal=true）。
 - 收件人详情首屏横向四步进度（上门/驿站两套文案，派送异常红步），列表卡补驿站名行（菜鸟式）。

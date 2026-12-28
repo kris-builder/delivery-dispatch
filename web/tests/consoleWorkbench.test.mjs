@@ -11,7 +11,7 @@ const { DISPLAY_STATES, displayMeta, eventTitle, holderLabel, sortRows,
 
 const recipientApi = loadModule('recipientApi', { './api': api })
 const { getRecipientPickupCode, putRecipientPreference } = recipientApi
-const { batchStaffEstimates, deliveryProofLink } = loadModule('etaApi', { './api': api })
+const { batchStaffOutcomes } = loadModule('deliveryOutcomeApi', { './api': api })
 
 function loadModule(name, dependencies = {}) {
   return evaluate(readFileSync(new URL(`../src/${name}.ts`, import.meta.url), 'utf8'), dependencies)
@@ -200,22 +200,20 @@ test('运单工作台使用服务端分页并显示真实字段', () => {
   assert.match(template, /下一页/)
 })
 
-test('员工分页、精确查件及批量估时使用不同的请求契约', async t => {
+test('员工分页、精确查件及批量实际交付使用不同的请求契约', async t => {
   const parcel = {
     parcelId: '7', waybillNo: '000007', status: 'RECEIVED',
     recipientName: '测试收件人', maskedPhone: '100****0037', address: '测试路 12 号',
     events: [{ type: 'COURIER_PICKED_UP', actorName: '陈**', actorRole: 'NETWORK_COURIER' }],
-    estimate: { availabilityStatus: 'AVAILABLE', etaFrom: '2026-12-08T18:00:00+08:00',
-      etaUntil: '2026-12-08T18:30:00+08:00' },
   }
   const page = { items: [parcel], page: 2, pageSize: 20, total: 21 }
-  const batch = { items: { '7': { ...parcel.estimate, parcelStage: 'OUT_FOR_DELIVERY', actualDelivery: null } } }
+  const batch = { items: { '7': { parcelStage: 'OUT_FOR_DELIVERY', actualDelivery: null } } }
   const fetch = t.mock.method(globalThis, 'fetch', async (path, options) => {
     const url = new URL(path, 'http://test.local')
     assert.equal(options.credentials, 'same-origin')
     if (url.pathname.endsWith('/auth/csrf')) return json({ headerName: 'X-XSRF-TOKEN', token: 'csrf' })
-    if (url.pathname.endsWith('route-estimates:batch')) {
-      assert.equal(url.pathname, '/api/v1/staff/route-estimates:batch')
+    if (url.pathname.endsWith('delivery-outcomes:batch')) {
+      assert.equal(url.pathname, '/api/v1/staff/delivery-outcomes:batch')
       assert.equal(options.method, 'POST')
       assert.equal(options.headers.get('X-XSRF-TOKEN'), 'csrf')
       assert.deepEqual(JSON.parse(options.body), { parcelIds: ['7'] })
@@ -238,7 +236,7 @@ test('员工分页、精确查件及批量估时使用不同的请求契约', as
   }, signal), page)
   assert.equal(fetch.mock.calls[0].arguments[1].signal, signal)
   assert.deepEqual(await getStaffParcel('000007'), parcel)
-  assert.deepEqual(await batchStaffEstimates(['7']), batch)
+  assert.deepEqual(await batchStaffOutcomes(['7']), batch)
   assert.equal(fetch.mock.callCount(), 4)
 })
 
@@ -287,7 +285,7 @@ test('包裹详情渲染已授权的真实信息、取件码及人工核验分�
   }
   const Shell = { inheritAttrs: false, render() { return this.$slots.default() } }
   const Empty = { render: () => null }
-  const components = { PhoneShell: Shell, EtaPanel: Empty, ToastHost: Empty, TechDetails: Shell, AiChatPanel: Empty }
+  const components = { PhoneShell: Shell, DeliveryOutcomePanel: Empty, ToastHost: Empty, TechDetails: Shell, AiChatPanel: Empty }
   const readyHtml = await renderTemplate('RecipientPage.vue', state, components)
   assert.doesNotMatch(readyHtml, /parcelId：|技术详情（调试）/)
   for (const expected of ['000031', '复制取件码', '测试收件人', '100****0037', '测试路 12 号', '驿站分拣员 徐**']) {
@@ -308,8 +306,8 @@ test('收件页按履约状态加载取件码并用服务端保存结果回显�
   t.after(() => scope.stop())
   const panel = scope.run(() => setupPanel('RecipientPage.vue', {
     vue: { ...vue, onMounted: () => {} }, './api': api, './parcelBoard': parcelBoard,
-    './etaApi': { startEtaRefresh: () => () => {} }, './demoData': {}, './toast': { notify() {} },
-    './EtaPanel.vue': {}, './ToastHost.vue': {}, './PhoneShell.vue': {}, './AiChatPanel.vue': {},
+    './deliveryOutcomeApi': { startOutcomeRefresh: () => () => {} }, './demoData': {}, './toast': { notify() {} },
+    './DeliveryOutcomePanel.vue': {}, './ToastHost.vue': {}, './PhoneShell.vue': {}, './AiChatPanel.vue': {},
     './TechDetails.vue': {}, './recipientApi': recipientApi,
   }))
   const readyEvent = { eventType: 'STATION_PICKUP_READY', occurredAt: '2026-12-08T18:00:00+08:00' }
@@ -357,11 +355,21 @@ test('收件页按履约状态加载取件码并用服务端保存结果回显�
 test('签收凭证使用实际交付字段，只渲染可导航的 HTTP 链接', async () => {
   const actual = { deliveredAt: '2026-12-08T18:00:00+08:00', kind: 'DELIVERED_TO_RECIPIENT',
     destination: null, proofUrl: '/demo-proof/signoff-sample' }
-  const state = { actual, proofLink: deliveryProofLink(actual.proofUrl), format: value => value }
-  assert.match(await renderTemplate('EtaPanel.vue', state), /href="\/demo-proof\/signoff-sample"[^>]*>查看签收凭证/)
+  const stationTime = loadModule('stationTime')
+  const panel = setupPanel('DeliveryOutcomePanel.vue', {
+    vue: { ...vue, onBeforeUnmount: () => {} },
+    './deliveryOutcomeApi': {
+      staffOutcome: () => new Promise(() => {}),
+      startOutcomeRefresh: () => () => {},
+      deliveryProofLink: id => `/api/v1/staff/parcels/${id}/proof`,
+    },
+    './stationTime': stationTime,
+  }, { parcelId: '7', actualDelivery: actual })
+  const state = { ...panel, parcelId: '7', refreshable: false }
+  assert.match(await renderTemplate('DeliveryOutcomePanel.vue', state), /href="\/demo-proof\/signoff-sample"[^>]*>查看签收凭证/)
   for (const value of [null, 'javascript:alert(1)', '//example.com/proof', '/\\example.com/proof', '/\t/example.com/proof']) {
-    assert.equal(deliveryProofLink(value), null)
-    assert.doesNotMatch(await renderTemplate('EtaPanel.vue', { ...state, proofLink: deliveryProofLink(value) }), /查看签收凭证/)
+    panel.outcome.value = { ...actual, proofUrl: value }
+    assert.doesNotMatch(await renderTemplate('DeliveryOutcomePanel.vue', state), /查看签收凭证/)
   }
 })
 
@@ -398,13 +406,12 @@ test('驿站核销保留原运单扫码请求，选填取件码时保留前导�
   ])
 })
 
-test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t => {
+test('运单台请求翻页并防止过期筛选响应覆盖当前结果', async t => {
   const { createStationTime } = loadModule('stationTime')
   const parcelBoard = loadModule('parcelBoard', { './api': api })
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
     './api': api, './StaffParcelDetail.vue': {}, './SettlementLedgerPanel.vue': {},
-    './etaApi': { batchStaffEstimates },
     './stationTime': { createStationTime }, './parcelBoard': parcelBoard,
   })
   const latestAt = '2026-12-08T18:00:00+08:00'
@@ -413,8 +420,6 @@ test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t
     displayState: 'OUT_FOR_DELIVERY', holder: { kind: 'WORKER', name: '当前配送员' },
     recipientName: '测试收件人', maskedPhone: '100****0037', address: '测试路 12 号',
     events: [{ type: 'SOMETHING_NEW', occurredAt: latestAt, actorName: '陈**', actorRole: 'NETWORK_COURIER' }],
-    estimate: { availabilityStatus: 'AVAILABLE', etaFrom: latestAt,
-      etaUntil: '2026-12-08T18:30:00+08:00' },
   }
   let oldRequest
   const fetch = t.mock.method(globalThis, 'fetch', async (path, options) => {
@@ -437,7 +442,6 @@ test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t
   assert.equal(row.parcel.recipientName, '测试收件人')
   assert.equal(row.stageLabel, '派送中')
   assert.equal(row.latestTitle, 'SOMETHING_NEW')
-  assert.match(panel.etaLabel(row), /18:00.*18:30/)
   await panel.openDetail(row)
   assert.equal(panel.detail.value.parcel.events[0].actorName, '陈**')
   assert.equal(panel.detailView.value, 'tracking')
@@ -565,7 +569,6 @@ test('指标下钻沿用服务器返回的业务日，查询失败不渲染空�
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
     './api': api, './StaffParcelDetail.vue': {}, './SettlementLedgerPanel.vue': {},
-    './etaApi': { batchStaffEstimates },
     './stationTime': loadModule('stationTime'), './parcelBoard': loadModule('parcelBoard', { './api': api }),
   }, { initialFilter: { activity: 'DELIVERED', businessDate: '2026-12-11' } })
   const fetch = t.mock.method(globalThis, 'fetch', async () => json({ detail: '运单查询超时' }, 503))

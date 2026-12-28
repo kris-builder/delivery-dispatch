@@ -79,5 +79,5 @@ test('收件页对接真实身份、取件码和结构化偏好', () => {
   }
   assert.match(template, /复制取件码/)
   assert.match(template, /运单号与收件手机号/)
-  assert.match(templateOf('EtaPanel.vue'), /签收凭证/)
+  assert.match(templateOf('DeliveryOutcomePanel.vue'), /签收凭证/)
 })

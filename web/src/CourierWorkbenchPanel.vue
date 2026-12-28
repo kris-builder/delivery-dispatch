@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import TripStopOrderPanel from './TripStopOrderPanel.vue'
-import TripPositionReport from './TripPositionReport.vue'
 import OfflineSyncPanel from './OfflineSyncPanel.vue'
 import { ApiError, postJson, requestJson } from './api'
 import { failureReasons as batchFailureReasons, type ScanRejection } from './batchScanApi'
@@ -240,9 +238,6 @@ const totalUnsettledCount = computed(() =>
   unsettledOutForDeliveryCount.value + unsettledPendingReturnCount.value,
 )
 const processedItems = computed(() => trip.value?.processedItems ?? [])
-const hasOpenRoute = computed(() =>
-  !!trip.value?.tripId && (trip.value.items ?? []).some(item => item.stage === 'OUT_FOR_DELIVERY' && item.tripId === trip.value?.tripId),
-)
 // 展示层：待送按接手时间升序（最紧急在前）并支持地址/运单号筛单；tripGroups 原始数据不变。
 const visibleTripGroups = computed(() => filterVisibleTripGroups(tripGroups.value, deliveryFilter.value))
 const visibleUnsettledGroups = computed(() => visibleTripGroups.value.filter(g => g.key !== 'PROCESSED'))
@@ -1584,10 +1579,6 @@ function goToPage(nextPage: number) {
           </div>
         </li>
       </ul>
-      <TripPositionReport v-if="trip?.tripId" :key="'position-' + trip.tripId" :trip-id="trip.tripId"
-        @session-expired="emit('sessionExpired')" />
-      <TripStopOrderPanel v-if="hasOpenRoute && trip?.tripId" :key="trip.tripId" :trip-id="trip.tripId"
-        :trip-version="trip.version ?? '0'" @session-expired="emit('sessionExpired')" />
       <p v-if="deliveryFeedback" role="status">{{ deliveryFeedback }}</p>
       <button v-if="pendingDelivery" :disabled="sendingDelivery" @click="submitDelivery(pendingDelivery)">
         重试本次登记

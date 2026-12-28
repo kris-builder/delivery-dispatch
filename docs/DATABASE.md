@@ -7,15 +7,15 @@
 ## 快速定位目录
 
 - 字段约定：L20–L29
-- ER 图：L30–L102
-- 表结构：L103–L192
-- 网点、运力、账号：L111–L126
-- 包裹、入站和作业计件：L127–L141
-- 计划、现行授权、趟次与交接：L142–L158
-- 分拨及实际投递：L159–L168
-- 异常、证据、在途及通知：L169–L183
-- Redis、RocketMQ 与规划演进（V20+）：L184–L192
-- 落库与验收要点：L193–L207
+- ER 图：L30–L98
+- 表结构：L99–L185
+- 网点、运力、账号：L107–L122
+- 包裹、入站和作业计件：L123–L137
+- 计划、现行授权、趟次与交接：L138–L154
+- 分拨及实际投递：L155–L164
+- 异常、证据及通知：L165–L176
+- Redis、RocketMQ 与规划演进（V20+）：L177–L185
+- 落库与验收要点：L186–L200
 
 ## 字段约定
 
@@ -25,7 +25,7 @@
 | 必填与引用 | 表中字段默认 `NOT NULL`，`?` 表示可空。`FK → 表名` 默认引用该表主键。`UQ` 是唯一键，`IX` 是普通索引。外键默认限制删除，已有业务引用时通过状态停用或作废。 |
 | 编码及时间 | InnoDB、`utf8mb4`。`waybill_no VARCHAR(64)` 按字符串精确匹配，保留前导零。业务代码使用 `VARCHAR`，命名和允许值由对应 Spec 的迁移明确。`*_at`、`*_from`、`*_until` 为北京时间的 `DATETIME(6)`，业务日期以北京时间划分并存为 `DATE`。 |
 | 金额、坐标及凭证 | 金额用 `DECIMAL(12,2)`，币种 `CHAR(3)`，计数用 `INT`。经纬度 `DECIMAL(10,7)` 并记录坐标系。照片只在库里保存受控对象引用及元数据。 |
-| 数据边界 | MySQL 保存可追溯的业务状态、不可变账务流水与事务发件箱。Stage 5 起用 Redis 保存趟次最近有效点位、GEO 电子围栏与分布式锁。账号会话、地图路段及估时各有生命周期。 [MySQL CHECK 约束](https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html) |
+| 数据边界 | MySQL 保存可追溯的业务状态、不可变账务流水与事务发件箱。Stage 5 起用 Redis 保存 GEO 电子围栏、热点只读缓存与分布式锁。账号会话与缓存各有生命周期。 [MySQL CHECK 约束](https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html) |
 
 ## ER 图
 
@@ -78,7 +78,7 @@ erDiagram
     PARCEL ||--o{ DELIVERY_RESULT : "实际投递或领取"
 ```
 
-### 异常、在途与收件人查询
+### 异常与收件人查询
 
 ```mermaid
 erDiagram
@@ -87,10 +87,6 @@ erDiagram
     PARCEL_EXCEPTION ||--o{ COMPENSATION_CLAIM : "赔付申请"
     PARCEL_EVENT o|--o{ EVIDENCE_FILE : "事件凭证"
     PARCEL_EXCEPTION o|--o{ EVIDENCE_FILE : "异常凭证"
-    DELIVERY_TRIP ||--o{ TRIP_STOP : "停靠版本"
-    TRIP_STOP ||--o{ TRIP_STOP_ITEM : "同站运单"
-    PARCEL ||--o{ TRIP_STOP_ITEM : "停靠关联"
-    TRIP_STOP_ITEM ||--o{ ETA_ESTIMATE : "动态估时"
     RECIPIENT_ACCOUNT ||--o{ RECIPIENT_FOLLOW : "关注"
     PARCEL ||--o{ RECIPIENT_FOLLOW : "目标运单"
     RECIPIENT_ACCOUNT ||--o{ RECIPIENT_NOTICE : "提醒"
@@ -149,7 +145,7 @@ erDiagram
 | `plan_release` · planning | `id`, `plan_id`, `release_no INT`, `plan_version BIGINT`, `published_by`, `published_at` | `UQ(plan_id, release_no)`。每次明确确认的发布或直接改派在此建一批。 |
 | `plan_release_item` · planning | `release_id`, `parcel_id`, `worker_id`, `authorized_event_id` | `PK(release_id, parcel_id)`。绑定提交成功的逐票授权事件，能查历史有效范围。 |
 | `parcel_authorization` · fulfillment | `parcel_id`, `kind 代码`, `status 代码`, `unit_id`, `authorized_worker_id?`, `target_unit_id?`, `shift_id?`, `release_id?`, `transfer_item_id?`, `valid_until?`, `earliest_pickup_date? DATE`, `version` | `PK(parcel_id)`。网点直派和分拨共用现行授权槽位；**V19 已扩展** `target_unit_id`、`transfer_item_id` 与来源互斥约束 `ck_authorization_source`，按 `HOME_PICKUP` / `STATION_TRANSFER` 引用各自清单；**V35 新增** `earliest_pickup_date` 记录留仓次日派最早可领北京时间日期（`NULL` 表示立即可领）。`IX(unit_id, authorized_worker_id, status, parcel_id)`。 |
-| `delivery_trip` · fulfillment | `id`, `origin_unit_id`, `worker_id`, `shift_id`, `status 代码`, `opened_at`, `closed_at?`, `route_version BIGINT`, `version`, `active_worker_id?` | 首次成功领件建趟。生成列仅开放趟次取 `worker_id`，`UQ(active_worker_id)`。空趟不因查看候领清单创建。 |
+| `delivery_trip` · fulfillment | `id`, `origin_unit_id`, `worker_id`, `shift_id`, `status 代码`, `opened_at`, `closed_at?`, `version`, `active_worker_id?` | 首次成功领件建趟。生成列仅开放趟次取 `worker_id`，`UQ(active_worker_id)`。空趟不因查看候领清单创建。`route_version` 已随 V36 删除。 |
 | `trip_parcel` · fulfillment | `id`, `trip_id`, `parcel_id`, `received_event_id`, `closed_event_id?`, `outcome? 代码`, `active_parcel_id?` | `UQ(received_event_id)`，生成列 `active_parcel_id` 对尚未结束的趟次明细取 `parcel_id` 并唯一。`IX(trip_id, outcome, parcel_id)`。回库关闭原明细但保留记录，下一次真正领件可新建明细。 |
 | `courier_transfer` · fulfillment | `id`, `parcel_id`, `from_worker_id`, `to_worker_id`, `approved_by`, `reason 说明`, `status 代码`, `out_event_id?`, `in_event_id?`, `version` | 出、入分别关联交接事件。接手确认前仍由原配送员保管。同票未结束转交由包裹行加锁控制。 |
 | `parcel_event` · fulfillment | `id`, `parcel_id`, `event_type 代码`, `actor_employee_id?`, `actor_unit_id?`, `operation_receipt_id?`, `device_ref? VARCHAR(64)`, `occurred_at`, `details JSON` | 只追加。`IX(parcel_id, occurred_at, id)`、`IX(operation_receipt_id)`。V21 允许电商回调事件的员工 ID 为空，身份由关联的 Webhook 回执核对。详情记录更正、改派的前后值和理由。业务查询条件保存在关系字段。 |
@@ -166,7 +162,7 @@ erDiagram
 | `delivery_attempt` · fulfillment | `id`, `parcel_id`, `agreement_id`, `trip_parcel_id`, `attempt_key VARCHAR(64)`, `attempt_no INT`, `attempted_at`, `result_code 代码`, `reason_code? 代码`, `counts_as_attempt BOOLEAN`, `event_id` | `UQ(parcel_id, attempt_key)`，重报沿用原标识。按同票网点投递约定核算有效次数，换人、换趟和返站重排沿用历史。保留实际采用的约定记录。 |
 | `delivery_result` · fulfillment | `id`, `parcel_id`, `attempt_id?`, `event_id`, `kind 代码`, `actual_point_id?`, `point_name_snapshot? 名称`, `destination_snapshot? 说明`, `pickup_reference? VARCHAR(128)`, `pickup_code? VARCHAR(16)`, `proof_url? VARCHAR(255)`, `completed_at`, `supersedes_result_id?` | `UQ(event_id)`、`IX(actual_point_id, pickup_code)`。上门交付、点位接收、备好待取和领取分别留证，更正保留原结果（点位与更正字段随 V19 落地，`pickup_code` 与 `proof_url` 随 V28 落地）。 |
 
-### 异常、证据、在途及通知
+### 异常、证据及通知
 
 | 表 · 写入模块 | 字段 | 关系和约束 |
 | --- | --- | --- |
@@ -174,17 +170,14 @@ erDiagram
 | `exception_action` · fulfillment | `id`, `exception_id`, `event_id?`, `action_type 代码`, `actor_id?`, `acted_at`, `reason 说明`, `details JSON` | **V19 已落地**：`IX(exception_id, acted_at, id)`。追加跟进、联系客户、补号、放行、超时、找回与结案记录。站长的改上门诉求由既有网点跟进记录承接，保留原自取约定和实际保管。 |
 | `compensation_claim` · fulfillment | `id`, `exception_id`, `applicant_id`, `status 代码`, `basis 说明`, `submitted_at`, `active_exception_id?` | 生成列仅在申请有效时取 `exception_id`，`UQ(active_exception_id)`。核实遗失后才能申请，已进入赔付的实物找回走复核。 |
 | `evidence_file` · fulfillment | `id`, `event_id?`, `exception_id?`, `object_key VARCHAR(255)`, `mime_type VARCHAR(100)`, `sha256 BINARY(32)`, `uploaded_by`, `uploaded_at` | 至少关联事件或异常。对象引用经权限校验访问，证据文件与操作日志分开。 |
-| `trip_stop` · eta | `trip_id`, `route_version BIGINT`, `stop_no INT`, `display_name 名称`, `state 代码`, `confirmed_at`, `completed_at?`, `area_id?`, `multi_parcel BOOLEAN`, `segment_seconds? INT`, `longitude? DOUBLE`, `latitude? DOUBLE` | **V18 已落地**：`PK(trip_id, route_version, stop_no)`、`IX(completed_at, trip_id)`。保存已确认站序、完成时间与相邻站间有效耗时；基础估时使用站序、片区和历史耗时。 V23 增加 WGS84 坐标，两列须同时为空或同时在经纬度有效范围。 |
-| `trip_stop_item` · eta | `trip_id`, `route_version BIGINT`, `stop_no INT`, `parcel_id` | **V18 已落地**：`PK(trip_id, route_version, parcel_id)`。复合 FK 指向 `trip_stop`。同站可包含多票运单。 |
-| `eta_estimate` · eta | `id`, `trip_id`, `route_version BIGINT`, `parcel_id`, `calculated_at`, `remaining_stops INT`, `eta_from?`, `eta_until?`, `availability_status VARCHAR(16)`, `fallback_level VARCHAR(16)`, `basis_json JSON`, `superseded_at?`, `active_parcel_id?` | **V18 已落地**：生成列 `active_parcel_id` 仅在未失效时取 `parcel_id` 并建 `UQ(active_parcel_id)`；复合 FK `(trip_id, route_version, parcel_id) → trip_stop_item`、`IX(trip_id, superseded_at)`；回放快照与回放时点直接封存于 `basis_json`（对外读取剥离内部回放键）。 |
 | `recipient_follow` · tracking | `recipient_id`, `parcel_id`, `created_at` | `PK(recipient_id, parcel_id)`。添加和每次查件重新校验已验证手机号与运单手机号一致。 |
 | `recipient_notice` · tracking | `id`, `recipient_id`, `parcel_id`, `kind 代码`, `source_event_id`, `body 说明`, `created_at`, `read_at?` | `UQ(recipient_id, kind, source_event_id)`。以已提交履约事件为来源，优先可领取通知。 |
 | `notice_delivery` · tracking | `id`, `notice_id`, `channel 代码`, `status 代码`, `attempted_at?`, `provider_reference? VARCHAR(128)` | `UQ(notice_id, channel)`。按原通知和渠道记录投递结果。外部渠道重试及未知结果处理随通知交付确定。 |
 
 ### Redis、RocketMQ 与规划演进（V20+）
 
-- **Stage 5 · Redis 治理与在途定位（已落地）**：`delivery:trip:{tripId}:position` 保存趟次最新有效 GPS（TTL 按采集时刻计算剩余有效期，乱序/重复不延长 TTL）；同步落地 Redis GEO 驿站电子围栏与最近查询（支持 Haversine 回源降级）、片区/查件热点只读缓存（带随机抖动 TTL、空值防穿透及 `AFTER_COMMIT` 代际轮换）与 Redisson 分布式锁（`delivery.redis.distributed-lock.enabled`，事务外层保护计划发布并发互斥）。 [在途位置 Spec](specs/presence/0001-trip-location-and-remaining-route.md) · [估时 Spec](specs/eta/0001-in-transit-delivery-estimate.md)
-- **基础 ETA**：使用计划、已确认站序、实际进度及历史耗时。在 `eta_estimate.basis_json` 中封存预测时刻、可见样本输入及提交后回放时点（不另建评估表），实际标签取 MySQL 履约交付时间。
+- **Stage 5 · Redis 治理（已落地）**：Redis GEO 驿站电子围栏与最近查询（支持 Haversine 回源降级）、片区/查件热点只读缓存（带随机抖动 TTL、空值防穿透及 `AFTER_COMMIT` 代际轮换）与 Redisson 分布式锁（`delivery.redis.distributed-lock.enabled`，事务外层保护计划发布并发互斥）。
+- **体验精简（V36 已落地）**：删除 `eta_estimate`、`trip_stop_item`、`trip_stop` 三表及 `delivery_trip.route_version` 列，ETA 预计送达与在途位置能力整体下线（见 [ADR-048](ARCHITECTURE.md#决策记录)）；趟次点位 Redis 键与高德算路一并停用，实际交付事实读 `delivery_result` 与履约事件。
 - **Stage 4–7 增量迁移规划（`V20+`，随对应 Spec 落地）**：
   - Stage 4：`parcel` 增补 `brand_code`（共配品牌）、`grid_code`（三段码，**V20 已落地**）；`parcel_exception` / `exception_action` 扩展外部电商 Webhook 来源与 `idempotency_key` 关联，并补齐入站作废与计划撤销审计边界；
   - **Stage 6 · RocketMQ、通知与派费对账（V25–V26 已落地）**：V25 新增事务发件箱 `outbox_event`（与履约事件同事务提交，事务外经 `RocketMqTransport` 投递至本地兼容顺序/延时传输或 **RocketMQ**）、消费去重表 `mq_consume_dedup`（`UQ(biz_key)` + `PROCESSING`/`DONE`/`DLQ` 状态隔离，支持 3 次重试进 DLQ 与授权重放）及 `notify_record`（`UQ(source_event_key)`）；V26 新增不可变派费流水账 `settlement_ledger`（`DECIMAL(12,2)`、`CHECK` 方向约束、`UQ(waybill_no, biz_type, account_id)`，申诉通过插正数红冲流水，严禁改删）与 T+1 对账差异表 `settlement_reconcile_diff`（`UQ(network_id, business_date, waybill_no, diff_type)`）；

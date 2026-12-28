@@ -91,10 +91,9 @@ test('3.2 三个员工入口统一复用 StaffParcelDetail，默认折叠原始�
   const stub = { render: () => null }
   const deps = {
     vue,
-    './EtaPanel.vue': { default: stub },
+    './DeliveryOutcomePanel.vue': { default: stub },
     './ParcelTracePanel.vue': { default: stub },
     './SettlementLedgerPanel.vue': { default: stub },
-    './TripPositionPanel.vue': { default: stub },
     './WaybillBarcodeModal.vue': { default: stub },
     './inboundAreaReasons': { pendingAreaReasons: {} },
     './parcelBoard': parcelBoard,
@@ -103,7 +102,7 @@ test('3.2 三个员工入口统一复用 StaffParcelDetail，默认折叠原始�
   const dispatcherDetail = setupPanel('StaffParcelDetail.vue', deps, { parcel, canViewSettlement: true, active: true })
   const dispatcherHtml = await renderTemplate('StaffParcelDetail.vue', {
     ...dispatcherDetail, parcel, canViewSettlement: true, hideSettlementToggle: false, showBarcodeButton: false, active: true,
-  }, { EtaPanel: stub, ParcelTracePanel: stub, SettlementLedgerPanel: stub, TripPositionPanel: stub, WaybillBarcodeModal: stub })
+  }, { DeliveryOutcomePanel: stub, ParcelTracePanel: stub, SettlementLedgerPanel: stub, WaybillBarcodeModal: stub })
   assert.match(dispatcherHtml, /已收回/)
   assert.match(dispatcherHtml, /江岸网点/)
   assert.match(dispatcherHtml, /不会自动重新授权/)
@@ -114,57 +113,31 @@ test('3.2 三个员工入口统一复用 StaffParcelDetail，默认折叠原始�
   const operatorDetail = setupPanel('StaffParcelDetail.vue', deps, { parcel, canViewSettlement: false, active: true })
   const operatorHtml = await renderTemplate('StaffParcelDetail.vue', {
     ...operatorDetail, parcel, canViewSettlement: false, hideSettlementToggle: false, showBarcodeButton: false, active: true,
-  }, { EtaPanel: stub, ParcelTracePanel: stub, SettlementLedgerPanel: stub, TripPositionPanel: stub, WaybillBarcodeModal: stub })
+  }, { DeliveryOutcomePanel: stub, ParcelTracePanel: stub, SettlementLedgerPanel: stub, WaybillBarcodeModal: stub })
   assert.doesNotMatch(operatorHtml, /查看派费流水/, '操作员详情不应展示派费入口')
 })
 
-test('3.3 TripPositionPanel 仅在派送中且详情可见时请求，换票或关闭后旧响应不得回填', async () => {
+test('3.3 DeliveryOutcomePanel 按运单请求实际交付，签收后停止轮询', async () => {
   const requests = []
   const scope = vue.effectScope()
-  const props = vue.reactive({ parcelId: '101', displayState: 'DELIVERED', visible: true })
-  const panel = scope.run(() => setupPanel('TripPositionPanel.vue', {
-    vue: { ...vue, onUnmounted: () => {} },
-    './api': {
-      ApiError: api.ApiError,
-      requestJson: (path, { signal }) => new Promise((resolve, reject) => {
-        requests.push({ path, signal, resolve, reject })
+  const props = vue.reactive({ parcelId: '101' })
+  const panel = scope.run(() => setupPanel('DeliveryOutcomePanel.vue', {
+    vue: { ...vue, onBeforeUnmount: () => {} },
+    './deliveryOutcomeApi': {
+      staffOutcome: (parcelId, signal) => new Promise((resolve, reject) => {
+        requests.push({ parcelId, signal, resolve, reject })
       }),
+      startOutcomeRefresh: load => { void load(new AbortController().signal); return () => {} },
+      deliveryProofLink: id => `/api/v1/staff/parcels/${id}/proof`,
     },
-    './parcelBoard': parcelBoard,
     './stationTime': stationTime,
   }, props))
 
-  // Terminal state DELIVERED -> must NOT issue any position request!
-  assert.equal(requests.length, 0, '终态运单不应请求配送员位置')
-
-  // Switch to OUT_FOR_DELIVERY -> issues request for 102
-  props.parcelId = '102'
-  props.displayState = 'OUT_FOR_DELIVERY'
-  await vue.nextTick()
   assert.equal(requests.length, 1)
-  assert.match(requests[0].path, /\/102\/trip-position$/)
-
-  // Switch to another parcel 103 before 102 responds -> 102 aborted and late response ignored!
-  props.parcelId = '103'
-  await vue.nextTick()
-  assert.equal(requests[0].signal.aborted, true)
-  assert.equal(requests.length, 2)
-  assert.match(requests[1].path, /\/103\/trip-position$/)
-
-  // Late response for 102 must NOT backfill 103
-  requests[0].resolve({ status: 'AVAILABLE', courierName: '旧运单配送员', position: null, remainingStops: 5, nearbyAddress: null })
+  assert.equal(requests[0].parcelId, '101')
+  requests[0].resolve({ parcelStage: 'DELIVERED', actualDelivery: { deliveredAt: '2026-12-25T11:28:00+08:00', kind: 'DELIVERED_TO_RECIPIENT' } })
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(panel.view.value, null)
-
-  // Valid response for 103 applies
-  requests[1].resolve({ status: 'AVAILABLE', courierName: '陈立', position: null, remainingStops: 1, nearbyAddress: null })
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(panel.view.value.courierName, '陈立')
-
-  // Closing detail (visible=false) clears state and stops further queries
-  props.visible = false
-  await vue.nextTick()
-  assert.equal(panel.view.value, null)
+  assert.equal(panel.outcome.value.kind, 'DELIVERED_TO_RECIPIENT')
   scope.stop()
 })
 

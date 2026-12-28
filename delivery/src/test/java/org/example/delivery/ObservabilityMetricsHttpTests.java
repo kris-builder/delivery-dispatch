@@ -128,7 +128,7 @@ class ObservabilityMetricsHttpTests {
             assertTrue(biz.path("outboxPendingCount").asLong() >= 1L);
             assertTrue(biz.path("apiP95Ms").asDouble() > 0.0);
             assertEquals(3, duringFault.path("threadPools").size());
-            assertEquals(7, duringFault.path("sentinelResources").size());
+            assertEquals(6, duringFault.path("sentinelResources").size());
 
             // 3b. Verify strict per-network isolation: foreign network dispatcher sees 0 for all network-scoped KPIs.
             var foreignBiz = expect(200, foreignDispatcher.get("/staff/governance/observability")).path("business");
@@ -256,8 +256,8 @@ class ObservabilityMetricsHttpTests {
         long trip = jdbc.sql("SELECT id FROM delivery_trip WHERE worker_id=:w AND origin_unit_id=:u AND status='OPEN'")
                 .param("w", worker).param("u", network).query(Long.class).optional().orElseGet(() ->
                         insert(jdbc.sql("""
-                                INSERT INTO delivery_trip (origin_unit_id, shift_id, worker_id, status, opened_at, route_version)
-                                VALUES (:u, :s, :w, 'OPEN', :now, 0)
+                                INSERT INTO delivery_trip (origin_unit_id, shift_id, worker_id, status, opened_at)
+                                VALUES (:u, :s, :w, 'OPEN', :now)
                                 """).param("u", network).param("s", shift).param("w", worker).param("now", now)));
         long pickedEvent = event(parcel, "COURIER_PICKED_UP", "dispatcher-zhou");
         jdbc.sql("INSERT INTO trip_parcel (trip_id, parcel_id, received_event_id) VALUES (:t, :p, :e)")

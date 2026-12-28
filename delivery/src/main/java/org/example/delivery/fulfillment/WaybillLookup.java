@@ -11,7 +11,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.example.delivery.eta.RouteEstimates;
 import org.example.delivery.fulfillment.InboundAreaMatcher.PendingReason;
 import org.example.delivery.fulfillment.InboundReceipts.ReceiptArea;
 import org.example.delivery.identity.EmployeePrincipal;
@@ -131,11 +130,9 @@ class WaybillLookup {
             Map.entry("EXCEPTION", "p.stage IN ('QUARANTINED','RETURNED_UPSTREAM','DAMAGED_CLOSED')"));
 
     private final JdbcClient jdbc;
-    private final RouteEstimates estimates;
 
-    WaybillLookup(JdbcClient jdbc, RouteEstimates estimates) {
+    WaybillLookup(JdbcClient jdbc) {
         this.jdbc = jdbc;
-        this.estimates = estimates;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -291,12 +288,10 @@ class WaybillLookup {
                                     BeijingTime.fromDatabase(row.getObject("occurred_at", LocalDateTime.class)),
                                     row.getString("actor_name"), row.getString("role_code")));
                 });
-        var eta = estimates.batchEstimates(parcels.stream().filter(p -> "OUT_FOR_DELIVERY".equals(p.stage()))
-                .map(Parcel::id).toList());
         return parcels.stream().map(p -> new Result(Long.toString(p.id()), p.waybillNo(), p.status(),
                 p.firstReceivedAt(), p.receivedBatch(), p.area(), p.pendingAreaReason(),
                 expected.getOrDefault(p.id(), List.of()), events.getOrDefault(p.id(), List.of()),
-                p.recipientName(), p.maskedPhone(), p.address(), eta.get(p.id()), p.displayState(), p.holder(),
+                p.recipientName(), p.maskedPhone(), p.address(), p.displayState(), p.holder(),
                 Long.toString(p.parcelVersion()), p.assignee())).toList();
     }
 
@@ -373,7 +368,7 @@ class WaybillLookup {
     record Event(String type, OffsetDateTime occurredAt, String actorName, String actorRole) {}
     record Result(String parcelId, String waybillNo, Status status, OffsetDateTime firstReceivedAt, Batch receivedBatch,
                   ReceiptArea area, PendingReason pendingAreaReason, List<Batch> expectedBatches, List<Event> events,
-                  String recipientName, String maskedPhone, String address, RouteEstimates.EstimateView estimate,
+                  String recipientName, String maskedPhone, String address,
                   DisplayState displayState, Holder holder, String parcelVersion, Assignee assignee) {}
     record Page(List<Result> items, int page, int pageSize, long total) {}
 }

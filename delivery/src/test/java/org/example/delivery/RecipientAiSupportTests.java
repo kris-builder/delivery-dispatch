@@ -174,17 +174,16 @@ class RecipientAiSupportTests {
             assertEquals(response.headers().firstValue("X-Trace-Id").orElseThrow(), capture.trace());
             assertEquals(1, CALLS.get());
             assertPiiFree(capture.requestBody(), response.body());
-            for (String tool : new String[]{"facts", "timeline", "eta", "pickup"}) {
+            for (String tool : new String[]{"facts", "timeline", "pickup"}) {
                 var internal = tool(id, tool, TOKEN, capture.scope(), capture.trace());
                 assertPiiFree(internal.body());
                 var facts = expect(200, internal);
                 switch (tool) {
-                    case "facts" -> assertEquals("STATION_PICKED_UP", facts.path("pickupStatus").asText());
-                    case "timeline" -> assertEquals("STATION_PICKED_UP", facts.path("events").get(0).path("eventType").asText());
-                    case "eta" -> {
-                        assertTrue(facts.path("eta").isNull());
+                    case "facts" -> {
+                        assertEquals("STATION_PICKED_UP", facts.path("pickupStatus").asText());
                         assertEquals("STATION_PICKED_UP", facts.path("actualDelivery").path("kind").asText());
                     }
+                    case "timeline" -> assertEquals("STATION_PICKED_UP", facts.path("events").get(0).path("eventType").asText());
                     case "pickup" -> assertEquals("STATION_PICKED_UP", facts.path("status").asText());
                 }
             }
@@ -209,7 +208,7 @@ class RecipientAiSupportTests {
                 // Keep the original JSON shape and types while replacing database-generated IDs.
                 var ids = new LinkedHashMap<String, String>();
                 ids.put(id, "42");
-                for (String name : List.of("facts", "timeline", "eta", "pickup")) {
+                for (String name : List.of("facts", "timeline", "pickup")) {
                     var response = tool(id, name, TOKEN, capture.scope(), capture.trace());
                     assertPiiFree(response.body());
                     var body = expect(200, response);
@@ -219,11 +218,11 @@ class RecipientAiSupportTests {
             }
         }
         assertEquals("DELIVERED_TO_RECIPIENT", fixture.at("/home/facts/actualDelivery/kind").asText());
-        assertEquals("LOCKER", fixture.at("/locker/eta/actualDelivery/kind").asText());
+        assertEquals("LOCKER", fixture.at("/locker/facts/actualDelivery/kind").asText());
         assertTrue(fixture.at("/locker/pickup/actualDelivery").isMissingNode());
         assertEquals("APPROVED_CONTINUE", fixture.at("/ready/facts/damageResolution").asText());
         assertEquals("RECIPIENT_UNREACHABLE", fixture.at("/pending/facts/failureReason").asText());
-        assertTrue(fixture.at("/eta/eta/eta").isNull());
+        assertTrue(fixture.at("/eta/facts/actualDelivery").isNull());
         assertTrue(fixture.at("/empty/facts/latestEvent").isNull());
         String output = System.getProperty("ai.contract.output");
         if (output != null) {
@@ -290,7 +289,7 @@ class RecipientAiSupportTests {
                 setPhone(id, PHONE);
             }
             Thread.sleep(Duration.ofSeconds(5).plusMillis(100));
-            assertMissing(missing, tool(id, "eta", TOKEN, capture.scope(), capture.trace()));
+            assertMissing(missing, tool(id, "facts", TOKEN, capture.scope(), capture.trace()));
         }
     }
 

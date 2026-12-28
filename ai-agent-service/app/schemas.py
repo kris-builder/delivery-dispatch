@@ -6,11 +6,10 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 TraceId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 ParcelId = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,18}$")]
 BlockedReason = Literal["UNAUTHORIZED", "WRITE_OPERATION", "PROMPT_INJECTION", "PII_REQUEST"]
-Tool = Literal["facts", "timeline", "eta", "pickup"]
+Tool = Literal["facts", "timeline", "pickup"]
 TOOL_NAMES: dict[Tool, str] = {
     "facts": "get_parcel_facts",
     "timeline": "get_parcel_timeline",
-    "eta": "get_parcel_eta",
     "pickup": "get_pickup_info",
 }
 

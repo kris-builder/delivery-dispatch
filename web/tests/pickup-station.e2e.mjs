@@ -227,17 +227,17 @@ try {
   await shown(pickupPanel.getByRole('heading', { name: '驿站已备好待取' }))
   await shown(pickupPanel.getByText(site.name, { exact: true }))
   await shown(pickupPanel.getByText(address, { exact: true }))
-  await shown(recipient.getByRole('region', { name: '配送时间' }))
+  await shown(recipient.getByRole('region', { name: '实际交付' }))
 
   await select(leader, '扫码操作').selectOption('pickup-confirmations')
   await field(leader, '本站实物运单').fill(pickup)
   await leader.getByRole('checkbox', { name: '已当面核验运单和收件人手机号' }).check()
   await operation(leader, '/pickup-confirmations', () => button(leader, '核销自取').click())
   await shown(leader.getByText('本站库存 17 件'))
-  await button(recipient, '刷新估时').click()
+  await recipient.getByRole('region', { name: '实际交付' }).getByRole('button', { name: '刷新' }).click()
   await shown(pickupPanel.getByRole('heading', { name: '驿站已领取' }))
   await shown(pickupPanel.getByText(address, { exact: true }))
-  await shown(recipient.getByRole('region', { name: '配送时间' }))
+  await shown(recipient.getByRole('region', { name: '实际交付' }))
   assert.equal(sql(`
     SELECT p.holder_kind,ch.to_kind,COUNT(*) FROM parcel p JOIN delivery_result r ON r.parcel_id=p.id
     JOIN custody_handover ch ON ch.event_id=r.event_id AND ch.from_point_id=${site.pickupPointId}

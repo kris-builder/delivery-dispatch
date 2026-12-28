@@ -1,4 +1,4 @@
-package org.example.delivery.eta;
+package org.example.delivery.fulfillment;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -9,11 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.annotation.JsonUnwrapped;
-import org.example.delivery.fulfillment.CourierPickups;
-import org.example.delivery.fulfillment.DeliveryProofService;
-import org.example.delivery.fulfillment.TripPresence;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
@@ -22,13 +18,13 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.ObjectNode;
 
+/**
+ * 实际交付事实查询：签收时间、去向、签收类型与凭证链接。
+ * 预计送达（ETA）与在途位置能力已按业务决策移除，本类只保留已提交的实际交接结果。
+ */
 @Service
-public class RouteEstimates {
-    private static final EstimateView UNAVAILABLE = new EstimateView(null, null, null, null, null,
-            "UNAVAILABLE", null, null);
+public class DeliveryOutcomes {
     private static final String AUTHORIZED = """
             SELECT p.id, p.stage FROM parcel p
             WHERE p.id IN (:parcels) AND p.network_id = :unit
@@ -49,38 +45,31 @@ public class RouteEstimates {
             ORDER BY r.completed_at DESC, r.id DESC
             """;
     private final JdbcClient jdbc;
-    private final TripEta eta;
     private final CourierPickups pickups;
-    private final TripPresence presence;
     private final DeliveryProofService proofs;
 
-    RouteEstimates(JdbcClient jdbc, TripEta eta, CourierPickups pickups, TripPresence presence,
-                   DeliveryProofService proofs) {
+    DeliveryOutcomes(JdbcClient jdbc, CourierPickups pickups, DeliveryProofService proofs) {
         this.jdbc = jdbc;
-        this.eta = eta;
         this.pickups = pickups;
-        this.presence = presence;
         this.proofs = proofs;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public StaffEstimate staffEstimate(EmployeePrincipal employee, long parcelId) {
+    public StaffOutcome staffOutcome(EmployeePrincipal employee, long parcelId) {
         String stage = authorizedStages(employee, List.of(parcelId)).get(parcelId);
         if (stage == null) {
             throw missingParcel();
         }
-        return new StaffEstimate(stage, estimate(parcelId, stage, true),
-                withStaffProofLink(parcelId, actualDelivery(parcelId, stage)));
+        return new StaffOutcome(stage, withStaffProofLink(parcelId, actualDelivery(parcelId, stage)));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Map<String, StaffEstimate> staffBatch(EmployeePrincipal employee, List<Long> parcelIds) {
+    public Map<String, StaffOutcome> staffBatch(EmployeePrincipal employee, List<Long> parcelIds) {
         var ids = parcelIds.stream().distinct().toList();
         var stages = authorizedStages(employee, ids);
         if (stages.size() != ids.size()) {
             throw missingParcel();
         }
-        var current = batchEstimates(ids.stream().filter(id -> "OUT_FOR_DELIVERY".equals(stages.get(id))).toList());
         var delivered = ids.stream().filter(id -> "DELIVERED".equals(stages.get(id))).toList();
         var actual = new HashMap<Long, ActualDelivery>();
         if (!delivered.isEmpty()) {
@@ -102,9 +91,8 @@ public class RouteEstimates {
                         delivery.withProofLink("/api/v1/staff/parcels/" + id + "/proof"));
             }
         }
-        var result = new LinkedHashMap<String, StaffEstimate>();
-        ids.forEach(id -> result.put(id.toString(), new StaffEstimate(stages.get(id),
-                current.getOrDefault(id, UNAVAILABLE), actual.get(id))));
+        var result = new LinkedHashMap<String, StaffOutcome>();
+        ids.forEach(id -> result.put(id.toString(), new StaffOutcome(stages.get(id), actual.get(id))));
         return result;
     }
 
@@ -113,21 +101,6 @@ public class RouteEstimates {
             return actual;
         }
         return actual.withProofLink("/api/v1/staff/parcels/" + parcelId + "/proof");
-    }
-
-    // Call after authorizing these OUT_FOR_DELIVERY parcels in the same read snapshot.
-    public Map<Long, EstimateView> batchEstimates(List<Long> authorizedParcelIds) {
-        if (authorizedParcelIds.isEmpty()) {
-            return Map.of();
-        }
-        var estimates = eta.currentForAuthorizedParcels(authorizedParcelIds);
-        var defaults = eta.defaultEstimates(authorizedParcelIds.stream().filter(id -> !estimates.containsKey(id)).toList());
-        var result = new HashMap<Long, EstimateView>();
-        authorizedParcelIds.forEach(id -> {
-            var value = estimates.getOrDefault(id, defaults.get(id));
-            result.put(id, value == null ? UNAVAILABLE : baseline(value, true));
-        });
-        return result;
     }
 
     private Map<Long, String> authorizedStages(EmployeePrincipal employee, List<Long> parcelIds) {
@@ -149,10 +122,6 @@ public class RouteEstimates {
         return result;
     }
 
-    public EstimateView recipientEstimate(long authorizedParcelId, String stage) {
-        return "OUT_FOR_DELIVERY".equals(stage) ? estimate(authorizedParcelId, stage, false) : null;
-    }
-
     // Call only after authorizing the parcel, in the same read snapshot as that authorization.
     public ActualDelivery actualDelivery(long authorizedParcelId, String stage) {
         if (!"DELIVERED".equals(stage)) {
@@ -170,68 +139,17 @@ public class RouteEstimates {
                 objectKey ? proof : null);
     }
 
-    private EstimateView estimate(long parcelId, String stage, boolean staff) {
-        if ("OUT_FOR_DELIVERY".equals(stage)) {
-            var current = eta.currentForAuthorizedParcel(parcelId);
-            if (current.isEmpty()) current = java.util.Optional.ofNullable(eta.defaultEstimates(List.of(parcelId)).get(parcelId));
-            if (current.isPresent()) {
-                var value = current.orElseThrow();
-                if (value.from() != null && !value.basis().path("defaultOrder").asBoolean()) {
-                    var road = presence.etaRoadSignal(value.networkId(), parcelId);
-                    var now = BeijingTime.fromDatabase(BeijingTime.now());
-                    var enhanced = EnhancedEta.predict(now, value.tripId(), value.routeVersion(),
-                            value.remainingStops(), value.basis().path("lowerSecondsPerLeg").asInt(),
-                            value.basis().path("upperSecondsPerLeg").asInt(), road);
-                    if (enhanced != null) {
-                        ObjectNode basis = null;
-                        if (staff) {
-                            basis = (ObjectNode) value.basis();
-                            basis.putObject("enhanced").put("source", "AMAP")
-                                    .put("positionCapturedAt", road.positionCapturedAt().toString())
-                                    .put("roadCalculatedAt", road.calculatedAt().toString())
-                                    .put("routeVersion", Long.toString(road.routeVersion()))
-                                    .put("roadDurationSeconds", road.travelDurationSeconds());
-                        }
-                        return new EstimateView(value.remainingStops(), road.calculatedAt(),
-                                Long.toString(value.routeVersion()), enhanced.from(), enhanced.until(),
-                                value.status(), value.fallbackLevel(), basis);
-                    }
-                }
-                return baseline(value, staff);
-            }
-        }
-        return UNAVAILABLE;
-    }
-
-    private static EstimateView baseline(TripEta.Estimate value, boolean staff) {
-        if (value.from() == null) {
-            long legs = value.remainingStops() + 1L;
-            ObjectNode basis = staff ? (ObjectNode) value.basis().deepCopy() : null;
-            if (basis != null) basis.put("lowerSecondsPerLeg", 300).put("upperSecondsPerLeg", 600);
-            var now = BeijingTime.fromDatabase(BeijingTime.now());
-            return new EstimateView(value.remainingStops(), now, Long.toString(value.routeVersion()),
-                    now.plusSeconds(300 * legs), now.plusSeconds(600 * legs),
-                    "AVAILABLE", "DEFAULT", basis);
-        }
-        return new EstimateView(Integer.valueOf(value.remainingStops()), value.calculatedAt(),
-                Long.toString(value.routeVersion()), value.from(), value.until(), value.status(),
-                value.fallbackLevel(), staff ? value.basis() : null);
-    }
-
     private static ApiProblems.Failure missingParcel() {
         return new ApiProblems.Failure(HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "未查到可访问的运单。");
     }
 
     private static SecurityException forbidden() {
-        return new SecurityException("Route estimates require an authorized network employee");
+        return new SecurityException("Delivery outcomes require an authorized network employee");
     }
 
-    public record StaffEstimate(String parcelStage, @JsonUnwrapped EstimateView estimate, ActualDelivery actualDelivery) {}
-    public record EstimateView(Integer remainingStops, OffsetDateTime calculatedAt, String routeVersion,
-                               OffsetDateTime etaFrom, OffsetDateTime etaUntil, String availabilityStatus,
-                               String fallbackLevel, @JsonInclude(JsonInclude.Include.NON_NULL) JsonNode basis) {}
+    public record StaffOutcome(String parcelStage, ActualDelivery actualDelivery) {}
     public record ActualDelivery(OffsetDateTime deliveredAt, String kind, String destination, String proofUrl, String signType,
-                                 @com.fasterxml.jackson.annotation.JsonIgnore String proofKey) {
+                                 @JsonIgnore String proofKey) {
         public boolean isProofRegistered() {
             return proofKey != null;
         }

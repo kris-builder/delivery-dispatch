@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import EtaPanel from './EtaPanel.vue'
-import { startEtaRefresh } from './etaApi'
+import DeliveryOutcomePanel from './DeliveryOutcomePanel.vue'
+import { startOutcomeRefresh } from './deliveryOutcomeApi'
 import { ApiError, postJson, requestJson, showcaseAvailable } from './api'
 import { classifyFromEventType } from './demoData'
 import { actorLabel } from './parcelBoard'
@@ -34,7 +34,6 @@ const challenge = ref<Challenge | null>(null)
 const error = ref('')
 const parcels = ref<RecipientParcelPage | null>(null)
 const detail = ref<RecipientParcelDetail | null>(null)
-const etaFailed = ref(false)
 const homeOnly = ref(false)
 const timeWindow = ref('')
 const leaveAtDoor = ref(false)
@@ -192,10 +191,9 @@ async function copyCredential(value: string) {
 }
 
 watch(() => detail.value?.parcelId, (parcelId, _, onCleanup) => {
-  etaFailed.value = false
   if (!parcelId) return
   let pending: AbortController | undefined
-  const stopRefresh = startEtaRefresh(async () => {
+  const stopRefresh = startOutcomeRefresh(async () => {
     const current = detail.value
     if (pending || busy.value || savingPreference.value
         || !current || current.parcelId !== parcelId || current.actualDelivery) return
@@ -205,16 +203,12 @@ watch(() => detail.value?.parcelId, (parcelId, _, onCleanup) => {
       const fresh = await getRecipientParcel(parcelId, request.signal)
       if (!request.signal.aborted && detail.value === current) {
         detail.value = fresh
-        etaFailed.value = false
       }
     } catch (reason) {
       if (request.signal.aborted || detail.value !== current) return
       if (reason instanceof ApiError && (reason.status === 401 || reason.status === 404)) {
         detail.value = null
         showError(reason)
-      } else {
-        detail.value = { ...current, eta: null }
-        etaFailed.value = true
       }
     } finally {
       pending = undefined
@@ -293,7 +287,6 @@ function openParcel(parcelId: string) {
   return run(async () => {
     try {
       detail.value = await getRecipientParcel(parcelId)
-      etaFailed.value = false
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 404) detail.value = null
       throw reason
@@ -436,7 +429,7 @@ function logout() {
           <p v-if="detail.address" class="detail-meta">收货地址：{{ detail.address }}</p>
         </div>
 
-        <EtaPanel :estimate="detail.eta" :actual-delivery="detail.actualDelivery" :refresh-error="etaFailed"
+        <DeliveryOutcomePanel :actual-delivery="detail.actualDelivery"
           :refreshable="!busy" @refresh="openParcel(detail.parcelId)" />
 
         <section v-if="pickupFact" class="panel stack" aria-label="驿站自取">

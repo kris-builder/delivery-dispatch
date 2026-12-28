@@ -38,9 +38,9 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-  Browser["Vue 3 前端（Nginx 反向代理 /api/v1）"] --> Java["Spring Boot 4 / Java 21 单体核心（JdbcClient + Flyway V1-V34）"]
+  Browser["Vue 3 前端（Nginx 反向代理 /api/v1）"] --> Java["Spring Boot 4 / Java 21 单体核心（JdbcClient + Flyway V1-V36）"]
   Java --> MySQL["MySQL 8.4（履约状态 / operation_receipt / outbox_event / settlement_ledger）"]
-  Java --> Redis["Redis 7（只读缓存 / 取件码 Lua 防爆破 / 在途位置 / GEO / Redisson 锁）"]
+  Java --> Redis["Redis 7（只读缓存 / 取件码 Lua 防爆破 / GEO / Redisson 锁）"]
   Java --> ProofFS["服务端本地私有目录 DELIVERY_PROOF_ROOT（Docker 卷 proof-demo-data，非对象存储）"]
   Java -->|"OutboxRelay（当前演示/离线：LocalRocketMqTransport 进程内替身；目标：外部 RocketMQ）"| MQ["消费去重 mq_consume_dedup → 派费入账 / 滞留预警 / DLQ"]
   Java -->|"定时对账（当前：Spring @Scheduled 默认关闭；目标：外部 XXL-JOB 执行器）"| Reconcile["SettlementReconcileJob#runTPlusOne"]
@@ -76,7 +76,7 @@ flowchart TD
 | **现场新预报（面试主演示）** | `pwsh -File scripts/demo.ps1 -SetupOnly -ProjectName <独立项目名> -EnvFile <独立env> -WebPort <空闲端口>` | 仅初始化账号、网点、片区、当天班次运力和规则；业务运单全部现场创建，不含预置履约结果。故障演练开关仅在 `demo-showcase` profile 开启，`prod` profile 启动即拒绝开启且直接调用演练接口返回 `403 FAULT_DEMO_DISABLED`。 |
 | **历史样例与冲正回放** | `pwsh -File scripts/demo.ps1`（可选叠加 `scripts/seed-settlement-demo.ps1`） | 独立 Compose 项目（默认 `delivery-interview-a`、端口 `5517`）与独立卷；预置 `000726080001`–`000726080008` 返站/在途/草案及 `000726080007` 扣减冲正样例，用于单独回放。 |
 | **签收凭证存储与访问权限** | `compose.demo.yaml` 挂载本地卷 `proof-demo-data -> /data/delivery-proofs`（`DELIVERY_PROOF_ROOT`） | **本地文件系统存储，未接入 OSS/S3 对象存储**。配送员可在「我的派件」对 `OUT_FOR_DELIVERY` 上门件上传 JPEG/PNG/WebP（≤6MB，经 `POST /api/v1/staff/parcels/{id}/proof`），签收时关联 `objectKey`。本网点员工与归属收件人经服务端实时权限校验可查看/下载原件，跨收件人/跨网点返回同构 `404`。原件缺失、作废或过期时仅提示「签收凭证已登记，请联系网点核验原件。」，日常调度 UI 不提供物理删凭证按钮。 |
-| **外部模拟与未接入项** | 离线与演示默认启用进程内替身 | 消息投递默认 `LocalRocketMqTransport`（未连外部 RocketMQ Broker）；定时对账当前为 Spring `@Scheduled`（默认关闭，未接外部 XXL-JOB 管理端）；验证码使用演示收件箱；AI 客服默认关闭外部模型。真实硬件扫码枪、承运商签名密钥、高德实网、外部 RocketMQ/XXL-JOB 与生产大模型 API Key 保留为外部联调项。 |
+| **外部模拟与未接入项** | 离线与演示默认启用进程内替身 | 消息投递默认 `LocalRocketMqTransport`（未连外部 RocketMQ Broker）；定时对账当前为 Spring `@Scheduled`（默认关闭，未接外部 XXL-JOB 管理端）；验证码使用演示收件箱；AI 客服默认关闭外部模型。真实硬件扫码枪、承运商签名密钥、外部 RocketMQ/XXL-JOB 与生产大模型 API Key 保留为外部联调项。 |
 
 ## 6. 本地验证与测试入口
 

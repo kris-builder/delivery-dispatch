@@ -46,7 +46,7 @@ class IndustryAlignmentTests {
     private static final String PHONE = "+8610000000101";
     private static final String OTHER_PHONE = "+8610000000102";
     private static final String PARCELS = "/staff/parcels";
-    private static final String BATCH_ETA = "/staff/route-estimates:batch";
+    private static final String BATCH_OUTCOME = "/staff/delivery-outcomes:batch";
     private static final String PREFERENCES = "/recipient/preferences";
 
     @TempDir static Path inbox;
@@ -86,7 +86,7 @@ class IndustryAlignmentTests {
     }
 
     @Test
-    void paginatesWithinNetworkAndReturnsCurrentEtaWithTheLegacyExactShape() throws Exception {
+    void paginatesWithinNetworkAndReturnsDeliveryOutcomes() throws Exception {
         try (var dispatcher = showcaseLogin("dispatcher-zhou"); var outsider = login(port, "dispatcher-other");
              var courier = showcaseLogin("courier-chen"); var leader = login(port, "station-leader-a");
              var operator = showcaseLogin("operator-xu")) {
@@ -111,7 +111,6 @@ class IndustryAlignmentTests {
             var exact = expect(200, dispatcher.get(PARCELS + "?waybillNo=000S9-Search-A"));
             assertEquals(active, exact.path("parcelId").asText());
             assertEquals("吴女士", exact.path("recipientName").asText());
-            assertEquals("AVAILABLE", exact.at("/estimate/availabilityStatus").asText());
             expect(404, dispatcher.get(PARCELS + "?waybillNo=000s9-search-a"));
 
             var first = expect(200, dispatcher.get(PARCELS + "?q=000S9-Search&pageSize=1"));
@@ -122,7 +121,6 @@ class IndustryAlignmentTests {
                     .at("/items/0/parcelId").asText());
             var route = expect(200, dispatcher.get(PARCELS + "?status=OUT_FOR_DELIVERY&area=" + area()));
             assertEquals(1, route.path("total").asInt());
-            assertEquals(exact.path("estimate"), route.at("/items/0/estimate"));
             assertEquals(1, expect(200, dispatcher.get(PARCELS + "?area=" + encode("S9 测试片区")))
                     .path("total").asInt());
             for (String q : List.of("周先生", "0101", "测试街", "样例小区")) {
@@ -130,7 +128,6 @@ class IndustryAlignmentTests {
                 assertEquals(other, found.at("/items/0/parcelId").asText());
                 assertEquals("100****0101", found.at("/items/0/maskedPhone").asText());
                 assertEquals("测试街 样例小区", found.at("/items/0/address").asText());
-                assertTrue(found.at("/items/0/estimate").isNull());
             }
             for (String page : List.of("1", "")) {
                 assertEquals(1, expect(200, dispatcher.get(PARCELS + "?waybillNo=000S9-Search-A&page=" + page))
@@ -140,17 +137,18 @@ class IndustryAlignmentTests {
             expect(400, dispatcher.get(PARCELS + "?pageSize=101"));
             expect(403, leader.get(PARCELS));
 
-            var batch = expect(200, dispatcher.post(BATCH_ETA, Map.of("parcelIds", List.of(active, other, active)),
+            var batch = expect(200, dispatcher.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(active, other, active)),
                     dispatcher.csrf()));
             assertEquals(2, batch.path("items").size());
-            assertEquals("AVAILABLE", batch.at("/items/" + active + "/availabilityStatus").asText());
-            assertEquals("UNAVAILABLE", batch.at("/items/" + other + "/availabilityStatus").asText());
-            expect(404, dispatcher.post(BATCH_ETA, Map.of("parcelIds", List.of(active, foreign)), dispatcher.csrf()));
-            expect(404, outsider.post(BATCH_ETA, Map.of("parcelIds", List.of(active)), outsider.csrf()));
-            expect(200, courier.post(BATCH_ETA, Map.of("parcelIds", List.of(active)), courier.csrf()));
-            expect(404, courier.post(BATCH_ETA, Map.of("parcelIds", List.of(active, other)), courier.csrf()));
-            expect(400, dispatcher.post(BATCH_ETA, Map.of("parcelIds", List.of(1)), dispatcher.csrf()));
-            expect(400, dispatcher.post(BATCH_ETA, Map.of("parcelIds", java.util.Collections.nCopies(101, active)),
+            assertEquals("OUT_FOR_DELIVERY", batch.at("/items/" + active + "/parcelStage").asText());
+            assertTrue(batch.at("/items/" + active + "/actualDelivery").isNull());
+            assertEquals("EXPECTED", batch.at("/items/" + other + "/parcelStage").asText());
+            expect(404, dispatcher.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(active, foreign)), dispatcher.csrf()));
+            expect(404, outsider.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(active)), outsider.csrf()));
+            expect(200, courier.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(active)), courier.csrf()));
+            expect(404, courier.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(active, other)), courier.csrf()));
+            expect(400, dispatcher.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(1)), dispatcher.csrf()));
+            expect(400, dispatcher.post(BATCH_OUTCOME, Map.of("parcelIds", java.util.Collections.nCopies(101, active)),
                     dispatcher.csrf()));
 
             expect(201, operator.post("/staff/inbound-batches/" + imported.path("id").asText() + "/receipts",
@@ -207,9 +205,9 @@ class IndustryAlignmentTests {
             assertTrue(detail.at("/timeline/0/actorName").asText().matches(".[*]{2}"));
             assertEquals("NETWORK_COURIER", detail.at("/timeline/0/actorRole").asText());
             assertEquals("/synthetic/proof-s9", detail.at("/actualDelivery/proofUrl").asText());
-            assertEquals("/synthetic/proof-s9", expect(200, employee.get(PARCELS + "/" + own + "/route-estimate"))
+            assertEquals("/synthetic/proof-s9", expect(200, employee.get(PARCELS + "/" + own + "/delivery-outcome"))
                     .at("/actualDelivery/proofUrl").asText());
-            assertEquals("/synthetic/proof-s9", expect(200, employee.post(BATCH_ETA, Map.of("parcelIds", List.of(own)),
+            assertEquals("/synthetic/proof-s9", expect(200, employee.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(own)),
                     employee.csrf())).at("/items/" + own + "/actualDelivery/proofUrl").asText());
 
             var body = Map.of("parcelId", own, "homeOnly", true, "timeWindow", "18:00–20:00",
@@ -482,24 +480,13 @@ class IndustryAlignmentTests {
                 """).param("id", parcel).param("area", area()).update();
         long event = event(parcel, "COURIER_PICKED_UP", "courier-chen");
         long trip = insert(jdbc.sql("""
-                INSERT INTO delivery_trip (origin_unit_id, worker_id, shift_id, opened_at, route_version)
-                SELECT p.network_id, p.holder_worker_id, s.id, NOW(6), 1 FROM parcel p
+                INSERT INTO delivery_trip (origin_unit_id, worker_id, shift_id, opened_at)
+                SELECT p.network_id, p.holder_worker_id, s.id, NOW(6) FROM parcel p
                 JOIN duty_shift s ON s.unit_id=p.network_id AND s.service_date=CURDATE() AND s.code='SHOWCASE'
                 WHERE p.id=:id
                 """).param("id", parcel));
         jdbc.sql("INSERT INTO trip_parcel (trip_id, parcel_id, received_event_id) VALUES (:trip, :id, :event)")
                 .param("trip", trip).param("id", parcel).param("event", event).update();
-        jdbc.sql("""
-                INSERT INTO trip_stop (trip_id, route_version, stop_no, display_name, confirmed_at, multi_parcel)
-                VALUES (:trip, 1, 1, 'S9', NOW(6), FALSE)
-                """).param("trip", trip).update();
-        jdbc.sql("INSERT INTO trip_stop_item VALUES (:trip, 1, 1, :id)")
-                .param("trip", trip).param("id", parcel).update();
-        jdbc.sql("""
-                INSERT INTO eta_estimate (trip_id, route_version, parcel_id, calculated_at, remaining_stops, eta_from,
-                                          eta_until, availability_status, fallback_level, basis_json)
-                VALUES (:trip, 1, :id, NOW(6), 1, NOW(6), NOW(6)+INTERVAL 15 MINUTE, 'AVAILABLE', 'NARROW', JSON_OBJECT())
-                """).param("trip", trip).param("id", parcel).update();
     }
 
     private String atStation(String waybill, String point, String station, String driver) {

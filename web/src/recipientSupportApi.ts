@@ -11,7 +11,6 @@ export type SupportFacts = {
   pickupStatus: string | null
   openExceptions: string[]
   latestEvent: { eventType: string; label: string; occurredAt: string } | null
-  eta: { etaFrom: string; etaUntil: string; availabilityStatus: string } | null
   actualDelivery: { deliveredAt: string; kind: string; pickupPointName: string | null } | null
   businessContact: { contactName: string; businessPhone: string } | null
   statusSummary: string

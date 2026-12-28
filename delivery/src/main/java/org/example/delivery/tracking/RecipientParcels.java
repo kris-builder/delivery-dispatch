@@ -10,7 +10,7 @@ import java.util.Optional;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 
-import org.example.delivery.eta.RouteEstimates;
+import org.example.delivery.fulfillment.DeliveryOutcomes;
 import org.example.delivery.fulfillment.DeliveryProofService;
 import org.example.delivery.fulfillment.ParcelReadFields;
 import org.example.delivery.fulfillment.StationPickupCodes;
@@ -52,18 +52,18 @@ class RecipientParcels {
 
     private final JdbcClient jdbc;
 
-    private final RouteEstimates estimates;
+    private final DeliveryOutcomes outcomes;
 
     private final ReadCache cache;
     private final StationPickupCodes codes;
     private final DeliveryProofService proofs;
 
-    RecipientParcels(JdbcClient jdbc, RouteEstimates estimates, ReadCache cache, StationPickupCodes codes,
+    RecipientParcels(JdbcClient jdbc, DeliveryOutcomes outcomes, ReadCache cache, StationPickupCodes codes,
                      DeliveryProofService proofs) {
         this.proofs = proofs;
         this.cache = cache;
         this.jdbc = jdbc;
-        this.estimates = estimates;
+        this.outcomes = outcomes;
         this.codes = codes;
     }
 
@@ -124,13 +124,13 @@ class RecipientParcels {
                 new TypeReference<TrackingProjection>() {}, () -> loadProjection(parcelId),
                 data -> data.timeline().isEmpty());
         return projection.map(data -> new Detail(owned.id(), owned.waybillNo(), data.method(), data.timeline(),
-                estimates.recipientEstimate(parcelId, owned.stage()), recipientDelivery(parcelId, owned.stage()),
+                recipientDelivery(parcelId, owned.stage()),
                 owned.homeOnly(), owned.recipientName(), owned.maskedPhone(), owned.address(),
                 owned.timeWindow(), owned.leaveAtDoor(), owned.contactMode()));
     }
 
-    private RouteEstimates.ActualDelivery recipientDelivery(long id, String stage) {
-        var actual = estimates.actualDelivery(id, stage);
+    private DeliveryOutcomes.ActualDelivery recipientDelivery(long id, String stage) {
+        var actual = outcomes.actualDelivery(id, stage);
         if (actual == null || !proofs.isDownloadable(id, actual.proofKey())) return actual;
         return actual.withProofLink("/api/v1/me/parcels/" + id + "/proof");
     }
@@ -246,7 +246,7 @@ class RecipientParcels {
                  @JsonInclude(JsonInclude.Include.ALWAYS) String actorRole) {}
     record Page(List<Summary> items, int page, int pageSize, long total) {}
     record Detail(String parcelId, String waybillNo, String agreedMethod, List<Event> timeline,
-                  RouteEstimates.EstimateView eta, RouteEstimates.ActualDelivery actualDelivery, boolean homeOnly,
+                  DeliveryOutcomes.ActualDelivery actualDelivery, boolean homeOnly,
                   String recipientName, String maskedPhone, String address, String preferenceTimeWindow,
                   boolean preferenceLeaveAtDoor, String preferenceContactMode) {}
     record PreferenceUpdate(boolean homeOnly, boolean setTimeWindow, String timeWindow, Boolean leaveAtDoor,

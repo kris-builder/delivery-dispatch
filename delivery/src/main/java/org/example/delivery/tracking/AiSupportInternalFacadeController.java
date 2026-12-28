@@ -20,7 +20,7 @@ class AiSupportInternalFacadeController {
         this.facade = facade;
     }
 
-    @GetMapping("/api/v1/internal/ai-support/parcels/{parcelId}/{tool:facts|timeline|eta|pickup}")
+    @GetMapping("/api/v1/internal/ai-support/parcels/{parcelId}/{tool:facts|timeline|pickup}")
     ResponseEntity<?> read(@PathVariable String parcelId, @PathVariable String tool,
                            @RequestHeader(name = ParcelScopeTokenService.INTERNAL_HEADER, required = false) String internalToken,
                            @RequestHeader(name = ParcelScopeTokenService.SCOPE_HEADER, required = false) String scopeToken) {
@@ -38,7 +38,6 @@ class AiSupportInternalFacadeController {
                         .body(switch (tool) {
                             case "facts" -> snapshot.facts();
                             case "timeline" -> snapshot.timeline();
-                            case "eta" -> snapshot.eta();
                             case "pickup" -> snapshot.pickup();
                             default -> throw new IllegalStateException("Unexpected read-only tool");
                         })).orElseGet(AiSupportInternalFacadeController::missingParcel);
