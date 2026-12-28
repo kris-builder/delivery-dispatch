@@ -149,15 +149,19 @@ class StationQueryTests {
     }
 
     @Test
-    void shiftIncludesItsStartAndExcludesItsEnd() {
+    void shiftMatchesEntireBeijingBusinessDayAndExcludesAdjacentDays() {
         var zone = ZoneId.of(example.path("timeZone").stringValue());
         assertEquals(8, start.atZone(zone).getHour());
-        var end = start.atZone(zone).withHour(12).toInstant();
+        var prevDayEnd = start.atZone(zone).minusDays(1).withHour(23).withMinute(59).withSecond(59).toInstant();
+        var earlySameDay = start.atZone(zone).withHour(7).withMinute(50).toInstant();
+        var lateSameDay = start.atZone(zone).withHour(18).withMinute(5).toInstant();
+        var nextDayStart = start.atZone(zone).plusDays(1).withHour(0).withMinute(0).toInstant();
 
-        assertEquals(0, station.onDutyWorkers(DISPATCHER, start.minusNanos(1000), 1, 20).total());
+        assertEquals(0, station.onDutyWorkers(DISPATCHER, prevDayEnd, 1, 20).total());
+        assertEquals(2, station.onDutyWorkers(DISPATCHER, earlySameDay, 1, 20).total());
         assertEquals(2, station.onDutyWorkers(DISPATCHER, start, 1, 20).total());
-        assertEquals(2, station.onDutyWorkers(DISPATCHER, end.minusNanos(1000), 1, 20).total());
-        assertEquals(0, station.onDutyWorkers(DISPATCHER, end, 1, 20).total());
+        assertEquals(2, station.onDutyWorkers(DISPATCHER, lateSameDay, 1, 20).total());
+        assertEquals(0, station.onDutyWorkers(DISPATCHER, nextDayStart, 1, 20).total());
     }
 
     @Test

@@ -1,6 +1,8 @@
 package org.example.delivery.station;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
 
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.station.StationQueries.Page;
@@ -10,6 +12,7 @@ import org.example.delivery.station.StationQueries.Worker;
 import org.example.delivery.station.StationScheduling.DutyStatus;
 import org.example.delivery.station.StationScheduling.ScheduleConflictException;
 import org.example.delivery.station.StationScheduling.ShiftVersionConflictException;
+import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -41,18 +44,30 @@ class StationSchedulingController {
     }
 
     @GetMapping("/shifts")
-    Page<ShiftMember> shifts(@AuthenticationPrincipal EmployeePrincipal employee, @RequestParam Instant at,
+    Page<ShiftMember> shifts(@AuthenticationPrincipal EmployeePrincipal employee,
+                            @RequestParam(required = false) Instant at,
+                            @RequestParam(required = false) LocalDate date,
                             @RequestParam(defaultValue = "1") int page,
                             @RequestParam(defaultValue = "20") int pageSize) {
         StationQueryController.requireValidPage(page, pageSize);
-        return queries.shiftMembersAt(context(employee), at, page, pageSize);
+        return queries.shiftMembersAt(context(employee), StationQueryController.resolveInstant(at, date), page, pageSize);
     }
 
     @PostMapping("/shifts")
     Scheduled schedule(@AuthenticationPrincipal EmployeePrincipal employee, @RequestBody ScheduleInput input) {
         try {
+            Instant startsAt = input.startsAt();
+            Instant endsAt = input.endsAt();
+            String code = input.code();
+            if (input.serviceDate() != null && startsAt == null && endsAt == null) {
+                startsAt = input.serviceDate().atStartOfDay().toInstant(BeijingTime.OFFSET);
+                endsAt = input.serviceDate().atTime(LocalTime.of(23, 59, 59)).toInstant(BeijingTime.OFFSET);
+                if (code == null || code.isBlank()) {
+                    code = "DAY";
+                }
+            }
             long id = scheduling.schedule(context(employee), employee.accountId(), parseId(input.workerId()),
-                    input.code(), input.startsAt(), input.endsAt());
+                    code, startsAt, endsAt);
             return new Scheduled(Long.toString(id));
         } catch (ScheduleConflictException conflict) {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "SHIFT_CONFLICT", "此人已有重叠班次，或同名班次的时间不一致。");
@@ -94,7 +109,7 @@ class StationSchedulingController {
         return Long.parseLong(value);
     }
 
-    record ScheduleInput(String workerId, String code, Instant startsAt, Instant endsAt) {}
+    record ScheduleInput(String workerId, String code, Instant startsAt, Instant endsAt, LocalDate serviceDate) {}
     record StatusInput(DutyStatus status, String expectedVersion) {}
     record Scheduled(String shiftId) {}
     record Updated(String version) {}

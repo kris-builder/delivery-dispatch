@@ -73,22 +73,22 @@ test('1.1 在岗时间：按当前北京时间初始化并处理跨日，支持�
     './stationTime': stationTimeModule,
   }, { dispatcher: true })
 
-  // Default input should be current Beijing time, never the hardcoded 2026-11-25T08:00 fixture
-  assert.notEqual(panel.localInput.value, '2026-11-25T08:00')
-  assert.match(panel.localInput.value, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+  // Default input should be current Beijing business date (YYYY-MM-DD), never hardcoded 2026-11-25
+  assert.notEqual(panel.dateInput.value, '2026-11-25')
+  assert.match(panel.dateInput.value, /^\d{4}-\d{2}-\d{2}$/)
 
   mountedHook()
   await new Promise(resolve => setImmediate(resolve))
   const firstWorkersCall = requested.find(p => p.startsWith('/staff/workers?'))
   assert.ok(firstWorkersCall)
-  assert.match(decodeURIComponent(firstWorkersCall), /\+08:00/)
+  assert.match(decodeURIComponent(firstWorkersCall), /date=\d{4}-\d{2}-\d{2}/)
 
-  // Explicit historical query still works and updates currentAt shared with StationSchedulingPanel
-  panel.localInput.value = '2026-11-25T08:00'
+  // Explicit historical date query still works and updates currentDate shared with StationSchedulingPanel
+  panel.dateInput.value = '2026-11-25'
   panel.queryWorkers()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(panel.currentAt.value, '2026-11-25T08:00:00+08:00')
-  assert.ok(requested.some(p => decodeURIComponent(p).includes('at=2026-11-25T08:00:00+08:00')))
+  assert.equal(panel.currentDate.value, '2026-11-25')
+  assert.ok(requested.some(p => decodeURIComponent(p).includes('date=2026-11-25')))
 })
 
 test('1.1 扫码入口：普通模式隐藏模拟扫码，演示模式可用且去掉投屏提示', () => {

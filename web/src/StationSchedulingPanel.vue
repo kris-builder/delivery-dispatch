@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, postJson, requestJson } from './api'
 import { createStationTime, formatShiftCode } from './stationTime'
 
@@ -16,7 +16,7 @@ interface Member {
   version: string
 }
 
-const props = defineProps<{ at: string }>()
+const props = defineProps<{ date: string }>()
 const emit = defineEmits<{ updated: []; sessionExpired: [] }>()
 const stationTime = createStationTime()
 const lifetime = new AbortController()
@@ -31,9 +31,17 @@ const courierError = ref('')
 const writeError = ref('')
 const confirmation = ref('')
 const workerId = ref('')
-const code = ref('')
-const startsAt = ref('')
-const endsAt = ref('')
+const serviceDate = ref(props.date)
+
+const conflictingWorkers = computed(() => {
+  const byWorker = new Map<string, { name: string; statuses: Set<string> }>()
+  for (const m of members.value?.items ?? []) {
+    const entry = byWorker.get(m.workerId) ?? { name: m.displayName, statuses: new Set<string>() }
+    entry.statuses.add(m.status)
+    byWorker.set(m.workerId, entry)
+  }
+  return [...byWorker.values()].filter((e) => e.statuses.has('ON_DUTY') && e.statuses.has('ON_LEAVE')).map((e) => e.name)
+})
 
 function errorMessage(reason: unknown) {
   if (lifetime.signal.aborted) return ''
@@ -48,7 +56,7 @@ async function loadMembers(page: number) {
   memberLoading.value = true
   memberError.value = ''
   try {
-    const query = new URLSearchParams({ at: props.at, page: String(page) })
+    const query = new URLSearchParams({ date: props.date, page: String(page) })
     const result = await requestJson<Page<Member>>(`/staff/shifts?${query}`, { signal: request.signal })
     if (!request.signal.aborted) members.value = result
   } catch (reason) {
@@ -94,31 +102,26 @@ async function save(action: () => Promise<unknown>, success: string, refreshOnCo
 }
 
 async function schedule() {
-  const start = stationTime.fromInput(startsAt.value)
-  const end = stationTime.fromInput(endsAt.value)
-  if (!start || !end) {
+  const day = serviceDate.value.trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !workerId.value) {
     confirmation.value = ''
-    writeError.value = '请选择有效的北京时间。'
-    return
-  }
-  if (Date.parse(start) >= Date.parse(end) || !code.value.trim() || !workerId.value) {
-    confirmation.value = ''
-    writeError.value = '请选择配送员、填写班次名称，并确认开始时间早于结束时间。'
+    writeError.value = '请选择配送员和有效的北京时间日期。'
     return
   }
   await save(() => postJson('/staff/shifts', {
-    workerId: workerId.value, code: code.value.trim(), startsAt: start, endsAt: end,
-  }), '班次已登记。')
+    workerId: workerId.value, serviceDate: day, code: 'DAY',
+  }), '当日在岗已登记。')
 }
 
 function changeStatus(member: Member) {
   const leave = member.status === 'ON_DUTY'
   return save(() => postJson(`/staff/shifts/${member.shiftId}/members/${member.workerId}/duty-status`, {
     status: leave ? 'ON_LEAVE' : 'ON_DUTY', expectedVersion: member.version,
-  }), leave ? `${member.displayName}已登记整班请假。` : `${member.displayName}已恢复在岗。`, true)
+  }), leave ? `${member.displayName}已登记请假。` : `${member.displayName}已恢复在岗。`, true)
 }
 
-watch(() => props.at, () => {
+watch(() => props.date, (nextDate) => {
+  serviceDate.value = nextDate
   members.value = null
   void loadMembers(1)
 }, { immediate: true })
@@ -131,10 +134,13 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="scheduling" aria-labelledby="scheduling-title">
-    <h3 id="scheduling-title">班次与请假</h3>
-    <p v-if="memberLoading" role="status">正在查询班次</p>
+    <h3 id="scheduling-title">当日排班与请假</h3>
+    <p v-if="conflictingWorkers.length" class="error" role="alert">
+      检测到同日同时存在在岗与请假记录（{{ conflictingWorkers.join('、') }}），系统已保守限制领件，请核对并统一状态。
+    </p>
+    <p v-if="memberLoading" role="status">正在查询排班</p>
     <p v-if="memberError" class="error" role="alert">{{ memberError }}</p>
-    <button v-if="memberError" type="button" :disabled="memberLoading" @click="loadMembers(members?.page ?? 1)">重新查询班次</button>
+    <button v-if="memberError" type="button" :disabled="memberLoading" @click="loadMembers(members?.page ?? 1)">重新查询排班</button>
     <ul v-if="members?.items.length" class="shift-members">
       <li v-for="member in members.items" :key="`${member.shiftId}/${member.workerId}`">
         <div>
@@ -148,13 +154,13 @@ onBeforeUnmount(() => {
         >{{ member.status === 'ON_DUTY' ? '登记请假' : '恢复在岗' }}</button>
       </li>
     </ul>
-    <p v-else-if="members && !memberLoading">所选时点没有已登记的班次成员。</p>
+    <p v-else-if="members && !memberLoading">所选日期没有已登记的出勤人员。</p>
     <div v-if="members && members.total > members.pageSize" class="actions">
-      <button type="button" :disabled="memberLoading || saving || members.page <= 1" @click="loadMembers(members.page - 1)">班次上一页</button>
-      <button type="button" :disabled="memberLoading || saving || members.page * members.pageSize >= members.total" @click="loadMembers(members.page + 1)">班次下一页</button>
+      <button type="button" :disabled="memberLoading || saving || members.page <= 1" @click="loadMembers(members.page - 1)">排班上一页</button>
+      <button type="button" :disabled="memberLoading || saving || members.page * members.pageSize >= members.total" @click="loadMembers(members.page + 1)">排班下一页</button>
     </div>
     <details>
-      <summary>登记班次</summary>
+      <summary>安排当日在岗</summary>
       <form class="schedule-form" @submit.prevent="schedule">
         <label>配送员
           <select v-model="workerId" required :disabled="courierLoading || saving">
@@ -162,16 +168,14 @@ onBeforeUnmount(() => {
             <option v-for="courier in couriers?.items" :key="courier.id" :value="courier.id">{{ courier.displayName }}</option>
           </select>
         </label>
-        <label>班次名称 <input v-model="code" required maxlength="32"></label>
-        <label>开始时间（北京时间） <input v-model="startsAt" type="datetime-local" required></label>
-        <label>结束时间（北京时间） <input v-model="endsAt" type="datetime-local" required></label>
+        <label>业务日期（北京时间） <input v-model="serviceDate" type="date" required></label>
         <div v-if="couriers && couriers.total > couriers.pageSize" class="actions">
           <button type="button" :disabled="courierLoading || saving || couriers.page <= 1" @click="loadCouriers(couriers.page - 1)">人员上一页</button>
           <button type="button" :disabled="courierLoading || saving || couriers.page * couriers.pageSize >= couriers.total" @click="loadCouriers(couriers.page + 1)">人员下一页</button>
         </div>
         <p v-if="courierError" class="error" role="alert">{{ courierError }}</p>
         <button v-if="courierError" type="button" @click="loadCouriers(couriers?.page ?? 1)">重新查询配送员</button>
-        <button :disabled="saving || courierLoading || !workerId">保存班次</button>
+        <button :disabled="saving || courierLoading || !workerId">确认安排在岗</button>
       </form>
     </details>
     <p v-if="writeError" class="error" role="alert">{{ writeError }}</p>

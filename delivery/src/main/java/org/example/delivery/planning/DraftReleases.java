@@ -85,8 +85,7 @@ class DraftReleases {
                 .collect(Collectors.toMap(StationQueries.Worker::id, Function.identity()));
         var shift = eligibility.shift();
         LocalDateTime now = BeijingTime.now();
-        if (shift == null || now.isBefore(shift.startsAt().toLocalDateTime())
-                || !now.isBefore(shift.endsAt().toLocalDateTime())) {
+        if (shift == null || !now.toLocalDate().equals(shift.startsAt().toLocalDate())) {
             throw conflict(items.getFirst().waybill(), "所选班次当前无效。");
         }
         for (var item : items) {

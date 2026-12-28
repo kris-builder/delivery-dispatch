@@ -98,9 +98,14 @@ class StationSchedulingTests {
         long second = scheduling.schedule(DISPATCHER, ACTOR, CHEN, "SECOND", end, end.plus(4, ChronoUnit.HOURS));
         assertEquals(2, shiftCount("2026-11-28"));
         assertEquals("ON_DUTY", status(CHEN, second));
+        // Same-day conflicting ON_LEAVE + ON_DUTY conservatively excludes the courier until reconciled.
         assertEquals(List.of(), onDuty(end.minusSeconds(1)));
-        assertEquals(List.of("陈立"), onDuty(end));
+        assertEquals(List.of(), onDuty(end));
         assertEquals(List.of(), queries.onDutyWorkersForShift(DISPATCHER, first, end, 1, 20).items());
+        assertEquals(List.of(), queries.onDutyWorkersForShift(DISPATCHER, second, end, 1, 20).items());
+        // Once the leave record is reconciled back to ON_DUTY, two same-day shifts deduplicate to one courier.
+        scheduling.setDutyStatus(DISPATCHER, ACTOR, CHEN, first, ON_DUTY, 1);
+        assertEquals(List.of("陈立"), onDuty(end));
         assertEquals(List.of("陈立"), queries.onDutyWorkersForShift(DISPATCHER, second, end, 1, 20)
                 .items().stream().map(Worker::displayName).toList());
     }

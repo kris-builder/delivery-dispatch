@@ -80,7 +80,7 @@ class CourierBatchScans {
     }
 
     SyncResult sync(EmployeePrincipal employee, List<OfflineEvent> events) {
-        pickups.requireNetworkCourier(employee);
+        pickups.requireNetworkCourierRole(employee);
         requireSize(events);
         var accepted = new LinkedHashSet<String>();
         var rejected = new ArrayList<Rejection>();
@@ -97,7 +97,7 @@ class CourierBatchScans {
     }
 
     BatchResult deliver(EmployeePrincipal employee, List<DeliveryItem> items, boolean failure) {
-        pickups.requireNetworkCourier(employee);
+        pickups.requireNetworkCourierRole(employee);
         requireSize(items);
         var ordered = new ArrayList<DeliveryItem>(items);
         ordered.sort(Comparator.comparingLong(CourierBatchScans::parcelId));

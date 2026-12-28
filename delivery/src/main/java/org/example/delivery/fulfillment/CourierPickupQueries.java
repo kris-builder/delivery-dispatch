@@ -1,5 +1,6 @@
 package org.example.delivery.fulfillment;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -8,6 +9,7 @@ import java.util.function.Function;
 
 import org.example.delivery.fulfillment.CourierPickups.Area;
 import org.example.delivery.fulfillment.CourierPickups.CurrentTripResponse;
+import org.example.delivery.fulfillment.CourierPickups.DeferredItem;
 import org.example.delivery.fulfillment.CourierPickups.PickupItem;
 import org.example.delivery.fulfillment.CourierPickups.PickupItemPage;
 import org.example.delivery.fulfillment.CourierPickups.TripDetail;
@@ -44,19 +46,19 @@ class CourierPickupQueries {
         if (page < 1 || pageSize < 1 || pageSize > 100) {
             throw InboundBatches.invalid("分页参数无效，page 须大于等于 1 且 pageSize 须在 1 到 100 之间。");
         }
-        LocalDateTime now = BeijingTime.now();
+        LocalDate today = BeijingTime.today();
         long unitId = employee.unitId();
         long offset = (page - 1L) * pageSize;
         long total = jdbc.sql("SELECT COUNT(*) " + PENDING_FILTER)
-                .param("unit", unitId).param("worker", workerId).param("now", now)
+                .param("unit", unitId).param("worker", workerId).param("today", today)
                 .query(Long.class).single();
         List<PickupItem> items = offset >= total ? List.of() : jdbc.sql("""
                 SELECT p.id AS parcel_id, p.waybill_no, a.version AS auth_version, a.release_id,
-                       a.shift_id, s.code AS shift_code,
+                       a.shift_id, (SELECT s.code FROM duty_shift s WHERE s.id = a.shift_id) AS shift_code,
                        area.id AS area_id, area.name AS area_name,
                        ag.method AS delivery_method, ag.home_address, a.valid_until
                 """ + PENDING_FILTER + " ORDER BY area.name, p.waybill_no, p.id LIMIT :limit OFFSET :offset")
-                .param("unit", unitId).param("worker", workerId).param("now", now)
+                .param("unit", unitId).param("worker", workerId).param("today", today)
                 .param("limit", pageSize).param("offset", offset)
                 .query((row, index) -> new PickupItem(
                         row.getString("parcel_id"),
@@ -70,7 +72,37 @@ class CourierPickupQueries {
                         row.getString("home_address"),
                         BeijingTime.fromDatabase(row.getObject("valid_until", LocalDateTime.class))))
                 .list();
-        return new PickupItemPage(items, page, pageSize, total);
+        List<DeferredItem> deferredItems = jdbc.sql("""
+                SELECT p.id AS parcel_id, p.waybill_no, area.id AS area_id, area.name AS area_name,
+                       ag.home_address, a.earliest_pickup_date
+                FROM parcel_authorization a
+                JOIN parcel p ON p.id = a.parcel_id
+                LEFT JOIN delivery_area area ON area.id = p.address_area_id AND area.network_id = :unit
+                LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id
+                WHERE a.kind = 'HOME_PICKUP'
+                  AND a.status = 'ACTIVE'
+                  AND a.unit_id = :unit
+                  AND a.authorized_worker_id = :worker
+                  AND a.earliest_pickup_date IS NOT NULL
+                  AND a.earliest_pickup_date > :today
+                  AND p.network_id = :unit
+                  AND p.stage = 'IN_STATION'
+                  AND p.holder_kind = 'NETWORK'
+                  AND p.holder_unit_id = :unit
+                ORDER BY a.earliest_pickup_date, p.waybill_no, p.id
+                """).param("unit", unitId).param("worker", workerId).param("today", today)
+                .query((row, index) -> {
+                    String areaId = row.getString("area_id");
+                    Area area = areaId == null ? null : new Area(areaId, row.getString("area_name"));
+                    LocalDate earliest = row.getObject("earliest_pickup_date", LocalDate.class);
+                    return new DeferredItem(
+                            row.getString("parcel_id"),
+                            row.getString("waybill_no"),
+                            area,
+                            row.getString("home_address"),
+                            earliest == null ? null : earliest.toString());
+                }).list();
+        return new PickupItemPage(items, page, pageSize, total, deferredItems.size(), deferredItems);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -162,13 +194,18 @@ class CourierPickupQueries {
         return stored;
     }
 
-    long requireNetworkCourier(EmployeePrincipal employee) {
+    static long requireNetworkCourierRole(EmployeePrincipal employee) {
         if (employee == null
                 || !"NETWORK_COURIER".equals(employee.role())
                 || employee.unitId() != employee.networkId()
                 || employee.workerId() == null) {
             throw new SecurityException("Courier pickup operations require a network courier");
         }
+        return employee.workerId();
+    }
+
+    long requireNetworkCourier(EmployeePrincipal employee) {
+        long workerId = requireNetworkCourierRole(employee);
         boolean active = jdbc.sql("""
                 SELECT EXISTS (
                     SELECT 1
@@ -177,12 +214,12 @@ class CourierPickupQueries {
                     WHERE u.id = :unit AND u.kind = 'NETWORK' AND u.active = TRUE
                       AND w.id = :worker AND w.kind = 'NETWORK_COURIER' AND w.active = TRUE
                 )
-                """).param("unit", employee.unitId()).param("worker", employee.workerId())
+                """).param("unit", employee.unitId()).param("worker", workerId)
                 .query(Boolean.class).single();
         if (!active) {
             throw new SecurityException("Active network courier profile is required");
         }
-        return employee.workerId();
+        return workerId;
     }
 
     Optional<LockedParcel> lockParcelForUpdate(long unitId, String waybillNo) {
@@ -209,7 +246,8 @@ class CourierPickupQueries {
 
     Optional<LockedAuthorization> lockAuthorizationForUpdate(long parcelId) {
         return jdbc.sql("""
-                SELECT kind, status, unit_id, authorized_worker_id, shift_id, release_id, auto_operation_id, valid_until, version
+                SELECT kind, status, unit_id, authorized_worker_id, shift_id, release_id, auto_operation_id,
+                       valid_until, earliest_pickup_date, version
                 FROM parcel_authorization
                 WHERE parcel_id = :parcel
                 FOR UPDATE
@@ -222,39 +260,46 @@ class CourierPickupQueries {
                         row.getLong("shift_id"),
                         new AuthorizationSource(row.getString("release_id"), row.getString("auto_operation_id")),
                         row.getObject("valid_until", LocalDateTime.class),
+                        row.getObject("earliest_pickup_date", LocalDate.class),
                         row.getLong("version")))
                 .optional();
     }
 
     void requireLockedActiveCourier(long workerId, long unitId) {
         boolean activeWorker = jdbc.sql("""
-                SELECT id FROM worker_profile
-                WHERE id = :worker AND unit_id = :unit AND kind = 'NETWORK_COURIER' AND active = TRUE
-                FOR UPDATE
+                SELECT w.id
+                FROM worker_profile w
+                JOIN org_unit u ON u.id = w.unit_id AND u.kind = 'NETWORK' AND u.active = TRUE
+                WHERE w.id = :worker AND w.unit_id = :unit AND w.kind = 'NETWORK_COURIER' AND w.active = TRUE
+                FOR UPDATE OF w
                 """).param("worker", workerId).param("unit", unitId).query(Long.class).optional().isPresent();
         if (!activeWorker) {
             throw new SecurityException("Active network courier profile is required");
         }
     }
 
-    Optional<ShiftWindow> lockShiftWindowForShare(long shiftId, long unitId) {
+    Optional<Long> lockDailyOnDutyShiftForShare(long unitId, long workerId, LocalDate day) {
+        boolean onLeave = jdbc.sql("""
+                SELECT m.worker_id
+                FROM shift_member m
+                JOIN duty_shift s ON s.id = m.shift_id
+                WHERE s.unit_id = :unit AND s.service_date = :day
+                  AND m.worker_id = :worker AND m.duty_status = 'ON_LEAVE'
+                LIMIT 1 FOR SHARE OF s, m
+                """).param("unit", unitId).param("day", day).param("worker", workerId)
+                .query(Long.class).optional().isPresent();
+        if (onLeave) {
+            return Optional.empty();
+        }
         return jdbc.sql("""
-                SELECT starts_at, ends_at FROM duty_shift
-                WHERE id = :shift AND unit_id = :unit
-                FOR SHARE
-                """).param("shift", shiftId).param("unit", unitId)
-                .query((row, index) -> new ShiftWindow(
-                        row.getObject("starts_at", LocalDateTime.class),
-                        row.getObject("ends_at", LocalDateTime.class)))
-                .optional();
-    }
-
-    boolean isCourierOnDutyForShare(long shiftId, long workerId) {
-        return jdbc.sql("""
-                SELECT worker_id FROM shift_member
-                WHERE shift_id = :shift AND worker_id = :worker AND duty_status = 'ON_DUTY'
-                FOR SHARE
-                """).param("shift", shiftId).param("worker", workerId).query(Long.class).optional().isPresent();
+                SELECT s.id
+                FROM duty_shift s
+                JOIN shift_member m ON m.shift_id = s.id
+                WHERE s.unit_id = :unit AND s.service_date = :day
+                  AND m.worker_id = :worker AND m.duty_status = 'ON_DUTY'
+                ORDER BY s.starts_at, s.id LIMIT 1 FOR SHARE OF s, m
+                """).param("unit", unitId).param("day", day).param("worker", workerId)
+                .query(Long.class).optional();
     }
 
     int countActiveTripParcels(long tripId) {
@@ -282,11 +327,10 @@ class CourierPickupQueries {
                         String addressAreaName, String pendingAreaReason, long version) {}
 
     record LockedAuthorization(String kind, String status, long unitId, long authorizedWorkerId,
-                               long shiftId, AuthorizationSource source, LocalDateTime validUntil, long version) {}
+                               long shiftId, AuthorizationSource source, LocalDateTime validUntil,
+                               LocalDate earliestPickupDate, long version) {}
 
     record AuthorizationSource(String releaseId, String autoOperationId) {}
-
-    record ShiftWindow(LocalDateTime startsAt, LocalDateTime endsAt) {}
 
     private record TripHeader(long id, String originUnitId, String workerId, String shiftId, String shiftCode,
                               String status, OffsetDateTime openedAt, String version) {}

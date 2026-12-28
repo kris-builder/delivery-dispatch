@@ -62,7 +62,7 @@ public class HomeStagingCandidates {
         return jdbc.sql(CANDIDATES + " AND " + areaFilter
                         + " AND NOT EXISTS (SELECT 1 FROM parcel_authorization pa WHERE pa.parcel_id = p.id AND "
                         + HomePickupAuthorizations.CURRENT_AUTO_AUTHORIZATION + ") ORDER BY p.id")
-                .param("batch", batchId).param("unit", unitId).param("now", BeijingTime.now()).query(CANDIDATE).list();
+                .param("batch", batchId).param("unit", unitId).query(CANDIDATE).list();
     }
 
     // The caller already holds this parcel's exclusive lock.

@@ -1,6 +1,7 @@
 package org.example.delivery.station;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -37,8 +38,15 @@ public class StationQueries {
                   FROM shift_member m
                   JOIN duty_shift s ON s.id = m.shift_id AND s.unit_id = w.unit_id
                   WHERE m.worker_id = w.id AND m.duty_status = 'ON_DUTY'
-                    AND s.starts_at <= :at AND :at < s.ends_at
+                    AND s.service_date = :day
                     AND (:shiftId = 0 OR s.id = :shiftId)
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM shift_member m2
+                  JOIN duty_shift s2 ON s2.id = m2.shift_id AND s2.unit_id = w.unit_id
+                  WHERE m2.worker_id = w.id AND m2.duty_status = 'ON_LEAVE'
+                    AND s2.service_date = :day
               )
             """;
 
@@ -52,12 +60,12 @@ public class StationQueries {
             JOIN shift_member m ON m.shift_id = s.id
             JOIN worker_profile w ON w.id = m.worker_id AND w.unit_id = s.unit_id
             WHERE s.unit_id = :unitId AND w.kind = 'NETWORK_COURIER' AND w.active = TRUE
-              AND s.starts_at <= :at AND :at < s.ends_at
+              AND s.service_date = :day
             """;
     private static final String SHIFT_COLUMNS = "SELECT s.id, s.code, s.starts_at, s.ends_at ";
     private static final String SHIFT_FILTER = """
             FROM duty_shift s
-            WHERE s.unit_id = :unitId AND s.starts_at <= :at AND :at < s.ends_at
+            WHERE s.unit_id = :unitId AND s.service_date = :day
             """;
     private static final RowMapper<Shift> SHIFT_ROW = (row, rowNumber) -> new Shift(
             row.getString("id"), row.getString("code"),
@@ -111,10 +119,11 @@ public class StationQueries {
 
     public Page<ShiftMember> shiftMembersAt(StaffContext staff, Instant at, int page, int pageSize) {
         StationAccess.requireNetworkStaff(jdbc, staff, true);
+        LocalDate day = BeijingTime.forDatabase(at).toLocalDate();
         return queryPage("""
                 SELECT s.id AS shift_id, w.id AS worker_id, w.display_name, s.code, s.starts_at, s.ends_at,
                        m.duty_status, m.version
-                """, SHIFT_MEMBER_FILTER, Map.of("unitId", staff.unitId(), "at", BeijingTime.forDatabase(at)),
+                """, SHIFT_MEMBER_FILTER, Map.of("unitId", staff.unitId(), "day", day),
                 page, pageSize, "shift_id, worker_id", (row, rowNumber) -> new ShiftMember(
                         row.getString("shift_id"), row.getString("worker_id"), row.getString("display_name"),
                         row.getString("code"), BeijingTime.fromDatabase(row.getObject("starts_at", LocalDateTime.class)),
@@ -124,14 +133,16 @@ public class StationQueries {
 
     public Page<Shift> shiftsAt(StaffContext staff, Instant at, int page, int pageSize) {
         StationAccess.requireNetworkStaff(jdbc, staff, true);
+        LocalDate day = BeijingTime.forDatabase(at).toLocalDate();
         return queryPage(SHIFT_COLUMNS, SHIFT_FILTER,
-                Map.of("unitId", staff.unitId(), "at", BeijingTime.forDatabase(at)), page, pageSize, SHIFT_ROW);
+                Map.of("unitId", staff.unitId(), "day", day), page, pageSize, SHIFT_ROW);
     }
 
     public Optional<Shift> shiftAt(StaffContext staff, long shiftId, Instant at) {
         StationAccess.requireNetworkStaff(jdbc, staff, true);
+        LocalDate day = BeijingTime.forDatabase(at).toLocalDate();
         return jdbc.sql(SHIFT_COLUMNS + SHIFT_FILTER + " AND s.id = :shiftId")
-                .param("unitId", staff.unitId()).param("at", BeijingTime.forDatabase(at)).param("shiftId", shiftId)
+                .param("unitId", staff.unitId()).param("day", day).param("shiftId", shiftId)
                 .query(SHIFT_ROW).optional();
     }
 
@@ -145,18 +156,33 @@ public class StationQueries {
                 .query((row, index) -> new Worker(row.getString("id"), row.getString("display_name"))).list();
         var shift = jdbc.sql(SHIFT_COLUMNS + " FROM duty_shift s WHERE s.unit_id = :unitId AND s.id = :shiftId FOR SHARE")
                 .param("unitId", staff.unitId()).param("shiftId", shiftId).query(SHIFT_ROW).optional().orElse(null);
+        if (shift == null) {
+            return new PickupShift(null, List.of());
+        }
+        LocalDate day = shift.startsAt().toLocalDate();
         var onDuty = jdbc.sql("""
-                SELECT worker_id FROM shift_member
-                WHERE shift_id = :shiftId AND worker_id IN (:workers) AND duty_status = 'ON_DUTY'
-                FOR SHARE
-                """).param("shiftId", shiftId).param("workers", workerIds).query(String.class).list();
+                SELECT DISTINCT m.worker_id
+                FROM shift_member m
+                JOIN duty_shift s ON s.id = m.shift_id
+                WHERE s.unit_id = :unitId AND s.service_date = :day
+                  AND m.worker_id IN (:workers) AND m.duty_status = 'ON_DUTY'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM shift_member m2
+                      JOIN duty_shift s2 ON s2.id = m2.shift_id
+                      WHERE s2.unit_id = :unitId AND s2.service_date = :day
+                        AND m2.worker_id = m.worker_id AND m2.duty_status = 'ON_LEAVE'
+                  )
+                FOR SHARE OF m, s
+                """).param("unitId", staff.unitId()).param("day", day).param("workers", workerIds)
+                .query(String.class).list();
         return new PickupShift(shift, workers.stream().filter(worker -> onDuty.contains(worker.id())).toList());
     }
 
     private Page<Worker> queryOnDutyWorkers(StaffContext staff, long shiftId, Instant at, int page, int pageSize) {
         StationAccess.requireNetworkStaff(jdbc, staff, true);
+        LocalDate day = BeijingTime.forDatabase(at).toLocalDate();
         return queryPage("SELECT w.id, w.display_name ", ON_DUTY_FILTER,
-                Map.of("unitId", staff.unitId(), "at", BeijingTime.forDatabase(at), "shiftId", shiftId), page, pageSize,
+                Map.of("unitId", staff.unitId(), "day", day, "shiftId", shiftId), page, pageSize,
                 (row, rowNumber) -> new Worker(row.getString("id"), row.getString("display_name")));
     }
 

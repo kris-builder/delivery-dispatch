@@ -1116,14 +1116,29 @@ function goToPage(nextPage: number) {
 
     <div class="kpi-grid">
       <div class="kpi-card">
-        <span class="kpi-label">待领件</span>
+        <span class="kpi-label">今日可领</span>
         <strong class="kpi-value" data-testid="pending-count">{{ pickupPage.total }}</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">留仓待次日</span>
+        <strong class="kpi-value" data-testid="deferred-count">{{ pickupPage.deferredTotal ?? 0 }}</strong>
       </div>
       <div class="kpi-card">
         <span class="kpi-label">已领件</span>
         <strong class="kpi-value" data-testid="picked-up-count">{{ trip ? trip.pickedUpCount : 0 }}</strong>
       </div>
     </div>
+
+    <details v-if="pickupPage.deferredItems?.length" class="deferred-section" data-testid="deferred-section" open>
+      <summary>留仓待次日（{{ pickupPage.deferredTotal ?? pickupPage.deferredItems.length }} 件，仍由本人负责，次日在岗可领）</summary>
+      <ul class="deferred-list">
+        <li v-for="item in pickupPage.deferredItems" :key="item.parcelId">
+          <code>{{ item.waybillNo }}</code>
+          <span v-if="item.area"> · {{ item.area.name }}</span>
+          <span v-if="item.earliestPickupDate" class="meta"> · 最早可领 {{ item.earliestPickupDate }}</span>
+        </li>
+      </ul>
+    </details>
 
     <div v-if="trip || pendingClosure || pendingDefer || closureFeedback" class="trip-closure-section">
       <div v-if="trip" class="trip-action-bar" data-testid="trip-closure-bar">

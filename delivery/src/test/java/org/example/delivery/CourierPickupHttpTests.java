@@ -760,7 +760,8 @@ class CourierPickupHttpTests {
                 Map.of("waybillNo", "000726050026", "street", "对照配送街", "community", "外站直派小区")  // foreign station
         ));
 
-        // Mutate isolated test fixtures for stale version, revoked, expired, transfer kind.
+        // Mutate isolated test fixtures for stale version, revoked, transfer kind.
+        // 000726050023 has a past valid_until, which under daily capacity no longer blocks same-day pickup.
         jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id SET a.version = 2 WHERE p.waybill_no = '000726050021'").update();
         jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id SET a.status = 'REVOKED' WHERE p.waybill_no = '000726050022'").update();
         jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id SET a.valid_until = :past WHERE p.waybill_no = '000726050023'")
@@ -813,9 +814,9 @@ class CourierPickupHttpTests {
             expect(400, chen.get(PICKUP_ITEMS + "?page=0"));
             expect(400, chen.get(PICKUP_ITEMS + "?pageSize=101"));
 
-            // Pending list only includes valid active direct-delivery authorization for self (000726050021 with version 2).
+            // Pending list includes active direct-delivery authorizations for self (including past shift-hour valid_until on same day).
             var chenPending = expect(200, chen.get(PICKUP_ITEMS)).path("items");
-            assertEquals(List.of("000726050021"),
+            assertEquals(List.of("000726050021", "000726050023"),
                     chenPending.findValues("waybillNo").stream().map(JsonNode::asText).toList());
             assertEquals("2", chenPending.get(0).path("authorizationVersion").asText());
 
@@ -839,10 +840,17 @@ class CourierPickupHttpTests {
                     Map.of("waybillNo", "000726050021", "expectedAuthorizationVersion", "0"),
                     chen.csrf(), "rej-stale")).path("code").asText());
 
-            // Expired authorization rejected with 409 PICKUP_AUTHORIZATION_EXPIRED.
-            assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, chen.post(PICKUPS,
-                    Map.of("waybillNo", "000726050023", "expectedAuthorizationVersion", "0"),
-                    chen.csrf(), "rej-expired")).path("code").asText());
+            // Unscheduled today rejected with 409 PICKUP_AUTHORIZATION_EXPIRED.
+            jdbc.sql("UPDATE duty_shift SET service_date = :yesterday WHERE id = :shift")
+                    .param("yesterday", BeijingTime.today().minusDays(1)).param("shift", jianganShiftId).update();
+            try {
+                assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, chen.post(PICKUPS,
+                        Map.of("waybillNo", "000726050023", "expectedAuthorizationVersion", "0"),
+                        chen.csrf(), "rej-unscheduled")).path("code").asText());
+            } finally {
+                jdbc.sql("UPDATE duty_shift SET service_date = :today WHERE id = :shift")
+                        .param("today", BeijingTime.today()).param("shift", jianganShiftId).update();
+            }
 
             // Courier on leave rejected with 409 PICKUP_AUTHORIZATION_EXPIRED and sees empty pending list.
             jdbc.sql("""
@@ -1057,7 +1065,7 @@ class CourierPickupHttpTests {
     }
 
     @Test
-    void rejectsWhenAuthorizationExpiresWhileWaitingForShiftOrTripLockWithoutWritingFacts() throws Exception {
+    void rejectsWhenBusinessDayCrossesMidnightWhileWaitingForShiftOrTripLockWithoutWritingFacts() throws Exception {
         releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
                 Map.of("waybillNo", "000726050061", "street", "江岸配送街", "community", "东区直派小区"),
                 Map.of("waybillNo", "000726050062", "street", "江岸配送街", "community", "东区直派小区"),
@@ -1065,18 +1073,17 @@ class CourierPickupHttpTests {
         ));
         long parcel1 = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050061'").query(Long.class).single();
         long parcel3 = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726050063'").query(Long.class).single();
+        LocalDateTime beforeMidnight = BeijingTime.today().atTime(23, 59, 59);
 
         try (var chen = login(port, "courier-chen-acc");
              var pool = Executors.newVirtualThreadPerTaskExecutor();
              Connection lockConn = dataSource.getConnection()) {
             lockConn.setAutoCommit(false);
 
-            // Case 1: No open trip yet; authorization expires while waiting on duty_shift FOR SHARE lock.
+            // Case 1: No open trip yet; clock crosses Beijing midnight while waiting on duty_shift FOR SHARE lock.
+            BeijingTime.useFixedClock(beforeMidnight);
             var beforeShiftWait = pickupCounts();
             var parcel1Before = parcelCustodySnapshot("000726050061");
-            LocalDateTime expiry1 = BeijingTime.now().plus(Duration.ofMillis(900));
-            jdbc.sql("UPDATE parcel_authorization SET valid_until = :until WHERE parcel_id = :id")
-                    .param("until", expiry1).param("id", parcel1).update();
             try (var lockShift = lockConn.prepareStatement("SELECT id FROM duty_shift WHERE id = ? FOR UPDATE")) {
                 lockShift.setLong(1, Long.parseLong(jianganShiftId));
                 try (var rs = lockShift.executeQuery()) {
@@ -1087,9 +1094,8 @@ class CourierPickupHttpTests {
             var scan1 = pool.submit(() -> chen.post(PICKUPS,
                     Map.of("waybillNo", "000726050061", "expectedAuthorizationVersion", "0"),
                     csrf1, "expire-wait-shift-lock"));
-            waitForParcelLockedBefore(parcel1, expiry1);
-            assertTrue(BeijingTime.now().isBefore(expiry1), "Scan should have entered lock wait before expiry");
-            sleepUntilPast(expiry1);
+            waitForParcelLockedRealTime(parcel1);
+            BeijingTime.useFixedClock(beforeMidnight.plusSeconds(2));
             lockConn.commit();
 
             assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, scan1.get(15, TimeUnit.SECONDS)).path("code").asText());
@@ -1097,16 +1103,14 @@ class CourierPickupHttpTests {
             assertEquals(parcel1Before, parcelCustodySnapshot("000726050061"));
             expect(404, chen.get(RECEIPT_OP + "expire-wait-shift-lock"));
 
-            // Case 2: Open trip exists; authorization expires while waiting on delivery_trip FOR UPDATE lock.
+            // Case 2: Open trip exists; clock crosses Beijing midnight while waiting on delivery_trip FOR UPDATE lock.
+            BeijingTime.useFixedClock(beforeMidnight);
             var opened = expect(201, chen.post(PICKUPS,
                     Map.of("waybillNo", "000726050062", "expectedAuthorizationVersion", "0"),
                     chen.csrf(), "open-trip-for-wait"));
             long tripId = Long.parseLong(opened.path("tripId").asText());
             var beforeTripWait = pickupCounts();
             var parcel3Before = parcelCustodySnapshot("000726050063");
-            LocalDateTime expiry3 = BeijingTime.now().plus(Duration.ofMillis(900));
-            jdbc.sql("UPDATE parcel_authorization SET valid_until = :until WHERE parcel_id = :id")
-                    .param("until", expiry3).param("id", parcel3).update();
             try (var lockTrip = lockConn.prepareStatement("SELECT id FROM delivery_trip WHERE id = ? FOR UPDATE")) {
                 lockTrip.setLong(1, tripId);
                 try (var rs = lockTrip.executeQuery()) {
@@ -1117,9 +1121,8 @@ class CourierPickupHttpTests {
             var scan3 = pool.submit(() -> chen.post(PICKUPS,
                     Map.of("waybillNo", "000726050063", "expectedAuthorizationVersion", "0"),
                     csrf3, "expire-wait-trip-lock"));
-            waitForParcelLockedBefore(parcel3, expiry3);
-            assertTrue(BeijingTime.now().isBefore(expiry3), "Scan should have entered trip lock wait before expiry");
-            sleepUntilPast(expiry3);
+            waitForParcelLockedRealTime(parcel3);
+            BeijingTime.useFixedClock(beforeMidnight.plusSeconds(2));
             lockConn.commit();
 
             assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, scan3.get(15, TimeUnit.SECONDS)).path("code").asText());
@@ -1127,8 +1130,30 @@ class CourierPickupHttpTests {
             assertEquals(parcel3Before, parcelCustodySnapshot("000726050063"));
             expect(404, chen.get(RECEIPT_OP + "expire-wait-trip-lock"));
         } finally {
+            BeijingTime.resetClock();
             closeOpenTrips();
         }
+    }
+
+    private void waitForParcelLockedRealTime(long parcelId) throws Exception {
+        long deadlineMs = System.currentTimeMillis() + 5000;
+        while (System.currentTimeMillis() < deadlineMs) {
+            try (Connection probe = dataSource.getConnection()) {
+                probe.setAutoCommit(false);
+                try (var ps = probe.prepareStatement("SELECT id FROM parcel WHERE id = ? FOR UPDATE NOWAIT")) {
+                    ps.setLong(1, parcelId);
+                    try (var rs = ps.executeQuery()) {
+                        rs.next();
+                    }
+                } finally {
+                    probe.rollback();
+                }
+            } catch (java.sql.SQLException locked) {
+                return;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("Parcel " + parcelId + " was not locked within 5s");
     }
 
     private void waitForParcelLockedBefore(long parcelId, LocalDateTime deadline) throws Exception {
@@ -1170,9 +1195,10 @@ class CourierPickupHttpTests {
         try (var chen = login(port, "courier-chen-acc")) {
             var csrf = chen.csrf();
             var before = pickupCounts();
+            long maxEventBefore = jdbc.sql("SELECT COALESCE(MAX(id), 0) FROM parcel_event").query(Long.class).single();
             var constraints = List.of(
                     new String[]{"parcel_event", "event_type <> 'COURIER_PICKED_UP' OR parcel_id <> " + parcelId},
-                    new String[]{"custody_handover", "to_kind <> 'WORKER'"},
+                    new String[]{"custody_handover", "to_kind <> 'WORKER' OR event_id <= " + maxEventBefore},
                     new String[]{"trip_parcel", "parcel_id <> " + parcelId}
             );
             for (var spec : constraints) {
@@ -1263,11 +1289,8 @@ class CourierPickupHttpTests {
                 Map.of("waybillNo", "000726059912", "street", "江岸配送街", "community", "东区直派小区"),
                 Map.of("waybillNo", "000726059913", "street", "江岸配送街", "community", "东区直派小区"));
         releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, parcels);
-        String nextShift = createActiveShift("JIANGAN-DEMO", "PICKUP-NEXT-EMPTY", List.of("courier-chen"));
-        jdbc.sql("""
-                UPDATE parcel_authorization a JOIN parcel p ON p.id=a.parcel_id SET a.shift_id=:shift
-                WHERE p.waybill_no='000726059913'
-                """).param("shift", nextShift).update();
+        java.time.LocalDate tomorrow = BeijingTime.today().plusDays(1);
+        String nextShift = createShiftForDate("JIANGAN-DEMO", "PICKUP-NEXT-EMPTY", tomorrow, List.of("courier-chen"));
         try (var courier = login(port, "courier-chen-acc")) {
             var first = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059911"),
                     courier.csrf(), "empty-shift-first"));
@@ -1278,12 +1301,14 @@ class CourierPickupHttpTests {
             assertEquals(first.path("tripId"), second.path("tripId"));
             expect(200, courier.post("/staff/parcels/" + second.path("parcelId").asText() + "/delivery-results",
                     Map.of(), courier.csrf(), "empty-shift-deliver-second"));
+            BeijingTime.useFixedClock(tomorrow.atTime(9, 0));
             var next = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059913"),
                     courier.csrf(), "empty-shift-next"));
             assertNotEquals(first.path("tripId"), next.path("tripId"));
             assertEquals("CLOSED", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")
                     .param("id", first.path("tripId").asText()).query(String.class).single());
         } finally {
+            BeijingTime.resetClock();
             closeOpenTrips();
             jdbc.sql("DELETE FROM shift_member WHERE shift_id=:shift").param("shift", nextShift).update();
         }
@@ -1296,14 +1321,12 @@ class CourierPickupHttpTests {
                 Map.of("waybillNo", "000726059907", "street", "江岸配送街", "community", "东区直派小区"),
                 Map.of("waybillNo", "000726059908", "street", "江岸配送街", "community", "东区直派小区"));
         releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, parcels);
-        String nextShift = createActiveShift("JIANGAN-DEMO", "PICKUP-NEXT-SHIFT", List.of("courier-chen"));
-        jdbc.sql("""
-                UPDATE parcel_authorization a JOIN parcel p ON p.id=a.parcel_id
-                SET a.shift_id=:shift WHERE p.waybill_no='000726059908'
-                """).param("shift", nextShift).update();
+        java.time.LocalDate tomorrow = BeijingTime.today().plusDays(1);
+        String nextShift = createShiftForDate("JIANGAN-DEMO", "PICKUP-NEXT-SHIFT", tomorrow, List.of("courier-chen"));
         try (var courier = login(port, "courier-chen-acc")) {
             var first = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059907"),
                     courier.csrf(), "rollover-old"));
+            BeijingTime.useFixedClock(tomorrow.atTime(9, 0));
             var second = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059908"),
                     courier.csrf(), "rollover-new"));
             assertNotEquals(first.path("tripId"), second.path("tripId"));
@@ -1340,9 +1363,32 @@ class CourierPickupHttpTests {
             assertEquals("OPEN", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")
                     .param("id", second.path("tripId").asText()).query(String.class).single());
         } finally {
+            BeijingTime.resetClock();
             closeOpenTrips();
             jdbc.sql("DELETE FROM shift_member WHERE shift_id=:shift").param("shift", nextShift).update();
         }
+    }
+
+    private String createShiftForDate(String unitCode, String code, java.time.LocalDate day, List<String> workers) {
+        LocalDateTime start = day.atTime(8, 0);
+        LocalDateTime end = day.atTime(18, 0);
+        jdbc.sql("""
+                INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
+                SELECT id, :day, :code, :start, :end FROM org_unit WHERE code = :unit
+                """).param("day", day).param("code", code).param("start", start).param("end", end)
+                .param("unit", unitCode).update();
+        String shiftId = jdbc.sql("""
+                SELECT CAST(s.id AS CHAR) FROM duty_shift s JOIN org_unit u ON u.id = s.unit_id
+                WHERE u.code = :unit AND s.service_date = :day AND s.code = :code
+                """).param("unit", unitCode).param("day", day).param("code", code).query(String.class).single();
+        for (String worker : workers) {
+            jdbc.sql("""
+                    INSERT INTO shift_member (shift_id, worker_id, duty_status)
+                    SELECT :shift, w.id, 'ON_DUTY' FROM worker_profile w JOIN org_unit u ON u.id = w.unit_id
+                    WHERE u.code = :unit AND w.worker_no = :worker
+                    """).param("shift", shiftId).param("unit", unitCode).param("worker", worker).update();
+        }
+        return shiftId;
     }
 
     @Test
@@ -1376,35 +1422,120 @@ class CourierPickupHttpTests {
     }
 
     @Test
-    void skipsAutomaticAuthorizationWhenEarlierShiftHasEnded() throws Exception {
-        String waybill = "000726059914";
+    void allowsSameDayEarlyAndLatePickupForLegacyEightToEighteenShiftAndBlocksMultiShiftLeaveConflict() throws Exception {
+        closeOpenTrips();
+        java.time.LocalDate testDay = BeijingTime.today().plusDays(10);
+        String legacyShift = createShiftForDate("JIANGAN-DEMO", "LEGACY-08-18", testDay, List.of("courier-chen"));
+        String secondShift = createShiftForDate("JIANGAN-DEMO", "LEGACY-EXTRA", testDay, List.of("courier-chen"));
+        String earlyWb = "000726059931";
+        String lateWb = "000726059932";
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu");
+             var courier = login(port, "courier-chen-acc")) {
+            BeijingTime.useFixedClock(testDay.atTime(7, 50));
+            String batch = expect(201, dispatcher.post(BATCHES, Map.of(
+                    "targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", "DAILY-WINDOW-" + testDay,
+                    "parcels", List.of(
+                            Map.of("waybillNo", earlyWb, "street", "江岸配送街", "community", "东区直派小区"),
+                            Map.of("waybillNo", lateWb, "street", "江岸配送街", "community", "东区直派小区"))),
+                    dispatcher.csrf())).path("id").asText();
+            DraftPlanHttpTests.confirmHome(jdbc, earlyWb);
+            DraftPlanHttpTests.confirmHome(jdbc, lateWb);
+            expect(201, operator.post(BATCHES + "/" + batch + "/receipts", Map.of("waybillNo", earlyWb),
+                    operator.csrf(), "daily-0750-in-1"));
+            expect(201, operator.post(BATCHES + "/" + batch + "/receipts", Map.of("waybillNo", lateWb),
+                    operator.csrf(), "daily-0750-in-2"));
+
+            // At 07:50 (before 08:00), both parcels appear once (no duplicate from 2 shifts) and early pickup succeeds.
+            var pending0750 = expect(200, courier.get(PICKUP_ITEMS)).path("items");
+            assertEquals(1, pending0750.findValues("waybillNo").stream().filter(n -> earlyWb.equals(n.asText())).count());
+            assertEquals(1, pending0750.findValues("waybillNo").stream().filter(n -> lateWb.equals(n.asText())).count());
+            var p1 = expect(201, courier.post(PICKUPS, Map.of("waybillNo", earlyWb), courier.csrf(), "daily-0750-pick"));
+            assertTrue(p1.path("tripCreated").asBoolean());
+
+            // At 18:05 (after 18:00), late pickup still succeeds in the SAME trip (no duplicate trip).
+            BeijingTime.useFixedClock(testDay.atTime(18, 5));
+            var batchDetail = expect(200, operator.get(BATCHES + "/" + batch));
+            String lateProgress = null;
+            for (var line : batchDetail.path("expected")) {
+                if (lateWb.equals(line.path("waybillNo").asText())) {
+                    lateProgress = line.path("progress").asText();
+                }
+            }
+            assertEquals("READY", lateProgress);
+            var p2 = expect(201, courier.post(PICKUPS, Map.of("waybillNo", lateWb), courier.csrf(), "daily-1805-pick"));
+            assertEquals(p1.path("tripId").asText(), p2.path("tripId").asText());
+
+            // Same-day conflicting ON_DUTY + ON_LEAVE conservatively blocks new pickup and hides from pending list.
+            String conflictWb = "000726059933";
+            String batch2 = expect(201, dispatcher.post(BATCHES, Map.of(
+                    "targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", "DAILY-CONFLICT-" + testDay,
+                    "parcels", List.of(Map.of("waybillNo", conflictWb, "street", "江岸配送街", "community", "东区直派小区"))),
+                    dispatcher.csrf())).path("id").asText();
+            DraftPlanHttpTests.confirmHome(jdbc, conflictWb);
+            expect(201, operator.post(BATCHES + "/" + batch2 + "/receipts", Map.of("waybillNo", conflictWb),
+                    operator.csrf(), "daily-conflict-in"));
+            jdbc.sql("UPDATE shift_member SET duty_status = 'ON_LEAVE' WHERE shift_id = :shift")
+                    .param("shift", secondShift).update();
+            assertFalse(expect(200, courier.get(PICKUP_ITEMS)).path("items").findValues("waybillNo").stream()
+                    .map(JsonNode::asText).anyMatch(conflictWb::equals));
+            assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, courier.post(PICKUPS,
+                    Map.of("waybillNo", conflictWb), courier.csrf(), "daily-conflict-pick")).path("code").asText());
+        } finally {
+            BeijingTime.resetClock();
+            closeOpenTrips();
+            jdbc.sql("DELETE FROM shift_member WHERE shift_id IN (:s1, :s2)")
+                    .param("s1", legacyShift).param("s2", secondShift).update();
+        }
+    }
+
+    @Test
+    void skipsAutomaticAuthorizationWhenShiftIsOnPreviousDayAndAllowsSameDayEndedShift() throws Exception {
+        String sameDayWb = "000726059914";
+        String prevDayWb = "000726059915";
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
             String batch = expect(201, dispatcher.post(BATCHES, Map.of(
                     "targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", "AUTO-HOME-ENDED-SHIFT",
-                    "parcels", List.of(Map.of("waybillNo", waybill, "street", "江岸配送街",
-                            "community", "东区直派小区"))), dispatcher.csrf())).path("id").asText();
-            DraftPlanHttpTests.confirmHome(jdbc, waybill);
+                    "parcels", List.of(
+                            Map.of("waybillNo", sameDayWb, "street", "江岸配送街", "community", "东区直派小区"),
+                            Map.of("waybillNo", prevDayWb, "street", "江岸配送街", "community", "东区直派小区"))),
+                    dispatcher.csrf())).path("id").asText();
+            DraftPlanHttpTests.confirmHome(jdbc, sameDayWb);
+            DraftPlanHttpTests.confirmHome(jdbc, prevDayWb);
             var originalEnd = jdbc.sql("SELECT ends_at FROM duty_shift WHERE id=:id")
                     .param("id", jianganShiftId).query(LocalDateTime.class).single();
+            var originalDate = jdbc.sql("SELECT service_date FROM duty_shift WHERE id=:id")
+                    .param("id", jianganShiftId).query(java.time.LocalDate.class).single();
             try {
+                // Same day whose shift ends_at already passed still auto-authorizes.
                 jdbc.sql("UPDATE duty_shift SET ends_at=:end WHERE id=:id")
                         .param("end", BeijingTime.now().minusMinutes(1)).param("id", jianganShiftId).update();
                 expect(201, operator.post(BATCHES + "/" + batch + "/receipts",
-                        Map.of("waybillNo", waybill), operator.csrf(), "auto-home-ended"));
+                        Map.of("waybillNo", sameDayWb), operator.csrf(), "auto-home-ended"));
+                assertEquals(1, jdbc.sql("""
+                        SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id=a.parcel_id
+                        WHERE p.waybill_no=:waybill AND a.status='ACTIVE'
+                        """).param("waybill", sameDayWb).query(Integer.class).single());
+
+                // Previous day shift does NOT auto-authorize today.
+                jdbc.sql("UPDATE duty_shift SET service_date=:day WHERE id=:id")
+                        .param("day", originalDate.minusDays(1)).param("id", jianganShiftId).update();
+                expect(201, operator.post(BATCHES + "/" + batch + "/receipts",
+                        Map.of("waybillNo", prevDayWb), operator.csrf(), "auto-home-prevday"));
                 assertEquals(0, jdbc.sql("""
                         SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id=a.parcel_id
-                        WHERE p.waybill_no=:waybill
-                        AND a.status='ACTIVE'
-                        """).param("waybill", waybill).query(Integer.class).single());
+                        WHERE p.waybill_no=:waybill AND a.status='ACTIVE'
+                        """).param("waybill", prevDayWb).query(Integer.class).single());
             } finally {
-                jdbc.sql("UPDATE duty_shift SET ends_at=:end WHERE id=:id")
-                        .param("end", originalEnd).param("id", jianganShiftId).update();
+                jdbc.sql("UPDATE duty_shift SET ends_at=:end, service_date=:day WHERE id=:id")
+                        .param("end", originalEnd).param("day", originalDate).param("id", jianganShiftId).update();
+                jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id=a.parcel_id SET a.status='REVOKED' WHERE p.waybill_no=:wb")
+                        .param("wb", sameDayWb).update();
             }
         }
     }
 
     @Test
-    void authorizesRegularCourierBeforeShiftStartsButBlocksPickupUntilShiftBegins() throws Exception {
+    void authorizesRegularCourierBeforeShiftStartsAndAllowsSameDayEarlyPickup() throws Exception {
         String waybill = "000726059905";
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu");
              var courier = login(port, "courier-chen-acc")) {
@@ -1424,20 +1555,16 @@ class CourierPickupHttpTests {
                         SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id = a.parcel_id
                         WHERE p.waybill_no = :waybill AND a.status = 'ACTIVE' AND a.release_id IS NULL
                         """).param("waybill", waybill).query(Integer.class).single());
-                // Before shift starts, parcel is not yet pickup-eligible and pickup scan is rejected.
-                assertFalse(expect(200, courier.get(PICKUP_ITEMS)).path("items").findValues("waybillNo").stream()
+                // Under daily capacity, courier on duty today can see and pick up before shift starts_at.
+                assertTrue(expect(200, courier.get(PICKUP_ITEMS)).path("items").findValues("waybillNo").stream()
                         .map(JsonNode::asText).anyMatch(waybill::equals));
-                assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, courier.post(PICKUPS,
-                        Map.of("waybillNo", waybill), courier.csrf(), "auto-home-before-shift-pickup"))
-                        .path("code").asText());
+                var picked = expect(201, courier.post(PICKUPS, Map.of("waybillNo", waybill),
+                        courier.csrf(), "auto-home-before-shift-pickup"));
+                assertEquals(waybill, picked.path("waybillNo").asText());
             } finally {
                 jdbc.sql("UPDATE duty_shift SET starts_at = :start WHERE id = :id")
                         .param("start", originalStart).param("id", jianganShiftId).update();
             }
-            // Once shift starts, the pre-authorized parcel can be picked up normally.
-            var picked = expect(201, courier.post(PICKUPS, Map.of("waybillNo", waybill),
-                    courier.csrf(), "auto-home-after-shift-starts"));
-            assertEquals(waybill, picked.path("waybillNo").asText());
         } finally {
             closeOpenTrips();
         }

@@ -61,13 +61,13 @@ public class CourierDelivery {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result deliver(EmployeePrincipal employee, long parcelId, JsonNode signType, JsonNode proofUrl, String key) {
-        long worker = pickups.requireNetworkCourier(employee);
+        long worker = pickups.requireNetworkCourierRole(employee);
         return record(employee, worker, parcelId, key, Action.DELIVERED, normalizeSignType(signType), null,
                 proofKey(proofUrl));
     }
 
     Result deliver(EmployeePrincipal employee, long parcelId, JsonNode signType, String key, BatchScan scan) {
-        long worker = pickups.requireNetworkCourier(employee);
+        long worker = pickups.requireNetworkCourierRole(employee);
         return record(employee, worker, parcelId, key, Action.DELIVERED, normalizeSignType(signType), scan, null);
     }
 
@@ -84,7 +84,7 @@ public class CourierDelivery {
     }
 
     Result fail(EmployeePrincipal employee, long parcelId, JsonNode reasonNode, String key, BatchScan scan) {
-        long worker = pickups.requireNetworkCourier(employee);
+        long worker = pickups.requireNetworkCourierRole(employee);
         String reason = InboundBatches.requiredText(reasonNode, 32, "失败原因");
         if (!FAILURE_REASONS.contains(reason)) {
             throw InboundBatches.invalid("请选择有效的到场投递失败原因。");
@@ -120,6 +120,9 @@ public class CourierDelivery {
         var operation = scan == null ? operations.reserveOperation(employee.accountId(), action.eventType, key, hash)
                 : scan.reserve(operations, json, employee.accountId());
         if (operation.result() != null) {
+            if (courier != null) {
+                pickups.requireNetworkCourier(employee);
+            }
             Result replay = json.readValue(operation.result(), Result.class);
             if (!replay.originUnitId().equals(Long.toString(unit))
                     || (courier != null && !replay.workerId().equals(courier.toString()))) {
@@ -145,10 +148,13 @@ public class CourierDelivery {
         long worker = parcel.workerId();
 
         // Same relative lock order as pickup, load return and trip closure.
-        jdbc.sql("SELECT id FROM worker_profile WHERE id = :worker FOR UPDATE")
-                .param("worker", worker).query(Long.class).single();
+        // Courier writes combine the row lock and active network/courier check into one query;
+        // operator station-return keeps its independent lock so departed couriers' parcels can still be recovered.
         if (courier != null) {
-            pickups.requireNetworkCourier(employee);
+            pickups.requireLockedActiveCourier(worker, unit);
+        } else {
+            jdbc.sql("SELECT id FROM worker_profile WHERE id = :worker FOR UPDATE")
+                    .param("worker", worker).query(Long.class).single();
         }
         long tripId = jdbc.sql("""
                 SELECT t.id FROM delivery_trip t JOIN trip_parcel tp ON tp.trip_id=t.id

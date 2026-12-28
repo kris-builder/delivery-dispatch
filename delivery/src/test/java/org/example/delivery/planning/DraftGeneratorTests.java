@@ -37,7 +37,7 @@ class DraftGeneratorTests {
     }
 
     @Test
-    void permitsSameDayAdvancePlanningAndRejectsPreviousDayAndEndedShifts() {
+    void permitsEntireSameBeijingDayAndRejectsAdjacentDays() {
         var start = DraftPreviewFixture.START;
         var end = DraftPreviewFixture.END;
 
@@ -47,6 +47,7 @@ class DraftGeneratorTests {
         assertEquals(60, DraftPreviewFixture.generate(false, start.minusNanos(1)).assigned());
         assertEquals(60, DraftPreviewFixture.generate(false, start).assigned());
         assertEquals(60, DraftPreviewFixture.generate(false, end.minusNanos(1)).assigned());
-        assertEquals(60, DraftPreviewFixture.generate(false, end).pending());
+        assertEquals(60, DraftPreviewFixture.generate(false, end).assigned());
+        assertEquals(60, DraftPreviewFixture.generate(false, start.plusSeconds(86400)).pending());
     }
 }

@@ -1,4 +1,4 @@
-import { requestJson } from './api'
+import { postJson, requestJson } from './api'
 import type { EtaEstimate } from './etaApi'
 import type { PendingAreaReason } from './inboundAreaReasons'
 import type { Page } from './stationApi'
@@ -19,9 +19,19 @@ interface InboundBatch {
   sourceBatchNo: string
 }
 
+export interface ParcelAssignee {
+  workerId: string
+  workerName: string | null
+  authorizationStatus: string | null
+  authorizationVersion: string | null
+  earliestPickupDate: string | null
+}
+
 export interface StaffParcel extends ParcelRecipient {
   parcelId: string
   waybillNo: string
+  parcelVersion?: string | null
+  assignee?: ParcelAssignee | null
   status: 'EXPECTED' | 'PENDING_AREA' | 'RECEIVED' | 'QUARANTINED' | 'RETURNED_UPSTREAM' | 'DAMAGED_CLOSED'
   displayState: DisplayState
   holder: Holder | null
@@ -54,8 +64,16 @@ export type ParcelFilter = { displayState?: DisplayState | null; q?: string | nu
 )
 
 export function listStaffParcels(
-  { status = 'all', area = '', q = '', page = 1, pageSize = 20, displayState, activity, businessDate }:
-    Omit<ParcelFilter, 'q'> & { status?: BucketKey; area?: string; q?: string | null; page?: number; pageSize?: number } = {},
+  { status = 'all', area = '', q = '', page = 1, pageSize = 20, displayState, activity, businessDate, assigneeWorkerId, onLeaveUncollected }:
+    Omit<ParcelFilter, 'q'> & {
+      status?: BucketKey
+      area?: string
+      q?: string | null
+      page?: number
+      pageSize?: number
+      assigneeWorkerId?: string | null
+      onLeaveUncollected?: boolean
+    } = {},
   signal?: AbortSignal,
 ) {
   const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
@@ -68,7 +86,35 @@ export function listStaffParcels(
   if (area.trim()) query.set('area', area.trim())
   const trimmedQ = q?.trim()
   if (trimmedQ) query.set('q', trimmedQ)
+  if (assigneeWorkerId?.trim()) query.set('assigneeWorkerId', assigneeWorkerId.trim())
+  if (onLeaveUncollected) query.set('onLeaveUncollected', 'true')
   return requestJson<Page<StaffParcel>>(`/staff/parcels?${query}`, { signal })
+}
+
+export interface ReassignParcelItemInput {
+  parcelId: string
+  expectedParcelVersion?: string | null
+  expectedAuthorizationVersion?: string | null
+}
+
+export interface ReassignResult {
+  unitId: string
+  targetWorkerId: string
+  targetWorkerName: string
+  reason: string
+  reassignedCount: number
+  failedCount: number
+  reassigned: { parcelId: string; waybillNo: string; previousWorkerId: string; newWorkerId: string; newWorkerName: string; earliestPickupDate: string | null }[]
+  failed: { parcelId: string; waybillNo: string | null; code: string; message: string }[]
+}
+
+export function reassignHomeParcels(
+  targetWorkerId: string,
+  reason: string,
+  items: ReassignParcelItemInput[],
+  operationKey: string,
+) {
+  return postJson<ReassignResult>('/staff/parcels/reassignments', { targetWorkerId, reason, items }, { operationKey })
 }
 
 export function getStaffParcel(waybillNo: string, signal?: AbortSignal) {
@@ -136,6 +182,7 @@ export const EVENT_TITLES: Record<string, string> = {
   MANUAL_AREA_ASSIGNED: '已人工补分',
   INBOUND_QUARANTINED: '破损实收隔离',
   HOME_PICKUP_AUTHORIZED: '已授权配送员领件派送',
+  HOME_PICKUP_REASSIGNED: '调度已改派配送员',
   COURIER_PICKED_UP: '快递员已取件，正在派送',
   DELIVERY_FAILED: '本次派送未成功',
   DELIVERED_TO_RECIPIENT: '已签收',

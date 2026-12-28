@@ -33,11 +33,12 @@ class InboundController {
     private final InboundQuarantines quarantines;
     private final InboundQuarantineReviews quarantineReviews;
     private final HomeStagingCandidates homeCandidates;
+    private final HomePickupReassignments reassignments;
 
     InboundController(InboundBatches batches, InboundReceipts receipts, WaybillLookup waybills,
                       AreaAssignments assignments, SortCredits sortCredits, InboundQuarantines quarantines,
                       InboundQuarantineReviews quarantineReviews, HomeStagingCandidates homeCandidates,
-                      InboundReceiptVoids receiptVoids) {
+                      InboundReceiptVoids receiptVoids, HomePickupReassignments reassignments) {
         this.receiptVoids = receiptVoids;
         this.batches = batches;
         this.receipts = receipts;
@@ -47,6 +48,7 @@ class InboundController {
         this.quarantines = quarantines;
         this.quarantineReviews = quarantineReviews;
         this.homeCandidates = homeCandidates;
+        this.reassignments = reassignments;
     }
 
     @PostMapping("/staff/inbound-batches")
@@ -128,15 +130,26 @@ class InboundController {
                   @RequestParam(required = false) String area, @RequestParam(required = false) String q,
                   @RequestParam(required = false) String page, @RequestParam(required = false) String pageSize,
                   @RequestParam(required = false) String displayState, @RequestParam(required = false) String activity,
-                  @RequestParam(required = false) String businessDate) {
+                  @RequestParam(required = false) String businessDate,
+                  @RequestParam(required = false) String assigneeWorkerId,
+                  @RequestParam(required = false, defaultValue = "false") boolean onLeaveUncollected) {
         String waybill = searchText(waybillNo, 64, "运单号");
         if (waybill != null && status == null && area == null && q == null && page == null && pageSize == null
-                && displayState == null && activity == null && businessDate == null) {
+                && displayState == null && activity == null && businessDate == null
+                && assigneeWorkerId == null && !onLeaveUncollected) {
             return waybills.find(employee, waybill);
         }
+        Long assigneeId = optionalPositiveLong(assigneeWorkerId);
         return waybills.search(employee, waybill, searchText(status, 32, "状态"), searchText(area, 128, "片区"),
                 searchText(q, 255, "关键字"), factFilter(displayState, activity, businessDate),
-                pageNumber(page, 1), pageNumber(pageSize, 20));
+                assigneeId, onLeaveUncollected, pageNumber(page, 1), pageNumber(pageSize, 20));
+    }
+
+    @PostMapping("/staff/parcels/reassignments")
+    HomePickupReassignments.Result reassign(@AuthenticationPrincipal EmployeePrincipal employee,
+                                            @RequestBody HomePickupReassignments.Input input,
+                                            @RequestHeader("Idempotency-Key") String key) {
+        return reassignments.reassign(employee, input, key);
     }
 
     @GetMapping("/staff/dashboard/overview")
@@ -160,6 +173,21 @@ class InboundController {
 
     private static String searchText(String value, int maxLength, String label) {
         return value == null || value.isBlank() ? null : InboundBatches.requiredText(value, maxLength, label);
+    }
+
+    private static Long optionalPositiveLong(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            long parsed = Long.parseLong(value.strip());
+            if (parsed > 0) {
+                return parsed;
+            }
+        } catch (NumberFormatException ignored) {
+            // fall through
+        }
+        throw new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请检查负责人筛选参数。");
     }
 
     private static int pageNumber(String value, int fallback) {

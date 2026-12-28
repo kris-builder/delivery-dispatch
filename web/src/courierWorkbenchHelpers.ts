@@ -19,11 +19,21 @@ export interface PickupItem {
   validUntil: string
 }
 
+export interface DeferredItem {
+  parcelId: string
+  waybillNo: string
+  area: Area | null
+  homeAddress: string | null
+  earliestPickupDate: string | null
+}
+
 export interface PickupItemPage {
   items: PickupItem[]
   page: number
   pageSize: number
   total: number
+  deferredTotal?: number
+  deferredItems?: DeferredItem[]
 }
 
 export interface TripParcelItem {
@@ -108,6 +118,7 @@ export interface LoadReturnResult {
   closedEventId: string
   pickedUpCount: number
   reasonCode?: 'LOAD_RETURN' | 'DEFER_NEXT_DAY' | string
+  earliestPickupDate?: string | null
 }
 
 export interface PendingDeferConfirmation {

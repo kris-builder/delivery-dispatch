@@ -310,17 +310,23 @@ class CourierLoadReturnHttpTests {
             assertEquals("PICKUP_NOT_AUTHORIZED", expect(403, chen.post(PICKUPS,
                     Map.of("waybillNo", "000726060011"), chen.csrf(), "lr-repick-revoked")).path("code").asText());
 
-            // 2. Expired authorization stays USED (not resurrected) after load-return.
-            jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id SET a.valid_until = :past WHERE p.waybill_no = '000726060012'")
-                    .param("past", BeijingTime.now().minusMinutes(5)).update();
-            var rExpired = expect(200, chen.post(loadReturnPath(tripId),
-                    Map.of("waybillNo", "000726060012"), chen.csrf(), "lr-ret-expired"));
-            assertEquals("LOAD_RETURNED", rExpired.path("status").asText());
-            assertFalse(rExpired.path("authorizationRestored").asBoolean());
-            assertEquals("USED", rExpired.path("authorizationStatus").asText());
-            assertEquals(2, rExpired.path("pickedUpCount").asInt());
-            assertEquals("PICKUP_NOT_AUTHORIZED", expect(403, chen.post(PICKUPS,
-                    Map.of("waybillNo", "000726060012"), chen.csrf(), "lr-repick-expired")).path("code").asText());
+            // 2. Unscheduled day (no shift on today's Beijing date): physical return succeeds, auth NOT resurrected.
+            jdbc.sql("""
+                    UPDATE duty_shift SET service_date = :yesterday WHERE id = :shift
+                    """).param("yesterday", BeijingTime.today().minusDays(1)).param("shift", jianganShiftId).update();
+            try {
+                var rExpired = expect(200, chen.post(loadReturnPath(tripId),
+                        Map.of("waybillNo", "000726060012"), chen.csrf(), "lr-ret-expired"));
+                assertEquals("LOAD_RETURNED", rExpired.path("status").asText());
+                assertFalse(rExpired.path("authorizationRestored").asBoolean());
+                assertEquals("USED", rExpired.path("authorizationStatus").asText());
+                assertEquals(2, rExpired.path("pickedUpCount").asInt());
+                assertEquals("PICKUP_NOT_AUTHORIZED", expect(403, chen.post(PICKUPS,
+                        Map.of("waybillNo", "000726060012"), chen.csrf(), "lr-repick-expired")).path("code").asText());
+            } finally {
+                jdbc.sql("UPDATE duty_shift SET service_date = :today WHERE id = :shift")
+                        .param("today", BeijingTime.today()).param("shift", jianganShiftId).update();
+            }
 
             // 3. Courier ON_LEAVE during load-return: physical return succeeds, auth NOT resurrected.
             jdbc.sql("""
@@ -719,31 +725,49 @@ class CourierLoadReturnHttpTests {
             assertEquals(1L, countParcelEvents("000726060047", "COURIER_PICKED_UP"));
             assertLoadReturnDelta(before, 6, 6);
 
-            // 5. Authorization expires while waiting on delivery_trip lock: return still succeeds, auth NOT resurrected.
+            // 5. Business day crosses Beijing midnight while waiting on delivery_trip lock: return still succeeds, auth NOT resurrected.
             long parcel46 = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = '000726060046'").query(Long.class).single();
-            LocalDateTime expiry46 = BeijingTime.now().plus(Duration.ofMillis(900));
-            jdbc.sql("UPDATE parcel_authorization SET valid_until = :until WHERE parcel_id = :id")
-                    .param("until", expiry46).param("id", parcel46).update();
-            lockConn.setAutoCommit(false);
-            try (var lockTrip = lockConn.prepareStatement("SELECT id FROM delivery_trip WHERE id = ? FOR UPDATE")) {
-                lockTrip.setLong(1, Long.parseLong(activeTripId));
-                try (var rs = lockTrip.executeQuery()) {
-                    assertTrue(rs.next());
+            LocalDateTime beforeMidnight = BeijingTime.today().atTime(23, 59, 59);
+            BeijingTime.useFixedClock(beforeMidnight);
+            try {
+                lockConn.setAutoCommit(false);
+                try (var lockTrip = lockConn.prepareStatement("SELECT id FROM delivery_trip WHERE id = ? FOR UPDATE")) {
+                    lockTrip.setLong(1, Long.parseLong(activeTripId));
+                    try (var rs = lockTrip.executeQuery()) {
+                        assertTrue(rs.next());
+                    }
                 }
-            }
-            var ret46Future = pool.submit(() -> sA.post(loadReturnPath(activeTripId),
-                    Map.of("waybillNo", "000726060046"), csrfA, "lr-expire-wait-46"));
-            waitForParcelLockedBefore(parcel46, expiry46);
-            assertTrue(BeijingTime.now().isBefore(expiry46));
-            sleepUntilPast(expiry46);
-            lockConn.commit();
+                var ret46Future = pool.submit(() -> sA.post(loadReturnPath(activeTripId),
+                        Map.of("waybillNo", "000726060046"), csrfA, "lr-expire-wait-46"));
+                long deadlineMs = System.currentTimeMillis() + 5000;
+                while (System.currentTimeMillis() < deadlineMs) {
+                    try (Connection probe = dataSource.getConnection()) {
+                        probe.setAutoCommit(false);
+                        try (var ps = probe.prepareStatement("SELECT id FROM parcel WHERE id = ? FOR UPDATE NOWAIT")) {
+                            ps.setLong(1, parcel46);
+                            try (var rs = ps.executeQuery()) {
+                                rs.next();
+                            }
+                        } finally {
+                            probe.rollback();
+                        }
+                    } catch (java.sql.SQLException locked) {
+                        break;
+                    }
+                    Thread.sleep(25);
+                }
+                BeijingTime.useFixedClock(beforeMidnight.plusSeconds(2));
+                lockConn.commit();
 
-            var r46 = expect(200, ret46Future.get(15, TimeUnit.SECONDS));
-            assertEquals("LOAD_RETURNED", r46.path("status").asText());
-            assertFalse(r46.path("authorizationRestored").asBoolean());
-            assertEquals("USED", r46.path("authorizationStatus").asText());
-            assertEquals(0, r46.path("pickedUpCount").asInt());
-            assertLoadReturnDelta(before, 7, 7);
+                var r46 = expect(200, ret46Future.get(15, TimeUnit.SECONDS));
+                assertEquals("LOAD_RETURNED", r46.path("status").asText());
+                assertFalse(r46.path("authorizationRestored").asBoolean());
+                assertEquals("USED", r46.path("authorizationStatus").asText());
+                assertEquals(0, r46.path("pickedUpCount").asInt());
+                assertLoadReturnDelta(before, 7, 7);
+            } finally {
+                BeijingTime.resetClock();
+            }
         } finally {
             closeOpenTrips();
         }

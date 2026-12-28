@@ -17,12 +17,6 @@ import tools.jackson.databind.ObjectMapper;
 public class HomePickupAuthorizations {
     static final String CURRENT_AUTO_AUTHORIZATION = """
             pa.auto_operation_id IS NOT NULL AND pa.status = 'ACTIVE'
-            AND pa.valid_until > :now
-            AND EXISTS (
-                SELECT 1 FROM shift_member m JOIN worker_profile w ON w.id = m.worker_id
-                WHERE m.shift_id = pa.shift_id AND m.worker_id = pa.authorized_worker_id
-                    AND m.duty_status = 'ON_DUTY' AND w.active
-            )
             """;
     private final JdbcClient jdbc;
     private final HomeStagingCandidates candidates;
@@ -52,9 +46,8 @@ public class HomePickupAuthorizations {
         if (jdbc.sql("""
                 SELECT pa.parcel_id FROM parcel_authorization pa
                 WHERE pa.parcel_id = :parcel AND pa.status <> 'REVOKED'
-                    AND (pa.auto_operation_id IS NULL OR pa.status <> 'ACTIVE' OR (
-                """ + CURRENT_AUTO_AUTHORIZATION + ")) FOR UPDATE OF pa")
-                .param("parcel", parcel).param("now", BeijingTime.now()).query(Long.class).optional().isPresent()) {
+                FOR UPDATE OF pa
+                """).param("parcel", parcel).query(Long.class).optional().isPresent()) {
             throw conflict(waybill, "已有领件授权。");
         }
         var candidate = candidates.lockConfirmed(unit, batch, parcel)
@@ -97,11 +90,11 @@ public class HomePickupAuthorizations {
         var shift = jdbc.sql("""
                 SELECT s.id, s.ends_at FROM duty_shift s
                 JOIN shift_member m ON m.shift_id = s.id AND m.worker_id = :worker AND m.duty_status = 'ON_DUTY'
-                WHERE s.unit_id = :unit AND s.service_date = :day AND s.ends_at > :now
+                WHERE s.unit_id = :unit AND s.service_date = :day
                 ORDER BY s.starts_at, s.ends_at, s.id LIMIT 1 FOR SHARE OF s, m
-                """).param("worker", workerId).param("unit", unit).param("day", now.toLocalDate()).param("now", now)
+                """).param("worker", workerId).param("unit", unit).param("day", now.toLocalDate())
                 .query((row, i) -> new ActiveShift(row.getLong(1), row.getObject(2, LocalDateTime.class))).optional();
-        shift.filter(s -> BeijingTime.now().isBefore(s.endsAt())).ifPresent(s ->
+        shift.filter(s -> BeijingTime.now().toLocalDate().equals(now.toLocalDate())).ifPresent(s ->
                 authorize(employee, parcel, workerId, s.id(), null, operation, now, s.endsAt(), true));
     }
 
@@ -109,11 +102,11 @@ public class HomePickupAuthorizations {
                            long operation, LocalDateTime now, LocalDateTime validUntil, boolean automatic) {
         jdbc.sql("""
                 INSERT INTO parcel_authorization
-                    (parcel_id, kind, status, unit_id, authorized_worker_id, shift_id, release_id, auto_operation_id, valid_until)
-                VALUES (:parcel, 'HOME_PICKUP', 'ACTIVE', :unit, :worker, :shift, :release, :autoOperation, :until)
+                    (parcel_id, kind, status, unit_id, authorized_worker_id, shift_id, release_id, auto_operation_id, valid_until, earliest_pickup_date)
+                VALUES (:parcel, 'HOME_PICKUP', 'ACTIVE', :unit, :worker, :shift, :release, :autoOperation, :until, NULL)
                 ON DUPLICATE KEY UPDATE kind = 'HOME_PICKUP', status = 'ACTIVE', unit_id = :unit,
                     authorized_worker_id = :worker, shift_id = :shift, release_id = :release, valid_until = :until,
-                    auto_operation_id = :autoOperation, target_unit_id = NULL, transfer_item_id = NULL,
+                    auto_operation_id = :autoOperation, earliest_pickup_date = NULL, target_unit_id = NULL, transfer_item_id = NULL,
                     version = parcel_authorization.version + 1
                 """).param("parcel", parcel).param("unit", employee.unitId()).param("worker", worker)
                 .param("shift", shift).param("release", release).param("autoOperation", automatic ? operation : null)
@@ -146,7 +139,7 @@ public class HomePickupAuthorizations {
         if (authorization.isEmpty() || !"ACTIVE".equals(authorization.get().status())) {
             return false;
         }
-        jdbc.sql("UPDATE parcel_authorization SET status = 'REVOKED', version = version + 1 WHERE parcel_id = :parcel")
+        jdbc.sql("UPDATE parcel_authorization SET status = 'REVOKED', earliest_pickup_date = NULL, version = version + 1 WHERE parcel_id = :parcel")
                 .param("parcel", parcel).update();
         var details = json.createObjectNode().put("planId", Long.toString(plan))
                 .put("releaseId", Long.toString(authorization.get().releaseId()));
