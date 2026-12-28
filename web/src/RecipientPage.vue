@@ -8,7 +8,6 @@ import { actorLabel } from './parcelBoard'
 import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
-import AiChatPanel from './AiChatPanel.vue'
 import {
   getRecipientParcel, getRecipientPickupCode, listRecipientParcels, putRecipientPreference,
   type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
@@ -38,9 +37,6 @@ const homeOnly = ref(false)
 const pickup = ref<RecipientPickupCode | null>(null)
 const pickupLoading = ref(false)
 const savingPreference = ref(false)
-const chatOpen = ref(false)
-const chatWaybill = ref('')
-const chatParcelId = ref('')
 function setPreferenceForm(parcel: RecipientParcelDetail | null) {
   homeOnly.value = parcel?.homeOnly ?? false
 }
@@ -67,11 +63,6 @@ async function savePreference() {
   } finally {
     savingPreference.value = false
   }
-}
-function openChat(parcelId: string, waybillNo?: string) {
-  chatParcelId.value = parcelId
-  chatWaybill.value = waybillNo ?? ''
-  chatOpen.value = true
 }
 // 倒序时间轴：最新节点置顶（对标商用查件页）
 const timelineDesc = computed(() => [...(detail.value?.timeline ?? [])].reverse())
@@ -358,18 +349,10 @@ function logout() {
         <span v-for="i in 3" :key="i" class="skeleton skeleton-card" />
       </div>
 
-      <Transition name="overlay">
-        <button v-if="chatOpen" type="button" class="drawer-overlay" aria-label="关闭客服" @click="chatOpen = false" />
-      </Transition>
-      <Transition name="drawer">
-        <AiChatPanel v-if="chatOpen" :parcel-id="chatParcelId" :waybill-no="chatWaybill" @close="chatOpen = false" />
-      </Transition>
-
       <!-- 包裹详情 + 纵向物流详情 -->
       <template v-if="detail">
         <div class="detail-nav">
           <button type="button" class="back-btn" :disabled="busy" @click="closeParcel">← 返回包裹列表</button>
-          <button type="button" class="chat-entry" @click="openChat(detail.parcelId, detail.waybillNo)">AI 客服</button>
         </div>
 
         <div class="detail-card">
@@ -691,8 +674,6 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 .skeleton-stack { display: grid; gap: 8px; }
 .skeleton-list { display: grid; gap: 10px; }
 .detail-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.chat-entry { min-height: 36px; padding: 5px 12px; color: var(--c-violet-strong); border-color: var(--c-violet-line); background: var(--c-violet-soft); font-weight: 600; }
-.chat-entry:hover { border-color: var(--c-violet); }
 .preference-options { display: grid; gap: 8px; }
 .preference-option {
   display: flex;

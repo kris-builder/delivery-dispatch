@@ -284,7 +284,7 @@ test('包裹详情渲染已授权的真实信息、取件码及人工核验分�
   }
   const Shell = { inheritAttrs: false, render() { return this.$slots.default() } }
   const Empty = { render: () => null }
-  const components = { PhoneShell: Shell, DeliveryOutcomePanel: Empty, ToastHost: Empty, TechDetails: Shell, AiChatPanel: Empty }
+  const components = { PhoneShell: Shell, DeliveryOutcomePanel: Empty, ToastHost: Empty, TechDetails: Shell }
   const readyHtml = await renderTemplate('RecipientPage.vue', state, components)
   assert.doesNotMatch(readyHtml, /parcelId：|技术详情（调试）/)
   for (const expected of ['000031', '复制取件码', '测试收件人', '100****0037', '测试路 12 号', '驿站分拣员 徐**']) {
@@ -308,7 +308,7 @@ test('收件页按履约状态加载取件码并用服务端保存结果回显�
   const panel = scope.run(() => setupPanel('RecipientPage.vue', {
     vue: { ...vue, onMounted: () => {} }, './api': api, './parcelBoard': parcelBoard,
     './deliveryOutcomeApi': { startOutcomeRefresh: () => () => {} }, './demoData': {}, './toast': { notify() {} },
-    './DeliveryOutcomePanel.vue': {}, './ToastHost.vue': {}, './PhoneShell.vue': {}, './AiChatPanel.vue': {},
+    './DeliveryOutcomePanel.vue': {}, './ToastHost.vue': {}, './PhoneShell.vue': {},
     './TechDetails.vue': {}, './recipientApi': recipientApi,
   }))
   const readyEvent = { eventType: 'STATION_PICKUP_READY', occurredAt: '2026-12-08T18:00:00+08:00' }
