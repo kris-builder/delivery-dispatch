@@ -140,8 +140,12 @@ class CourierTripLifecycle {
                             && (expectedReceivedEventId == null || tp.receivedEventId() == expectedReceivedEventId))
                     .findFirst()
                     .orElseThrow(CourierTripLifecycle::loadReturnStateConflict);
-        } else {
+        } else if (tripParcels.size() == 1) {
             target = tripParcels.getFirst();
+        } else {
+            // 同一趟存在多条领件明细（回库后再领）时，无明细标识无法判定目标，
+            // 拒绝默认选最新，避免延迟到达的旧请求误退新领件。
+            throw loadReturnStateConflict();
         }
         if (target.closedEventId() != null) {
             boolean hasActiveTripParcel = jdbc.sql("""
