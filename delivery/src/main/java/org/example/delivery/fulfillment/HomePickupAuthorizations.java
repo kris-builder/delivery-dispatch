@@ -97,7 +97,7 @@ public class HomePickupAuthorizations {
         var shift = jdbc.sql("""
                 SELECT s.id, s.ends_at FROM duty_shift s
                 JOIN shift_member m ON m.shift_id = s.id AND m.worker_id = :worker AND m.duty_status = 'ON_DUTY'
-                WHERE s.unit_id = :unit AND s.service_date = :day AND s.starts_at <= :now AND s.ends_at > :now
+                WHERE s.unit_id = :unit AND s.service_date = :day AND s.ends_at > :now
                 ORDER BY s.starts_at, s.ends_at, s.id LIMIT 1 FOR SHARE OF s, m
                 """).param("worker", workerId).param("unit", unit).param("day", now.toLocalDate()).param("now", now)
                 .query((row, i) -> new ActiveShift(row.getLong(1), row.getObject(2, LocalDateTime.class))).optional();

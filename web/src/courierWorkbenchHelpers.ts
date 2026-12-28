@@ -107,6 +107,16 @@ export interface LoadReturnResult {
   receivedEventId: string
   closedEventId: string
   pickedUpCount: number
+  reasonCode?: 'LOAD_RETURN' | 'DEFER_NEXT_DAY' | string
+}
+
+export interface PendingDeferConfirmation {
+  tripId: string
+  parcelId: string
+  waybillNo: string
+  key: string
+  note: string
+  verifying: boolean
 }
 
 export interface LoadReturnOperation {
@@ -252,6 +262,12 @@ export function formatPickupOutcome(result: PickupResult, verified = false): str
 
 export function formatLoadReturnOutcome(result: LoadReturnResult, verified = false): string {
   const prefix = verified ? '已查证生效 · ' : ''
+  if (result.reasonCode === 'DEFER_NEXT_DAY') {
+    if (result.status === 'ALREADY_LOAD_RETURNED') {
+      return `${prefix}已标记留仓次日派（重复提交未重复扣减）`
+    }
+    return `${prefix}已留仓次日派 · 实物已回交网点`
+  }
   if (result.status === 'ALREADY_LOAD_RETURNED') {
     return `${prefix}已回库（未出库 · 重复复扫未重复扣减）`
   }

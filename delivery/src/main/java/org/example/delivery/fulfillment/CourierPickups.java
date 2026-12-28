@@ -115,7 +115,12 @@ public class CourierPickups {
     }
 
     public LoadReturnOperation loadReturn(EmployeePrincipal employee, long tripId, JsonNode waybillNode, String key) {
-        return lifecycle.loadReturn(employee, tripId, waybillNode, key);
+        return lifecycle.loadReturn(employee, tripId, waybillNode, null, key);
+    }
+
+    public LoadReturnOperation loadReturn(EmployeePrincipal employee, long tripId, JsonNode waybillNode,
+                                          JsonNode reasonNode, String key) {
+        return lifecycle.loadReturn(employee, tripId, waybillNode, reasonNode, key);
     }
 
     public TripClosureOperation closeTrip(EmployeePrincipal employee, long tripId,
@@ -484,7 +489,8 @@ public class CourierPickups {
                                    Area area, String parcelStage, String holderKind, String holderUnitId,
                                    String parcelVersion, String authorizationStatus, String authorizationVersion,
                                    boolean authorizationRestored, OffsetDateTime returnedAt, String returnedBy,
-                                   String receivedEventId, String closedEventId, int pickedUpCount) {}
+                                   String receivedEventId, String closedEventId, int pickedUpCount,
+                                   String reasonCode) {}
     public record LoadReturnOperation(int status, LoadReturnResult result) {}
     public record TripClosureResult(String status, String tripId, String originUnitId, String workerId,
                                     String shiftId, String shiftCode, OffsetDateTime openedAt,
