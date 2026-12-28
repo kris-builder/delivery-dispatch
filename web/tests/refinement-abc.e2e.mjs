@@ -148,7 +148,7 @@ async function courierPickupAll(courier, bills) {
     const input = courier.getByTestId('pickup-scan-input')
     await input.fill(bill)
     await waitPost(courier, '/me/pickups', () => input.press('Enter'), 201)
-    await row(courier, bill).getByRole('button', { name: '确认交给收件人' }).waitFor()
+    await row(courier, bill).getByRole('button', { name: '确认送达' }).waitFor()
   }
   await courier.getByTestId('stop-scan-btn').click()
 }
@@ -178,7 +178,7 @@ try {
   // Sign first 2 parcels as SELF -> 1 remaining, no manual closure button exists.
   for (let i = 0; i < 2; i++) {
     const item = row(courier, batchA.bills[i])
-    const res = await waitPost(courier, '/delivery-results', () => button(item, '确认交给收件人').click())
+    const res = await waitPost(courier, '/delivery-results', () => button(item, '确认送达').click())
     assert.equal(res.signType, 'SELF')
     await item.locator('.signoff-btn').waitFor({ state: 'detached' })
   }
@@ -187,6 +187,7 @@ try {
 
   // Upload synthetic PNG proof on 3rd parcel & sign as FAMILY -> auto-closes, 0 remaining, processed still visible.
   const itemA3 = row(courier, batchA.bills[2])
+  await itemA3.getByText('代收或加凭证').click()
   const uploadRes = await waitPost(courier, '/proof', async () => {
     await itemA3.locator('input[type="file"]').setInputFiles(await sampleReceipt(courier, batchA.bills[2]))
   }, 200)
@@ -216,8 +217,8 @@ try {
   await button(zhang, new RegExp(batchA.bills[2])).waitFor()
   assert.equal(await button(zhang, new RegExp(batchA.bills[1])).count(), 0)
   await button(zhang, new RegExp(batchA.bills[2])).click()
-  await zhang.locator('.eta-panel').getByText(/家人代收/).waitFor()
-  await zhang.locator('.eta-panel').getByText('查看签收凭证').waitFor()
+  await zhang.locator('.outcome-panel').getByText(/家人代收/).waitFor()
+  await zhang.locator('.outcome-panel').getByText('查看签收凭证').waitFor()
   const zhangProofResp = await zhang.request.get(`/api/v1/me/parcels/${parcelA3Id}/proof`)
   assert.equal(zhangProofResp.status(), 200)
   evidence.scenarioA.zhangProofHttp = zhangProofResp.status()
@@ -271,7 +272,7 @@ try {
   await filter.clear()
   await courier.getByTestId('toggle-batch-mode').click()
   const second = row(courier, batchB.bills[1])
-  await waitPost(courier, '/delivery-results', () => button(second, '确认交给收件人').click())
+  await waitPost(courier, '/delivery-results', () => button(second, '确认送达').click())
   await second.locator('.signoff-btn').waitFor({ state: 'detached' })
 
   // Register delivery failure on 3rd parcel
@@ -360,7 +361,7 @@ try {
 
     // Courier signs billC1 while Outbox relay is paused
     const itemC1 = row(courier, billC1)
-    await waitPost(courier, '/delivery-results', () => button(itemC1, '确认交给收件人').click(), 200)
+    await waitPost(courier, '/delivery-results', () => button(itemC1, '确认送达').click(), 200)
 
     // Verify fulfillment committed, outbox_event PENDING, and 0 delivery fees so far
     const outboxRow = sql(`SELECT id, status FROM outbox_event WHERE waybill_no='${billC1}' AND event_type='PARCEL_DELIVERED' ORDER BY id DESC LIMIT 1`)

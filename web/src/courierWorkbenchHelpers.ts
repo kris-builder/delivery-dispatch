@@ -50,6 +50,7 @@ export interface TripParcelItem {
   attemptCount: number
   outcome: string | null
   signType: 'SELF' | 'FAMILY' | 'GUARD' | null
+  recipientPhone?: string | null
 }
 
 export interface TripDetail {
@@ -221,28 +222,35 @@ export async function verifyOperationReceipt<T>(
   notFoundNote: string,
   networkNote: string,
 ): Promise<VerifyReceiptOutcome<T>> {
-  try {
-    const operation = await requestJson<T>(
-      `/operations/${command}/${encodeURIComponent(key)}`,
-      { signal: AbortSignal.timeout(8000) },
-    )
-    return { kind: 'committed', operation }
-  } catch (reason) {
-    if (reason instanceof ApiError && reason.status === 401) {
-      return { kind: 'unauthorized' }
+  // 网络抖动时自动重试查证（同一操作键幂等），避免让配送员手工反复点「查证」。
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const operation = await requestJson<T>(
+        `/operations/${command}/${encodeURIComponent(key)}`,
+        { signal: AbortSignal.timeout(8000) },
+      )
+      return { kind: 'committed', operation }
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) {
+        return { kind: 'unauthorized' }
+      }
+      if (reason instanceof ApiError && reason.status === 404) {
+        return { kind: 'unverified', note: notFoundNote }
+      }
+      if (reason instanceof ApiError) {
+        return { kind: 'unverified', note: reason.message }
+      }
+      if (attempt < 2) {
+        await new Promise(resolve => setTimeout(resolve, 700 * (attempt + 1)))
+        continue
+      }
+      return { kind: 'unverified', note: networkNote }
     }
-    if (reason instanceof ApiError && reason.status === 404) {
-      return { kind: 'unverified', note: notFoundNote }
-    }
-    if (reason instanceof ApiError) {
-      return { kind: 'unverified', note: reason.message }
-    }
-    return { kind: 'unverified', note: networkNote }
   }
 }
 
 export function formatPickupOutcome(result: PickupResult, verified = false): string {
-  const prefix = verified ? '已查证生效 · ' : ''
+  const prefix = verified ? '已确认 · ' : ''
   if (result.status === 'ALREADY_PICKED_UP') {
     return `${prefix}已在派送清单（重复扫码未重复计件）`
   }
@@ -250,7 +258,7 @@ export function formatPickupOutcome(result: PickupResult, verified = false): str
 }
 
 export function formatLoadReturnOutcome(result: LoadReturnResult, verified = false): string {
-  const prefix = verified ? '已查证生效 · ' : ''
+  const prefix = verified ? '已确认 · ' : ''
   if (result.reasonCode === 'DEFER_NEXT_DAY') {
     if (result.status === 'ALREADY_LOAD_RETURNED') {
       return `${prefix}已标记明日再派（重复提交未重复扣减）`

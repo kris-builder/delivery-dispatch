@@ -3,6 +3,10 @@ import { ApiError, postJson, postMultipart } from './api'
 export const failureReasons = [
   { code: 'RECIPIENT_UNREACHABLE', label: '到场后联系不上收件人' },
   { code: 'ACCESS_BLOCKED', label: '到场后门禁阻拦' },
+  { code: 'RECIPIENT_REFUSED', label: '收件人拒收' },
+  { code: 'WRONG_PHONE', label: '电话错误，无法联系' },
+  { code: 'WRONG_ADDRESS', label: '地址错误，无法投递' },
+  { code: 'RECIPIENT_REQUESTED_STATION', label: '收件人口头要求驿站自取' },
 ] as const
 
 export type FailureReason = typeof failureReasons[number]['code']

@@ -132,7 +132,7 @@ async function runBatch(recipient, login) {
     const input = courier.getByTestId('pickup-scan-input')
     await input.fill(bill)
     await post(courier, '/me/pickups', () => input.press('Enter'), 201)
-    await row(courier, bill).getByRole('button', { name: '确认交给收件人' }).waitFor()
+    await row(courier, bill).getByRole('button', { name: '确认送达' }).waitFor()
   }
   await courier.getByTestId('stop-scan-btn').click()
   await button(dispatcher, '刷新批次').click()
@@ -146,10 +146,11 @@ async function runBatch(recipient, login) {
       await dispatcher.getByText('已签收 2 / 3').waitFor()
       await progress.screenshot({ path: output + '/' + batch.sourceBatchNo + '-partial.png' })
       assert.equal(await courier.getByTestId('close-trip-btn').count(), 0)
+      await item.getByText('代收或加凭证').click()
       await item.getByLabel('签收类型').selectOption('FAMILY')
     }
     const result = await post(courier, '/delivery-results',
-      () => button(item, i === 2 ? '确认代收' : '确认交给收件人').click())
+      () => button(item, i === 2 ? '确认代收' : '确认送达').click())
     assert.equal(result.signType, i === 2 ? 'FAMILY' : 'SELF')
     await item.locator('.signoff-btn').waitFor({ state: 'detached' })
   }
@@ -166,9 +167,9 @@ async function runBatch(recipient, login) {
   await button(recipient, new RegExp(bills[2])).waitFor()
   assert.equal(await button(recipient, new RegExp(bills[1])).count(), 0)
   await button(recipient, new RegExp(bills[2])).click()
-  await recipient.locator('.eta-panel').getByText(/家人代收/).waitFor()
+  await recipient.locator('.outcome-panel').getByText(/家人代收/).waitFor()
   await recipient.locator('.v-timeline').getByText('家人代收', { exact: true }).waitFor()
-  await recipient.locator('.eta-panel').screenshot({ path: output + '/' + batch.sourceBatchNo + '-receipt.png' })
+  await recipient.locator('.outcome-panel').screenshot({ path: output + '/' + batch.sourceBatchNo + '-receipt.png' })
   const billList = bills.map(bill => "'" + bill + "'").join(',')
   assert.equal(sql(`SELECT COUNT(*) FROM inbound_receipt r JOIN parcel p ON p.id=r.parcel_id
     JOIN sort_credit sc ON sc.receipt_id=r.id AND sc.void_event_id IS NULL

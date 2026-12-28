@@ -120,6 +120,7 @@ class CourierPickupQueries {
                        p.address_area_id, p.address_area_name,
                        ag.method AS delivery_method, ag.home_address,
                        p.stage, e.occurred_at AS picked_up_at, tp.received_event_id,
+                       p.recipient_phone,
                        (SELECT COUNT(*) FROM delivery_attempt da WHERE da.parcel_id = p.id
                         AND da.agreement_id = ag.id AND da.counts_as_attempt) AS attempt_count
                 FROM trip_parcel tp
@@ -150,7 +151,8 @@ class CourierPickupQueries {
                             BeijingTime.fromDatabase(row.getObject("picked_up_at", LocalDateTime.class)),
                             row.getString("received_event_id"),
                             row.getInt("attempt_count"),
-                            null, row.getString("trip_id"), null);
+                            null, row.getString("trip_id"), null,
+                            row.getString("recipient_phone"));
                 }).list();
 
         var rawProcessed = jdbc.sql("""
@@ -187,7 +189,8 @@ class CourierPickupQueries {
                             BeijingTime.fromDatabase(row.getObject("picked_up_at", LocalDateTime.class)),
                             row.getString("received_event_id"),
                             row.getInt("attempt_count"),
-                            row.getString("outcome"), row.getString("trip_id"), row.getString("sign_type"));
+                            row.getString("outcome"), row.getString("trip_id"), row.getString("sign_type"),
+                            null);
                 }).list();
 
         var activeParcelIds = new HashSet<String>();

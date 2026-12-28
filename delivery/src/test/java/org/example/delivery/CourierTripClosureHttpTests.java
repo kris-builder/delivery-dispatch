@@ -1328,6 +1328,47 @@ class CourierTripClosureHttpTests {
                 """).param("id", tripId).query().singleRow();
     }
 
+    @Test
+    void acceptsExpandedFailureReasonsAndExposesRecipientPhoneForHeldParcels() throws Exception {
+        var codes = List.of("RECIPIENT_REFUSED", "WRONG_PHONE", "WRONG_ADDRESS", "RECIPIENT_REQUESTED_STATION");
+        var parcels = new java.util.ArrayList<Map<String, String>>();
+        for (int i = 0; i < codes.size(); i++) {
+            String wb = "00072609999" + (5 + i);
+            parcels.add(Map.of("waybillNo", wb, "street", "江岸关趟街", "community", "关趟东区小区"));
+        }
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, parcels);
+        for (int i = 0; i < codes.size(); i++) {
+            jdbc.sql("UPDATE parcel SET recipient_phone = :p WHERE waybill_no = :w")
+                    .param("p", "1390000222" + i).param("w", "00072609999" + (5 + i)).update();
+        }
+        try (var chen = login(port, "tc-chen-acc")) {
+            var heldPhones = new java.util.HashMap<String, String>();
+            for (int i = 0; i < codes.size(); i++) {
+                String wb = "00072609999" + (5 + i);
+                var pickup = expect(201, chen.post(PICKUPS, Map.of("waybillNo", wb), chen.csrf(), "b2-pick-" + i));
+                heldPhones.put(pickup.path("parcelId").asText(), "1390000222" + i);
+            }
+            // 实际在持的趟次件暴露收件人电话，供配送员一键拨号。
+            var items = expect(200, chen.get(CURRENT_TRIP)).path("trip").path("items");
+            for (var item : items) {
+                String pid = item.path("parcelId").asText();
+                if (heldPhones.containsKey(pid)) {
+                    assertEquals(heldPhones.get(pid), item.path("recipientPhone").asText());
+                }
+            }
+            for (int i = 0; i < codes.size(); i++) {
+                String wb = "00072609999" + (5 + i);
+                String pid = expect(200, chen.get(CURRENT_TRIP)).path("trip").path("items").valueStream()
+                        .filter(it -> wb.equals(it.path("waybillNo").asText()))
+                        .findFirst().orElseThrow().path("parcelId").asText();
+                expect(200, chen.post("/staff/parcels/" + pid + "/delivery-attempts",
+                        Map.of("reasonCode", codes.get(i)), chen.csrf(), "b2-fail-" + i));
+                assertEquals(codes.get(i), jdbc.sql("SELECT reason_code FROM delivery_attempt WHERE parcel_id = :p ORDER BY id DESC LIMIT 1")
+                        .param("p", Long.parseLong(pid)).query(String.class).single());
+            }
+        }
+    }
+
     private JsonNode releaseParcels(String networkCode, String dispatcherName, String operatorName,
                                     String shiftId, List<Map<String, String>> parcels) throws Exception {
         int id = seq.getAndIncrement();

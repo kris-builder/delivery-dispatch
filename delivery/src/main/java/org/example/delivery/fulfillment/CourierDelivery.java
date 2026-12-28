@@ -22,7 +22,9 @@ import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class CourierDelivery {
-    private static final Set<String> FAILURE_REASONS = Set.of("RECIPIENT_UNREACHABLE", "ACCESS_BLOCKED");
+    private static final Set<String> FAILURE_REASONS = Set.of(
+            "RECIPIENT_UNREACHABLE", "ACCESS_BLOCKED", "RECIPIENT_REFUSED",
+            "WRONG_PHONE", "WRONG_ADDRESS", "RECIPIENT_REQUESTED_STATION");
 
     private final OutboxEventService outbox;
     private final JdbcClient jdbc;

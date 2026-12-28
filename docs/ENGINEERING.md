@@ -57,7 +57,7 @@
 | 内部查件 | `GET /staff/parcels?waybillNo=…`、`GET /staff/parcels/{parcelId}` | 在授权单位内按完整运单号查件，列表式入口返回字符串 parcelId。明细展示状态、当前保管和有权看到的履约时间线。 |
 | 计划 | `GET /staff/delivery-plans/eligible-shifts`、`POST /staff/delivery-plans`、`GET /staff/delivery-plans/{planId}`、`PATCH /staff/delivery-plans/{planId}`、`GET /staff/delivery-plans/{id}/support-workers` | 查可用班次、生成草案、查草案分组、显式调整条目及查支援配送员列表。 |
 | 计划 | `POST /staff/delivery-plans/{planId}/releases`、`POST /staff/delivery-plans/{planId}/revocations` | 本网点调度发布时原子建立授权并推进版本。撤销提交 `Idempotency-Key` 与字符串 `expectedVersion`，整批撤销归属该计划的现行直派授权，有件处于出站占用或版本冲突时整批拒绝。成功 `200` 返回 `planId`、`planVersion`、`status`、`revokedCount`、`revokedAt`。 |
-| 配送 | `GET /staff/me/pickup-items`、`GET /staff/me/delivery-trips/current` | 网点配送员查本人有效候领与当前实际趟次。 |
+| 配送 | `GET /staff/me/pickup-items`、`GET /staff/me/delivery-trips/current` | 网点配送员查本人有效候领与当前实际趟次。当前趟次中本人实际在持的件附带 `recipientPhone` 供一键拨号；候领清单与已处理件不返回电话。 |
 | 配送 | `POST /staff/me/pickups`、`POST /staff/delivery-trips/{tripId}/load-returns` | 连续领件提交运单号与已见授权版本，首件成功时返回新趟次。复扫回库返回实领数和实物状态。 |
 | 配送 | `POST /staff/parcels/{parcelId}/delivery-attempts`、`POST /staff/parcels/{parcelId}/delivery-results`、`POST /staff/parcels/{parcelId}/station-returns`、`POST /staff/station-returns` | 登记实际尝试、交付结果及网点返站收回（支持按 `parcelId` 与按 `waybillNo` 扫码两种入口）。失败待返站保留原持有人。 |
 | 配送 | `POST /staff/scan-events/batch-sync` | 网点配送员提交 `{events: [{clientEventId, waybillNo, action, occurredAt, payload}]}`，按输入顺序逐条提交。返回 `200 {accepted, rejected: [{clientEventId, code, message}]}`，`accepted` 为成功的 ID 数组。 |
@@ -78,7 +78,7 @@
 | 收件人 | `PUT /recipient/preferences` | 收件人提交 `{parcelId, homeOnly}`，`parcelId` 为十进制字符串，`homeOnly` 为布尔值。成功 `200` 返回同形对象，`GET /me/parcels/{parcelId}` 同步返回 `homeOnly`。不存在或越权均返回同构 `404 RESOURCE_NOT_FOUND`。 |
 | AI 客服 | `POST /me/parcels/{parcelId}/support-messages` | 咨询绑定已授权运单。后端只读工具再次核对归属，返回可核实事实或取件信息。模型不可用时仍可查件及联系人工。 |
 
-配送员的三个批量写入口使用员工会话与 CSRF，每次 1–100 条。离线 `action` 支持 `PICKUP`、`SIGNOFF`、`FAILURE`，`occurredAt` 使用带 `+08:00` 的 ISO 8601 时间。领件可在 `payload` 中传 `expectedAuthorizationVersion`，问题件须传 `reasonCode`（`RECIPIENT_UNREACHABLE` 或 `ACCESS_BLOCKED`）。在线批量问题件使用相同原因。逐票业务拒绝不影响其余条目。网络中断、超时或服务端返回 500 时，提交结果可能部分已落库，重试须沿用原 `clientEventId` 和该条原始内容。已提交的同 ID 同内容重放只返回原结果，同 ID 换参按条返回 `IDEMPOTENCY_KEY_REUSED`。
+配送员的三个批量写入口使用员工会话与 CSRF，每次 1–100 条。离线 `action` 支持 `PICKUP`、`SIGNOFF`、`FAILURE`，`occurredAt` 使用带 `+08:00` 的 ISO 8601 时间。领件可在 `payload` 中传 `expectedAuthorizationVersion`，问题件须传 `reasonCode`（`RECIPIENT_UNREACHABLE` 联系不上、`ACCESS_BLOCKED` 门禁受阻、`RECIPIENT_REFUSED` 收件人拒收、`WRONG_PHONE` 电话错误、`WRONG_ADDRESS` 地址错误、`RECIPIENT_REQUESTED_STATION` 收件人口头要求驿站自取）。在线批量问题件使用相同原因。逐票业务拒绝不影响其余条目。网络中断、超时或服务端返回 500 时，提交结果可能部分已落库，重试须沿用原 `clientEventId` 和该条原始内容。已提交的同 ID 同内容重放只返回原结果，同 ID 换参按条返回 `IDEMPOTENCY_KEY_REUSED`。
 
 实际交付查询只读。员工单票响应含 `parcelStage` 与 `actualDelivery{deliveredAt, kind, destination, signType?, proofUrl?, proofRegistered}`；未完成交接时 `actualDelivery` 为空，凭证链接仅对有权限的员工返回。收件人详情在完成本人归属校验后返回同构 `actualDelivery`（不含员工凭证入口）。系统不返回预计送达时段；在途催件以实际进度和「以实际交接为准」说明。收件人越权与不存在维持同构 404。
 

@@ -144,7 +144,7 @@ test('候领按交接区分组，连续扫码保留前导零并保持输入框�
   assert.match(panel.scanHistory.value[1].message, /领件成功/)
 })
 
-test('领件超时后展示结果待确认，先查证回执未命中再用原操作标识重试', async () => {
+test('领件超时后展示结果待确认，先确认结果未命中再重试', async () => {
   const posts = []
   const verifiedKeys = []
   let failOnce = true
@@ -219,7 +219,7 @@ test('领件超时后展示结果待确认，先查证回执未命中再用原�
   assert.equal(verifiedKeys.length, 1)
   assert.equal(verifiedKeys[0], '/operations/COURIER_PICKUP/' + encodeURIComponent(originalKey))
   assert.ok(panel.pendingConfirmation.value)
-  assert.match(panel.pendingConfirmation.value.note, /未查到已提交回执/)
+  assert.match(panel.pendingConfirmation.value.note, /未查到已提交结果/)
 
   panel.retryPendingScan()
   await flushAsync()
@@ -233,7 +233,7 @@ test('领件超时后展示结果待确认，先查证回执未命中再用原�
   assert.match(panel.scanHistory.value[0].message, /领件成功/)
 })
 
-test('领件超时但服务端已提交时，查证回执直接确认并继续后续队列', async () => {
+test('领件超时但服务端已提交时，确认结果直接确认并继续后续队列', async () => {
   const posts = []
 
   const panel = loadPanel({
@@ -297,7 +297,7 @@ test('领件超时但服务端已提交时，查证回执直接确认并继续�
   assert.equal(panel.scanHistory.value[0].waybillNo, '000999999999')
   assert.equal(panel.scanHistory.value[0].errorCode, 'PICKUP_NOT_AUTHORIZED')
   assert.equal(panel.scanHistory.value[1].waybillNo, '000726050010')
-  assert.match(panel.scanHistory.value[1].message, /已查证生效/)
+  assert.match(panel.scanHistory.value[1].message, /已确认/)
 })
 
 test('第 2 页扫掉最后 1 条后自动修正到第 1 页并加载有效候领', async () => {
@@ -672,7 +672,7 @@ test('进入装车回库模式复扫保留前导零并保持焦点，回库与�
   assert.match(panel.scanHistory.value[0].message, /重复/)
 })
 
-test('回库超时后查证回执 COURIER_LOAD_RETURN 未命中再用原操作标识重试，查证命中则继续队列', async () => {
+test('回库超时后确认结果 COURIER_LOAD_RETURN 未命中再重试，确认命中则继续队列', async () => {
   const posts = []
   const verifiedPaths = []
   let failOnce = true
@@ -800,7 +800,7 @@ test('回库超时后查证回执 COURIER_LOAD_RETURN 未命中再用原操作�
   await panel.verifyPendingScan()
   await flushAsync()
   assert.equal(panel.pendingConfirmation.value, null)
-  assert.match(panel.scanHistory.value[0].message, /已查证生效/)
+  assert.match(panel.scanHistory.value[0].message, /已确认/)
 })
 
 test('派送中多选「已交回，明日再派」逐票展示成功、失败与待确认，并仅对未确认票用原键查证或重试', async () => {
@@ -1065,7 +1065,7 @@ test('投递登记冲突后收起表单并在后台刷新当前趟次', async ()
   assert.equal(panel.deliveryFeedback.value, '包裹状态已变化。')
 })
 
-test('返站扫码挂载时不抢焦，超时后原键重试并恢复扫码', async () => {
+test('返站扫码挂载时不抢焦，超时后重试并恢复扫码', async () => {
   const posts = []
   const mounted = []
   const panel = loadPanel({

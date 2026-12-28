@@ -443,7 +443,7 @@ async function submitBatch(operation: BatchOperation) {
         })
       }
     } else {
-      batchError.value = `${retryableFailureNote(reason)} 请点击「重试原批次」复用原操作标识。`
+      batchError.value = `${retryableFailureNote(reason)} 请点击「重试原批次」。`
     }
   } finally {
     batchBusy.value = false
@@ -548,8 +548,8 @@ async function verifyBatchDeferEntry(entry: BatchDeferResultEntry) {
     const outcome = await verifyOperationReceipt<LoadReturnOperation>(
       'COURIER_LOAD_RETURN',
       entry.key,
-      '未查到已提交回执，请使用原操作标识重试。',
-      '查证回执时网络异常，可再次查证或原键重试。',
+      '未查到已提交结果，请重试。',
+      '网络异常，结果待确认，请重试。',
     )
     if (outcome.kind === 'unauthorized') {
       emit('sessionExpired')
@@ -619,13 +619,27 @@ async function submitDelivery(submission: DeliverySubmission) {
   sendingDelivery.value = true
   deliveryFeedback.value = ''
   try {
-    const result = await recordDelivery(
-      submission.parcelId,
-      submission.reason,
-      submission.key,
-      submission.signType,
-      submission.proofUrl,
-    )
+    let result: { waybillNo: string }
+    try {
+      result = await recordDelivery(
+        submission.parcelId,
+        submission.reason,
+        submission.key,
+        submission.signType,
+        submission.proofUrl,
+      )
+    } catch (first) {
+      // 网络抖动自动重试一次（同一操作键幂等），仍失败才交给配送员手动重试。
+      if (!needsDeliveryRetry(first)) throw first
+      await new Promise(resolve => setTimeout(resolve, 600))
+      result = await recordDelivery(
+        submission.parcelId,
+        submission.reason,
+        submission.key,
+        submission.signType,
+        submission.proofUrl,
+      )
+    }
     pendingDelivery.value = null
     failureDraft.value = null
     delete proofKeys.value[submission.parcelId]
@@ -779,8 +793,8 @@ async function verifyPendingDefer() {
     const outcome = await verifyOperationReceipt<LoadReturnOperation>(
       'COURIER_LOAD_RETURN',
       pending.key,
-      '未查到已提交留仓回执，结果待确认，请使用原操作标识重试。',
-      '查证留仓回执时网络异常，可再次查证或使用原操作标识重试。',
+      '未查到已提交结果，请重试。',
+      '网络异常，结果待确认，请重试。',
     )
     if (outcome.kind === 'unauthorized') {
       emit('sessionExpired')
@@ -1106,8 +1120,8 @@ async function verifyPendingScan() {
     const outcome = await verifyOperationReceipt<PickupOperation | LoadReturnOperation>(
       command,
       pending.scan.key,
-      '未查到已提交回执，结果待确认，请使用原操作标识重试。',
-      '查证回执时网络异常，可再次查证或使用原操作标识重试。',
+      '未查到已提交结果，请重试。',
+      '网络异常，结果待确认，请重试。',
     )
     if (outcome.kind === 'unauthorized') {
       emit('sessionExpired')
@@ -1221,7 +1235,6 @@ function goToPage(nextPage: number) {
       <p class="error">
         明日再派运单 <code>{{ pendingDefer.waybillNo }}</code> 结果待确认：{{ pendingDefer.note }}
       </p>
-      <p class="op-key">原操作标识：<code>{{ pendingDefer.key }}</code></p>
       <div class="pending-actions">
         <button
           type="button"
@@ -1229,7 +1242,7 @@ function goToPage(nextPage: number) {
           :disabled="pendingDefer.verifying || !!deferringParcelId"
           @click="verifyPendingDefer"
         >
-          {{ pendingDefer.verifying ? '正在查证…' : '查证回执' }}
+          {{ pendingDefer.verifying ? '正在确认…' : '确认结果' }}
         </button>
         <button
           type="button"
@@ -1237,7 +1250,7 @@ function goToPage(nextPage: number) {
           :disabled="pendingDefer.verifying || !!deferringParcelId"
           @click="retryPendingDefer"
         >
-          原键重试
+          重试
         </button>
       </div>
     </div>
@@ -1254,7 +1267,7 @@ function goToPage(nextPage: number) {
             data-testid="scan-mode-badge"
           >
             <template v-if="scanMode === 'pickup'">领件扫码模式 · 就绪</template>
-            <template v-else-if="scanMode === 'load_return'">装车回库模式 · 复扫恢复未出库</template>
+            <template v-else-if="scanMode === 'load_return'">回库复扫 · 扫已领件恢复未出库</template>
             <template v-else>未开启扫码模式</template>
           </span>
           <div class="mode-actions">
@@ -1282,7 +1295,7 @@ function goToPage(nextPage: number) {
               :disabled="loading || !unsettledOutForDeliveryCount"
               @click="startLoadReturnScanning"
             >
-              进入回库模式
+              回库复扫
             </button>
             <button v-if="scanning" type="button" data-testid="stop-scan-btn" @click="stopScanning">退出扫码</button>
           </div>
@@ -1354,7 +1367,6 @@ function goToPage(nextPage: number) {
           {{ pendingConfirmation.scan.mode === 'load_return' ? '回库' : '领件' }}运单
           <code>{{ pendingConfirmation.scan.waybillNo }}</code> 结果待确认：{{ pendingConfirmation.note }}
         </p>
-        <p class="op-key">原操作标识：<code>{{ pendingConfirmation.scan.key }}</code></p>
         <div class="pending-actions">
           <button
             type="button"
@@ -1362,7 +1374,7 @@ function goToPage(nextPage: number) {
             :disabled="pendingConfirmation.verifying || sending"
             @click="verifyPendingScan"
           >
-            {{ pendingConfirmation.verifying ? '正在查证…' : '查证回执' }}
+            {{ pendingConfirmation.verifying ? '正在确认…' : '确认结果' }}
           </button>
           <button
             type="button"
@@ -1370,7 +1382,7 @@ function goToPage(nextPage: number) {
             :disabled="pendingConfirmation.verifying || sending"
             @click="retryPendingScan"
           >
-            原键重试
+            重试
           </button>
         </div>
       </div>
@@ -1425,8 +1437,7 @@ function goToPage(nextPage: number) {
                 </div>
                 <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
                 <p class="meta">
-                  有效期至 <time :datetime="item.validUntil">{{ stationTime.format(item.validUntil) }}</time>
-                  · 授权版本 {{ item.authorizationVersion }}
+                  可领至 <time :datetime="item.validUntil">{{ stationTime.format(item.validUntil) }}</time>
                 </p>
               </li>
           </ul>
@@ -1571,10 +1582,10 @@ function goToPage(nextPage: number) {
           <p class="meta">{{ entry.message }}</p>
           <div v-if="entry.status === 'unconfirmed'" class="pending-actions">
             <button type="button" data-testid="batch-defer-verify-btn" :disabled="entry.verifying || batchBusy" @click="verifyBatchDeferEntry(entry)">
-              {{ entry.verifying ? '正在查证…' : '查证回执' }}
+              {{ entry.verifying ? '正在确认…' : '确认结果' }}
             </button>
             <button type="button" data-testid="batch-defer-retry-btn" :disabled="entry.verifying || batchBusy" @click="retryBatchDeferEntry(entry)">
-              原键重试
+              重试
             </button>
           </div>
         </li>
@@ -1640,35 +1651,39 @@ function goToPage(nextPage: number) {
           <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
           <p class="meta">
             接手时间 <time :datetime="item.pickedUpAt">{{ stationTime.format(item.pickedUpAt) }}</time>
-            · 有效投递尝试 {{ item.attemptCount }} 次
+            · 已尝试 {{ item.attemptCount }} 次
+            <a v-if="item.recipientPhone" class="tel-link" :href="'tel:' + item.recipientPhone" data-testid="recipient-tel">拨打收件人</a>
           </p>
           <p v-if="batchFailedByParcel[item.parcelId]" class="error" role="alert">
             批量失败：{{ batchFailedByParcel[item.parcelId] }}
           </p>
           <div v-if="!batchMode && group.key === 'OUT_FOR_DELIVERY' && item.deliveryMethod === 'HOME'" class="mode-actions">
-            <label>签收类型
-              <select v-model="signTypes[item.parcelId]" :disabled="sendingDelivery || !!pendingDelivery">
-                <option :value="undefined">本人签收</option>
-                <option value="FAMILY">家人代收</option>
-                <option value="GUARD">门卫或物业代收</option>
-              </select>
-            </label>
-            <label class="proof-upload">签收凭证（可选）
-              <input type="file" accept="image/jpeg,image/png,image/webp"
-                :disabled="sendingDelivery || !!pendingDelivery || !!uploadingProofs[item.parcelId]"
-                @change="onProofFileChange(item, $event)" />
-            </label>
-            <span v-if="uploadingProofs[item.parcelId]" class="meta">正在上传凭证…</span>
-            <span v-else-if="proofKeys[item.parcelId]" class="meta">
-              已上传凭证
-              <button type="button" class="link-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="clearProof(item.parcelId)">移除</button>
-            </span>
-            <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery || !!uploadingProofs[item.parcelId] || !!deferringParcelId || !!pendingDefer" @click="startDelivery(item, null)">{{ signTypes[item.parcelId] ? '确认代收' : '确认交给收件人' }}</button>
+            <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery || !!uploadingProofs[item.parcelId] || !!deferringParcelId || !!pendingDefer" @click="startDelivery(item, null)">{{ signTypes[item.parcelId] ? '确认代收' : '确认送达' }}</button>
             <button type="button" :disabled="sendingDelivery || !!pendingDelivery || !!deferringParcelId || !!pendingDefer"
               @click="failureDraft = { parcelId: item.parcelId, reason: '' }">登记投递失败</button>
             <button type="button" data-testid="defer-next-day-btn"
               :disabled="sendingDelivery || !!pendingDelivery || !!deferringParcelId || !!pendingDefer"
               @click="deferNextDay(item)">{{ deferringParcelId === item.parcelId ? '正在提交…' : '已交回，明日再派' }}</button>
+            <details class="sign-options">
+              <summary>代收或加凭证</summary>
+              <label>签收类型
+                <select v-model="signTypes[item.parcelId]" :disabled="sendingDelivery || !!pendingDelivery">
+                  <option :value="undefined">本人签收</option>
+                  <option value="FAMILY">家人代收</option>
+                  <option value="GUARD">门卫或物业代收</option>
+                </select>
+              </label>
+              <label class="proof-upload">签收凭证（可选）
+                <input type="file" accept="image/jpeg,image/png,image/webp"
+                  :disabled="sendingDelivery || !!pendingDelivery || !!uploadingProofs[item.parcelId]"
+                  @change="onProofFileChange(item, $event)" />
+              </label>
+              <span v-if="uploadingProofs[item.parcelId]" class="meta">正在上传凭证…</span>
+              <span v-else-if="proofKeys[item.parcelId]" class="meta">
+                已上传凭证
+                <button type="button" class="link-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="clearProof(item.parcelId)">移除</button>
+              </span>
+            </details>
           </div>
           <form v-if="failureDraft?.parcelId === item.parcelId && group.key === 'OUT_FOR_DELIVERY'" class="mode-actions"
             @submit.prevent="failureDraft.reason && startDelivery(item, failureDraft.reason)">
@@ -1707,7 +1722,7 @@ function goToPage(nextPage: number) {
             <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
             <p class="meta">
               接手时间 <time :datetime="item.pickedUpAt">{{ stationTime.format(item.pickedUpAt) }}</time>
-              · 有效投递尝试 {{ item.attemptCount }} 次
+              · 已尝试 {{ item.attemptCount }} 次
             </p>
           </li>
         </ul>

@@ -474,7 +474,7 @@ public class CourierPickups {
     public record TripParcelItem(String tripParcelId, String parcelId, String waybillNo, Area area,
                                  String deliveryMethod, String homeAddress, String stage,
                                  OffsetDateTime pickedUpAt, String receivedEventId, int attemptCount, String outcome,
-                                 String tripId, String signType) {}
+                                 String tripId, String signType, String recipientPhone) {}
     public record TripDetail(String tripId, String originUnitId, String workerId, String shiftId,
                              String shiftCode, String status, OffsetDateTime openedAt, String version,
                              int pickedUpCount, List<TripParcelItem> items, List<TripParcelItem> processedItems) {}

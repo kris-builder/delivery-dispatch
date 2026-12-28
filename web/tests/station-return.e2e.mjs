@@ -192,7 +192,7 @@ try {
 
   await button(row(courier, signed), '登记投递失败').waitFor()
   const delivered = await action(courier, '002 signed', '/delivery-results',
-    () => button(row(courier, signed), '确认交给收件人').click())
+    () => button(row(courier, signed), '确认送达').click())
   assert.equal((await delivered.json()).parcelStage, 'DELIVERED')
   await button(operator, '补分·返站').click()
   const received004 = await action(operator, '004 returned with scanner Enter suffix', returnPath, async () => {
@@ -202,7 +202,7 @@ try {
   assert.equal((await received004.json()).parcelStage, 'STATION_RETURNED')
   await courier.getByTestId('refresh-btn').click()
   await row(courier, other).getByText('网点已收回').waitFor()
-  await row(courier, target).getByText('有效投递尝试 1 次', { exact: false }).waitFor()
+  await row(courier, target).getByText('已尝试 1 次', { exact: false }).waitFor()
   await capture(courier, '01-courier-pending-390', row(courier, target))
 
   await assertPending(1)
