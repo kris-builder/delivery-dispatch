@@ -2,7 +2,7 @@
 
 **所属 Spec** [tracking/0002-recipient-ai-support.md](../../../docs/specs/tracking/0002-recipient-ai-support.md)
 
-**状态** `batch-verified`
+**状态** `batch-verified`（已作废：本票交付的 AI 客服随 ADR-049 整体移除，收件人查件 H5 保留查件/取件码/业务联系/凭证；以下历史证据仅作归档参考）
 
 **前置依赖 / Worktree** 最新 main。与 A 可并行；B 负责 Python 模型配置，只改收件端客服组件，A 负责登录和 Compose。 初始产品基线 `93d8149`。
 

@@ -24,7 +24,7 @@
   `tracking/RecipientParcels.java:179` Event 有 stationName/stationAddress 但无 courierName/courierPhone；
   `eta/RouteEstimates.java:125` ActualDelivery 仅 deliveredAt/kind/destination，无 proofUrl/signatureUrl。
 - 现状后果：时间线只能展示"发生了什么+时间"，无法展示操作主体与签收照片/签名；
-  收件人 AI 客服的"现在谁在保管"只能靠 holderText 推断兜底。
+  收件人查件的"现在谁在保管"由 businessContact 提供当前保管方（AI 客服已移除）。
 - 建议契约：Event 增加 `actorName`/`actorRole`（脱敏电话可选）；ActualDelivery 增加 `proofUrl`。
 
 ## 4. 全仓库没有取件码（菜鸟一键取件 / 取件码卡片做不了）

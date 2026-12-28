@@ -4,14 +4,14 @@
 
 ## 快速定位目录
 
-- RESTful API 接口规范：L16–L110
+- RESTful API 接口规范：L16–L109
 - 通用契约：L18–L32
 - 时间约定：L33–L38
-- 核心接口目录：L39–L86
-- 用户认证和权限设计：L111–L139
-- 异常处理和日志规范：L140–L177
-- 测试策略：L178–L214
-- 开发验证与自检：L205–L214
+- 核心接口目录：L39–L85
+- 用户认证和权限设计：L110–L138
+- 异常处理和日志规范：L139–L176
+- 测试策略：L177–L213
+- 开发验证与自检：L204–L213
 
 ## RESTful API 接口规范
 
@@ -38,7 +38,7 @@
 
 ### 核心接口目录
 
-操作账号、执行单位和角色由服务端会话解析。表内出现的 `*Id` 用于指定目标资源。以 `GET /operations/{command}/{operationKey}` 查询本人的操作回执（已落地命令：`INBOUND_RECEIPT`、`COURIER_PICKUP`、`COURIER_LOAD_RETURN`），敏感的登录、验证码和客服请求使用各自的校验与重试策略。
+操作账号、执行单位和角色由服务端会话解析。表内出现的 `*Id` 用于指定目标资源。以 `GET /operations/{command}/{operationKey}` 查询本人的操作回执（已落地命令：`INBOUND_RECEIPT`、`COURIER_PICKUP`、`COURIER_LOAD_RETURN`），敏感的登录与验证码请求使用各自的校验与重试策略。
 
 | 模块 | 方法与路径 | 主要输入与可核对结果 |
 | --- | --- | --- |
@@ -75,8 +75,7 @@
 | 派费与对账 | `POST /staff/settlement/accrue`、`POST /staff/settlement/penalties`、`POST /staff/settlement/appeals/{penaltyLedgerId}/approve`、`GET /staff/settlement/ledger`、`GET /staff/settlement/summary`、`POST /staff/settlement/reconcile/run`、`GET /staff/settlement/reconcile/diffs` | `NETWORK_DISPATCHER` 按 `Idempotency-Key` 触发单票派费入账、负数扣款、申诉红冲及手工 T+1 漏账对账补偿（跨网点 `404`）；`NETWORK_COURIER` 仅查本人流水与按北京时间统计的汇总余额（两位小数字符串 + `CNY`）。配置 `delivery.settlement.default-delivery-fee`、`delivery.settlement.reconcile-schedule.*`（当前由 Spring `@Scheduled` 进程内执行，默认关闭，兼容旧键 `delivery.xxl-job.*`，目标架构接入 XXL-JOB 执行器）。 |
 | 治理与压测 | `GET /staff/governance/metrics` | 已登录员工读取三类隔离有界线程池实时快照（核心/最大/活跃/队列容量/拒绝数）及 Sentinel 四条热点链路（`inbound:scan`、`tracking:recipient`、`webhook:intercept`、`settlement:query`）的通过/限流/熔断计数。阈值配置 `delivery.sentinel.*`。 |
 | 收件人 | `GET /me/parcels`、`GET /me/parcels/{parcelId}`、`POST /me/parcel-follows`、`GET /me/notices` | 本人列表、授权详情（随附当前保管方业务联系方式 `businessContact`，含 `contactName`/`businessPhone`，随详情刷新、保管方变化同步更新，无独立联系端点）、按运单号关注和站内消息。展示实际履约进度与签收后的实际交付。其他收件人的运单与不存在的运单对调用方返回同一结果。 |
-| 收件人 | `PUT /recipient/preferences` | 收件人提交 `{parcelId, homeOnly}`，`parcelId` 为十进制字符串，`homeOnly` 为布尔值。偏好仅保留「必须送货上门」，其余结构化偏好（时间窗/放门口/联系偏好）无作业侧消费已移除（V37）。成功 `200` 返回同形对象，`GET /me/parcels/{parcelId}` 同步返回 `homeOnly`。不存在或越权均返回同构 `404 RESOURCE_NOT_FOUND`。 |
-| AI 客服 | `POST /me/parcels/{parcelId}/support-messages` | 咨询绑定已授权运单。后端只读工具再次核对归属，返回可核实事实或取件信息。模型不可用时仍可查件及联系人工。 |
+| 收件人 | 送货要求（只读） | `homeOnly` 仅随详情只读回显；主动修改表单与 `PUT /recipient/preferences` 已退役（仅收件人页使用）。其余结构化偏好（时间窗/放门口/联系偏好）无作业侧消费已移除（V37）。必须上门约定由驿站分拨拦截规则强制，已进入驿站履约后改上门走驿站诉求。 |
 
 配送员的三个批量写入口使用员工会话与 CSRF，每次 1–100 条。离线 `action` 支持 `PICKUP`、`SIGNOFF`、`FAILURE`，`occurredAt` 使用带 `+08:00` 的 ISO 8601 时间。领件可在 `payload` 中传 `expectedAuthorizationVersion`，问题件须传 `reasonCode`（`RECIPIENT_UNREACHABLE` 联系不上、`ACCESS_BLOCKED` 门禁受阻、`RECIPIENT_REFUSED` 收件人拒收、`WRONG_PHONE` 电话错误、`WRONG_ADDRESS` 地址错误、`RECIPIENT_REQUESTED_STATION` 收件人口头要求驿站自取）。在线批量问题件使用相同原因。逐票业务拒绝不影响其余条目。网络中断、超时或服务端返回 500 时，提交结果可能部分已落库，重试须沿用原 `clientEventId` 和该条原始内容。已提交的同 ID 同内容重放只返回原结果，同 ID 换参按条返回 `IDEMPOTENCY_KEY_REUSED`。
 
@@ -133,7 +132,7 @@
 | 网点转运司机 | 本人获指派的分拨批次。确认实际接手、现场差异及实际接回，查看驿站签收与网点验收回交。 |
 | 驿站站长 | 本站分拨验收、差异、保管查询、备货、实际领取和改上门诉求登记。 |
 | 驿站分拣员 | 本站实际签收且仍由本站保管件的上架和备货。验收、拒收和领取核销由站长确认。 |
-| 收件人 | 每次列表、详情、关注、提醒和客服均从有效会话读取已验证手机号，核对可信运单资料。客服只读取绑定运单的授权事实，业务变更走已有的运营入口。 |
+| 收件人 | 每次列表、详情、关注和提醒均从有效会话读取已验证手机号，核对可信运单资料。业务变更走已有的运营入口。 |
 
 所属单位和业务权限由服务端决定。 [岗位与组织实体](DATABASE.md#网点运力账号)
 
@@ -153,7 +152,7 @@
 | `429` | `RATE_LIMITED` | 等待限流窗口，适用时读取 `Retry-After`。 |
 | `500` / `503` | `INTERNAL_ERROR`、`DEPENDENCY_UNAVAILABLE`、`SERVICE_DEGRADED` | 显示可提供给运维的请求号与追踪号；`SERVICE_DEGRADED` 表示 Sentinel 熔断保护中（仅由非业务 5xx 系统故障触发）。写结果未知时先查回执，无法确认再用原键重试。 |
 
-核心数据读取成功时保留页面可用性。只读缓存、Redis 或客服调用不可用时，查件保留已提交的进度，受影响的指标返回空值及原因。已提交的投递事实与外部消息或客服调用分别处理。重复入站、找不到片区、装不下回库及联系不上等场景使用各自业务结果或状态。只有事务成功提交后，页面才显示实际出库、交接、签收或计件成功。
+核心数据读取成功时保留页面可用性。只读缓存或 Redis 不可用时，查件保留已提交的进度，受影响的指标返回空值及原因。已提交的投递事实与外部消息分别处理。重复入站、找不到片区、装不下回库及联系不上等场景使用各自业务结果或状态。只有事务成功提交后，页面才显示实际出库、交接、签收或计件成功。
 
 ```json
 {
@@ -170,10 +169,10 @@
 
 | 层级 | 记录内容 |
 | --- | --- |
-| HTTP 和应用日志 | 结构化记录 `timestamp`、`level`、`traceId` / `requestId`（MDC 全链路透传 HTTP → 独立线程池 → RocketMQ → Python AI Facade）、`module`、`route`（路径模板）、`method`、`status`、`durationMs`、`errorCode`。适用时附内部账号 ID、单位 ID 和业务 ID。 |
+| HTTP 和应用日志 | 结构化记录 `timestamp`、`level`、`traceId` / `requestId`（MDC 全链路透传 HTTP → 独立线程池 → RocketMQ）、`module`、`route`（路径模板）、`method`、`status`、`durationMs`、`errorCode`。适用时附内部账号 ID、单位 ID 和业务 ID。 |
 | Java 到外部服务 | 传递请求号，记录依赖名、耗时、失败类型及降级结果。地图、模型、短信等调用的请求或响应正文默认排除。 |
 | 业务审计 | 包裹的入站、授权变更、转交、返站、投递、更正及计件走同事务的持久化事件。记录操作人、时间、受影响对象及必要前后状态。账号重置和停用记录操作者与目标。使用数据库审计追溯实际责任，应用日志用于排障。 |
-| 分级与数据范围 | 正常完成及预期业务冲突用 `INFO`，依赖降级和需关注的失败用 `WARN`，未处理异常或数据一致性故障用 `ERROR`。异常只在统一边界记录一次。密码、验证码、Cookie、令牌、完整手机号、详细地址、取件码、原始凭证和客服正文从应用日志中排除。 |
+| 分级与数据范围 | 正常完成及预期业务冲突用 `INFO`，依赖降级和需关注的失败用 `WARN`，未处理异常或数据一致性故障用 `ERROR`。异常只在统一边界记录一次。密码、验证码、Cookie、令牌、完整手机号、详细地址、取件码和原始凭证从应用日志中排除。 |
 
 ## 测试策略
 
@@ -198,7 +197,7 @@
 | 转运实发 20 件、驿站正常批签 18 件 | 破损与缺件可逐票追溯，破损回交后才更新实际保管。两票差异不入驿站正常库存。 |
 | 站长备货、实际自取和诉求登记 | 仅本站实际保管及符合约定的件可备货和核销。重复核销只有一次领取交接。诉求登记后原约定、保管和授权维持。 |
 | 投递失败、实际返站及找回 | 失败待返站由配送员保管，实际收回才转移。遗失超时和找回并发只提交符合当前状态的结果。 |
-| 收件人查件或客服超时 | 本人能查看真实进度，同一票与内部履约一致。不承诺预计送达时段，未知事实用人工联系入口承接。 |
+| 收件人查件超时 | 本人能查看真实进度，同一票与内部履约一致。不承诺预计送达时段，未知事实用人工联系入口承接。 |
 
 任务单记录环境、合成数据、测试命令、执行数和实际结果，并分别填自动验证、本人实测和待验证项。空库、迁移、并发及真实依赖测试的通过状态以执行记录为准。独立审查使用[交付审查规则](../.agents/skills/review-delivery/SKILL.md)，批次验收与 T3 派工见[主协调者操作手册](ORCHESTRATION.md#主协调者专用)。
 

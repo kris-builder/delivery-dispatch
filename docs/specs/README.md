@@ -25,10 +25,10 @@
 | 下属驿站 `pickup-station` | [0001 分拨交接、对账与自取](pickup-station/0001-transfer-and-receiving.md) | 第 2 阶段验实际发出、驿站批签、拒收回交、备货与核销。 |
 | 转运司机工作台 `transfer-driver` | [0001 网点转运司机工作台](transfer-driver/0001-station-transfer-workbench.md) | 使用驿站分拨批次和履约交接，验司机接手、现场核对和异常回交。 |
 | 配送员工作台 `courier` | [0001 按趟领件与配送工作台](courier/0001-trip-delivery-workbench.md) | 先用固定数据验页面，联调依赖配送员登录、已发布清单和履约交接操作。 |
-| 收件人服务 `tracking` | [0001 收件人查件与通知演示](tracking/0001-recipient-parcel-tracking.md) · [0002 收件人 AI 智能客服](tracking/0002-recipient-ai-support.md) | MVP 查件依赖收件人会话和履约记录。Stage 8 终局交付独立 Python AI 客服（只读 Java Facade 工具）。 |
+| 收件人服务 `tracking` | [0001 收件人查件与通知演示](tracking/0001-recipient-parcel-tracking.md) · [0002 收件人 AI 智能客服（已移除）](tracking/0002-recipient-ai-support.md) | MVP 查件依赖收件人会话和履约记录。AI 客服已整体移除（ADR-049），收件人查件保留查件、取件码、业务联系与签收凭证。 |
 
 在途查件 `presence` 与预计送达 `eta` 曾交付，已随体验精简整体移除（V36），对应 Spec 已删除；历史实现查 Git 与 `.archive/`。
 
-按[路线图](../ROADMAP.md#当前阶段与开工入口)先完成网点直派，再进入驿站分拨验收、自取和 AI 客服。共用履约契约见[履约状态与计划发布](../MODULES.md#履约状态与计划发布)。
+按[路线图](../ROADMAP.md#当前阶段与开工入口)先完成网点直派，再进入驿站分拨验收与自取。共用履约契约见[履约状态与计划发布](../MODULES.md#履约状态与计划发布)。
 
 并行工作时，先对齐共享输入和输出。独立模块可用固定数据过自己的业务测试，联调再换成实际模块接口。有基线提交后，各任务按协作规则使用独立 worktree、端口和测试库。
