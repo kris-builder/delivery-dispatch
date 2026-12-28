@@ -55,7 +55,7 @@
 | 入站 | `GET /staff/me/sort-credits` | 按会话所属网点和员工查询本人有效计件数 `effectiveCount`、有效明细 `items` 及作废明细 `voidedItems`。作废明细包含实收编号、运单号、原因和作废时间。可选 `date=YYYY-MM-DD`，默认北京时间当天，均按原计件日筛选。 |
 | 入站 | `POST /staff/inbound-receipts/{receiptId}/voids` | 本网点调度提交 `Idempotency-Key`、1–256 字符的 `reason` 和字符串 `expectedVersion`（从实收详情获取 `parcelVersion`）。校验当前有效实收尚无实物交接及现行授权，作废并同步扣回已有计件。成功 `200` 返回 `receiptId`、`parcelId`、`parcelVersion`、`voidEventId`、`reason`、`voidedAt`。 |
 | 内部查件 | `GET /staff/parcels?waybillNo=…`、`GET /staff/parcels/{parcelId}` | 在授权单位内按完整运单号查件，列表式入口返回字符串 parcelId。明细展示状态、当前保管和有权看到的履约时间线。 |
-| 计划 | `GET /staff/delivery-plans/eligible-shifts`、`POST /staff/delivery-plans`、`GET /staff/delivery-plans/{planId}`、`PATCH /staff/delivery-plans/{planId}`、`GET /staff/delivery-plans/{id}/support-workers` | 查可用班次、生成草案、查草案分组、显式调整条目及查支援配送员列表。 |
+| 计划 | `GET /staff/delivery-plans/eligible-shifts`、`GET /staff/delivery-plans`、`POST /staff/delivery-plans`、`GET /staff/delivery-plans/{planId}`、`PATCH /staff/delivery-plans/{planId}`、`GET /staff/delivery-plans/{id}/support-workers` | 查可用班次、查本网点最近草案列表（`limit` 1–50，只读按网点隔离）、生成草案、查草案分组、显式调整条目及查支援配送员列表。 |
 | 计划 | `POST /staff/delivery-plans/{planId}/releases`、`POST /staff/delivery-plans/{planId}/revocations` | 本网点调度发布时原子建立授权并推进版本。撤销提交 `Idempotency-Key` 与字符串 `expectedVersion`，整批撤销归属该计划的现行直派授权，有件处于出站占用或版本冲突时整批拒绝。成功 `200` 返回 `planId`、`planVersion`、`status`、`revokedCount`、`revokedAt`。 |
 | 配送 | `GET /staff/me/pickup-items`、`GET /staff/me/delivery-trips/current` | 网点配送员查本人有效候领与当前实际趟次。当前趟次中本人实际在持的件附带 `recipientPhone` 供一键拨号；候领清单与已处理件不返回电话。 |
 | 配送 | `POST /staff/me/pickups`、`POST /staff/delivery-trips/{tripId}/load-returns` | 连续领件提交运单号与已见授权版本，首件成功时返回新趟次。复扫回库返回实领数和实物状态。 |

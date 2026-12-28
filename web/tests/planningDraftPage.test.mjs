@@ -68,6 +68,27 @@ test('发布结果未知时，以相同键和票件版本重试', async () => {
   assert.deepEqual(page.releaseResult.value, result)
 })
 
+test('草案页隐藏包裹版本列并以最近草案列表替代手工编号', async () => {
+  const source = readFileSync(new URL('../src/PlanningDraftPage.vue', import.meta.url), 'utf8')
+  const { descriptor } = parse(source, { filename: 'PlanningDraftPage.vue' })
+  const template = descriptor.template.content
+  assert.doesNotMatch(template, /包裹版本/, '工程术语包裹版本不应作为表格列暴露')
+  assert.match(template, /最近草案/)
+  assert.match(template, /openRecent/)
+
+  const page = loadPage({
+    async requestJson(path) {
+      if (path === '/staff/delivery-plans/9') return { id: '9', version: '0', groups: [] }
+      if (path.includes('/support-workers')) return { items: [], total: 0 }
+      if (path === '/staff/delivery-plans?limit=10') return []
+      throw new Error('unexpected ' + path)
+    },
+  })
+  await page.openRecent('9')
+  assert.equal(page.draft.value.id, '9')
+  assert.equal(page.reopenId.value, '9')
+})
+
 function loadPage(api) {
   const filename = 'PlanningDraftPage.vue'
   const source = readFileSync(new URL('../src/' + filename, import.meta.url), 'utf8')

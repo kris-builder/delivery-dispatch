@@ -57,6 +57,14 @@ class DraftPlans {
         return store.detail(employee.unitId(), id);
     }
 
+    List<DraftPlanStore.Summary> recent(EmployeePrincipal employee, int limit) {
+        requireDispatcher(employee);
+        if (limit < 1 || limit > 50) {
+            throw invalid("最近草案条数须在 1 到 50 之间。");
+        }
+        return store.recent(employee.unitId(), limit);
+    }
+
     DraftPlanStore.Detail adjust(EmployeePrincipal employee, long id, AdjustDraft input) {
         requireDispatcher(employee);
         long version = decimal(input.expectedVersion(), true, "草案版本");

@@ -48,6 +48,12 @@ class DraftPlanController {
         return drafts.detail(employee, id);
     }
 
+    @GetMapping
+    java.util.List<DraftPlanStore.Summary> recent(@AuthenticationPrincipal EmployeePrincipal employee,
+                                                  @RequestParam(defaultValue = "10") int limit) {
+        return drafts.recent(employee, limit);
+    }
+
     @PostMapping("/{id}/releases")
     DraftReleases.Release release(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long id,
                                 @RequestHeader(value = "Idempotency-Key", required = false) String key,
