@@ -145,8 +145,7 @@ async function runBatch(recipient, login) {
       await button(dispatcher, '刷新批次').click()
       await dispatcher.getByText('已签收 2 / 3').waitFor()
       await progress.screenshot({ path: output + '/' + batch.sourceBatchNo + '-partial.png' })
-      const denied = await post(courier, '/closures', () => courier.getByTestId('close-trip-btn').click(), 409)
-      assert.equal(denied.code, 'TRIP_UNSETTLED_PARCELS')
+      assert.equal(await courier.getByTestId('close-trip-btn').count(), 0)
       await item.getByLabel('签收类型').selectOption('FAMILY')
     }
     const result = await post(courier, '/delivery-results',
@@ -154,7 +153,7 @@ async function runBatch(recipient, login) {
     assert.equal(result.signType, i === 2 ? 'FAMILY' : 'SELF')
     await item.locator('.signoff-btn').waitFor({ state: 'detached' })
   }
-  await post(courier, '/closures', () => courier.getByTestId('close-trip-btn').click())
+  await courier.getByTestId('trip-empty').waitFor()
   await button(dispatcher, '刷新批次').click()
   await dispatcher.getByText('已签收 3 / 3').waitFor()
   await progress.screenshot({ path: output + '/' + batch.sourceBatchNo + '-signed.png' })

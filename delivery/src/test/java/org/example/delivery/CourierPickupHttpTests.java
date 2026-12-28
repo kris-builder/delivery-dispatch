@@ -594,7 +594,9 @@ class CourierPickupHttpTests {
             var chenTripBefore = expect(200, chen.get(CURRENT_TRIP));
 
             assertEquals(tripsBefore, count("delivery_trip"));
-            assertTrue(chenTripBefore.path("trip").isNull());
+            assertTrue(chenTripBefore.path("trip").isNull()
+                    || (chenTripBefore.path("trip").path("tripId").isNull()
+                    && chenTripBefore.path("trip").path("pickedUpCount").asInt() == 0));
             assertEquals(List.of("000726050001", "000726050002", "000726050003"),
                     chenList.path("items").findValues("waybillNo").stream().map(JsonNode::asText).toList());
             assertEquals(3, chenList.path("total").asInt());
@@ -1282,7 +1284,7 @@ class CourierPickupHttpTests {
     }
 
     @Test
-    void retainsEmptyCurrentTripAndClosesItWhenNextShiftStarts() throws Exception {
+    void autoClosesSettledTripAndOpensFreshTripForSubsequentSameDayOrNextShiftPickup() throws Exception {
         closeOpenTrips();
         var parcels = List.of(
                 Map.of("waybillNo", "000726059911", "street", "江岸配送街", "community", "东区直派小区"),
@@ -1296,17 +1298,19 @@ class CourierPickupHttpTests {
                     courier.csrf(), "empty-shift-first"));
             expect(200, courier.post("/staff/parcels/" + first.path("parcelId").asText() + "/delivery-results",
                     Map.of(), courier.csrf(), "empty-shift-deliver-first"));
+            assertEquals("CLOSED", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")
+                    .param("id", first.path("tripId").asText()).query(String.class).single());
             var second = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059912"),
                     courier.csrf(), "empty-shift-second"));
-            assertEquals(first.path("tripId"), second.path("tripId"));
+            assertNotEquals(first.path("tripId"), second.path("tripId"));
             expect(200, courier.post("/staff/parcels/" + second.path("parcelId").asText() + "/delivery-results",
                     Map.of(), courier.csrf(), "empty-shift-deliver-second"));
+            assertEquals("CLOSED", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")
+                    .param("id", second.path("tripId").asText()).query(String.class).single());
             BeijingTime.useFixedClock(tomorrow.atTime(9, 0));
             var next = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059913"),
                     courier.csrf(), "empty-shift-next"));
-            assertNotEquals(first.path("tripId"), next.path("tripId"));
-            assertEquals("CLOSED", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")
-                    .param("id", first.path("tripId").asText()).query(String.class).single());
+            assertNotEquals(second.path("tripId"), next.path("tripId"));
         } finally {
             BeijingTime.resetClock();
             closeOpenTrips();
@@ -1335,15 +1339,8 @@ class CourierPickupHttpTests {
             assertTrue(expect(200, courier.get(CURRENT_TRIP)).path("trip").path("items").findValues("waybillNo")
                     .stream().anyMatch(no -> "000726059907".equals(no.asText())));
             String oldTrip = first.path("tripId").asText();
-            long oldVersion = jdbc.sql("SELECT version FROM delivery_trip WHERE id=:id AND status='ROLLED_OVER'")
-                    .param("id", oldTrip).query(Long.class).single();
-            var blocked = expect(409, courier.post("/staff/delivery-trips/" + oldTrip + "/closures",
-                    Map.of("expectedVersion", Long.toString(oldVersion)), courier.csrf(), "rollover-close-blocked"));
-            assertEquals("TRIP_UNSETTLED_PARCELS", blocked.path("code").asText());
-            assertEquals(1, blocked.path("conflicts").size());
-            assertEquals(first.path("parcelId").asText(), blocked.at("/conflicts/0/parcelId").asText());
-            assertEquals("000726059907", blocked.at("/conflicts/0/waybillNo").asText());
-            assertEquals("UNSETTLED_IN_TRIP", blocked.at("/conflicts/0/reason").asText());
+            assertEquals("ROLLED_OVER", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")
+                    .param("id", oldTrip).query(String.class).single());
             try (var operator = login(port, "operator-xu")) {
                 var estimate = expect(200, operator.get("/staff/parcels/" + first.path("parcelId").asText()
                         + "/route-estimate"));
@@ -1360,7 +1357,8 @@ class CourierPickupHttpTests {
             assertEquals("SELF", defaultSign.path("signType").asText());
             assertEquals("SELF", jdbc.sql("SELECT sign_type FROM delivery_result WHERE parcel_id=:parcel")
                     .param("parcel", second.path("parcelId").asText()).query(String.class).single());
-            assertEquals("OPEN", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")
+            // Last parcel in OPEN trip settled -> trip auto-closes without manual closure.
+            assertEquals("CLOSED", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")
                     .param("id", second.path("tripId").asText()).query(String.class).single());
         } finally {
             BeijingTime.resetClock();

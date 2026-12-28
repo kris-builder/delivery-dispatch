@@ -412,7 +412,7 @@ class TripEtaMySqlTests {
     }
 
     @Test
-    void loadReturnAndCloseTripSupersedePersistedEstimates() {
+    void loadReturnAutoClosesLastParcelTripAndSupersedesPersistedEstimates() {
         var f = fixture();
         var holdoutDate = jdbc.sql("SELECT DATE(opened_at) FROM delivery_trip WHERE id = :trip")
                 .param("trip", f.trip()).query(LocalDate.class).single();
@@ -426,14 +426,6 @@ class TripEtaMySqlTests {
             pickups.loadReturn(f.courier(), f.trip(), json.getNodeFactory().stringNode(waybill), "load-return");
             assertEquals(1, countSuperseded(f.trip(), 1));
             assertTrue(eta.current(f.trip(), parcel).isEmpty());
-
-            // Seed a stale persisted row after the membership settles, before the after-commit refresh can run.
-            var version = jdbc.sql("SELECT version FROM delivery_trip WHERE id = :trip")
-                    .param("trip", f.trip()).query(String.class).single();
-            assertEquals(1, jdbc.sql("UPDATE eta_estimate SET superseded_at = NULL WHERE trip_id = :trip")
-                    .param("trip", f.trip()).update());
-            pickups.closeTrip(f.courier(), f.trip(), json.getNodeFactory().stringNode(version), "close");
-            assertEquals(1, countSuperseded(f.trip(), 1));
         });
         assertEquals("CLOSED", jdbc.sql("SELECT status FROM delivery_trip WHERE id = :trip")
                 .param("trip", f.trip()).query(String.class).single());

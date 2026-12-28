@@ -224,7 +224,7 @@ onMounted(() => void refresh())
       </fieldset>
     </form>
     <label v-if="parcels.length" class="eta-select">
-      查本趟运单估时
+      查待送运单估时
       <select v-model="selected">
         <option v-for="parcel in parcels" :key="parcel.parcelId" :value="parcel.parcelId">{{ parcel.waybillNo }}</option>
       </select>

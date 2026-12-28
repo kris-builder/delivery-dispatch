@@ -83,8 +83,7 @@ class Wave1CrossTrackIntegrationTests {
                     operator.csrf(), "wave1-return"));
             assertEquals("STATION_RETURNED", returned.path("parcelStage").asText());
             assertTracked(recipient, returned, "STATION_RETURN_RECEIVED", "网点已收回");
-            expect(200, courier.post("/staff/delivery-trips/" + tripId + "/closures",
-                    Map.of("expectedVersion", "0"), courier.csrf(), "wave1-close"));
+            // Last unsettled parcel returned -> delivery_trip auto-closes without manual closure.
             assertEquals("CLOSED", jdbc.sql("SELECT status FROM delivery_trip WHERE id = :id")
                     .param("id", Long.parseLong(tripId)).query(String.class).single());
 

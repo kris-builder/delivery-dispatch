@@ -173,9 +173,7 @@ class TripPresenceHttpTests {
             var currentTrip = expect(200, courier.get("/staff/me/delivery-trips/current")).path("trip");
             assertFalse(currentTrip.isNull());
             expect(200, staff.post(fixture.parcelPath() + "/station-returns", Map.of(), staff.csrf(), "presence-return"));
-            var readyToClose = expect(200, courier.get("/staff/me/delivery-trips/current")).path("trip");
-            expect(200, courier.post("/staff/delivery-trips/" + fixture.trip() + "/closures",
-                    Map.of("expectedVersion", readyToClose.path("version").asText()), courier.csrf(), "presence-close"));
+            // Last parcel returned -> trip auto-closes, so position reporting immediately rejects with 404.
             expect(404, courier.post(fixture.reportPath(), sample(Instant.now(), 114.32), courier.csrf()));
         }
     }

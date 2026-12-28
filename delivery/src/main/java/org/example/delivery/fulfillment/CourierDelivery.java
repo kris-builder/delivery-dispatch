@@ -224,10 +224,14 @@ public class CourierDelivery {
                     .param("holder", action.holder).param("unit", holderUnit).update();
             jdbc.sql("UPDATE trip_parcel SET closed_event_id = :event, outcome = :outcome WHERE id = :tripParcel")
                     .param("event", eventId).param("outcome", action.eventType).param("tripParcel", tripParcelId).update();
-            pickups.closeIfSettled(tripId, now);
+            eta.parcelChanged(tripId, parcelId, now);
+            if (pickups.closeIfSettled(tripId, now)) {
+                eta.invalidate(tripId, now);
+            }
         }
-
-        eta.parcelChanged(tripId, parcelId, now);
+        if (action == Action.FAILED) {
+            eta.parcelChanged(tripId, parcelId, now);
+        }
         var result = new Result(Long.toString(parcelId), parcel.waybillNo(), Long.toString(tripId),
                 Long.toString(unit), Long.toString(worker), action.eventType, nextStage, action.holder,
                 BeijingTime.fromDatabase(now), action == Action.DELIVERED ? null : reason,

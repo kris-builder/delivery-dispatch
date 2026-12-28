@@ -14,7 +14,7 @@ pwsh -File scripts/demo.ps1 -SetupOnly -ProjectName delivery-interview-live -Env
 
 1. **调度员（`dispatcher-zhou`）**：进入「入站批次」点击「接收新预报（3 票）」，记下新批号与 3 张新运单（实收 0、签收 0）。
 2. **操作员（`operator-xu`）**：选中该批点击「开始扫码」，按第 1、2、1、3 票顺序扫码（重扫自动识别且不重复计件）；退出扫码后在默认展开的「补分与返站」中将第 3 票补分到东片区，确认今日有效分拣件数为 3 件、当天在岗固定配送员获得领件授权。
-3. **配送员（`courier-chen`）**：在统一的「今日任务」工作台扫码领件 3 票；先签收 2 票后点击「结束今日派送」触发 `HTTP 409` 未结件拦截；第 3 票可选上传合成签收图并选择「家人代收」确认签收，再次关趟返回 `200`。
+3. **配送员（`courier-chen`）**：在统一的「我的派件」工作台扫码领件 3 票；先签收 2 票后直接看到仅剩 1 票未处理；第 3 票可选上传合成签收图并选择「家人代收」确认签收，无需人工关趟即自动完成收尾并可继续领下一批。
 4. **调度员与收件人核验**：调度员刷新批次核对「已签收 3 / 3」并「逐票追溯」（或进入「派费结算」按本批运单号查询每票派费流水，合计 4.50 元）；收件人以张先生登录收件人端核对第 3 票的家人代收记录、签收凭证与当前运单 AI 客服，且看不到他人运单。
 
 > 异常返站与历史回放（含预置扣减/申诉冲正）请使用独立 Compose 项目与卷运行 `pwsh -File scripts/demo.ps1`（默认端口 `5517`），与现场新预报互不串单。详见 [容器化演示与环境边界](#5-现场新预报历史样例与外部依赖边界)。
@@ -75,7 +75,7 @@ flowchart TD
 | --- | --- | --- |
 | **现场新预报（面试主演示）** | `pwsh -File scripts/demo.ps1 -SetupOnly -ProjectName <独立项目名> -EnvFile <独立env> -WebPort <空闲端口>` | 仅初始化账号、网点、片区、当天班次运力和规则；业务运单全部现场创建，不含预置履约结果。故障演练开关仅在 `demo-showcase` profile 开启，`prod` profile 启动即拒绝开启且直接调用演练接口返回 `403 FAULT_DEMO_DISABLED`。 |
 | **历史样例与冲正回放** | `pwsh -File scripts/demo.ps1`（可选叠加 `scripts/seed-settlement-demo.ps1`） | 独立 Compose 项目（默认 `delivery-interview-a`、端口 `5517`）与独立卷；预置 `000726080001`–`000726080008` 返站/在途/草案及 `000726080007` 扣减冲正样例，用于单独回放。 |
-| **签收凭证存储与访问权限** | `compose.demo.yaml` 挂载本地卷 `proof-demo-data -> /data/delivery-proofs`（`DELIVERY_PROOF_ROOT`） | **本地文件系统存储，未接入 OSS/S3 对象存储**。配送员可在「本趟投递」对 `OUT_FOR_DELIVERY` 上门件上传 JPEG/PNG/WebP（≤6MB，经 `POST /api/v1/staff/parcels/{id}/proof`），签收时关联 `objectKey`。本网点员工与归属收件人经服务端实时权限校验可查看/下载原件，跨收件人/跨网点返回同构 `404`。原件缺失、作废或过期时仅提示「签收凭证已登记，请联系网点核验原件。」，日常调度 UI 不提供物理删凭证按钮。 |
+| **签收凭证存储与访问权限** | `compose.demo.yaml` 挂载本地卷 `proof-demo-data -> /data/delivery-proofs`（`DELIVERY_PROOF_ROOT`） | **本地文件系统存储，未接入 OSS/S3 对象存储**。配送员可在「我的派件」对 `OUT_FOR_DELIVERY` 上门件上传 JPEG/PNG/WebP（≤6MB，经 `POST /api/v1/staff/parcels/{id}/proof`），签收时关联 `objectKey`。本网点员工与归属收件人经服务端实时权限校验可查看/下载原件，跨收件人/跨网点返回同构 `404`。原件缺失、作废或过期时仅提示「签收凭证已登记，请联系网点核验原件。」，日常调度 UI 不提供物理删凭证按钮。 |
 | **外部模拟与未接入项** | 离线与演示默认启用进程内替身 | 消息投递默认 `LocalRocketMqTransport`（未连外部 RocketMQ Broker）；定时对账当前为 Spring `@Scheduled`（默认关闭，未接外部 XXL-JOB 管理端）；验证码使用演示收件箱；AI 客服默认关闭外部模型。真实硬件扫码枪、承运商签名密钥、高德实网、外部 RocketMQ/XXL-JOB 与生产大模型 API Key 保留为外部联调项。 |
 
 ## 6. 本地验证与测试入口

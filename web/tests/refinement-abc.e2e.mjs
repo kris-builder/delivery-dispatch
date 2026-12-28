@@ -175,18 +175,17 @@ try {
 
   await courierPickupAll(courier, batchA.bills)
 
-  // Sign first 2 parcels as SELF, then attempt closure -> expect 409
+  // Sign first 2 parcels as SELF -> 1 remaining, no manual closure button exists.
   for (let i = 0; i < 2; i++) {
     const item = row(courier, batchA.bills[i])
     const res = await waitPost(courier, '/delivery-results', () => button(item, '确认交给收件人').click())
     assert.equal(res.signType, 'SELF')
     await item.locator('.signoff-btn').waitFor({ state: 'detached' })
   }
-  const blockedClosure = await waitPost(courier, '/closures', () => courier.getByTestId('close-trip-btn').click(), 409)
-  assert.equal(blockedClosure.code, 'TRIP_UNSETTLED_PARCELS')
-  evidence.scenarioA.closure409 = blockedClosure.code
+  assert.equal(await courier.getByTestId('close-trip-btn').count(), 0)
+  await courier.getByTestId('picked-up-count').getByText('1', { exact: true }).waitFor()
 
-  // Upload synthetic PNG proof on 3rd parcel & sign as FAMILY
+  // Upload synthetic PNG proof on 3rd parcel & sign as FAMILY -> auto-closes, 0 remaining, processed still visible.
   const itemA3 = row(courier, batchA.bills[2])
   const uploadRes = await waitPost(courier, '/proof', async () => {
     await itemA3.locator('input[type="file"]').setInputFiles(await sampleReceipt(courier, batchA.bills[2]))
@@ -197,12 +196,8 @@ try {
   const signA3 = await waitPost(courier, '/delivery-results', () => button(itemA3, '确认代收').click())
   assert.equal(signA3.signType, 'FAMILY')
   const parcelA3Id = signA3.parcelId
-  await itemA3.locator('.signoff-btn').waitFor({ state: 'detached' })
-
-  // Close trip -> 200
-  const closedA = await waitPost(courier, '/closures', () => courier.getByTestId('close-trip-btn').click(), 200)
-  assert.equal(closedA.status, 'CLOSED')
-  evidence.scenarioA.closure200 = closedA.status
+  await courier.getByTestId('trip-empty').waitFor()
+  evidence.scenarioA.autoSettled = true
 
   // Dispatcher verifies 3/3 and cross-role trace
   await button(dispatcher, '刷新批次').click()
@@ -334,12 +329,9 @@ try {
     await dispatcher.locator('#console-inbound').screenshot({ path: 'docs/screenshots/22-return-station-received.png' })
   }
 
-  // Courier trip is now settled and can be closed (or already auto-closed if settled; refresh and check)
+  // Courier workbench shows 0 unsettled after operator scan-return (auto-closed).
   await button(courier, '刷新').click()
-  const closeVisible = await courier.getByTestId('close-trip-btn').isVisible().catch(() => false)
-  if (closeVisible) {
-    await waitPost(courier, '/closures', () => courier.getByTestId('close-trip-btn').click(), 200)
-  }
+  await courier.getByTestId('trip-empty').waitFor()
 
   // Confirm still ONLY 2 delivery fees for Batch B
   const ledgerBAfterReturn = sql(`SELECT COUNT(*), COUNT(DISTINCT waybill_no), SUM(amount) FROM settlement_ledger
@@ -417,11 +409,9 @@ try {
     }
   }
 
-  // Close remaining courier trip cleanly
+  // Courier workbench is already auto-settled after billC1 signoff.
   await button(courier, '刷新').click()
-  if (await courier.getByTestId('close-trip-btn').isVisible().catch(() => false)) {
-    await waitPost(courier, '/closures', () => courier.getByTestId('close-trip-btn').click(), 200)
-  }
+  await courier.getByTestId('trip-empty').waitFor()
 
   evidence.scenarioC.pendingDueNow = sql(`SELECT COUNT(*) FROM outbox_event WHERE status='PENDING' AND deliver_after <= NOW()`)
   assert.deepEqual(pageErrors, [], 'Page errors detected: ' + pageErrors.join('; '))
