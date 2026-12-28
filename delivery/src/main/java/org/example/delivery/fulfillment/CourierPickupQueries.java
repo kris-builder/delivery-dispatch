@@ -1,5 +1,6 @@
 package org.example.delivery.fulfillment;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -44,19 +45,19 @@ class CourierPickupQueries {
         if (page < 1 || pageSize < 1 || pageSize > 100) {
             throw InboundBatches.invalid("分页参数无效，page 须大于等于 1 且 pageSize 须在 1 到 100 之间。");
         }
-        LocalDateTime now = BeijingTime.now();
+        LocalDate today = BeijingTime.today();
         long unitId = employee.unitId();
         long offset = (page - 1L) * pageSize;
         long total = jdbc.sql("SELECT COUNT(*) " + PENDING_FILTER)
-                .param("unit", unitId).param("worker", workerId).param("now", now)
+                .param("unit", unitId).param("worker", workerId).param("today", today)
                 .query(Long.class).single();
         List<PickupItem> items = offset >= total ? List.of() : jdbc.sql("""
                 SELECT p.id AS parcel_id, p.waybill_no, a.version AS auth_version, a.release_id,
-                       a.shift_id, s.code AS shift_code,
+                       a.shift_id, (SELECT s.code FROM duty_shift s WHERE s.id = a.shift_id) AS shift_code,
                        area.id AS area_id, area.name AS area_name,
                        ag.method AS delivery_method, ag.home_address, a.valid_until
                 """ + PENDING_FILTER + " ORDER BY area.name, p.waybill_no, p.id LIMIT :limit OFFSET :offset")
-                .param("unit", unitId).param("worker", workerId).param("now", now)
+                .param("unit", unitId).param("worker", workerId).param("today", today)
                 .param("limit", pageSize).param("offset", offset)
                 .query((row, index) -> new PickupItem(
                         row.getString("parcel_id"),
@@ -237,24 +238,28 @@ class CourierPickupQueries {
         }
     }
 
-    Optional<ShiftWindow> lockShiftWindowForShare(long shiftId, long unitId) {
+    Optional<Long> lockDailyOnDutyShiftForShare(long unitId, long workerId, LocalDate day) {
+        boolean onLeave = jdbc.sql("""
+                SELECT m.worker_id
+                FROM shift_member m
+                JOIN duty_shift s ON s.id = m.shift_id
+                WHERE s.unit_id = :unit AND s.service_date = :day
+                  AND m.worker_id = :worker AND m.duty_status = 'ON_LEAVE'
+                LIMIT 1 FOR SHARE OF s, m
+                """).param("unit", unitId).param("day", day).param("worker", workerId)
+                .query(Long.class).optional().isPresent();
+        if (onLeave) {
+            return Optional.empty();
+        }
         return jdbc.sql("""
-                SELECT starts_at, ends_at FROM duty_shift
-                WHERE id = :shift AND unit_id = :unit
-                FOR SHARE
-                """).param("shift", shiftId).param("unit", unitId)
-                .query((row, index) -> new ShiftWindow(
-                        row.getObject("starts_at", LocalDateTime.class),
-                        row.getObject("ends_at", LocalDateTime.class)))
-                .optional();
-    }
-
-    boolean isCourierOnDutyForShare(long shiftId, long workerId) {
-        return jdbc.sql("""
-                SELECT worker_id FROM shift_member
-                WHERE shift_id = :shift AND worker_id = :worker AND duty_status = 'ON_DUTY'
-                FOR SHARE
-                """).param("shift", shiftId).param("worker", workerId).query(Long.class).optional().isPresent();
+                SELECT s.id
+                FROM duty_shift s
+                JOIN shift_member m ON m.shift_id = s.id
+                WHERE s.unit_id = :unit AND s.service_date = :day
+                  AND m.worker_id = :worker AND m.duty_status = 'ON_DUTY'
+                ORDER BY s.starts_at, s.id LIMIT 1 FOR SHARE OF s, m
+                """).param("unit", unitId).param("day", day).param("worker", workerId)
+                .query(Long.class).optional();
     }
 
     int countActiveTripParcels(long tripId) {
@@ -285,8 +290,6 @@ class CourierPickupQueries {
                                long shiftId, AuthorizationSource source, LocalDateTime validUntil, long version) {}
 
     record AuthorizationSource(String releaseId, String autoOperationId) {}
-
-    record ShiftWindow(LocalDateTime startsAt, LocalDateTime endsAt) {}
 
     private record TripHeader(long id, String originUnitId, String workerId, String shiftId, String shiftCode,
                               String status, OffsetDateTime openedAt, String version) {}

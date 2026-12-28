@@ -1,12 +1,14 @@
 package org.example.delivery.station;
 
 import java.time.Instant;
+import java.time.LocalDate;
 
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.station.StationQueries.Area;
 import org.example.delivery.station.StationQueries.Page;
 import org.example.delivery.station.StationQueries.StaffContext;
 import org.example.delivery.station.StationQueries.Worker;
+import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -32,10 +34,23 @@ class StationQueryController {
     }
 
     @GetMapping("/workers")
-    Page<Worker> workers(@AuthenticationPrincipal EmployeePrincipal employee, @RequestParam Instant at,
+    Page<Worker> workers(@AuthenticationPrincipal EmployeePrincipal employee,
+                         @RequestParam(required = false) Instant at,
+                         @RequestParam(required = false) LocalDate date,
                          @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int pageSize) {
         requireValidPage(page, pageSize);
-        return station.onDutyWorkers(new StaffContext(employee.unitId(), employee.role()), at, page, pageSize);
+        return station.onDutyWorkers(new StaffContext(employee.unitId(), employee.role()),
+                resolveInstant(at, date), page, pageSize);
+    }
+
+    static Instant resolveInstant(Instant at, LocalDate date) {
+        if (date != null) {
+            return date.atStartOfDay().toInstant(BeijingTime.OFFSET);
+        }
+        if (at != null) {
+            return at;
+        }
+        return BeijingTime.now().toInstant(BeijingTime.OFFSET);
     }
 
     static void requireValidPage(int page, int pageSize) {

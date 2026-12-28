@@ -47,13 +47,16 @@ public final class DraftGenerator {
     }
 
     private static Set<String> onDutyWorkers(Shift shift, Instant at) {
-        if (!at.isBefore(shift.endsAt()) || (at.isBefore(shift.startsAt())
-                && !BeijingTime.forDatabase(at).toLocalDate()
-                .equals(BeijingTime.forDatabase(shift.startsAt()).toLocalDate()))) {
+        if (!BeijingTime.forDatabase(at).toLocalDate()
+                .equals(BeijingTime.forDatabase(shift.startsAt()).toLocalDate())) {
             return Set.of();
         }
+        Set<String> onLeave = shift.members().stream()
+                .filter(member -> member.status() == DutyStatus.ON_LEAVE)
+                .map(ShiftMember::workerId)
+                .collect(Collectors.toSet());
         return shift.members().stream()
-                .filter(member -> member.status() == DutyStatus.ON_DUTY)
+                .filter(member -> member.status() == DutyStatus.ON_DUTY && !onLeave.contains(member.workerId()))
                 .map(ShiftMember::workerId)
                 .collect(Collectors.toSet());
     }

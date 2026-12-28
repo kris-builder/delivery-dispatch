@@ -102,7 +102,7 @@ class InboundBatches {
                     AND r.batch_id=:batch
                 ) eligible ON eligible.parcel_id=p.id
                 WHERE e.batch_id = :batch AND p.network_id=:unit ORDER BY p.waybill_no
-                """).param("batch", batchId).param("now", BeijingTime.now()).param("unit", employee.unitId())
+                """).param("batch", batchId).param("today", BeijingTime.today()).param("unit", employee.unitId())
                 .query((row, index) -> new ExpectedLine(row.getString("waybill_no"),
                 row.getString("street"), row.getString("community"), row.getString("progress"))).list();
         var counts = jdbc.sql("""

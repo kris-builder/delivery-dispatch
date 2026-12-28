@@ -65,7 +65,7 @@ class ParcelTrace {
                 LEFT JOIN pickup_point pt ON pt.id=p.holder_point_id AND pt.network_id=p.network_id
                     AND pt.site_unit_id=station.id
                 WHERE a.parcel_id=:parcel AND a.unit_id=:unit AND (
-                    (a.kind='HOME_PICKUP' AND a.status='ACTIVE' AND a.valid_until > :now
+                    (a.kind='HOME_PICKUP' AND a.status='ACTIVE'
                         AND w.kind='NETWORK_COURIER' AND p.stage='IN_STATION'
                         AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id)
                     OR (a.kind='STATION_TRANSFER' AND station.id IS NOT NULL AND w.kind='TRANSFER_DRIVER' AND (

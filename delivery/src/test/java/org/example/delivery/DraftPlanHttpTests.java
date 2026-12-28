@@ -137,6 +137,10 @@ class DraftPlanHttpTests {
             String parcel = second.path("parcelId").asText();
             String shift = plan.path("shiftId").asText();
             String worker = second.path("proposedWorkerId").asText();
+            var origDate = jdbc.sql("SELECT service_date FROM duty_shift WHERE id = :id").param("id", shift)
+                    .query(java.time.LocalDate.class).single();
+            var origStart = jdbc.sql("SELECT starts_at FROM duty_shift WHERE id = :id").param("id", shift)
+                    .query(LocalDateTime.class).single();
             var end = jdbc.sql("SELECT ends_at FROM duty_shift WHERE id = :id").param("id", shift)
                     .query(LocalDateTime.class).single();
             String version = "0";
@@ -148,8 +152,10 @@ class DraftPlanHttpTests {
                 case "worker" -> jdbc.sql("""
                         UPDATE shift_member SET duty_status = 'ON_LEAVE' WHERE shift_id = :shift AND worker_id = :worker
                         """).param("shift", shift).param("worker", worker).update();
-                case "shift" -> jdbc.sql("UPDATE duty_shift SET ends_at = :end WHERE id = :id")
-                        .param("id", shift).param("end", BeijingTime.now()).update();
+                case "shift" -> jdbc.sql("""
+                        UPDATE duty_shift SET service_date = :day, starts_at = :start, ends_at = :end WHERE id = :id
+                        """).param("id", shift).param("day", origDate.minusDays(1))
+                        .param("start", origStart.minusDays(1)).param("end", end.minusDays(1)).update();
                 case "area" -> jdbc.sql("UPDATE parcel SET address_area_id = NULL WHERE id = :id").param("id", parcel).update();
                 case "receipt" -> jdbc.sql("UPDATE inbound_receipt SET voided_at = :now WHERE parcel_id = :id")
                         .param("id", parcel).param("now", BeijingTime.now()).update();
@@ -178,7 +184,10 @@ class DraftPlanHttpTests {
                     jdbc.sql("UPDATE shift_member SET duty_status = 'ON_DUTY' WHERE shift_id = :shift AND worker_id = :worker")
                             .param("shift", shift).param("worker", worker).update();
                 } else if ("shift".equals(change)) {
-                    jdbc.sql("UPDATE duty_shift SET ends_at = :end WHERE id = :id").param("id", shift).param("end", end).update();
+                    jdbc.sql("""
+                            UPDATE duty_shift SET service_date = :day, starts_at = :start, ends_at = :end WHERE id = :id
+                            """).param("id", shift).param("day", origDate)
+                            .param("start", origStart).param("end", end).update();
                 }
             }
         }
@@ -469,7 +478,7 @@ class DraftPlanHttpTests {
                     dispatcher.csrf()));
             assertEquals("PLANNING_SHIFT_NOT_FOUND", wrongSite.path("code").asText());
             expect(404, dispatcher.post(PLANS, Map.of("batchId", batchId, "shiftId", shiftId,
-                    "at", "2026-11-25T12:00:00+08:00"), dispatcher.csrf()));
+                    "at", "2026-11-26T08:00:00+08:00"), dispatcher.csrf()));
             assertEquals(plansBefore, planCount());
             assertEquals(before, fulfillment());
         }

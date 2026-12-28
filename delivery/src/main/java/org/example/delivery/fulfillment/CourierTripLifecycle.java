@@ -1,10 +1,10 @@
 package org.example.delivery.fulfillment;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -13,7 +13,6 @@ import org.example.delivery.eta.TripEta;
 import org.example.delivery.fulfillment.CourierPickupQueries.AuthorizationSource;
 import org.example.delivery.fulfillment.CourierPickupQueries.LockedAuthorization;
 import org.example.delivery.fulfillment.CourierPickupQueries.LockedParcel;
-import org.example.delivery.fulfillment.CourierPickupQueries.ShiftWindow;
 import org.example.delivery.fulfillment.CourierPickups.Area;
 import org.example.delivery.fulfillment.CourierPickups.LoadReturnOperation;
 import org.example.delivery.fulfillment.CourierPickups.LoadReturnResult;
@@ -91,13 +90,10 @@ class CourierTripLifecycle {
         var authOpt = queries.lockAuthorizationForUpdate(parcel.id());
         queries.requireLockedActiveCourier(workerId, unitId);
 
-        Optional<ShiftWindow> shiftOpt = Optional.empty();
-        boolean onDuty = false;
-        if (authOpt.isPresent() && authOpt.get().unitId() == unitId) {
-            long authShiftId = authOpt.get().shiftId();
-            shiftOpt = queries.lockShiftWindowForShare(authShiftId, unitId);
-            onDuty = queries.isCourierOnDutyForShare(authShiftId, workerId);
-        }
+        LocalDate preLockDay = BeijingTime.today();
+        boolean onDutyToday = authOpt.isPresent()
+                && authOpt.get().unitId() == unitId
+                && queries.lockDailyOnDutyShiftForShare(unitId, workerId, preLockDay).isPresent();
 
         var trip = jdbc.sql("""
                 SELECT id, origin_unit_id, worker_id, shift_id, status
@@ -191,14 +187,14 @@ class CourierTripLifecycle {
         }
 
         var receivedSource = readAuthorizationSource(latest.receivedEventId());
-        // Re-read Beijing time after all locks so expiry occurring during lock waits cannot resurrect authorization.
+        // Re-read Beijing time after all locks so midnight crossings during lock waits cannot resurrect authorization.
         LocalDateTime now = BeijingTime.now();
         boolean deferNextDay = REASON_DEFER_NEXT_DAY.equals(reasonCode);
         boolean restoreAuth = !deferNextDay
                 && authOpt.isPresent()
                 && !intercepts.hasOpenIntercept(parcel.id())
-                && canRestoreAuthorization(authOpt.get(), unitId, workerId, trip.shiftId(),
-                        receivedSource, shiftOpt.orElse(null), onDuty, now);
+                && canRestoreAuthorization(authOpt.get(), unitId, workerId,
+                        receivedSource, onDutyToday && now.toLocalDate().equals(preLockDay));
 
         long nextParcelVersion = parcel.version() + 1;
         jdbc.sql("""
@@ -487,19 +483,13 @@ class CourierTripLifecycle {
     }
 
     private static boolean canRestoreAuthorization(LockedAuthorization auth, long unitId, long workerId,
-                                                   long tripShiftId, AuthorizationSource receivedSource,
-                                                   ShiftWindow shift, boolean onDuty, LocalDateTime now) {
+                                                   AuthorizationSource receivedSource, boolean onDutyToday) {
         return "HOME_PICKUP".equals(auth.kind())
                 && "USED".equals(auth.status())
                 && auth.unitId() == unitId
                 && auth.authorizedWorkerId() == workerId
-                && auth.shiftId() == tripShiftId
                 && auth.source().equals(receivedSource)
-                && now.isBefore(auth.validUntil())
-                && shift != null
-                && !now.isBefore(shift.startsAt())
-                && now.isBefore(shift.endsAt())
-                && onDuty;
+                && onDutyToday;
     }
 
     private static long requiredVersion(JsonNode node, String label) {

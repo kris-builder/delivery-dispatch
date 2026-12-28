@@ -2,11 +2,18 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, requestJson } from './api'
 import StationSchedulingPanel from './StationSchedulingPanel.vue'
-import { createStationTime } from './stationTime'
 
 interface Page<T> { items: T[]; page: number; pageSize: number; total: number }
 interface Worker { id: string; displayName: string }
 interface Area { id: string; code: string; name: string; regularWorker: Worker | null }
+
+function todayBeijingDate(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date())
+  const byType = Object.fromEntries(parts.map((part) => [part.type, part.value]))
+  return `${byType.year}-${byType.month}-${byType.day}`
+}
 
 const props = defineProps<{ dispatcher: boolean }>()
 const emit = defineEmits<{ sessionExpired: [] }>()
@@ -17,9 +24,8 @@ const areaLoading = ref(false)
 const workerLoading = ref(false)
 const areaError = ref('')
 const workerError = ref('')
-const stationTime = createStationTime()
-const localInput = ref(stationTime.nowInput())
-const currentAt = ref('')
+const dateInput = ref(todayBeijingDate())
+const currentDate = ref('')
 
 function reportError(reason: unknown) {
   if (lifetime.signal.aborted) return ''
@@ -39,13 +45,13 @@ async function loadAreas(page: number) {
   }
 }
 
-async function loadWorkers(page: number, at: string) {
+async function loadWorkers(page: number, date: string) {
   workerLoading.value = true
   workerError.value = ''
   try {
-    const query = new URLSearchParams({ at, page: String(page) })
+    const query = new URLSearchParams({ date, page: String(page) })
     workers.value = await requestJson<Page<Worker>>(`/staff/workers?${query}`, { signal: lifetime.signal })
-    currentAt.value = at
+    currentDate.value = date
   } catch (reason) {
     workerError.value = reportError(reason)
   } finally {
@@ -54,16 +60,16 @@ async function loadWorkers(page: number, at: string) {
 }
 
 function queryWorkers() {
-  const at = stationTime.fromInput(localInput.value)
-  if (!at) {
-    workerError.value = '请选择有效的北京时间。'
+  const date = dateInput.value.trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    workerError.value = '请选择有效的北京时间日期。'
     return
   }
-  void loadWorkers(1, at)
+  void loadWorkers(1, date)
 }
 
-function queryCurrentTime() {
-  localInput.value = stationTime.nowInput()
+function queryToday() {
+  dateInput.value = todayBeijingDate()
   queryWorkers()
 }
 
@@ -76,7 +82,7 @@ onBeforeUnmount(() => lifetime.abort())
 
 <template>
   <section class="panel station" aria-labelledby="station-title">
-    <h2 id="station-title">{{ dispatcher ? '片区与当班人员' : '本网点片区' }}</h2>
+    <h2 id="station-title">{{ dispatcher ? '片区与当日出勤' : '本网点片区' }}</h2>
     <div class="station-results" :class="{ dispatcher }">
       <section aria-label="启用片区">
         <table v-if="areas?.items.length">
@@ -101,30 +107,30 @@ onBeforeUnmount(() => lifetime.abort())
         </div>
       </section>
       <section v-if="dispatcher" class="roster" aria-labelledby="roster-title">
-        <h3 id="roster-title">在岗配送员</h3>
+        <h3 id="roster-title">当日在岗配送员</h3>
         <form class="query" @submit.prevent="queryWorkers">
-          <label>查询时间（北京时间） <input v-model="localInput" required type="datetime-local"></label>
-          <button :disabled="workerLoading">查当班</button>
-          <button type="button" :disabled="workerLoading" @click="queryCurrentTime">当前时间</button>
+          <label>业务日期（北京时间） <input v-model="dateInput" required type="date"></label>
+          <button :disabled="workerLoading">查出勤</button>
+          <button type="button" :disabled="workerLoading" @click="queryToday">今天</button>
         </form>
-        <p v-if="workerLoading" role="status">正在查询当班人员</p>
+        <p v-if="workerLoading" role="status">正在查询当日在岗人员</p>
         <p v-if="workerError" role="alert" class="error">{{ workerError }}</p>
         <div v-if="workers" aria-live="polite">
-          <p><time :datetime="currentAt">{{ stationTime.format(currentAt) }}（北京时间）</time> · {{ workers.total }} 人在岗</p>
+          <p><time :datetime="currentDate">{{ currentDate }}（北京时间）</time> · {{ workers.total }} 人在岗</p>
           <ul v-if="workers.items.length">
             <li v-for="worker in workers.items" :key="worker.id">{{ worker.displayName }}</li>
           </ul>
           <div v-if="workers.total > workers.pageSize" class="pager">
-            <button type="button" :disabled="workerLoading || workers.page <= 1" @click="loadWorkers(workers.page - 1, currentAt)">上一页</button>
-            <button type="button" :disabled="workerLoading || workers.page * workers.pageSize >= workers.total" @click="loadWorkers(workers.page + 1, currentAt)">下一页</button>
+            <button type="button" :disabled="workerLoading || workers.page <= 1" @click="loadWorkers(workers.page - 1, currentDate)">上一页</button>
+            <button type="button" :disabled="workerLoading || workers.page * workers.pageSize >= workers.total" @click="loadWorkers(workers.page + 1, currentDate)">下一页</button>
           </div>
         </div>
       </section>
     </div>
     <StationSchedulingPanel
-      v-if="dispatcher && currentAt"
-      :at="currentAt"
-      @updated="loadWorkers(1, currentAt)"
+      v-if="dispatcher && currentDate"
+      :date="currentDate"
+      @updated="loadWorkers(1, currentDate)"
       @session-expired="emit('sessionExpired')"
     />
   </section>
