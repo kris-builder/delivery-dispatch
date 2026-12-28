@@ -274,7 +274,7 @@ class InboundReceiptTests {
     @Test
     void requiresPhysicalConfirmationAndDeduplicatesUnlistedWaybillAcrossOperators() throws Exception {
         String batch = importBatch("QUARANTINE-UNLISTED", List.of(line("00094001", "东")));
-        importBatch("QUARANTINE-OTHER", List.of(line("00094002", "东")));
+        String otherBatch = importBatch("QUARANTINE-OTHER", List.of(line("00094002", "东")));
         String path = quarantine(batch);
         try (var first = login(port, "operator-xu"); var second = login(port, "operator-local-test");
              var foreign = login(port, "operator-foreign-test"); var threads = Executors.newFixedThreadPool(2)) {
@@ -287,6 +287,11 @@ class InboundReceiptTests {
             var before = expect(200, first.get(BATCHES + "/" + batch));
             assertEquals("INBOUND_BATCH_MISMATCH", expect(409, first.post(scan(batch), body("00094002"), a,
                     "quarantine-wrong-scan")).path("code").asText());
+            // 后端按网点+运单号一次定位应到批次（免前端逐批拉清单）；清单外与外网点均 404。
+            assertEquals(otherBatch, expect(200, first.get(BATCHES + "/locate?waybillNo=00094002")).path("id").asText());
+            assertEquals("WAYBILL_NOT_EXPECTED", expect(404, first.get(BATCHES + "/locate?waybillNo=00094003"))
+                    .path("code").asText());
+            expect(404, foreign.get(BATCHES + "/locate?waybillNo=00094002"));
             expect(409, first.post(path, Map.of("kind", "UNLISTED", "waybillNo", "00094002", "note", "别批",
                     "physicalConfirmed", true), a, "quarantine-wrong-registration"));
             expect(409, first.post(scan(batch), body("00094003"), a, "quarantine-unconfirmed-scan"));

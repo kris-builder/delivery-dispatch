@@ -65,6 +65,14 @@ class InboundController {
         return batches.list(employee);
     }
 
+    @GetMapping("/staff/inbound-batches/locate")
+    InboundBatches.BatchSummary locate(@AuthenticationPrincipal EmployeePrincipal employee,
+                                       @RequestParam String waybillNo) {
+        return batches.locateExpected(employee, waybillNo)
+                .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND, "WAYBILL_NOT_EXPECTED",
+                        "此运单不在本网点应到清单，请核对上游明细。"));
+    }
+
     @GetMapping("/staff/inbound-batches/{batchId}")
     InboundBatches.BatchDetail detail(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long batchId) {
         return batches.detail(employee, batchId);

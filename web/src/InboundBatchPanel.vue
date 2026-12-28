@@ -370,25 +370,16 @@ async function sendQueued() {
   }
 }
 
-// 缓存各批次应到运单集合，扫码命中其他批次时据此自动切换（应到清单静态，可缓存）。
-const batchWaybills = new Map<string, Set<string>>()
+// 扫码命中其他批次时，由后端按网点+运单号一次定位应到批次（复用入库事务），不再逐批拉取应到清单。
 async function resolveBatchForWaybill(waybillNo: string): Promise<string | null> {
-  for (const batch of batches.value) {
-    if (batch.id === selected.value) continue
-    let set = batchWaybills.get(batch.id)
-    if (!set) {
-      try {
-        const candidate = await requestJson<BatchDetail>(`${root}/${batch.id}`, { signal: AbortSignal.timeout(5000) })
-        set = new Set(candidate.expected.map(line => line.waybillNo))
-        batchWaybills.set(batch.id, set)
-      } catch (reason) {
-        if (reason instanceof ApiError && reason.status === 401) emit('sessionExpired')
-        continue
-      }
-    }
-    if (set.has(waybillNo)) return batch.id
+  try {
+    const located = await requestJson<BatchSummary>(
+      `${root}/locate?waybillNo=${encodeURIComponent(waybillNo)}`, { signal: AbortSignal.timeout(5000) })
+    return located.id
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 401) emit('sessionExpired')
+    return null
   }
-  return null
 }
 
 function confirmUnlisted() {

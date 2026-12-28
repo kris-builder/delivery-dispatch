@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -83,6 +84,25 @@ class InboundBatches {
                 """).param("unit", employee.unitId())
                 .query((row, index) -> new BatchSummary(row.getString("id"), row.getString("source_batch_no"),
                         row.getLong("expected_count"), row.getLong("received_count"))).list();
+    }
+
+    /** 扫码入库免选批次：按网点与运单号在数据库定位应到批次，避免前端逐批拉取应到清单。 */
+    @Transactional(readOnly = true)
+    public Optional<BatchSummary> locateExpected(EmployeePrincipal employee, String waybillNo) {
+        requireNetworkStaff(employee, false);
+        String waybill = requiredText(waybillNo, 64, "运单号");
+        return jdbc.sql("""
+                SELECT b.id, b.source_batch_no,
+                       (SELECT COUNT(*) FROM inbound_expected e WHERE e.batch_id = b.id) AS expected_count,
+                       (SELECT COUNT(*) FROM inbound_receipt r WHERE r.batch_id = b.id AND r.voided_at IS NULL) AS received_count
+                FROM inbound_expected e
+                JOIN parcel p ON p.id = e.parcel_id
+                JOIN inbound_batch b ON b.id = e.batch_id
+                WHERE p.network_id = :unit AND p.waybill_no = :waybill AND b.network_id = :unit
+                ORDER BY b.id DESC LIMIT 1
+                """).param("unit", employee.unitId()).param("waybill", waybill)
+                .query((row, index) -> new BatchSummary(row.getString("id"), row.getString("source_batch_no"),
+                        row.getLong("expected_count"), row.getLong("received_count"))).optional();
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

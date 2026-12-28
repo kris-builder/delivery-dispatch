@@ -368,6 +368,9 @@ test('1.3 入库扫码命中其他批次自动定位并重试，免手工选批�
       ApiError: api.ApiError,
       requestJson: async (path) => {
         if (path === '/staff/inbound-batches') return summaries
+        if (path.startsWith('/staff/inbound-batches/locate?waybillNo=')) {
+          return { id: '20', sourceBatchNo: 'B-20', expectedCount: 1, receivedCount: 0 }
+        }
         if (path === '/staff/inbound-batches/10') return detail10
         if (path === '/staff/inbound-batches/20') return detail20
         throw new Error('unexpected read ' + path)
