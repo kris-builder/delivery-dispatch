@@ -36,7 +36,12 @@ class RecipientTrackingController {
     ResponseEntity<?> detail(@AuthenticationPrincipal RecipientPrincipal recipient, @PathVariable long parcelId) {
         var parcel = parcels.detail(recipient.normalizedPhone(), parcelId);
         if (parcel.isPresent()) {
-            return ResponseEntity.ok(parcel.get());
+            var d = parcel.get();
+            // 业务联系方式随详情一起返回并刷新，保管方变化时同步更新，无需独立请求。
+            var withContact = new RecipientParcels.Detail(d.parcelId(), d.waybillNo(), d.agreedMethod(), d.timeline(),
+                    d.actualDelivery(), d.homeOnly(), d.recipientName(), d.maskedPhone(), d.address(),
+                    support.contact(parcelId));
+            return ResponseEntity.ok(withContact);
         }
         return missingParcel();
     }
@@ -75,15 +80,6 @@ class RecipientTrackingController {
             return missingParcel();
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(code.get());
-    }
-
-    /** M10：详情页直接展示当前保管方业务联系方式，无需经 AI 客服会话。 */
-    @GetMapping("/api/v1/me/parcels/{parcelId}/contact")
-    ResponseEntity<?> contact(@AuthenticationPrincipal RecipientPrincipal recipient, @PathVariable long parcelId) {
-        if (parcels.detail(recipient.normalizedPhone(), parcelId).isEmpty()) {
-            return missingParcel();
-        }
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(support.contact(parcelId));
     }
 
     @PutMapping("/api/v1/recipient/preferences")

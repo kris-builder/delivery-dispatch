@@ -123,7 +123,7 @@ class RecipientParcels {
                 data -> data.timeline().isEmpty());
         return projection.map(data -> new Detail(owned.id(), owned.waybillNo(), data.method(), data.timeline(),
                 recipientDelivery(parcelId, owned.stage()),
-                owned.homeOnly(), owned.recipientName(), owned.maskedPhone(), owned.address()));
+                owned.homeOnly(), owned.recipientName(), owned.maskedPhone(), owned.address(), null));
     }
 
     private DeliveryOutcomes.ActualDelivery recipientDelivery(long id, String stage) {
@@ -240,7 +240,8 @@ class RecipientParcels {
     record Page(List<Summary> items, int page, int pageSize, long total) {}
     record Detail(String parcelId, String waybillNo, String agreedMethod, List<Event> timeline,
                   DeliveryOutcomes.ActualDelivery actualDelivery, boolean homeOnly,
-                  String recipientName, String maskedPhone, String address) {}
+                  String recipientName, String maskedPhone, String address,
+                  AiSupportFacadeService.BusinessContact businessContact) {}
     record PreferenceUpdate(boolean homeOnly) {}
     record PreferenceView(String parcelId, boolean homeOnly) {}
 }

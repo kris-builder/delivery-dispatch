@@ -10,8 +10,8 @@ import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
 import AiChatPanel from './AiChatPanel.vue'
 import {
-  getRecipientContact, getRecipientParcel, getRecipientPickupCode, listRecipientParcels, putRecipientPreference,
-  type RecipientContact, type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
+  getRecipientParcel, getRecipientPickupCode, listRecipientParcels, putRecipientPreference,
+  type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
   type RecipientPickupCode,
 } from './recipientApi'
 
@@ -35,7 +35,6 @@ const error = ref('')
 const parcels = ref<RecipientParcelPage | null>(null)
 const detail = ref<RecipientParcelDetail | null>(null)
 const homeOnly = ref(false)
-const contact = ref<RecipientContact | null>(null)
 const pickup = ref<RecipientPickupCode | null>(null)
 const pickupLoading = ref(false)
 const savingPreference = ref(false)
@@ -48,17 +47,8 @@ function setPreferenceForm(parcel: RecipientParcelDetail | null) {
 
 watch(() => detail.value?.parcelId, () => setPreferenceForm(detail.value))
 
-// M10：详情页直接拉取当前保管方业务联系方式，无需经 AI 客服会话。
-watch(() => detail.value?.parcelId, async (parcelId, _, onCleanup) => {
-  contact.value = null
-  if (!parcelId) return
-  const request = new AbortController()
-  onCleanup(() => request.abort())
-  try {
-    const resolved = await getRecipientContact(parcelId, request.signal)
-    if (!request.signal.aborted && detail.value?.parcelId === parcelId) contact.value = resolved
-  } catch { /* 联系信息不可用时静默隐藏入口 */ }
-})
+// M10：业务联系方式随详情返回并刷新，保管方变化时同步更新（不再单独请求、不再仅监听 parcelId）。
+const contact = computed(() => detail.value?.businessContact ?? null)
 
 async function savePreference() {
   const parcelId = detail.value?.parcelId

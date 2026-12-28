@@ -31,6 +31,7 @@ export type RecipientParcelDetail = ParcelRecipient & {
   agreedMethod: 'HOME' | 'PICKUP' | null
   timeline: TrackingEvent[]
   actualDelivery: ActualDelivery | null
+  businessContact: RecipientContact | null
 }
 
 export type RecipientPickupCode = {
@@ -50,10 +51,6 @@ export type RecipientPreference = {
 export type RecipientContact = {
   contactName: string
   businessPhone: string
-}
-
-export function getRecipientContact(parcelId: string, signal?: AbortSignal) {
-  return requestJson<RecipientContact>(`/me/parcels/${encodeURIComponent(parcelId)}/contact`, { signal })
 }
 
 export function getRecipientPickupCode(parcelId: string, signal?: AbortSignal) {

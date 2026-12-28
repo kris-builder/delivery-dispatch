@@ -314,6 +314,7 @@ test('收件页按履约状态加载取件码并用服务端保存结果回显�
   const readyEvent = { eventType: 'STATION_PICKUP_READY', occurredAt: '2026-12-08T18:00:00+08:00' }
   const parcel = {
     parcelId: '7', waybillNo: '000007', timeline: [readyEvent], homeOnly: false,
+    businessContact: { contactName: '江岸网点', businessPhone: '027-12345678' },
   }
   const write = { parcelId: '7', homeOnly: true }
   let pickupRequests = 0
@@ -321,9 +322,6 @@ test('收件页按履约状态加载取件码并用服务端保存结果回显�
     if (path === '/api/v1/me/parcels/7/pickup-code') {
       pickupRequests++
       return json({ code: 'PICKUP_CODE_UNAVAILABLE' }, 409)
-    }
-    if (path === '/api/v1/me/parcels/7/contact') {
-      return json({ contactName: '江岸网点', businessPhone: '027-12345678' })
     }
     if (path === '/api/v1/auth/csrf') return json({ headerName: 'X-XSRF-TOKEN', token: 'csrf' })
     if (path === '/api/v1/recipient/preferences') {

@@ -224,10 +224,10 @@ class IndustryAlignmentTests {
             expect(200, owner.put(PREFERENCES, Map.of("parcelId", inStation, "homeOnly", false), owner.csrf()));
             assertFalse(jdbc.sql("SELECT preference_home_only FROM parcel WHERE id=:id")
                     .param("id", inStation).query(Boolean.class).single());
-            // M10：详情页可直接取得当前保管方业务联系方式，无需经 AI 客服会话。
-            var contact = expect(200, owner.get("/me/parcels/" + own + "/contact"));
-            assertFalse(contact.path("contactName").asText().isBlank());
-            assertFalse(contact.path("businessPhone").asText().isBlank());
+            // M10：业务联系方式随详情一起返回并刷新，无需独立请求或经 AI 客服会话。
+            var detailWithContact = expect(200, owner.get("/me/parcels/" + own));
+            assertFalse(detailWithContact.at("/businessContact/contactName").asText().isBlank());
+            assertFalse(detailWithContact.at("/businessContact/businessPhone").asText().isBlank());
         }
     }
 
