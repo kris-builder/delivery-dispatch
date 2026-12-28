@@ -40,6 +40,25 @@ class AiSupportFacadeService {
                 .flatMap(phone -> read(phone, parcelId));
     }
 
+    /** M10：当前保管方业务联系方式，供收件人详情页直接展示，无需经 AI 客服会话。 */
+    public BusinessContact contact(long parcelId) {
+        Custody custody = custody(parcelId);
+        String contactName = custody.unitName();
+        String contactPhone = custody.unitPhone();
+        if (custody.workerName() != null) {
+            contactName += "（配送员 " + maskName(custody.workerName()) + "）";
+        } else if (custody.pickupPointName() != null) {
+            contactName = custody.pickupPointName();
+            if (custody.pickupPointPhone() != null && !custody.pickupPointPhone().isBlank()) {
+                contactPhone = custody.pickupPointPhone();
+            }
+        }
+        if (contactPhone == null || contactPhone.isBlank()) {
+            contactPhone = properties.serviceHotline();
+        }
+        return new BusinessContact(contactName, contactPhone);
+    }
+
     private Snapshot snapshot(RecipientParcels.Detail detail, long parcelId) {
         Custody custody = custody(parcelId);
         AiTimelineView timeline = timeline(parcelId);
@@ -63,24 +82,12 @@ class AiSupportFacadeService {
             var handover = latestHandover.orElseThrow();
             summary += " 最近可核验记录：" + handover.occurredAt() + " " + handover.label() + "。";
         }
-        String contactName = custody.unitName();
-        String contactPhone = custody.unitPhone();
-        if (custody.workerName() != null) {
-            contactName += "（配送员 " + maskName(custody.workerName()) + "）";
-        } else if (custody.pickupPointName() != null) {
-            contactName = custody.pickupPointName();
-            if (custody.pickupPointPhone() != null && !custody.pickupPointPhone().isBlank()) {
-                contactPhone = custody.pickupPointPhone();
-            }
-        }
-        if (contactPhone == null || contactPhone.isBlank()) {
-            contactPhone = properties.serviceHotline();
-        }
-        var manual = new ManualSupportInfo(contactName, contactPhone, summary);
+        var businessContact = contact(parcelId);
+        var manual = new ManualSupportInfo(businessContact.contactName(), businessContact.businessPhone(), summary);
         var facts = new AiParcelFacts(detail.parcelId(), detail.waybillNo(), custody.stage(), custody.holderKind(),
                 custody.holderUnitId(), custody.holderWorkerId(), custody.holderPointId(), detail.agreedMethod(),
                 pickup.status(), openExceptions, latest, actual,
-                new BusinessContact(contactName, contactPhone), stateSummary, latestHandover.orElse(null),
+                businessContact, stateSummary, latestHandover.orElse(null),
                 failureReason(parcelId, custody.stage()), approvedDamage(parcelId));
         return new Snapshot(facts, timeline, pickup, manual);
     }

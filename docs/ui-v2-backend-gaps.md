@@ -36,11 +36,8 @@
   新增收件人侧 `GET /me/parcels/{id}/pickup-code` 与驿站侧核销校验接口。
 
 ## 5. 收件偏好写入面过窄（配送时间窗等写不进去）
-- 证据：`tracking/RecipientTrackingController.java:40-53` `PUT /api/v1/recipient/preferences`
-  请求体仅 {parcelId, homeOnly}。
-- 现状后果：收件端「收件偏好」只能写"必须送货上门 / 允许驿站或柜自取"一个布尔；
-  配送时间窗、放门口/勿电联等结构化要求无写入路径，相关展示只能只读。
-- 建议契约：Preference 扩展 `timeWindow`、`leaveAtDoor`、`contactPreference` 等可选字段并落库。
+- **更新（体验精简）**：经业务审视，配送时间窗、放门口、联系偏好三项仅回显给收件人、无任何作业侧消费，属死数据，已整体移除（V37）。收件偏好仅保留有真实业务的「必须送货上门」（`homeOnly`，拦截驿站分拨）。本节「扩展结构化偏好」建议作废，不再扩展业务范围。
+- 历史基线：`tracking/RecipientTrackingController.java` `PUT /api/v1/recipient/preferences` 请求体仅 `{parcelId, homeOnly}`；曾设想的 `timeWindow`/`leaveAtDoor`/`contactPreference` 落库路径已随 V37 删除。
 
 ## 6. staff ETA 只有单票接口（已对接，但列表化缺批量契约）
 - **更新（体验精简）**：ETA 已整体移除（V36，ADR-048），本节仅存历史基线；工作台「预计送达」列同步删除，签收后展示实际交付。

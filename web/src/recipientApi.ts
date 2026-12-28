@@ -24,8 +24,6 @@ export type RecipientParcelPage = {
   total: number
 }
 
-export type ContactPreference = 'CALL_BEFORE' | 'SMS_ONLY' | 'DO_NOT_CALL'
-
 export type RecipientParcelDetail = ParcelRecipient & {
   homeOnly: boolean
   parcelId: string
@@ -33,9 +31,6 @@ export type RecipientParcelDetail = ParcelRecipient & {
   agreedMethod: 'HOME' | 'PICKUP' | null
   timeline: TrackingEvent[]
   actualDelivery: ActualDelivery | null
-  preferenceTimeWindow?: string | null
-  preferenceLeaveAtDoor?: boolean
-  preferenceContactMode?: ContactPreference | null
 }
 
 export type RecipientPickupCode = {
@@ -50,9 +45,15 @@ export type RecipientPickupCode = {
 export type RecipientPreference = {
   parcelId: string
   homeOnly: boolean
-  timeWindow: string | null
-  leaveAtDoor: boolean
-  contactPreference: ContactPreference | null
+}
+
+export type RecipientContact = {
+  contactName: string
+  businessPhone: string
+}
+
+export function getRecipientContact(parcelId: string, signal?: AbortSignal) {
+  return requestJson<RecipientContact>(`/me/parcels/${encodeURIComponent(parcelId)}/contact`, { signal })
 }
 
 export function getRecipientPickupCode(parcelId: string, signal?: AbortSignal) {

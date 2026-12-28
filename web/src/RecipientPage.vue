@@ -10,8 +10,8 @@ import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
 import AiChatPanel from './AiChatPanel.vue'
 import {
-  getRecipientParcel, getRecipientPickupCode, listRecipientParcels, putRecipientPreference,
-  type ContactPreference, type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
+  getRecipientContact, getRecipientParcel, getRecipientPickupCode, listRecipientParcels, putRecipientPreference,
+  type RecipientContact, type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
   type RecipientPickupCode,
 } from './recipientApi'
 
@@ -35,18 +35,7 @@ const error = ref('')
 const parcels = ref<RecipientParcelPage | null>(null)
 const detail = ref<RecipientParcelDetail | null>(null)
 const homeOnly = ref(false)
-const timeWindow = ref('')
-const leaveAtDoor = ref(false)
-const contactPreference = ref<ContactPreference | ''>('')
-const timeWindows = [
-  { value: '09:00-12:00', label: '上午 09:00-12:00' },
-  { value: '14:00-18:00', label: '下午 14:00-18:00' },
-  { value: '18:00-21:00', label: '晚间 18:00-21:00' },
-]
-const customTimeWindow = computed(() =>
-  timeWindow.value && !timeWindows.some(option => option.value === timeWindow.value)
-    ? timeWindow.value : '',
-)
+const contact = ref<RecipientContact | null>(null)
 const pickup = ref<RecipientPickupCode | null>(null)
 const pickupLoading = ref(false)
 const savingPreference = ref(false)
@@ -55,39 +44,36 @@ const chatWaybill = ref('')
 const chatParcelId = ref('')
 function setPreferenceForm(parcel: RecipientParcelDetail | null) {
   homeOnly.value = parcel?.homeOnly ?? false
-  timeWindow.value = parcel?.preferenceTimeWindow ?? ''
-  leaveAtDoor.value = parcel?.preferenceLeaveAtDoor ?? false
-  contactPreference.value = parcel?.preferenceContactMode ?? ''
 }
 
 watch(() => detail.value?.parcelId, () => setPreferenceForm(detail.value))
+
+// M10：详情页直接拉取当前保管方业务联系方式，无需经 AI 客服会话。
+watch(() => detail.value?.parcelId, async (parcelId, _, onCleanup) => {
+  contact.value = null
+  if (!parcelId) return
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  try {
+    const resolved = await getRecipientContact(parcelId, request.signal)
+    if (!request.signal.aborted && detail.value?.parcelId === parcelId) contact.value = resolved
+  } catch { /* 联系信息不可用时静默隐藏入口 */ }
+})
 
 async function savePreference() {
   const parcelId = detail.value?.parcelId
   if (!parcelId || savingPreference.value) return
   savingPreference.value = true
   try {
-    const saved = await putRecipientPreference({
-      parcelId,
-      homeOnly: homeOnly.value,
-      timeWindow: timeWindow.value || null,
-      leaveAtDoor: leaveAtDoor.value,
-      contactPreference: contactPreference.value || null,
-    })
+    const saved = await putRecipientPreference({ parcelId, homeOnly: homeOnly.value })
     if (detail.value?.parcelId === saved.parcelId) {
-      detail.value = {
-        ...detail.value,
-        homeOnly: saved.homeOnly,
-        preferenceTimeWindow: saved.timeWindow,
-        preferenceLeaveAtDoor: saved.leaveAtDoor,
-        preferenceContactMode: saved.contactPreference,
-      }
+      detail.value = { ...detail.value, homeOnly: saved.homeOnly }
       setPreferenceForm(detail.value)
     }
-    notify('收件偏好已保存。', 'success')
+    notify('送货要求已保存。', 'success')
   } catch (reason) {
     if (reason instanceof ApiError && reason.status === 401) showError(reason)
-    else notify(reason instanceof Error ? reason.message : '保存偏好失败。', 'error')
+    else notify(reason instanceof Error ? reason.message : '保存送货要求失败。', 'error')
   } finally {
     savingPreference.value = false
   }
@@ -427,6 +413,9 @@ function logout() {
             收件人：{{ detail.recipientName }} {{ detail.maskedPhone }}
           </p>
           <p v-if="detail.address" class="detail-meta">收货地址：{{ detail.address }}</p>
+          <a v-if="contact" class="contact-link" :href="`tel:${contact.businessPhone}`" data-testid="recipient-contact">
+            联系 {{ contact.contactName }}：{{ contact.businessPhone }}
+          </a>
         </div>
 
         <DeliveryOutcomePanel :actual-delivery="detail.actualDelivery"
@@ -474,7 +463,6 @@ function logout() {
                 <span v-if="index === 0" class="badge"
                       :class="`badge--${classifyFromEventType(event.eventType).tone}`">最新</span>
               </div>
-              <p class="detail-meta node-raw">{{ event.label }}</p>
               <p v-if="event.actorName || event.actorRole" class="detail-meta">{{ actorLabel(event.actorName, event.actorRole) }}</p>
               <p v-if="event.stationName" class="detail-meta">
                 {{ event.stationName }}<template v-if="event.stationAddress"> · {{ event.stationAddress }}</template>
@@ -483,9 +471,8 @@ function logout() {
             </div>
           </li>
         </ol>
-        <p v-if="detail.timeline.length" class="tz-note">所有节点均按北京时间（UTC+08:00）展示。</p>
-        <details class="panel preference-card" aria-label="收件偏好" data-testid="recipient-preferences">
-          <summary>配送偏好设置</summary>
+        <details class="panel preference-card" aria-label="送货要求" data-testid="recipient-preferences">
+          <summary>送货要求</summary>
           <div class="stack preference-body">
             <label class="preference-option">送货要求
               <select v-model="homeOnly" :disabled="savingPreference">
@@ -493,25 +480,7 @@ function logout() {
                 <option :value="true">必须送货上门</option>
               </select>
             </label>
-            <label class="preference-option">配送时间
-              <select v-model="timeWindow" :disabled="savingPreference">
-                <option value="">不限</option>
-                <option v-if="customTimeWindow" :value="customTimeWindow">{{ customTimeWindow }}</option>
-                <option v-for="option in timeWindows" :key="option.value" :value="option.value">{{ option.label }}</option>
-              </select>
-            </label>
-            <label class="preference-option">联系偏好
-              <select v-model="contactPreference" :disabled="savingPreference">
-                <option value="">不限</option>
-                <option value="CALL_BEFORE">派前电联</option>
-                <option value="SMS_ONLY">短信通知</option>
-                <option value="DO_NOT_CALL">勿电联</option>
-              </select>
-            </label>
-            <label class="preference-option">
-              <input v-model="leaveAtDoor" type="checkbox" :disabled="savingPreference" />允许放门口
-            </label>
-            <button type="button" class="primary" :disabled="savingPreference" @click="savePreference">保存偏好</button>
+            <button type="button" class="primary" :disabled="savingPreference" @click="savePreference">保存送货要求</button>
           </div>
         </details>
       </template>
@@ -675,7 +644,10 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 .h-stepper li.failed .s-label { color: var(--c-red-strong); font-weight: 600; }
 .hero-status { font-size: 24px; line-height: 1.2; letter-spacing: .01em; }
 .hero-sub { font-size: 13px; color: var(--c-muted); }
-.node-raw { opacity: .75; }
+.contact-link {
+  display: inline-block; margin-top: 10px; padding: 8px 14px; border-radius: 10px;
+  background: var(--c-violet); color: #fff; font-size: 14px; font-weight: 600; text-decoration: none;
+}
 .parcel-foot {
   display: flex;
   align-items: center;
@@ -796,5 +768,4 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 .v-node.latest strong { font-size: 15px; color: var(--c-text); }
 .v-node.done strong { font-size: 14px; color: #334155; }
 .v-content time { font-size: 12px; color: var(--c-muted); font-family: var(--font-mono); }
-.tz-note { font-size: 12px; color: var(--c-muted); text-align: center; }
 </style>

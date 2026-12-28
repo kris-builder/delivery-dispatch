@@ -210,33 +210,18 @@ class IndustryAlignmentTests {
             assertEquals("/synthetic/proof-s9", expect(200, employee.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(own)),
                     employee.csrf())).at("/items/" + own + "/actualDelivery/proofUrl").asText());
 
-            var body = Map.of("parcelId", own, "homeOnly", true, "timeWindow", "18:00–20:00",
-                    "leaveAtDoor", true, "contactPreference", "SMS_ONLY");
-            var saved = expect(200, owner.put(PREFERENCES, body, owner.csrf()));
-            assertEquals("SMS_ONLY", saved.path("contactPreference").asText());
-            assertTrue(saved.path("leaveAtDoor").asBoolean());
+            var saved = expect(200, owner.put(PREFERENCES, Map.of("parcelId", own, "homeOnly", true), owner.csrf()));
+            assertTrue(saved.path("homeOnly").asBoolean());
             expect(200, owner.put(PREFERENCES, Map.of("parcelId", own, "homeOnly", false), owner.csrf()));
             detail = expect(200, owner.get("/me/parcels/" + own));
             assertFalse(detail.path("homeOnly").asBoolean());
-            assertTrue(detail.path("preferenceLeaveAtDoor").asBoolean());
-            assertEquals("18:00–20:00", detail.path("preferenceTimeWindow").asText());
-            assertEquals("SMS_ONLY", detail.path("preferenceContactMode").asText());
-            assertEquals("SMS_ONLY", jdbc.sql("SELECT preference_contact_mode FROM parcel WHERE id=:id")
-                    .param("id", own).query(String.class).single());
-            expect(400, owner.put(PREFERENCES, Map.of("parcelId", own, "homeOnly", false,
-                    "contactPreference", "sms_only"), owner.csrf()));
-            expect(400, owner.put(PREFERENCES, Map.of("parcelId", own, "homeOnly", false,
-                    "timeWindow", "字".repeat(65)), owner.csrf()));
-            var clear = new LinkedHashMap<String, Object>();
-            clear.put("parcelId", own);
-            clear.put("homeOnly", false);
-            clear.put("timeWindow", null);
-            clear.put("leaveAtDoor", false);
-            clear.put("contactPreference", null);
-            saved = expect(200, owner.put(PREFERENCES, clear, owner.csrf()));
-            assertTrue(saved.path("timeWindow").isNull());
-            assertTrue(saved.path("contactPreference").isNull());
-            assertFalse(saved.path("leaveAtDoor").asBoolean());
+            assertFalse(jdbc.sql("SELECT preference_home_only FROM parcel WHERE id=:id")
+                    .param("id", own).query(Boolean.class).single());
+            expect(400, owner.put(PREFERENCES, Map.of("parcelId", own), owner.csrf()));
+            // M10：详情页可直接取得当前保管方业务联系方式，无需经 AI 客服会话。
+            var contact = expect(200, owner.get("/me/parcels/" + own + "/contact"));
+            assertFalse(contact.path("contactName").asText().isBlank());
+            assertFalse(contact.path("businessPhone").asText().isBlank());
         }
     }
 

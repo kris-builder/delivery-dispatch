@@ -20,7 +20,7 @@
 | 项目 | 约定 |
 | --- | --- |
 | 基础路径 | 浏览器同源访问 `/api/v1`。下表路径省略此前缀。跨进程接口仅由 Java 服务端调用，按对应 Spec 定义请求、响应和超时。 |
-| 资源与动作 | `GET` 查资源，`POST` 创建资源或提交独立业务动作，`PATCH` 修改草案及允许部分更新的资料。`PUT` 更新指定运单的收货偏好。实际领件、签收、更正和返站各有写入入口。 [HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110.html) |
+| 资源与动作 | `GET` 查资源，`POST` 创建资源或提交独立业务动作，`PATCH` 修改草案及允许部分更新的资料。`PUT` 更新指定运单的送货要求。实际领件、签收、更正和返站各有写入入口。 [HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110.html) |
 | 请求与响应 | 正常响应使用 JSON。详情返回对象，列表返回 `{items, page, pageSize, total}`。`page` 从 1 起，默认 20 条，上限 100 条，按业务时间及 ID 稳定排序。`total` 限当前权限和筛选条件。二进制凭证按专用上传入口提交。 |
 | 字段类型 | JSON 字段用 `lowerCamelCase`。运单号和 `BIGINT` 业务标识用字符串，版本号同样用十进制字符串。时间用带 `+08:00` 的 ISO 8601 时间，班次日期用 `YYYY-MM-DD`。金额用带小数的字符串和币种。 |
 | 成功状态 | 查询及产生结果的动作返回 `200`。创建可独立查询的资源返回 `201` 并给出 `Location`。注销和无响应体的更新返回 `204`。模拟验证码投递受理返回 `202`。各 Spec 锁定自己接口的状态码和响应字段。 |
@@ -74,8 +74,8 @@
 | 消息与预警 | `GET /staff/retention-alerts`、`GET /staff/notifications`、`GET /staff/mq/dlq`、`POST /staff/mq/dlq/{dedupId}/replay` | 本网点员工分页查 6h/24h「有派无签」分级滞留待办与脱敏模拟通知；`NETWORK_DISPATCHER` 查本网点死信并触发重放（跨网点 `404`，非法角色 `403`，非 `DLQ` 返回 `409`）。配置 `delivery.rocketmq.*`。 |
 | 派费与对账 | `POST /staff/settlement/accrue`、`POST /staff/settlement/penalties`、`POST /staff/settlement/appeals/{penaltyLedgerId}/approve`、`GET /staff/settlement/ledger`、`GET /staff/settlement/summary`、`POST /staff/settlement/reconcile/run`、`GET /staff/settlement/reconcile/diffs` | `NETWORK_DISPATCHER` 按 `Idempotency-Key` 触发单票派费入账、负数扣款、申诉红冲及手工 T+1 漏账对账补偿（跨网点 `404`）；`NETWORK_COURIER` 仅查本人流水与按北京时间统计的汇总余额（两位小数字符串 + `CNY`）。配置 `delivery.settlement.default-delivery-fee`、`delivery.settlement.reconcile-schedule.*`（当前由 Spring `@Scheduled` 进程内执行，默认关闭，兼容旧键 `delivery.xxl-job.*`，目标架构接入 XXL-JOB 执行器）。 |
 | 治理与压测 | `GET /staff/governance/metrics` | 已登录员工读取三类隔离有界线程池实时快照（核心/最大/活跃/队列容量/拒绝数）及 Sentinel 四条热点链路（`inbound:scan`、`tracking:recipient`、`webhook:intercept`、`settlement:query`）的通过/限流/熔断计数。阈值配置 `delivery.sentinel.*`。 |
-| 收件人 | `GET /me/parcels`、`GET /me/parcels/{parcelId}`、`POST /me/parcel-follows`、`GET /me/notices` | 本人列表、授权详情、按运单号关注和站内消息。展示实际履约进度与签收后的实际交付。其他收件人的运单与不存在的运单对调用方返回同一结果。 |
-| 收件人 | `PUT /recipient/preferences` | 收件人提交 `{parcelId, homeOnly}`，`parcelId` 为十进制字符串，`homeOnly` 为布尔值。成功 `200` 返回同形对象，`GET /me/parcels/{parcelId}` 同步返回 `homeOnly`。不存在或越权均返回同构 `404 RESOURCE_NOT_FOUND`。 |
+| 收件人 | `GET /me/parcels`、`GET /me/parcels/{parcelId}`、`GET /me/parcels/{parcelId}/contact`、`POST /me/parcel-follows`、`GET /me/notices` | 本人列表、授权详情、当前保管方业务联系方式（`contactName`/`businessPhone`，详情页直接展示，无需经 AI 客服会话）、按运单号关注和站内消息。展示实际履约进度与签收后的实际交付。其他收件人的运单与不存在的运单对调用方返回同一结果。 |
+| 收件人 | `PUT /recipient/preferences` | 收件人提交 `{parcelId, homeOnly}`，`parcelId` 为十进制字符串，`homeOnly` 为布尔值。偏好仅保留「必须送货上门」，其余结构化偏好（时间窗/放门口/联系偏好）无作业侧消费已移除（V37）。成功 `200` 返回同形对象，`GET /me/parcels/{parcelId}` 同步返回 `homeOnly`。不存在或越权均返回同构 `404 RESOURCE_NOT_FOUND`。 |
 | AI 客服 | `POST /me/parcels/{parcelId}/support-messages` | 咨询绑定已授权运单。后端只读工具再次核对归属，返回可核实事实或取件信息。模型不可用时仍可查件及联系人工。 |
 
 配送员的三个批量写入口使用员工会话与 CSRF，每次 1–100 条。离线 `action` 支持 `PICKUP`、`SIGNOFF`、`FAILURE`，`occurredAt` 使用带 `+08:00` 的 ISO 8601 时间。领件可在 `payload` 中传 `expectedAuthorizationVersion`，问题件须传 `reasonCode`（`RECIPIENT_UNREACHABLE` 联系不上、`ACCESS_BLOCKED` 门禁受阻、`RECIPIENT_REFUSED` 收件人拒收、`WRONG_PHONE` 电话错误、`WRONG_ADDRESS` 地址错误、`RECIPIENT_REQUESTED_STATION` 收件人口头要求驿站自取）。在线批量问题件使用相同原因。逐票业务拒绝不影响其余条目。网络中断、超时或服务端返回 500 时，提交结果可能部分已落库，重试须沿用原 `clientEventId` 和该条原始内容。已提交的同 ID 同内容重放只返回原结果，同 ID 换参按条返回 `IDEMPOTENCY_KEY_REUSED`。

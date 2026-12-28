@@ -141,10 +141,10 @@ test('3.3 DeliveryOutcomePanel 按运单请求实际交付，签收后停止轮�
   scope.stop()
 })
 
-test('3.4 收件人页默认聚焦查件，偏好折叠且客服仅从具体运单发起', () => {
+test('3.4 收件人页默认聚焦查件，送货要求折叠且客服仅从具体运单发起', () => {
   const template = templateOf('RecipientPage.vue')
   assert.doesNotMatch(template, /问 AI/, '不应在包裹列表顶栏挂载脱离具体运单的通用 AI 入口')
-  assert.match(template, /<details class="panel preference-card"[^>]*>\s*<summary>配送偏好设置<\/summary>/)
+  assert.match(template, /<details class="panel preference-card"[^>]*>\s*<summary>送货要求<\/summary>/)
   assert.doesNotMatch(template, /\/staff\//, '收件人页不得暴露任何员工专用接口')
 })
 

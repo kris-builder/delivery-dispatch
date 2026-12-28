@@ -21,7 +21,8 @@ class V28IndustryAlignmentMigrationTests {
             Flyway.configure().dataSource(db).target("27").load().migrate();
             insertExistingParcel(jdbc);
         }
-        Flyway.configure().dataSource(db).load().migrate();
+        // 钉到 V28：后续 V37 已移除时间窗/放门口/联系偏好三列，本测试只验证 V28 当时的迁移效果。
+        Flyway.configure().dataSource(db).target("28").load().migrate();
         if (!upgrade) {
             insertExistingParcel(jdbc);
         }

@@ -1,7 +1,5 @@
 package org.example.delivery.tracking;
 
-import java.util.Set;
-
 import org.example.delivery.fulfillment.DeliveryProofService;
 import org.example.delivery.identity.RecipientPrincipal;
 import org.example.delivery.web.ApiProblems;
@@ -16,15 +14,15 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.databind.JsonNode;
 
 @RestController
 class RecipientTrackingController {
-    private static final Set<String> CONTACT_MODES = Set.of("CALL_BEFORE", "SMS_ONLY", "DO_NOT_CALL");
     private final RecipientParcels parcels;
+    private final AiSupportFacadeService support;
 
-    RecipientTrackingController(RecipientParcels parcels) {
+    RecipientTrackingController(RecipientParcels parcels, AiSupportFacadeService support) {
         this.parcels = parcels;
+        this.support = support;
     }
 
     @GetMapping("/api/v1/me/parcels")
@@ -79,6 +77,15 @@ class RecipientTrackingController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(code.get());
     }
 
+    /** M10：详情页直接展示当前保管方业务联系方式，无需经 AI 客服会话。 */
+    @GetMapping("/api/v1/me/parcels/{parcelId}/contact")
+    ResponseEntity<?> contact(@AuthenticationPrincipal RecipientPrincipal recipient, @PathVariable long parcelId) {
+        if (parcels.detail(recipient.normalizedPhone(), parcelId).isEmpty()) {
+            return missingParcel();
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(support.contact(parcelId));
+    }
+
     @PutMapping("/api/v1/recipient/preferences")
     ResponseEntity<?> preference(@AuthenticationPrincipal RecipientPrincipal recipient, @RequestBody Preference input) {
         if (input.parcelId() == null || !input.parcelId().matches("[1-9][0-9]{0,18}") || input.homeOnly() == null) {
@@ -90,32 +97,13 @@ class RecipientTrackingController {
         } catch (NumberFormatException failure) {
             throw invalidPreference();
         }
-        String timeWindow = nullableText(input.timeWindow(), 64);
-        String contact = nullableText(input.contactPreference(), 32);
-        if (contact != null && !CONTACT_MODES.contains(contact)
-                || input.leaveAtDoor() != null && !input.leaveAtDoor().isNull() && !input.leaveAtDoor().isBoolean()) {
-            throw invalidPreference();
-        }
-        Boolean leaveAtDoor = input.leaveAtDoor() == null || input.leaveAtDoor().isNull()
-                ? null : input.leaveAtDoor().asBoolean();
-        var update = new RecipientParcels.PreferenceUpdate(input.homeOnly(), input.timeWindow() != null, timeWindow,
-                leaveAtDoor, input.contactPreference() != null, contact);
-        var saved = parcels.updatePreference(recipient.normalizedPhone(), parcelId, update);
+        var saved = parcels.updatePreference(recipient.normalizedPhone(), parcelId,
+                new RecipientParcels.PreferenceUpdate(input.homeOnly()));
         return saved.isPresent() ? ResponseEntity.ok(saved.get()) : missingParcel();
     }
 
-    private static String nullableText(JsonNode value, int maxLength) {
-        if (value == null || value.isNull()) {
-            return null;
-        }
-        if (!value.isTextual() || value.asText().codePointCount(0, value.asText().length()) > maxLength) {
-            throw invalidPreference();
-        }
-        return value.asText().isBlank() ? null : value.asText();
-    }
-
     private static ApiProblems.Failure invalidPreference() {
-        return new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请检查运单标识和收货偏好。");
+        return new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请检查运单标识和送货要求。");
     }
 
     private static ResponseEntity<MissingParcel> missingParcel() {
@@ -124,8 +112,7 @@ class RecipientTrackingController {
                 .body(new MissingParcel("about:blank", "Not Found", 404, "未找到运单。", "RESOURCE_NOT_FOUND"));
     }
 
-    record Preference(String parcelId, Boolean homeOnly, JsonNode timeWindow, JsonNode leaveAtDoor,
-                      JsonNode contactPreference) {}
+    record Preference(String parcelId, Boolean homeOnly) {}
 
     private record MissingParcel(String type, String title, int status, String detail, String code) {}
 }

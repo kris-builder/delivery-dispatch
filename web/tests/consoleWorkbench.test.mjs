@@ -240,11 +240,10 @@ test('员工分页、精确查件及批量实际交付使用不同的请求契�
   assert.equal(fetch.mock.callCount(), 4)
 })
 
-test('收件人取件码保留前导零，409 和结构化偏好经现有 HTTP/CSRF 契约处理', async t => {
+test('收件人取件码保留前导零，409 和送货要求经现有 HTTP/CSRF 契约处理', async t => {
   const pickup = { parcelId: '7', waybillNo: '000007', pickupCode: '000031',
     stationName: '东驿站', stationAddress: '测试路 12 号', readyAt: '2026-12-08T18:00:00+08:00' }
-  const preference = { parcelId: '7', homeOnly: false, timeWindow: '18:00-21:00',
-    leaveAtDoor: true, contactPreference: 'SMS_ONLY' }
+  const preference = { parcelId: '7', homeOnly: false }
   let ready = true
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     assert.equal(options.credentials, 'same-origin')
@@ -271,15 +270,15 @@ test('包裹详情渲染已授权的真实信息、取件码及人工核验分�
     occurredAt: readyAt, actorName: '徐**', actorRole: 'PICKUP_STATION_SORTER' }
   const state = {
     recipientSubtitle: '我的包裹', loading: false, busy: false, chatOpen: false, error: '',
-    savingPreference: false, homeOnly: true, leaveAtDoor: true, customTimeWindow: '',
-    timeWindow: '18:00-21:00', contactPreference: 'SMS_ONLY', etaFailed: false,
+    savingPreference: false, homeOnly: true,
+    contact: { contactName: '江岸网点', businessPhone: '027-12345678' },
     closeParcel() {}, savePreference() {},
     session: { type: 'RECIPIENT' }, detail: { parcelId: '7', waybillNo: '000007',
       recipientName: '测试收件人', maskedPhone: '100****0037', address: '测试路 12 号',
       timeline: [pickupFact] },
     heroEvent: pickupFact, stepper: [], pickupFact, pickupLoading: false,
     visiblePickup: { pickupCode: '000031', stationName: '东驿站', readyAt },
-    timelineDesc: [pickupFact], actorLabel, timeWindows: [{ value: '18:00-21:00', label: '晚间' }],
+    timelineDesc: [pickupFact], actorLabel,
     classifyFromEventType: () => ({ tone: 'blue', label: '待取件' }),
     nodeTitle: event => event.label, formatBeijingTime: value => value,
   }
@@ -291,9 +290,11 @@ test('包裹详情渲染已授权的真实信息、取件码及人工核验分�
   for (const expected of ['000031', '复制取件码', '测试收件人', '100****0037', '测试路 12 号', '驿站分拣员 徐**']) {
     assert.ok(readyHtml.includes(expected), expected)
   }
-  assert.match(readyHtml, /<option value="SMS_ONLY">短信通知<\/option>/)
-  assert.match(readyHtml, /<option value="18:00-21:00">晚间<\/option>/)
-  assert.match(readyHtml, /<input[^>]*type="checkbox"[^>]*checked/)
+  assert.match(readyHtml, /必须送货上门/)
+  assert.match(readyHtml, /允许驿站或柜自取/)
+  assert.match(readyHtml, /联系 江岸网点：027-12345678/)
+  assert.match(readyHtml, /href="tel:027-12345678"/)
+  assert.doesNotMatch(readyHtml, /node-raw|UTC\+08:00|配送时间|联系偏好|允许放门口/)
   const fallbackHtml = await renderTemplate('RecipientPage.vue', { ...state, visiblePickup: null }, components)
   assert.match(fallbackHtml, /出示运单号与收件手机号/)
   assert.match(fallbackHtml, /复制运单号/)
@@ -313,20 +314,21 @@ test('收件页按履约状态加载取件码并用服务端保存结果回显�
   const readyEvent = { eventType: 'STATION_PICKUP_READY', occurredAt: '2026-12-08T18:00:00+08:00' }
   const parcel = {
     parcelId: '7', waybillNo: '000007', timeline: [readyEvent], homeOnly: false,
-    preferenceTimeWindow: '09:00-12:00', preferenceContactMode: 'CALL_BEFORE', preferenceLeaveAtDoor: false,
   }
-  const write = { parcelId: '7', homeOnly: true, timeWindow: '18:00-21:00',
-    leaveAtDoor: true, contactPreference: 'SMS_ONLY' }
+  const write = { parcelId: '7', homeOnly: true }
   let pickupRequests = 0
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     if (path === '/api/v1/me/parcels/7/pickup-code') {
       pickupRequests++
       return json({ code: 'PICKUP_CODE_UNAVAILABLE' }, 409)
     }
+    if (path === '/api/v1/me/parcels/7/contact') {
+      return json({ contactName: '江岸网点', businessPhone: '027-12345678' })
+    }
     if (path === '/api/v1/auth/csrf') return json({ headerName: 'X-XSRF-TOKEN', token: 'csrf' })
     if (path === '/api/v1/recipient/preferences') {
       assert.deepEqual(JSON.parse(options.body), write)
-      return json({ ...write, timeWindow: '14:00-18:00' })
+      return json(write)
     }
     assert.equal(path, '/api/v1/me/parcels/7')
     return json(parcel)
@@ -336,16 +338,12 @@ test('收件页按履约状态加载取件码并用服务端保存结果回显�
   assert.equal(pickupRequests, 1)
   assert.equal(panel.pickupLoading.value, false)
   assert.equal(panel.visiblePickup.value, null)
-  assert.equal(panel.timeWindow.value, '09:00-12:00')
-  assert.equal(panel.contactPreference.value, 'CALL_BEFORE')
+  assert.equal(panel.homeOnly.value, false)
+  assert.equal(panel.contact.value.businessPhone, '027-12345678')
   panel.homeOnly.value = true
-  panel.timeWindow.value = '18:00-21:00'
-  panel.leaveAtDoor.value = true
-  panel.contactPreference.value = 'SMS_ONLY'
   await panel.savePreference()
-  assert.equal(panel.detail.value.preferenceLeaveAtDoor, true)
-  assert.equal(panel.detail.value.preferenceContactMode, 'SMS_ONLY')
-  assert.equal(panel.timeWindow.value, '14:00-18:00')
+  assert.equal(panel.detail.value.homeOnly, true)
+  assert.equal(panel.homeOnly.value, true)
   assert.equal(pickupRequests, 1)
   parcel.timeline = [{ ...readyEvent, eventType: 'STATION_PICKED_UP' }]
   await panel.openParcel('7')
