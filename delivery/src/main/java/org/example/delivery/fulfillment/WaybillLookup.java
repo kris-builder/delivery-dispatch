@@ -151,6 +151,12 @@ class WaybillLookup {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page search(EmployeePrincipal employee, String waybill, String status, String area, String q, Filter facts,
                        int page, int pageSize) {
+        return search(employee, waybill, status, area, q, facts, null, false, page, pageSize);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page search(EmployeePrincipal employee, String waybill, String status, String area, String q, Filter facts,
+                       Long assigneeWorkerId, boolean onLeaveUncollected, int page, int pageSize) {
         InboundBatches.requireNetworkStaff(employee, false);
         var params = new HashMap<String, Object>();
         params.put("unit", employee.unitId());
@@ -176,6 +182,21 @@ class WaybillLookup {
         if (area != null) {
             filter.append(" AND (CAST(p.address_area_id AS CHAR) = :area OR p.address_area_name = :area)");
             params.put("area", area);
+        }
+        if (assigneeWorkerId != null) {
+            filter.append(" AND pa.authorized_worker_id = :assigneeWorkerId");
+            params.put("assigneeWorkerId", assigneeWorkerId);
+        }
+        if (onLeaveUncollected) {
+            filter.append("""
+                     AND pa.status = 'ACTIVE' AND p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK'
+                     AND EXISTS (
+                         SELECT 1 FROM shift_member sm JOIN duty_shift ds ON ds.id = sm.shift_id
+                         WHERE ds.unit_id = p.network_id AND ds.service_date = :leaveDay
+                           AND sm.worker_id = pa.authorized_worker_id AND sm.duty_status = 'ON_LEAVE'
+                     )
+                    """);
+            params.put("leaveDay", BeijingTime.today());
         }
         if (q != null) {
             filter.append("""
@@ -224,7 +245,19 @@ class WaybillLookup {
                 .query((row, index) -> new WorkItem(row.getString("waybill_no"),
                         DisplayState.valueOf(row.getString("display_state")), holder(row), row.getString("event_type"),
                         timestamp(row, "occurred_at"))).list();
-        return new Overview(BeijingTime.fromDatabase(asOf), date, current, today, queue);
+        long onLeaveUncollected = jdbc.sql("""
+                SELECT COUNT(*)
+                FROM parcel_authorization pa
+                JOIN parcel p ON p.id = pa.parcel_id AND p.network_id = pa.unit_id
+                WHERE pa.unit_id = :unit AND pa.kind = 'HOME_PICKUP' AND pa.status = 'ACTIVE'
+                  AND p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK' AND p.holder_unit_id = :unit
+                  AND EXISTS (
+                      SELECT 1 FROM shift_member sm JOIN duty_shift ds ON ds.id = sm.shift_id
+                      WHERE ds.unit_id = :unit AND ds.service_date = :day
+                        AND sm.worker_id = pa.authorized_worker_id AND sm.duty_status = 'ON_LEAVE'
+                  )
+                """).param("unit", employee.unitId()).param("day", date).query(Long.class).single();
+        return new Overview(BeijingTime.fromDatabase(asOf), date, current, today, queue, onLeaveUncollected);
     }
 
     private static void addDay(Map<String, Object> params, LocalDate date) {
@@ -316,7 +349,7 @@ class WaybillLookup {
     private record CountGroup(DisplayState state, long quantity, long received, long delivered) {}
     record Metric(long count, Filter filter) {}
     record Overview(OffsetDateTime asOf, LocalDate businessDate, List<Metric> current, List<Metric> today,
-                    List<WorkItem> workQueue) {}
+                    List<WorkItem> workQueue, long onLeaveUncollectedCount) {}
     record WorkItem(String waybillNo, DisplayState displayState, Holder holder, String lastEventType,
                     OffsetDateTime lastEventAt) {}
     record Holder(String kind, String name) {}

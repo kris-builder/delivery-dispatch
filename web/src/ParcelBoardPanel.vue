@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ApiError } from './api'
+import { ApiError, requestJson } from './api'
 import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
 import StaffParcelDetail from './StaffParcelDetail.vue'
 import { batchStaffEstimates, type EtaEstimate } from './etaApi'
 import { createStationTime } from './stationTime'
 import {
-  DISPLAY_STATES, displayMeta, eventTitle, holderLabel, listStaffParcels, sortRows,
-  type BoardRow, type DisplayState, type ParcelActivity, type ParcelFilter,
+  DISPLAY_STATES, displayMeta, eventTitle, holderLabel, listStaffParcels, reassignHomeParcels, sortRows,
+  type BoardRow, type DisplayState, type ParcelActivity, type ParcelFilter, type ReassignResult,
 } from './parcelBoard'
 
 const props = defineProps<{ initialFilter?: ParcelFilter }>()
@@ -34,13 +34,21 @@ const query = ref(props.initialFilter?.q ?? '')
 const area = ref('')
 const activity = ref<ParcelActivity | ''>(props.initialFilter?.activity ?? '')
 const businessDate = ref(props.initialFilter?.businessDate ?? '')
-const filters = ref({ q: query.value, area: '', activity: activity.value, businessDate: businessDate.value })
+const onLeaveUncollected = ref(false)
+const filters = ref({ q: query.value, area: '', activity: activity.value, businessDate: businessDate.value, onLeaveUncollected: false })
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 const sortDir = ref<'asc' | 'desc'>('desc')
 const etaByParcel = ref<Record<string, EtaEstimate>>({})
 const closeBtn = ref<HTMLButtonElement | null>(null)
+const couriers = ref<{ id: string; displayName: string }[]>([])
+const selectedIds = ref<Set<string>>(new Set())
+const targetWorkerId = ref('')
+const reassignReason = ref('临时请假支援改派')
+const reassigning = ref(false)
+const reassignError = ref('')
+const reassignResult = ref<ReassignResult | null>(null)
 let pending: AbortController | undefined
 
 // 宽屏详情为不遮罩的右侧栏（ShipStation 式），窄屏才回落底部 sheet
@@ -57,8 +65,74 @@ function toggleSort() {
 }
 
 function applyFilters() {
-  filters.value = { q: query.value, area: area.value, activity: activity.value, businessDate: businessDate.value }
+  filters.value = {
+    q: query.value, area: area.value, activity: activity.value,
+    businessDate: businessDate.value, onLeaveUncollected: onLeaveUncollected.value,
+  }
   void load(1)
+}
+
+function canReassign(row: BoardRow): boolean {
+  return row.bucket === 'IN_STATION'
+    && row.parcel.holder?.kind === 'NETWORK'
+    && row.parcel.assignee?.authorizationStatus === 'ACTIVE'
+}
+
+function toggleSelect(parcelId: string) {
+  const next = new Set(selectedIds.value)
+  if (next.has(parcelId)) next.delete(parcelId)
+  else next.add(parcelId)
+  selectedIds.value = next
+}
+
+function assigneeLabel(row: BoardRow): string {
+  const assignee = row.parcel.assignee
+  if (!assignee?.workerName) return '未分配'
+  return assignee.earliestPickupDate
+    ? `${assignee.workerName}（留仓待 ${assignee.earliestPickupDate}）`
+    : assignee.workerName
+}
+
+async function loadCouriers() {
+  try {
+    const res = await requestJson<{ items: { id: string; displayName: string }[] }>('/staff/shift-couriers?page=1&pageSize=100')
+    couriers.value = res.items
+  } catch {
+    // 非调度角色（如操作员）无权读取排班名册时静默隐藏改派栏
+    couriers.value = []
+  }
+}
+
+async function submitReassign() {
+  const items = rows.value
+    .filter(r => selectedIds.value.has(r.parcelId))
+    .map(r => ({
+      parcelId: r.parcelId,
+      expectedParcelVersion: r.parcel.parcelVersion ?? undefined,
+      expectedAuthorizationVersion: r.parcel.assignee?.authorizationVersion ?? undefined,
+    }))
+  if (!items.length || !targetWorkerId.value || !reassignReason.value.trim()) {
+    reassignError.value = '请先勾选待改派运单、选择目标配送员并填写原因。'
+    return
+  }
+  reassigning.value = true
+  reassignError.value = ''
+  reassignResult.value = null
+  try {
+    reassignResult.value = await reassignHomeParcels(
+      targetWorkerId.value, reassignReason.value.trim(), items, crypto.randomUUID(),
+    )
+    selectedIds.value = new Set()
+    await load(page.value)
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 401) {
+      emit('session-expired')
+      return
+    }
+    reassignError.value = reason instanceof ApiError ? reason.message : '改派失败，请重试。'
+  } finally {
+    reassigning.value = false
+  }
 }
 
 function selectState(state: StateSelection) {
@@ -92,12 +166,13 @@ async function load(targetPage = page.value) {
   error.value = ''
   closeDetail()
   try {
-    const { q, area, activity, businessDate } = filters.value
+    const { q, area, activity, businessDate, onLeaveUncollected: leaveOnly } = filters.value
     const state = bucket.value
     const facts: ParcelFilter = activity ? { activity, businessDate } : {}
     const params = {
       ...facts, q, area, pageSize: pageSize.value,
       displayState: state === 'all' ? undefined : state,
+      onLeaveUncollected: leaveOnly || undefined,
     }
     let result = await listStaffParcels({ ...params, page: targetPage }, request.signal)
     const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize))
@@ -169,6 +244,7 @@ function closeDetail() {
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   load()
+  void loadCouriers()
 })
 onUnmounted(() => {
   pending?.abort()
@@ -203,9 +279,32 @@ onUnmounted(() => {
         <option value="DELIVERED">实际签收</option>
       </select>
       <input v-if="activity" v-model="businessDate" type="date" aria-label="发生日期（北京时间）" required />
+      <label class="leave-toggle">
+        <input v-model="onLeaveUncollected" type="checkbox" @change="applyFilters" />
+        仅看请假未领件
+      </label>
       <button type="submit">搜索</button>
       <span v-if="!loading && !error" class="muted board-count">共 {{ total }} 票</span>
     </form>
+
+    <div v-if="couriers.length" class="reassign-bar" data-testid="reassign-bar">
+      <span>已选 <strong>{{ selectedIds.size }}</strong> 票</span>
+      <select v-model="targetWorkerId" aria-label="改派目标配送员" :disabled="reassigning">
+        <option disabled value="">选择目标配送员</option>
+        <option v-for="c in couriers" :key="c.id" :value="c.id">{{ c.displayName }}</option>
+      </select>
+      <input v-model="reassignReason" aria-label="改派原因" placeholder="改派原因" maxlength="500" :disabled="reassigning" />
+      <button type="button" :disabled="reassigning || !selectedIds.size || !targetWorkerId" @click="submitReassign">
+        {{ reassigning ? '改派中…' : '改派选中运单' }}
+      </button>
+    </div>
+    <p v-if="reassignError" class="error" role="alert">{{ reassignError }}</p>
+    <p v-if="reassignResult" role="status" data-testid="reassign-result">
+      改派完成：成功 {{ reassignResult.reassignedCount }} 票，失败 {{ reassignResult.failedCount }} 票（目标：{{ reassignResult.targetWorkerName }}）。
+      <span v-if="reassignResult.failed.length">
+        失败明细：{{ reassignResult.failed.map(f => `${f.waybillNo ?? f.parcelId}(${f.message})`).join('；') }}
+      </span>
+    </p>
 
     <div class="board-layout" :class="{ 'with-detail': detail }">
       <aside class="board-buckets" aria-label="运单状态桶">
@@ -228,10 +327,12 @@ onUnmounted(() => {
         <table v-else-if="!error" class="board-table">
           <thead>
             <tr>
+              <th v-if="couriers.length" scope="col">选</th>
               <th scope="col">运单号</th>
               <th scope="col">收件人</th>
               <th scope="col">收件地址</th>
               <th scope="col">状态</th>
+              <th scope="col">负责人</th>
               <th scope="col">当前保管方</th>
               <th scope="col">最新进度</th>
               <th scope="col">预计送达</th>
@@ -252,10 +353,20 @@ onUnmounted(() => {
               @click="openDetail(row)"
               @keydown.enter.prevent="openDetail(row)"
             >
+              <td v-if="couriers.length" @click.stop>
+                <input
+                  type="checkbox"
+                  :disabled="!canReassign(row)"
+                  :checked="selectedIds.has(row.parcelId)"
+                  :aria-label="`选择运单 ${row.waybillNo}`"
+                  @change="toggleSelect(row.parcelId)"
+                />
+              </td>
               <td><code class="waybill-code" translate="no">{{ row.waybillNo }}</code></td>
               <td>{{ row.parcel.recipientName || '—' }}<br v-if="row.parcel.maskedPhone" />{{ row.parcel.maskedPhone }}</td>
               <td class="cell-addr" :title="row.address">{{ row.address }}</td>
               <td><span class="badge" :class="`badge--${row.tone}`">{{ row.stageLabel }}</span></td>
+              <td>{{ assigneeLabel(row) }}</td>
               <td>{{ holderLabel(row.parcel.holder) }}</td>
               <td>{{ row.latestTitle }}</td>
               <td class="cell-eta">{{ etaLabel(row) }}</td>
@@ -310,7 +421,9 @@ onUnmounted(() => {
 @media (prefers-reduced-motion: reduce) {
   .drawer-overlay, .board-drawer { animation: none; }
 }
-.board-toolbar, .board-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 10px 0; }
+.board-toolbar, .board-pagination, .reassign-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 10px 0; }
+.leave-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.reassign-bar { padding: 8px 12px; border: 1px solid var(--c-hair); border-radius: var(--radius-sm); background: var(--c-surface-2); font-size: 13px; }
 .board-pagination { justify-content: center; }
 .board-toolbar input[type="search"] { flex: 0 1 320px; min-height: 36px; }
 .board-count { font-size: 12px; white-space: nowrap; }
