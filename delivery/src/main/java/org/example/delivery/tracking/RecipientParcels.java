@@ -49,6 +49,7 @@ class RecipientParcels {
                       AND CAST(recorded.event_type AS BINARY) NOT IN ('INTERCEPT_REFUND', 'REROUTE_REQUEST'))
             """;
     private static final String OWN_WITH_FULFILLMENT = OWN_PHONE + " AND " + HAS_FULFILLMENT;
+    private static final List<String> TERMINAL_STAGES = List.of("DELIVERED", "RETURNED_UPSTREAM", "DAMAGED_CLOSED");
 
     private final JdbcClient jdbc;
 
@@ -180,12 +181,16 @@ class RecipientParcels {
             return Optional.empty();
         }
         // Recheck under the primary row lock used by inbound writes and transfer publication.
-        var locked = ownedQuery("""
-                SELECT p.id FROM parcel p FORCE INDEX (PRIMARY) WHERE p.id = :id AND
+        var lockedStage = ownedQuery("""
+                SELECT p.stage FROM parcel p FORCE INDEX (PRIMARY) WHERE p.id = :id AND
                 """ + OWN_WITH_FULFILLMENT + " FOR UPDATE", phone).param("id", parcelId)
-                .query(Long.class).optional();
-        if (locked.isEmpty()) {
+                .query(String.class).optional();
+        if (lockedStage.isEmpty()) {
             return Optional.empty();
+        }
+        if (TERMINAL_STAGES.contains(lockedStage.get())) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "PREFERENCE_LOCKED",
+                    "包裹已完成交付或结案，不能再修改送货要求。");
         }
         jdbc.sql("""
                 UPDATE parcel SET preference_home_only = :homeOnly

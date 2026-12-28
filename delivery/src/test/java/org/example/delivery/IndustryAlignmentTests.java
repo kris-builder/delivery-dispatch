@@ -186,7 +186,7 @@ class IndustryAlignmentTests {
     }
 
     @Test
-    void returnsRecipientFieldsAndProofAndPersistsStructuredPreferences() throws Exception {
+    void returnsRecipientFieldsAndProofAndPersistsHomeOnlyLockingTerminal() throws Exception {
         String own = parcel("S9-PREF", PHONE.substring(3), "DELIVERED", "JIANGAN-DEMO");
         update("UPDATE parcel SET recipient_name='赵女士', address='测试门牌 8 号', holder_kind='RECIPIENT' WHERE id=:id", own);
         long event = event(own, "DELIVERED_TO_RECIPIENT", "courier-chen");
@@ -210,14 +210,20 @@ class IndustryAlignmentTests {
             assertEquals("/synthetic/proof-s9", expect(200, employee.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(own)),
                     employee.csrf())).at("/items/" + own + "/actualDelivery/proofUrl").asText());
 
-            var saved = expect(200, owner.put(PREFERENCES, Map.of("parcelId", own, "homeOnly", true), owner.csrf()));
-            assertTrue(saved.path("homeOnly").asBoolean());
-            expect(200, owner.put(PREFERENCES, Map.of("parcelId", own, "homeOnly", false), owner.csrf()));
-            detail = expect(200, owner.get("/me/parcels/" + own));
-            assertFalse(detail.path("homeOnly").asBoolean());
-            assertFalse(jdbc.sql("SELECT preference_home_only FROM parcel WHERE id=:id")
-                    .param("id", own).query(Boolean.class).single());
+            // 终态（已签收）包裹禁止再修改送货要求。
+            assertEquals("PREFERENCE_LOCKED", expect(409, owner.put(PREFERENCES,
+                    Map.of("parcelId", own, "homeOnly", true), owner.csrf())).path("code").asText());
             expect(400, owner.put(PREFERENCES, Map.of("parcelId", own), owner.csrf()));
+            // 在站件可设置必须上门并落库，取消后清除。
+            String inStation = parcel("S9-PREF-HOME", PHONE.substring(3), "IN_STATION", "JIANGAN-DEMO");
+            event(inStation, "INBOUND_RECEIVED", "operator-xu");
+            var saved = expect(200, owner.put(PREFERENCES, Map.of("parcelId", inStation, "homeOnly", true), owner.csrf()));
+            assertTrue(saved.path("homeOnly").asBoolean());
+            assertTrue(jdbc.sql("SELECT preference_home_only FROM parcel WHERE id=:id")
+                    .param("id", inStation).query(Boolean.class).single());
+            expect(200, owner.put(PREFERENCES, Map.of("parcelId", inStation, "homeOnly", false), owner.csrf()));
+            assertFalse(jdbc.sql("SELECT preference_home_only FROM parcel WHERE id=:id")
+                    .param("id", inStation).query(Boolean.class).single());
             // M10：详情页可直接取得当前保管方业务联系方式，无需经 AI 客服会话。
             var contact = expect(200, owner.get("/me/parcels/" + own + "/contact"));
             assertFalse(contact.path("contactName").asText().isBlank());

@@ -33,6 +33,9 @@ public class ContractedStations {
     void route(EmployeePrincipal actor, long parcel, long operation, LocalDateTime now) {
         if (jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id=:parcel FOR UPDATE")
                 .param("parcel", parcel).query(String.class).optional().filter(s -> !"REVOKED".equals(s)).isPresent()) return;
+        // 收件人要求上门时，包干片区也不自动分拨入驿站；已进入驿站履约的件改走改上门诉求。
+        if (jdbc.sql("SELECT preference_home_only FROM parcel WHERE id=:parcel")
+                .param("parcel", parcel).query(Boolean.class).optional().orElse(false)) return;
         var target = jdbc.sql("""
                 SELECT pt.site_unit_id, pt.id
                 FROM parcel p JOIN delivery_area a ON a.id=p.address_area_id AND a.network_id=p.network_id
