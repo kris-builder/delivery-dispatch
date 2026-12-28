@@ -1404,9 +1404,10 @@ class CourierPickupHttpTests {
     }
 
     @Test
-    void skipsAutomaticAuthorizationBeforeShiftStarts() throws Exception {
+    void authorizesRegularCourierBeforeShiftStartsButBlocksPickupUntilShiftBegins() throws Exception {
         String waybill = "000726059905";
-        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu");
+             var courier = login(port, "courier-chen-acc")) {
             String batch = expect(201, dispatcher.post(BATCHES, Map.of(
                     "targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", "AUTO-HOME-BEFORE-SHIFT",
                     "parcels", List.of(Map.of("waybillNo", waybill, "street", "江岸配送街",
@@ -1416,17 +1417,29 @@ class CourierPickupHttpTests {
                     .param("id", jianganShiftId).query(java.time.LocalDateTime.class).single();
             try {
                 jdbc.sql("UPDATE duty_shift SET starts_at = :start WHERE id = :id")
-                        .param("start", BeijingTime.now().plusMinutes(1)).param("id", jianganShiftId).update();
+                        .param("start", BeijingTime.now().plusMinutes(10)).param("id", jianganShiftId).update();
                 expect(201, operator.post(BATCHES + "/" + batch + "/receipts", Map.of("waybillNo", waybill),
                         operator.csrf(), "auto-home-before-shift"));
-                assertEquals(0, jdbc.sql("""
+                assertEquals(1, jdbc.sql("""
                         SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON p.id = a.parcel_id
-                        WHERE p.waybill_no = :waybill AND a.status = 'ACTIVE'
+                        WHERE p.waybill_no = :waybill AND a.status = 'ACTIVE' AND a.release_id IS NULL
                         """).param("waybill", waybill).query(Integer.class).single());
+                // Before shift starts, parcel is not yet pickup-eligible and pickup scan is rejected.
+                assertFalse(expect(200, courier.get(PICKUP_ITEMS)).path("items").findValues("waybillNo").stream()
+                        .map(JsonNode::asText).anyMatch(waybill::equals));
+                assertEquals("PICKUP_AUTHORIZATION_EXPIRED", expect(409, courier.post(PICKUPS,
+                        Map.of("waybillNo", waybill), courier.csrf(), "auto-home-before-shift-pickup"))
+                        .path("code").asText());
             } finally {
                 jdbc.sql("UPDATE duty_shift SET starts_at = :start WHERE id = :id")
                         .param("start", originalStart).param("id", jianganShiftId).update();
             }
+            // Once shift starts, the pre-authorized parcel can be picked up normally.
+            var picked = expect(201, courier.post(PICKUPS, Map.of("waybillNo", waybill),
+                    courier.csrf(), "auto-home-after-shift-starts"));
+            assertEquals(waybill, picked.path("waybillNo").asText());
+        } finally {
+            closeOpenTrips();
         }
     }
 

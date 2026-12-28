@@ -1012,6 +1012,131 @@ class CourierTripClosureHttpTests {
     }
 
     @Test
+    void defersNextDayByRevokingUsedAuthorizationAllowsReauthorizationOnNextShiftAndClosesTrip() throws Exception {
+        String deferWaybill = "000726070081";
+        String failedWaybill = "000726070082";
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, List.of(
+                Map.of("waybillNo", deferWaybill, "street", "江岸关趟街", "community", "关趟东区小区"),
+                Map.of("waybillNo", failedWaybill, "street", "江岸关趟街", "community", "关趟东区小区")));
+        String batchId = jdbc.sql("""
+                SELECT CAST(r.batch_id AS CHAR) FROM inbound_receipt r JOIN parcel p ON p.id = r.parcel_id
+                WHERE p.waybill_no = :waybill AND r.voided_at IS NULL
+                """).param("waybill", deferWaybill).query(String.class).single();
+        String nextShiftId = null;
+
+        try (var chen = login(port, "tc-chen-acc"); var operator = login(port, "operator-xu");
+             var dispatcher = login(port, "dispatcher-zhou")) {
+            var pDefer = expect(201, chen.post(PICKUPS,
+                    Map.of("waybillNo", deferWaybill, "expectedAuthorizationVersion", "0"),
+                    chen.csrf(), "tc-defer-pick-81"));
+            var pFail = expect(201, chen.post(PICKUPS,
+                    Map.of("waybillNo", failedWaybill, "expectedAuthorizationVersion", "0"),
+                    chen.csrf(), "tc-defer-pick-82"));
+            String tripId = pDefer.path("tripId").asText();
+            long deferParcelId = pDefer.path("parcelId").asLong();
+
+            // Register delivery failure on second parcel; deferring a failed parcel must still be rejected.
+            expect(200, chen.post("/staff/parcels/" + pFail.path("parcelId").asText() + "/delivery-attempts",
+                    Map.of("reasonCode", "RECIPIENT_UNREACHABLE"), chen.csrf(), "tc-defer-fail-82"));
+            assertEquals("INVALID_REQUEST", expect(400, chen.post(loadReturnPath(tripId),
+                    Map.of("waybillNo", deferWaybill, "reasonCode", "INVALID_REASON"),
+                    chen.csrf(), "tc-defer-invalid-reason")).path("code").asText());
+            assertEquals("PARCEL_STATE_CONFLICT", expect(409, chen.post(loadReturnPath(tripId),
+                    Map.of("waybillNo", failedWaybill, "reasonCode", "DEFER_NEXT_DAY"),
+                    chen.csrf(), "tc-defer-on-failed")).path("code").asText());
+
+            // Mark first parcel as DEFER_NEXT_DAY: returns custody to NETWORK/IN_STATION and revokes USED authorization.
+            var deferred = expect(200, chen.post(loadReturnPath(tripId),
+                    Map.of("waybillNo", deferWaybill, "reasonCode", "DEFER_NEXT_DAY"),
+                    chen.csrf(), "tc-defer-81"));
+            assertEquals("LOAD_RETURNED", deferred.path("status").asText());
+            assertEquals("DEFER_NEXT_DAY", deferred.path("reasonCode").asText());
+            assertEquals("IN_STATION", deferred.path("parcelStage").asText());
+            assertEquals("NETWORK", deferred.path("holderKind").asText());
+            assertFalse(deferred.path("authorizationRestored").asBoolean());
+            assertEquals("REVOKED", deferred.path("authorizationStatus").asText());
+            assertEquals("2", deferred.path("authorizationVersion").asText());
+
+            // Same key replays identically; mutating reasonCode under same key is rejected.
+            assertEquals(deferred, expect(200, chen.post(loadReturnPath(tripId),
+                    Map.of("waybillNo", deferWaybill, "reasonCode", "DEFER_NEXT_DAY"),
+                    chen.csrf(), "tc-defer-81")));
+            assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, chen.post(loadReturnPath(tripId),
+                    Map.of("waybillNo", deferWaybill, "reasonCode", "LOAD_RETURN"),
+                    chen.csrf(), "tc-defer-81")).path("code").asText());
+
+            // Verify MySQL state: custody back to NETWORK/IN_STATION, auth REVOKED, event reasonCode persisted, no attempt/fee.
+            assertEquals("IN_STATION", jdbc.sql("SELECT stage FROM parcel WHERE id = :id")
+                    .param("id", deferParcelId).query(String.class).single());
+            assertEquals("NETWORK", jdbc.sql("SELECT holder_kind FROM parcel WHERE id = :id")
+                    .param("id", deferParcelId).query(String.class).single());
+            assertEquals("REVOKED", jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :id")
+                    .param("id", deferParcelId).query(String.class).single());
+            assertEquals("DEFER_NEXT_DAY", jdbc.sql("""
+                    SELECT JSON_UNQUOTE(JSON_EXTRACT(details, '$.reasonCode')) FROM parcel_event
+                    WHERE parcel_id = :id AND event_type = 'COURIER_LOAD_RETURNED' ORDER BY id DESC LIMIT 1
+                    """).param("id", deferParcelId).query(String.class).single());
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM delivery_attempt WHERE parcel_id = :id")
+                    .param("id", deferParcelId).query(Integer.class).single());
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM settlement_ledger WHERE parcel_id = :id")
+                    .param("id", deferParcelId).query(Integer.class).single());
+
+            // Operator receives failed parcel; courier can now close the trip cleanly.
+            expect(200, operator.post("/staff/station-returns", Map.of("waybillNo", failedWaybill),
+                    operator.csrf(), "tc-defer-return-82"));
+            var closed = expect(200, chen.post(closurePath(tripId),
+                    Map.of("expectedVersion", "0"), chen.csrf(), "tc-defer-close"));
+            assertEquals("CLOSED", closed.path("status").asText());
+            assertEquals(2, closed.path("settledParcelCount").asInt());
+            assertEquals(1, closed.path("loadReturnedCount").asInt());
+
+            // Deferred parcel does NOT pop back into current-shift pickup items after closure.
+            assertFalse(expect(200, chen.get(PICKUP_ITEMS)).path("items").findValues("waybillNo").stream()
+                    .map(JsonNode::asText).anyMatch(deferWaybill::equals));
+
+            // Cross-domain consistency audit remains completely healthy for the deferred parcel.
+            var audit = expect(200, dispatcher.get("/staff/consistency/audit?waybillNo=" + deferWaybill));
+            assertTrue(audit.path("healthy").asBoolean());
+            assertEquals(0, audit.path("errorCount").asInt());
+
+            // Next shift can re-authorize and release the deferred parcel cleanly, and courier can pick it up again.
+            nextShiftId = createActiveShift("JIANGAN-DEMO", "TC-NEXT-DAY-" + seq.getAndIncrement(),
+                    List.of("courier-chen"));
+            var nowText = BeijingTime.fromDatabase(BeijingTime.now()).toString();
+            var nextPlan = expect(201, dispatcher.post(PLANS,
+                    Map.of("batchId", batchId, "shiftId", nextShiftId, "at", nowText), dispatcher.csrf()));
+            Map<String, String> targetSelection = null;
+            for (var group : nextPlan.path("groups")) {
+                for (var item : group.path("items")) {
+                    if (deferWaybill.equals(item.path("waybillNo").asText())) {
+                        targetSelection = Map.of(
+                                "parcelId", item.path("parcelId").asText(),
+                                "expectedParcelVersion", item.path("parcelVersion").asText());
+                    }
+                }
+            }
+            assertNotNull(targetSelection, "Deferred parcel should appear in next shift draft candidates");
+            expect(200, dispatcher.post(PLANS + "/" + nextPlan.path("id").asText() + "/releases",
+                    Map.of("expectedVersion", "0", "items", List.of(targetSelection)),
+                    dispatcher.csrf(), "tc-defer-release-next"));
+            assertEquals("ACTIVE", jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :id")
+                    .param("id", deferParcelId).query(String.class).single());
+            assertEquals(nextShiftId, jdbc.sql("SELECT CAST(shift_id AS CHAR) FROM parcel_authorization WHERE parcel_id = :id")
+                    .param("id", deferParcelId).query(String.class).single());
+
+            var nextPickup = expect(201, chen.post(PICKUPS,
+                    Map.of("waybillNo", deferWaybill), chen.csrf(), "tc-defer-repick-next"));
+            assertTrue(nextPickup.path("tripCreated").asBoolean());
+            assertEquals(nextShiftId, nextPickup.path("shiftId").asText());
+        } finally {
+            closeOpenTrips();
+            if (nextShiftId != null) {
+                jdbc.sql("DELETE FROM shift_member WHERE shift_id = :shift").param("shift", nextShiftId).update();
+            }
+        }
+    }
+
+    @Test
     void offlineSyncCommitsInQueueOrderWithAnExactReplayAndAnIllegalState() throws Exception {
         var waybills = List.of("000726049001", "000726049002");
         releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, batchParcels(waybills));

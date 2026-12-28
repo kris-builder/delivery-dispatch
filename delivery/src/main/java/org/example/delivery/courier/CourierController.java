@@ -56,7 +56,7 @@ class CourierController {
                                                                @PathVariable long tripId,
                                                                @RequestBody LoadReturnInput input,
                                                                @RequestHeader("Idempotency-Key") String key) {
-        var operation = pickups.loadReturn(employee, tripId, input.waybillNo(), key);
+        var operation = pickups.loadReturn(employee, tripId, input.waybillNo(), input.reasonCode(), key);
         return ResponseEntity.status(operation.status()).body(operation.result());
     }
 
@@ -90,7 +90,7 @@ class CourierController {
     }
 
     @PostMapping("/staff/station-returns")
-    CourierDelivery.Result scanReturn(@AuthenticationPrincipal EmployeePrincipal employee, @RequestBody LoadReturnInput input,
+    CourierDelivery.Result scanReturn(@AuthenticationPrincipal EmployeePrincipal employee, @RequestBody WaybillInput input,
                                       @RequestHeader("Idempotency-Key") String key) {
         return delivery.scanReturn(employee, input.waybillNo(), key);
     }
@@ -113,7 +113,8 @@ class CourierController {
     }
 
     record PickupInput(JsonNode waybillNo, JsonNode expectedAuthorizationVersion) {}
-    record LoadReturnInput(JsonNode waybillNo) {}
+    record LoadReturnInput(JsonNode waybillNo, JsonNode reasonCode) {}
+    record WaybillInput(JsonNode waybillNo) {}
     record DeliveryAttemptInput(JsonNode reasonCode) {}
     record DeliveryResultInput(JsonNode signType, JsonNode proofUrl) {}
     record TripClosureInput(JsonNode expectedVersion) {}

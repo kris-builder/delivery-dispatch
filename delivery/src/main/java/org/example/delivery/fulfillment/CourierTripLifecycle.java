@@ -5,6 +5,9 @@ import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import org.example.delivery.eta.TripEta;
 import org.example.delivery.fulfillment.CourierPickupQueries.AuthorizationSource;
@@ -34,6 +37,9 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 class CourierTripLifecycle {
     static final String OUTCOME_LOAD_RETURNED = "LOAD_RETURNED";
+    static final String REASON_LOAD_RETURN = "LOAD_RETURN";
+    static final String REASON_DEFER_NEXT_DAY = "DEFER_NEXT_DAY";
+    private static final Set<String> LOAD_RETURN_REASONS = Set.of(REASON_LOAD_RETURN, REASON_DEFER_NEXT_DAY);
     private static final String EVENT_LOAD_RETURNED = "COURIER_LOAD_RETURNED";
     private static final String CONFLICT_UNSETTLED_IN_TRIP = "UNSETTLED_IN_TRIP";
 
@@ -57,15 +63,18 @@ class CourierTripLifecycle {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    LoadReturnOperation loadReturn(EmployeePrincipal employee, long tripId, JsonNode waybillNode, String key) {
+    LoadReturnOperation loadReturn(EmployeePrincipal employee, long tripId, JsonNode waybillNode,
+                                   JsonNode reasonNode, String key) {
         long workerId = queries.requireNetworkCourier(employee);
         if (tripId <= 0) {
             throw InboundBatches.invalid("趟次标识无效。");
         }
         OperationReceipts.requireOperationKey(key);
         String waybillNo = InboundBatches.requiredText(waybillNode, 64, "运单号");
+        String reasonCode = normalizeLoadReturnReason(reasonNode);
 
-        byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new LoadReturnFingerprint(tripId, waybillNo)));
+        byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new LoadReturnFingerprint(
+                tripId, waybillNo, REASON_DEFER_NEXT_DAY.equals(reasonCode) ? reasonCode : null)));
         var operation = operations.reserveOperation(employee.accountId(), CourierPickups.LOAD_RETURN_COMMAND, key, hash);
         if (operation.result() != null) {
             LoadReturnOperation replayed = json.readValue(operation.result(), LoadReturnOperation.class);
@@ -184,7 +193,9 @@ class CourierTripLifecycle {
         var receivedSource = readAuthorizationSource(latest.receivedEventId());
         // Re-read Beijing time after all locks so expiry occurring during lock waits cannot resurrect authorization.
         LocalDateTime now = BeijingTime.now();
-        boolean restoreAuth = authOpt.isPresent()
+        boolean deferNextDay = REASON_DEFER_NEXT_DAY.equals(reasonCode);
+        boolean restoreAuth = !deferNextDay
+                && authOpt.isPresent()
                 && !intercepts.hasOpenIntercept(parcel.id())
                 && canRestoreAuthorization(authOpt.get(), unitId, workerId, trip.shiftId(),
                         receivedSource, shiftOpt.orElse(null), onDuty, now);
@@ -200,7 +211,17 @@ class CourierTripLifecycle {
 
         String finalAuthStatus = authOpt.map(LockedAuthorization::status).orElse(null);
         String finalAuthVersion = authOpt.map(a -> Long.toString(a.version())).orElse(null);
-        if (restoreAuth) {
+        if (deferNextDay) {
+            int revoked = jdbc.sql("""
+                    UPDATE parcel_authorization
+                    SET status = 'REVOKED', version = version + 1
+                    WHERE parcel_id = :parcel AND status = 'USED'
+                    """).param("parcel", parcel.id()).update();
+            if (revoked == 1 && authOpt.isPresent()) {
+                finalAuthStatus = "REVOKED";
+                finalAuthVersion = Long.toString(authOpt.get().version() + 1);
+            }
+        } else if (restoreAuth) {
             long nextAuthVersion = authOpt.get().version() + 1;
             jdbc.sql("""
                     UPDATE parcel_authorization
@@ -217,6 +238,7 @@ class CourierTripLifecycle {
                 .put("receivedEventId", Long.toString(latest.receivedEventId()))
                 .put("shiftId", Long.toString(trip.shiftId()))
                 .put("workerId", Long.toString(workerId))
+                .put("reasonCode", reasonCode)
                 .put("authorizationRestored", restoreAuth);
         if (finalAuthStatus != null) {
             details.put("authorizationStatus", finalAuthStatus);
@@ -266,7 +288,8 @@ class CourierTripLifecycle {
                 Long.toString(employee.accountId()),
                 Long.toString(latest.receivedEventId()),
                 Long.toString(closedEventId),
-                pickedUpCount);
+                pickedUpCount,
+                reasonCode);
         LoadReturnOperation response = new LoadReturnOperation(200, result);
         operations.completeOperation(operation.id(), response, now);
         return response;
@@ -413,13 +436,14 @@ class CourierTripLifecycle {
                                                           LockedParcel parcel, LockedAuthorization auth,
                                                           LockedTripParcel latest, long operationId) {
         var closedEvent = jdbc.sql("""
-                SELECT occurred_at, actor_employee_id
+                SELECT occurred_at, actor_employee_id, JSON_UNQUOTE(JSON_EXTRACT(details, '$.reasonCode')) AS reason_code
                 FROM parcel_event
                 WHERE id = :eventId
                 """).param("eventId", latest.closedEventId())
                 .query((row, index) -> new EventStamp(
                         BeijingTime.fromDatabase(row.getObject("occurred_at", LocalDateTime.class)),
-                        row.getString("actor_employee_id")))
+                        row.getString("actor_employee_id"),
+                        row.getString("reason_code")))
                 .single();
         int pickedUpCount = queries.countActiveTripParcels(trip.id());
         Area area = parcel.addressAreaId() == null ? null
@@ -445,7 +469,9 @@ class CourierTripLifecycle {
                 closedEvent.actorEmployeeId(),
                 Long.toString(latest.receivedEventId()),
                 Long.toString(latest.closedEventId()),
-                pickedUpCount);
+                pickedUpCount,
+                closedEvent.reasonCode() == null || closedEvent.reasonCode().isBlank()
+                        ? REASON_LOAD_RETURN : closedEvent.reasonCode());
         LoadReturnOperation response = new LoadReturnOperation(200, result);
         operations.completeOperation(operationId, response, BeijingTime.now());
         return response;
@@ -501,6 +527,17 @@ class CourierTripLifecycle {
         throw InboundBatches.invalid(label + "须为非负整数或十进制字符串。");
     }
 
+    private static String normalizeLoadReturnReason(JsonNode reasonNode) {
+        if (reasonNode == null || reasonNode.isNull()) {
+            return REASON_LOAD_RETURN;
+        }
+        String reason = InboundBatches.requiredText(reasonNode, 32, "回库原因");
+        if (!LOAD_RETURN_REASONS.contains(reason)) {
+            throw InboundBatches.invalid("请选择有效的回库原因。");
+        }
+        return reason;
+    }
+
     private static ApiProblems.Failure loadReturnNotAuthorized() {
         return new ApiProblems.Failure(HttpStatus.FORBIDDEN, "LOAD_RETURN_NOT_AUTHORIZED",
                 "当前无权对该趟次运单办理装车回库。");
@@ -511,12 +548,13 @@ class CourierTripLifecycle {
                 "该运单当前状态不满足装车回库条件，请核对本趟与网点台账。");
     }
 
-    private record LoadReturnFingerprint(long tripId, String waybillNo) {}
+    private record LoadReturnFingerprint(long tripId, String waybillNo,
+                                         @JsonInclude(JsonInclude.Include.NON_NULL) String reasonCode) {}
     private record TripClosureFingerprint(long tripId, long expectedVersion) {}
     private record LockedTripStatus(long id, long originUnitId, long workerId, long shiftId, String status) {}
     private record LockedTripForClosure(long id, long originUnitId, long workerId, long shiftId, String status,
                                         LocalDateTime openedAt, long version) {}
     private record LockedTripParcel(long id, long receivedEventId, Long closedEventId, String outcome) {}
     private record LockedTripParcelSummary(long id, long parcelId, Long closedEventId, String outcome) {}
-    private record EventStamp(OffsetDateTime occurredAt, String actorEmployeeId) {}
+    private record EventStamp(OffsetDateTime occurredAt, String actorEmployeeId, String reasonCode) {}
 }
