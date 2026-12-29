@@ -145,7 +145,7 @@ class CourierMigrationTests {
                 SELECT parcel_id, id, 'HOME', '旧上门地址快照', occurred_at FROM parcel_event
                 WHERE parcel_id = :parcel AND event_type = 'DELIVERED_TO_RECIPIENT'
                 """).param("parcel", parcelId).update();
-        var flyway = Flyway.configure().dataSource(dataSource).load();
+        var flyway = Flyway.configure().dataSource(dataSource).target("19").load();
         flyway.migrate();
         flyway.validate();
 

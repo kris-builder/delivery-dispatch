@@ -84,7 +84,7 @@ public class BusinessMetrics {
                 .description("In-station parcels awaiting area assignment")
                 .register(registry);
         Gauge.builder("delivery_pending_return_parcels", this, m -> m.globalGauges().pendingReturn())
-                .description("Failed-delivery parcels awaiting physical station return")
+                .description("Open delivery problems awaiting network handling")
                 .register(registry);
         Gauge.builder("delivery_outbox_pending_messages", this, m -> m.globalGauges().outboxPending())
                 .description("Pending outbox messages awaiting relay")
@@ -168,8 +168,8 @@ public class BusinessMetrics {
                 WHERE network_id = :network AND stage = 'IN_STATION' AND address_area_id IS NULL
                 """).param("network", networkId).query(Long.class).single();
         long pendingReturn = jdbc.sql("""
-                SELECT COUNT(*) FROM parcel
-                WHERE network_id = :network AND stage = 'PENDING_STATION_RETURN'
+                SELECT COUNT(*) FROM parcel_exception
+                WHERE network_id = :network AND kind = 'DELIVERY_PROBLEM' AND status = 'OPEN'
                 """).param("network", networkId).query(Long.class).single();
         long outboxPending = jdbc.sql("""
                 SELECT COUNT(*) FROM outbox_event
@@ -325,7 +325,7 @@ public class BusinessMetrics {
                         "SELECT COUNT(*) FROM parcel WHERE stage = 'IN_STATION' AND address_area_id IS NULL")
                         .query(Long.class).single();
                 long pendingReturn = jdbc.sql(
-                        "SELECT COUNT(*) FROM parcel WHERE stage = 'PENDING_STATION_RETURN'")
+                        "SELECT COUNT(*) FROM parcel_exception WHERE kind = 'DELIVERY_PROBLEM' AND status = 'OPEN'")
                         .query(Long.class).single();
                 long outboxPending = jdbc.sql(
                         "SELECT COUNT(*) FROM outbox_event WHERE status = 'PENDING' AND deliver_after <= :now")

@@ -186,29 +186,13 @@ class PickupCodeTtlAndProofTests {
                 INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at)
                 VALUES (:parcel, 'HOME', '凭证测试上门地址', 'SYNTHETIC', :now)
                 """).param("parcel", parcel).param("now", now).update();
-        long shift = jdbc.sql("""
-                SELECT s.id FROM duty_shift s JOIN shift_member m ON m.shift_id=s.id
-                WHERE s.unit_id=:network AND m.worker_id=:worker ORDER BY s.id DESC LIMIT 1
-                """).param("network", network).param("worker", worker).query(Long.class).optional().orElseGet(() -> {
-            LocalDateTime start = now.minusHours(1);
-            long s = insert(jdbc.sql("""
-                    INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
-                    VALUES (:network, :date, :code, :start, :end)
-                    """).param("network", network).param("date", start.toLocalDate())
-                    .param("code", "TS-" + waybill).param("start", start).param("end", start.plusHours(8)));
-            jdbc.sql("INSERT INTO shift_member (shift_id, worker_id, duty_status) VALUES (:s, :w, 'ON_DUTY')")
-                    .param("s", s).param("w", worker).update();
-            return s;
-        });
-        long trip = jdbc.sql("SELECT id FROM delivery_trip WHERE worker_id=:w AND origin_unit_id=:u AND status='OPEN'")
-                .param("w", worker).param("u", network).query(Long.class).optional().orElseGet(() ->
-                        insert(jdbc.sql("""
-                                INSERT INTO delivery_trip (origin_unit_id, shift_id, worker_id, status, opened_at)
-                                VALUES (:u, :s, :w, 'OPEN', :now)
-                                """).param("u", network).param("s", shift).param("w", worker).param("now", now)));
         long pickedEvent = event(parcel, "COURIER_PICKED_UP", "dispatcher-zhou");
-        jdbc.sql("INSERT INTO trip_parcel (trip_id, parcel_id, received_event_id) VALUES (:t, :p, :e)")
-                .param("t", trip).param("p", parcel).param("e", pickedEvent).update();
+        jdbc.sql("UPDATE parcel SET assigned_worker_id=:w, pickup_event_id=:e WHERE id=:p")
+                .param("w", worker).param("e", pickedEvent).param("p", parcel).update();
+        jdbc.sql("""
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_worker_id)
+                VALUES (:e, 'NETWORK', :n, 'WORKER', :w)
+                """).param("e", pickedEvent).param("n", network).param("w", worker).update();
         return parcel;
     }
 

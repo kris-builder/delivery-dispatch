@@ -182,10 +182,9 @@ class FaultRecoveryAndConsistencyHttpTests {
     }
 
     @Test
-    void consistencyAuditDetectsStageHolderTripAndAuthorizationAnomalies() throws Exception {
+    void consistencyAuditDetectsStageHolderAndPickupCustodyAnomalies() throws Exception {
         activateOnce("dispatcher-zhou");
         long network = jdbc.sql("SELECT id FROM org_unit WHERE code='JIANGAN-DEMO'").query(Long.class).single();
-        var courier = createCourier(network, "aud-courier-" + shortId());
         String badWaybill = "AUD-" + shortId();
         LocalDateTime now = BeijingTime.now();
 
@@ -209,28 +208,10 @@ class FaultRecoveryAndConsistencyHttpTests {
                     holder_kind, holder_unit_id, created_at, updated_at)
                 VALUES (:n, :w, '+8610000000101', 'IN_STATION', 'NETWORK', NULL, :now, :now)
                 """).param("n", network).param("w", nullUnitInStationWaybill).param("now", now));
-        long shift = jdbc.sql("""
-                SELECT s.id FROM duty_shift s JOIN shift_member m ON m.shift_id=s.id
-                WHERE s.unit_id=:n AND m.worker_id=:w ORDER BY s.id DESC LIMIT 1
-                """).param("n", network).param("w", courier.workerId()).query(Long.class).single();
-        long trip = insert(jdbc.sql("""
-                INSERT INTO delivery_trip (origin_unit_id, shift_id, worker_id, status, opened_at)
-                VALUES (:u, :s, :w, 'OPEN', :now)
-                """).param("u", network).param("s", shift).param("w", courier.workerId()).param("now", now));
+        // 悬挂的本次领件事件：DELIVERED 仍挂 pickup_event_id → TRIP_CUSTODY_MISMATCH。
         long pickedEvent = event(parcelId, "COURIER_PICKED_UP", "dispatcher-zhou");
-        jdbc.sql("INSERT INTO trip_parcel (trip_id, parcel_id, received_event_id) VALUES (:t, :p, :e)")
-                .param("t", trip).param("p", parcelId).param("e", pickedEvent).update();
-        long autoOp = insert(jdbc.sql("""
-                INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash)
-                SELECT 'EMPLOYEE', id, 'AUDIT_TEST', :key, UNHEX(SHA2(:key, 256))
-                FROM employee_account WHERE login_name='dispatcher-zhou'
-                """).param("key", "audit-auth-" + badWaybill));
-        jdbc.sql("""
-                INSERT INTO parcel_authorization
-                    (parcel_id, kind, status, unit_id, authorized_worker_id, shift_id, auto_operation_id, valid_until, version)
-                VALUES (:p, 'HOME_PICKUP', 'ACTIVE', :n, :w, :s, :op, :until, 0)
-                """).param("p", parcelId).param("n", network).param("w", courier.workerId())
-                .param("s", shift).param("op", autoOp).param("until", now.plusHours(4)).update();
+        jdbc.sql("UPDATE parcel SET pickup_event_id=:e WHERE id=:p")
+                .param("e", pickedEvent).param("p", parcelId).update();
 
         try (var dispatcher = login(port, "dispatcher-zhou")) {
             var report = expect(200, dispatcher.get("/staff/consistency/audit?waybillNo=" + badWaybill));
@@ -241,7 +222,6 @@ class FaultRecoveryAndConsistencyHttpTests {
             assertTrue(codes.contains("STAGE_HOLDER_MISMATCH"), "Codes: " + codes);
             assertTrue(codes.contains("DELIVERED_RESULT_MISMATCH"), "Codes: " + codes);
             assertTrue(codes.contains("TRIP_CUSTODY_MISMATCH"), "Codes: " + codes);
-            assertTrue(codes.contains("AUTHORIZATION_CUSTODY_MISMATCH"), "Codes: " + codes);
 
             // NULL holder_kind on DELIVERED and NULL holder_unit_id on IN_STATION must never be hidden.
             var nullDelReport = expect(200, dispatcher.get("/staff/consistency/audit?waybillNo=" + nullDeliveredWaybill));
@@ -256,9 +236,6 @@ class FaultRecoveryAndConsistencyHttpTests {
                     .map(tools.jackson.databind.JsonNode::asText).toList();
             assertTrue(nullUnitCodes.contains("STAGE_HOLDER_MISMATCH"), "Codes: " + nullUnitCodes);
         } finally {
-            jdbc.sql("DELETE FROM parcel_authorization WHERE parcel_id=:p").param("p", parcelId).update();
-            jdbc.sql("DELETE FROM trip_parcel WHERE parcel_id=:p").param("p", parcelId).update();
-            jdbc.sql("DELETE FROM delivery_trip WHERE id=:t").param("t", trip).update();
             jdbc.sql("DELETE FROM parcel_event WHERE parcel_id=:p").param("p", parcelId).update();
             jdbc.sql("DELETE FROM parcel WHERE id IN (:p1, :p2, :p3)")
                     .param("p1", parcelId).param("p2", nullDeliveredId).param("p3", nullUnitInStationId).update();
@@ -331,14 +308,6 @@ class FaultRecoveryAndConsistencyHttpTests {
                 VALUES (:u, :w, :login, :hash, 'NETWORK_COURIER', 'ACTIVE', FALSE)
                 """).param("u", network).param("w", worker).param("login", loginName)
                 .param("hash", passwords.encode("Fault-Pass-001")).update();
-        LocalDateTime start = now.minusHours(1);
-        long shift = insert(jdbc.sql("""
-                INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
-                VALUES (:u, :d, :code, :s, :e)
-                """).param("u", network).param("d", start.toLocalDate())
-                .param("code", "FS-" + shortId()).param("s", start).param("e", start.plusHours(8)));
-        jdbc.sql("INSERT INTO shift_member (shift_id, worker_id, duty_status) VALUES (:s, :w, 'ON_DUTY')")
-                .param("s", shift).param("w", worker).update();
         return new CourierFixture(loginName, worker);
     }
 
@@ -359,17 +328,13 @@ class FaultRecoveryAndConsistencyHttpTests {
                 INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at)
                 VALUES (:p, 'HOME', '故障演练上门地址', 'SYNTHETIC', :now)
                 """).param("p", parcel).param("now", now).update();
-        long shift = jdbc.sql("""
-                SELECT s.id FROM duty_shift s JOIN shift_member m ON m.shift_id=s.id
-                WHERE s.unit_id=:n AND m.worker_id=:w ORDER BY s.id DESC LIMIT 1
-                """).param("n", network).param("w", worker).query(Long.class).single();
-        long trip = insert(jdbc.sql("""
-                INSERT INTO delivery_trip (origin_unit_id, shift_id, worker_id, status, opened_at)
-                VALUES (:u, :s, :w, 'OPEN', :now)
-                """).param("u", network).param("s", shift).param("w", worker).param("now", now));
         long pickedEvent = event(parcel, "COURIER_PICKED_UP", "dispatcher-zhou");
-        jdbc.sql("INSERT INTO trip_parcel (trip_id, parcel_id, received_event_id) VALUES (:t, :p, :e)")
-                .param("t", trip).param("p", parcel).param("e", pickedEvent).update();
+        jdbc.sql("UPDATE parcel SET assigned_worker_id=:w, pickup_event_id=:e WHERE id=:p")
+                .param("w", worker).param("e", pickedEvent).param("p", parcel).update();
+        jdbc.sql("""
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_worker_id)
+                VALUES (:e, 'NETWORK', :n, 'WORKER', :w)
+                """).param("e", pickedEvent).param("n", network).param("w", worker).update();
         return parcel;
     }
 
