@@ -12,7 +12,6 @@ export default defineConfig(({ mode }) => {
       rolldownOptions: {
         input: {
           main: fileURLToPath(new URL('./index.html', import.meta.url)),
-          planning: fileURLToPath(new URL('./planning-draft.html', import.meta.url)),
           recipient: fileURLToPath(new URL('./recipient.html', import.meta.url)),
         },
       },

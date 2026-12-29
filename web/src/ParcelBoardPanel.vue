@@ -71,9 +71,7 @@ function applyFilters() {
 }
 
 function canReassign(row: BoardRow): boolean {
-  return row.bucket === 'IN_STATION'
-    && row.parcel.holder?.kind === 'NETWORK'
-    && row.parcel.assignee?.authorizationStatus === 'ACTIVE'
+  return row.bucket === 'IN_STATION' && row.parcel.holder?.kind === 'NETWORK'
 }
 
 function toggleSelect(parcelId: string) {
@@ -86,17 +84,15 @@ function toggleSelect(parcelId: string) {
 function assigneeLabel(row: BoardRow): string {
   const assignee = row.parcel.assignee
   if (!assignee?.workerName) return '未分配'
-  return assignee.earliestPickupDate
-    ? `${assignee.workerName}（留仓待 ${assignee.earliestPickupDate}）`
-    : assignee.workerName
+  return assignee.onLeave ? `${assignee.workerName}（请假）` : assignee.workerName
 }
 
 async function loadCouriers() {
   try {
-    const res = await requestJson<{ items: { id: string; displayName: string }[] }>('/staff/shift-couriers?page=1&pageSize=100')
+    const res = await requestJson<{ items: { id: string; displayName: string }[] }>('/staff/workers?page=1&pageSize=100')
     couriers.value = res.items
   } catch {
-    // 非调度角色（如操作员）无权读取排班名册时静默隐藏改派栏
+    // 非调度角色（如操作员）无权读取人员名册时静默隐藏改派栏
     couriers.value = []
   }
 }
@@ -107,7 +103,6 @@ async function submitReassign() {
     .map(r => ({
       parcelId: r.parcelId,
       expectedParcelVersion: r.parcel.parcelVersion ?? undefined,
-      expectedAuthorizationVersion: r.parcel.assignee?.authorizationVersion ?? undefined,
     }))
   if (!items.length || !targetWorkerId.value || !reassignReason.value.trim()) {
     reassignError.value = '请先勾选待改派运单、选择目标配送员并填写原因。'

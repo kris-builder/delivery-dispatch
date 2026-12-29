@@ -430,7 +430,6 @@ async function logout() {
               <details class="side-group" :open="consoleView === 'transfers' || consoleView === 'settlement'">
                 <summary>更多业务</summary>
                 <div class="side-subnav">
-                  <a href="./planning-draft.html">人工调度（配送草案）</a>
                   <button type="button" :aria-current="consoleView === 'transfers' ? 'page' : undefined" @click="gotoConsole('transfers')">驿站交接</button>
                   <button type="button" :aria-current="consoleView === 'settlement' ? 'page' : undefined" @click="gotoConsole('settlement')">派费结算</button>
                 </div>

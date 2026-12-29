@@ -21,9 +21,7 @@ interface InboundBatch {
 export interface ParcelAssignee {
   workerId: string
   workerName: string | null
-  authorizationStatus: string | null
-  authorizationVersion: string | null
-  earliestPickupDate: string | null
+  onLeave?: boolean
 }
 
 export interface StaffParcel extends ParcelRecipient {
@@ -91,7 +89,6 @@ export function listStaffParcels(
 export interface ReassignParcelItemInput {
   parcelId: string
   expectedParcelVersion?: string | null
-  expectedAuthorizationVersion?: string | null
 }
 
 export interface ReassignResult {
@@ -101,7 +98,7 @@ export interface ReassignResult {
   reason: string
   reassignedCount: number
   failedCount: number
-  reassigned: { parcelId: string; waybillNo: string; previousWorkerId: string; newWorkerId: string; newWorkerName: string; earliestPickupDate: string | null }[]
+  reassigned: { parcelId: string; waybillNo: string; previousWorkerId: string | null; newWorkerId: string; newWorkerName: string; parcelVersion: string; eventId: string }[]
   failed: { parcelId: string; waybillNo: string | null; code: string; message: string }[]
 }
 
