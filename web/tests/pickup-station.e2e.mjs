@@ -73,6 +73,7 @@ try {
   }
 
   const dispatcher = await staff('dispatcher-zhou', true)
+  await dispatcher.locator('summary').filter({ hasText: '更多业务' }).click()
   await button(dispatcher, '驿站交接').click()
   await dispatcher.getByText(/^下属驿站（/).click()
   await field(dispatcher, '关联已有驿站').check()
@@ -123,8 +124,9 @@ try {
   const otherLeader = await staff('station-leader-b', true)
   const sorter = await staff('ps04-sorter')
   async function open(tab) {
-    await button(tab, '刷新批次').click()
-    await button(tab, label).click()
+    const handover = tab.getByRole('region', { name: '驿站交接' })
+    await handover.getByRole('button', { name: '刷新批次' }).click()
+    await handover.getByRole('button', { name: label }).click()
   }
   await open(driver)
   await open(operator)
@@ -132,7 +134,7 @@ try {
   assert.equal(await button(otherLeader, label).count(), 0)
   await shown(sorter.getByRole('heading', { name: '本站库存' }))
   assert.equal(await sorter.getByRole('region', { name: '驿站交接' }).count(), 0)
-  assert.equal(await select(sorter, '扫码操作').count(), 0)
+  assert.equal(await sorter.getByRole('tablist', { name: '驿站扫码操作' }).count(), 0)
 
   for (const tab of [driver, operator]) {
     for (const way of ways) {
@@ -229,7 +231,7 @@ try {
   await shown(pickupPanel.getByText(address, { exact: true }))
   await shown(recipient.getByRole('region', { name: '实际交付' }))
 
-  await select(leader, '扫码操作').selectOption('pickup-confirmations')
+  await leader.getByRole('tab', { name: '核销自取' }).click()
   await field(leader, '本站实物运单').fill(pickup)
   await leader.getByRole('checkbox', { name: '已当面核验运单和收件人手机号' }).check()
   await operation(leader, '/pickup-confirmations', () => button(leader, '核销自取').click())
@@ -244,11 +246,11 @@ try {
     WHERE p.waybill_no='${pickup}' AND r.kind='STATION_PICKED_UP' GROUP BY p.holder_kind,ch.to_kind;
     SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON a.parcel_id=p.id WHERE p.waybill_no='${pickup}';
   `), 'RECIPIENT\tRECIPIENT\t1\n0')
-  console.log('分拣员扫码上架，收件人页面与 ETA 同时显示点位快照和备货状态；核销后页面已领取、库存减一、保管转收件人并释放授权')
+  console.log('分拣员扫码上架，收件人页面显示点位快照和备货状态；核销后页面已领取、库存减一、保管转收件人并释放授权')
 
-  await select(leader, '扫码操作').selectOption('shelvings')
+  await leader.getByRole('tab', { name: '上架备货' }).click()
   await field(leader, '本站实物运单').fill(home)
-  await operation(leader, '/shelvings', () => button(leader, '扫码上架').click())
+  await operation(leader, '/shelvings', () => button(leader, '上架备货').click())
   const snapshot = `
     SELECT a.id,a.method,a.pickup_point_id,p.version,p.stage,p.holder_kind,
       COALESCE(CAST(p.holder_unit_id AS CHAR),'NULL'),COALESCE(CAST(p.holder_worker_id AS CHAR),'NULL'),p.holder_point_id,
@@ -259,10 +261,10 @@ try {
   const before = sql(snapshot)
   assert.match(before, /\tPICKUP\t/)
   assert.match(before, /\tPICKUP_STATION\t/)
-  await select(leader, '扫码操作').selectOption('home-delivery-requests')
+  await leader.getByRole('tab', { name: '改上门诉求' }).click()
   await field(leader, '本站实物运单').fill(home)
   await field(leader, '收件人诉求').fill('收件人来电希望改约上门')
-  await operation(leader, '/home-delivery-requests', () => button(leader, '登记改上门诉求').click())
+  await operation(leader, '/home-delivery-requests', () => button(leader, '改上门诉求').click())
   assert.equal(sql(snapshot), before)
   assert.equal(sql(`
     SELECT x.status,u.code,COUNT(*) FROM parcel_exception x JOIN parcel p ON p.id=x.parcel_id
