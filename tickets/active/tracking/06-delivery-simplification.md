@@ -94,7 +94,15 @@ B4 后端（受阻仍手持/回库分流/两岗问题处理）：
 定向证据（真实 MySQL/Testcontainers mysql:8.4.13，BUILD SUCCESS）：
 - CourierAttendanceTests 8/8、CourierCoreLoopTests 3/3、CourierPickupHttpTests 4/4、CourierLoadReturnHttpTests 3/3、HomePickupReassignmentHttpTests 3/3、ParcelTraceHttpTests 3/3、Wave1CrossTrackIntegrationTests 1/1、InboundReceiptTests 24/24。
 
-待做：B5 前端页面收敛（CourierWorkbenchPanel 趟次→当前手持/回库原因/问题处理；调度首页）；B6 删表（V41）+V38→V41 升级测试+T01～T14；全量 verify+前端 build；文档/STATE 同步；统一交付审查。
+待做：B5 配送员手机端工作台整体重写（2165 行，去趟次/授权/留仓明日再派，对齐 current-work/pickups/load-returns/delivery-problems）+其组件测试；调度首页重组、操作员问题处理页、StationScheduling 退役；B6 删表（V41）+V38→V41 升级测试+T01～T14；全量 verify+前端 build+E2E 重写；文档/STATE 同步；统一交付审查。
+
+## 全量测试迁移 + B5 调度侧（提交 8095cc6 / 168d16b / 5e4b200）
+
+- 旧 schema 集成测试迁移至默认在岗/直记负责人/去趟次：CoreConcurrency、IndustryAlignment、DeliveryProof、FaultRecovery、Observability、PickupCodeTtlAndProof 夹具去班次去趟次，改 assigned_worker_id+pickup_event_id+custody_handover；ParcelStateMachine FAIL_DELIVERY 改 OUT_FOR_DELIVERY 自环；CourierMigration 限定 V19 历史 scope；退役 showcase 班次测试。
+- pendingReturn 指标改计开放配送问题（parcel_exception kind=DELIVERY_PROBLEM status=OPEN），新「待网点处理」语义；精简后配送员回库 RETURN_LOAD→IN_STATION，不再产生 PENDING_STATION_RETURN（该 stage 仅留操作员返站流）。
+- StationQueryTests 迁移默认在岗+请假：补配送员 ACTIVE 账号种子，请假改 courier_leave，全天在岗无班次小时边界，fixture 含孙兰共 3 人；ShowcaseAccess 改派资格查 parcel.assigned_worker_id。
+- B5 调度侧：退役 PlanningDraftPage/planning-draft 入口与导航（vite 移除 planning 入口）；ParcelAssignee 改 {workerId,workerName,onLeave}，改派项去 expectedAuthorizationVersion、结果去 earliestPickupDate；人员名册改 /staff/workers；canReassign 按在站+网点持有判定。
+- 证据：8 类定向全绿 + StationQuery/ShowcaseAccess 13/13 + Observability 1/1；前端 vue-tsc + vite build 通过（105 modules）。全量后端复跑确认中（full-test3.log）。
 
 ## Tests / Test Results
 
