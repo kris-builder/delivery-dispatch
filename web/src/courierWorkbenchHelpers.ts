@@ -6,25 +6,14 @@ export interface Area {
   name: string
 }
 
+/** 待领件：片区自动分配后落在本人名下的在站件，不再携带授权/班次/日期锁。 */
 export interface PickupItem {
   parcelId: string
   waybillNo: string
-  authorizationVersion: string
-  releaseId: string | null
-  shiftId: string
-  shiftCode: string
   area: Area
   deliveryMethod: string
   homeAddress: string | null
-  validUntil: string
-}
-
-export interface DeferredItem {
-  parcelId: string
-  waybillNo: string
-  area: Area | null
-  homeAddress: string | null
-  earliestPickupDate: string | null
+  parcelVersion: string
 }
 
 export interface PickupItemPage {
@@ -32,13 +21,10 @@ export interface PickupItemPage {
   page: number
   pageSize: number
   total: number
-  deferredTotal?: number
-  deferredItems?: DeferredItem[]
 }
 
-export interface TripParcelItem {
-  tripId: string
-  tripParcelId: string
+/** 手持件（含受阻）与今日已处理件共用同一形状。outcome 仅已处理件有值。 */
+export interface HeldParcelItem {
   parcelId: string
   waybillNo: string
   area: Area | null
@@ -53,32 +39,22 @@ export interface TripParcelItem {
   recipientPhone?: string | null
 }
 
-export interface TripDetail {
-  tripId: string | null
+export interface CurrentWorkDetail {
   originUnitId: string
   workerId: string
-  shiftId: string | null
-  shiftCode: string | null
-  status: string | null
-  openedAt: string | null
-  version: string | null
   pickedUpCount: number
-  items: TripParcelItem[]
-  processedItems: TripParcelItem[]
+  items: HeldParcelItem[]
+  processedItems: HeldParcelItem[]
 }
 
-export interface CurrentTripResponse {
-  trip: TripDetail | null
+export interface CurrentWorkResponse {
+  work: CurrentWorkDetail | null
 }
 
 export interface PickupResult {
   status: 'PICKED_UP' | 'ALREADY_PICKED_UP'
-  tripCreated: boolean
-  tripId: string
   originUnitId: string
   workerId: string
-  shiftId: string
-  tripParcelId: string
   parcelId: string
   waybillNo: string
   area: Area | null
@@ -87,7 +63,6 @@ export interface PickupResult {
   pickedUpAt: string
   pickedUpBy: string
   receivedEventId: string
-  authorizationVersion: string
   pickedUpCount: number
 }
 
@@ -96,13 +71,11 @@ export interface PickupOperation {
   result: PickupResult
 }
 
+/** 回库结果：restorable 表示是否恢复本人当天再领资格；problem 原因交网点处理。 */
 export interface LoadReturnResult {
   status: 'LOAD_RETURNED' | 'ALREADY_LOAD_RETURNED'
-  tripId: string
   originUnitId: string
   workerId: string
-  shiftId: string
-  tripParcelId: string
   parcelId: string
   waybillNo: string
   area: Area | null
@@ -110,39 +83,14 @@ export interface LoadReturnResult {
   holderKind: string
   holderUnitId: string | null
   parcelVersion: string
-  authorizationStatus: string | null
-  authorizationVersion: string | null
-  authorizationRestored: boolean
   returnedAt: string
   returnedBy: string
   receivedEventId: string
   closedEventId: string
   pickedUpCount: number
-  reasonCode?: 'LOAD_RETURN' | 'DEFER_NEXT_DAY' | string
-  earliestPickupDate?: string | null
-}
-
-export interface PendingDeferConfirmation {
-  tripId: string
-  parcelId: string
-  waybillNo: string
-  tripParcelId?: string | null
-  receivedEventId?: string | null
-  key: string
-  note: string
-  verifying: boolean
-}
-
-export interface BatchDeferResultEntry {
-  tripId: string
-  parcelId: string
-  waybillNo: string
-  tripParcelId: string
-  receivedEventId: string
-  key: string
-  status: 'succeeded' | 'failed' | 'unconfirmed'
-  message: string
-  verifying?: boolean
+  reasonCode: string
+  restorable: boolean
+  assignedWorkerId: string | null
 }
 
 export interface LoadReturnOperation {
@@ -154,11 +102,9 @@ export type ScanMode = 'idle' | 'pickup' | 'load_return'
 
 export interface QueuedScan {
   mode: 'pickup' | 'load_return'
-  tripId: string | null
   waybillNo: string
-  tripParcelId?: string | null
   receivedEventId?: string | null
-  expectedAuthorizationVersion: string | null
+  reasonCode?: string | null
   key: string
 }
 
@@ -195,6 +141,9 @@ export type DeliverySubmission = {
 
 export const INTERCEPT_ERROR_CODES = new Set(['PARCEL_INTERCEPTED', 'INTERCEPT_ACTIVE'])
 export const INTERCEPT_TASKS_PATH = '/staff/me/intercept-tasks'
+
+/** 普通回库原因（恢复本人资格判定）；其余 6 个失败原因为问题回库，交网点两岗处理。 */
+export const NORMAL_LOAD_RETURN_REASONS = new Set(['LOAD_RETURN', 'UNDELIVERED_TODAY', 'RECIPIENT_RESCHEDULE'])
 
 const SIGN_WARN_MS = 6 * 3600 * 1000
 const SIGN_RED_MS = 24 * 3600 * 1000
@@ -262,25 +211,17 @@ export function formatPickupOutcome(result: PickupResult, verified = false): str
 
 export function formatLoadReturnOutcome(result: LoadReturnResult, verified = false): string {
   const prefix = verified ? '已确认 · ' : ''
-  // 授权已撤销（如拦截/退款）时不能再承诺复领或明日再派，统一交由网点处理。
-  if (result.authorizationStatus === 'REVOKED') {
-    return `${prefix}已回交网点 · 授权已撤销，需网点处理后才能再领`
-  }
   const duplicate = result.status === 'ALREADY_LOAD_RETURNED'
-  if (result.reasonCode === 'DEFER_NEXT_DAY') {
-    // 留仓的 authorizationRestored 恒为 false，须以有效授权（ACTIVE）且给出最早再领日为准；
-    // 重复回执无法确认本人资格（ACTIVE 可能已改派他人），一律中性提示，不承诺明日再派。
-    if (!duplicate && result.authorizationStatus === 'ACTIVE' && result.earliestPickupDate) {
-      return `${prefix}已交回，明日再派 · 最早 ${result.earliestPickupDate} 可领`
-    }
-    return `${prefix}已交回网点 · 待网点处理${duplicate ? '（重复提交未重复扣减）' : ''}`
-  }
   if (duplicate) {
-    // 重复回库 restored 恒 false，ACTIVE 可能已改派他人，缺本人资格依据时不承诺当天可再领。
-    return `${prefix}已回库（未出库 · 重复复扫未重复扣减）`
+    // 重复回执无法确认本人资格（可能已改派他人），一律中性提示，不承诺当天可再领。
+    return `${prefix}已回库（重复复扫未重复扣减）`
   }
-  // 普通回库仅在确认恢复本人资格（authorizationRestored）时承诺当天可再领，USED/未恢复一律待网点处理。
-  if (result.authorizationRestored === true) {
+  const problem = !NORMAL_LOAD_RETURN_REASONS.has(result.reasonCode)
+  if (problem) {
+    return `${prefix}已交回网点 · 问题件待网点处理`
+  }
+  // 普通回库仅在确认恢复本人资格（restorable）时承诺当天可再领，否则待网点处理。
+  if (result.restorable === true) {
     return `${prefix}装车回库成功 · 当天可再领`
   }
   return `${prefix}已交回网点 · 待网点处理`
@@ -320,18 +261,24 @@ export function groupPendingByArea(items: PickupItem[]): { area: Area; items: Pi
   return Array.from(groups.values())
 }
 
-export function buildTripGroups(trip: TripDetail | null) {
+/** 受阻是手持的子集：有过计次失败尝试（attemptCount>0）仍手持即受阻，不重复累加。 */
+export function isBlocked(item: HeldParcelItem): boolean {
+  return item.stage === 'OUT_FOR_DELIVERY' && item.attemptCount > 0
+}
+
+export function buildWorkGroups(work: CurrentWorkDetail | null) {
+  const held = work?.items ?? []
   return [
-    { key: 'OUT_FOR_DELIVERY', label: '派送中', items: (trip?.items ?? []).filter(item => item.stage === 'OUT_FOR_DELIVERY') },
-    { key: 'PENDING_STATION_RETURN', label: '待返站', items: (trip?.items ?? []).filter(item => item.stage === 'PENDING_STATION_RETURN') },
-    { key: 'PROCESSED', label: '今日已处理', items: trip?.processedItems ?? [] },
+    { key: 'PENDING', label: '待配送', items: held.filter(item => item.stage === 'OUT_FOR_DELIVERY' && item.attemptCount === 0) },
+    { key: 'BLOCKED', label: '受阻', items: held.filter(isBlocked) },
+    { key: 'PROCESSED', label: '今日已处理', items: work?.processedItems ?? [] },
   ]
 }
 
-export function filterVisibleTripGroups(groups: ReturnType<typeof buildTripGroups>, rawKeyword: string) {
+export function filterVisibleWorkGroups(groups: ReturnType<typeof buildWorkGroups>, rawKeyword: string) {
   const keyword = rawKeyword.trim().toLowerCase()
   return groups.map(group => {
-    if (group.key !== 'OUT_FOR_DELIVERY') return group
+    if (group.key === 'PROCESSED') return group
     const sorted = [...group.items].sort((a, b) => Date.parse(a.pickedUpAt) - Date.parse(b.pickedUpAt))
     if (!keyword) return { ...group, items: sorted }
     return {

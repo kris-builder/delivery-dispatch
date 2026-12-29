@@ -437,7 +437,7 @@ async function logout() {
               <details class="side-group" :open="consoleView === 'station'">
                 <summary>基础管理</summary>
                 <div class="side-subnav">
-                  <button type="button" :aria-current="consoleView === 'station' ? 'page' : undefined" @click="gotoConsole('station')">员工班次与片区</button>
+                  <button type="button" :aria-current="consoleView === 'station' ? 'page' : undefined" @click="gotoConsole('station')">片区负责人与请假</button>
                 </div>
               </details>
               <button type="button" class="side-tech-entry" :aria-current="consoleView === 'observability' ? 'page' : undefined" @click="gotoConsole('observability')">
