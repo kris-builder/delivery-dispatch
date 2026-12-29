@@ -29,14 +29,16 @@ public class TransferCustody {
         this.events = events;
     }
 
+    // The network delivers directly to the station: custody stays with the network while
+    // in transit and passes to the station only when the station leader signs for receipt.
     public long send(Audit audit, CheckedParcel checked) {
         return transfer(audit, checked, "STATION_TRANSFER_SENT", Action.SEND_TO_STATION,
-                new Holder("NETWORK", audit.network(), null, null), new Holder("WORKER", null, audit.driver(), null));
+                new Holder("NETWORK", audit.network(), null, null), new Holder("NETWORK", audit.network(), null, null));
     }
 
     public long receive(Audit audit, CheckedParcel checked, long point) {
         return transfer(audit, checked, "STATION_TRANSFER_RECEIVED", Action.RECEIVE_AT_STATION,
-                new Holder("WORKER", null, audit.driver(), null), new Holder("PICKUP_STATION", null, null, point));
+                new Holder("NETWORK", audit.network(), null, null), new Holder("PICKUP_STATION", null, null, point));
     }
 
     private long transfer(Audit audit, CheckedParcel checked, String type, Action action, Holder from, Holder to) {
@@ -65,14 +67,10 @@ public class TransferCustody {
         return event;
     }
 
-    public long recordCarry(EmployeePrincipal actor, long parcel, long operation, LocalDateTime now, ObjectNode details) {
-        return events.writeEvent(actor, parcel, operation, now, "TRANSFER_RETURN_CARRIED", details);
-    }
-
-    public long returnToNetwork(EmployeePrincipal actor, long driver, long parcel, long operation,
+    public long returnToNetwork(EmployeePrincipal actor, long parcel, long operation,
                                 LocalDateTime now, ObjectNode details, String condition) {
         long event = events.writeEvent(actor, parcel, operation, now, "TRANSFER_RETURN_RECEIVED", details);
-        move(parcel, event, Action.RECEIVE_TRANSFER_RETURN, new Holder("WORKER", null, driver, null),
+        move(parcel, event, Action.RECEIVE_TRANSFER_RETURN, new Holder("NETWORK", actor.unitId(), null, null),
                 new Holder("NETWORK", actor.unitId(), null, null), condition, now);
         return event;
     }
@@ -90,8 +88,7 @@ public class TransferCustody {
                 VALUES (:event,:fromKind,:fromUnit,:fromWorker,:fromPoint,:toKind,:toUnit,:toWorker,:toPoint,:condition)
                 """).param("event", event).param("fromKind", from.kind()).param("fromUnit", from.unit())
                 .param("fromWorker", from.worker()).param("fromPoint", from.point()).param("toKind", to.kind()).param("toUnit", to.unit())
-                .param("toWorker", to.worker()).param("toPoint", to.point())
-                .param("condition", condition).update();
+                .param("toWorker", to.worker()).param("toPoint", to.point()).param("condition", condition).update();
         jdbc.sql("""
                 UPDATE parcel SET stage=:stage, holder_kind=:kind, holder_unit_id=:unit, holder_worker_id=:worker,
                                   holder_point_id=:point, updated_at=:now, version=version+1 WHERE id=:parcel
@@ -105,10 +102,10 @@ public class TransferCustody {
                 INSERT INTO parcel_exception (network_id,parcel_id,transfer_batch_id,kind,discovered_phase,
                     discovered_unit_id,last_handover_event_id,responsible_unit_id,responsible_worker_id,
                     handling_unit_id,status,discovered_at)
-                VALUES (:network,:parcel,:batch,:type,'STATION_ARRIVAL',:unit,:handover,:network,:worker,:network,'OPEN',:now)
+                VALUES (:network,:parcel,:batch,:type,'STATION_ARRIVAL',:unit,:handover,:network,NULL,:network,'OPEN',:now)
                 """).param("network", audit.network()).param("parcel", parcel).param("batch", audit.batch())
                 .param("type", type).param("unit", audit.unit()).param("handover", handover)
-                .param("worker", parcel == null ? null : audit.driver()).param("now", audit.now()).update(key, "id");
+                .param("now", audit.now()).update(key, "id");
         long exception = key.getKey().longValue();
         var details = details(audit);
         if (observedWaybill != null) {
@@ -123,14 +120,10 @@ public class TransferCustody {
     }
 
     private ObjectNode details(Audit audit) {
-        return json.createObjectNode().put("batchId", Long.toString(audit.batch()))
-                .put("driverId", Long.toString(audit.driver()))
-                .put("driverEmployeeId", Long.toString(audit.driverActor()))
-                .put("driverConfirmationId", Long.toString(audit.confirmation()));
+        return json.createObjectNode().put("batchId", Long.toString(audit.batch()));
     }
 
-    public record Audit(long batch, long network, long driver, long actor, long unit, long operation,
-                        long confirmation, long driverActor, LocalDateTime now) {}
+    public record Audit(long batch, long network, long actor, long unit, long operation, LocalDateTime now) {}
     public record Approval(long id, long actionId, String evidence) {}
     public record CheckedParcel(long parcel, long item, String evidence, Approval approval) {}
     private record Holder(String kind, Long unit, Long worker, Long point) {}

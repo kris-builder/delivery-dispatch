@@ -8,10 +8,10 @@
 - 通用契约：L18–L32
 - 时间约定：L33–L38
 - 核心接口目录：L39–L85
-- 用户认证和权限设计：L110–L138
-- 异常处理和日志规范：L139–L176
-- 测试策略：L177–L213
-- 开发验证与自检：L204–L213
+- 用户认证和权限设计：L110–L137
+- 异常处理和日志规范：L138–L175
+- 测试策略：L176–L212
+- 开发验证与自检：L203–L212
 
 ## RESTful API 接口规范
 
@@ -46,7 +46,7 @@
 | 身份 | `POST /employee-auth/login`、`POST /employee-auth/password-changes` | 登录名、密码；首登或重置后提交临时密码和新密码。成功后建立或更新员工会话。 |
 | 身份 | `POST /recipient-auth/otp-challenges`、`POST /recipient-auth/login`、`GET /recipient-auth/session`、`POST /auth/logout` | 挑战、手机号与验证码校验、收件人会话查询、注销。验证码投递结果使用统一提示。 |
 | 身份 | `GET /staff/accounts`、`POST /staff/accounts`、`POST /staff/accounts/{id}/password-resets`、`PATCH /staff/accounts/{id}` | 网点调度按授权岗位查本网点账号、开户、重置、停用。停用或重置使旧会话失效。 |
-| 网点与运力 | `GET /staff/areas`、`GET /staff/workers`、`GET/POST /staff/area-rules`、`GET/PATCH /staff/area-rules/{id}`、`GET/POST /staff/pickup-stations`、`GET/POST /staff/transfer-drivers` | 读取片区、在岗配送员，维护本网点街道/小区地址匹配规则，以及本网点下属驿站与转运司机候选名册。 |
+| 网点与运力 | `GET /staff/areas`、`GET /staff/workers`、`GET/POST /staff/area-rules`、`GET/PATCH /staff/area-rules/{id}`、`GET/POST /staff/pickup-stations` | 读取片区、在岗配送员，维护本网点街道/小区地址匹配规则，以及本网点下属驿站。 |
 | 网点与运力 | `GET /staff/shifts`、`POST /staff/shifts`、`GET /staff/shift-couriers`、`POST /staff/shifts/{shiftId}/members/{workerId}/duty-status` | 网点排班、可排班配送员查询与在岗/请假状态变更（`worker_profile` 行锁序列化）。 |
 | 入站 | `POST /staff/inbound-batches`、`GET /staff/inbound-batches`、`GET /staff/inbound-batches/locate`、`GET /staff/inbound-batches/{batchId}`、`GET /staff/inbound-batches/{batchId}/home-staging` | 导入及列表查询可信演示清单；`locate?waybillNo=` 按网点与运单号一次定位应到批次（清单外或外网点返回同构 `404 WAYBILL_NOT_EXPECTED`）；详情分列应到、有效实收、异常及核对后未收；`home-staging` 查真实在站上门候选。 |
 | 入站 | `POST /staff/inbound-batches/{batchId}/receipts`、`GET /staff/inbound-receipts/{receiptId}` | 提交 `waybillNo`（可选 `brandCode`/`brandPayload` 做共配适配与三段码解析）。返回 `RECEIVED`、`PENDING_AREA` 或 `ALREADY_RECEIVED`、片区与实收时间，能在同一页继续扫码。扫到另一批次应到件返回 `409 INBOUND_BATCH_MISMATCH`，工作台调 `GET /staff/inbound-batches/locate` 由后端一次定位应到批次，再以原操作键重试，无需手工选批次、也不逐批拉取应到清单。详情可核对该次实收及作废状态。 |
@@ -64,7 +64,7 @@
 | 配送 | `POST /staff/delivery-signoffs/batch`、`POST /staff/delivery-failures/batch` | 网点配送员提交 `{items: [{clientEventId, parcelId, reasonCode?}]}`。问题件必填 `reasonCode`。按 `parcelId` 数值升序逐票提交。返回 `200 {succeeded, failed: [{clientEventId, code, message}]}`，`succeeded` 为成功的 ID 数组。 |
 | 配送 | `POST /staff/courier-transfers`、`POST /staff/courier-transfers/{id}/handoffs`、`POST /staff/courier-transfers/{id}/receipts` | 调度确认转交方案，原配送员确认交出，接手人扫码接收。网点上门派送已取消人工关趟，最后一票实物交接后内部记录自动收尾。 |
 | 分拨 | `GET /staff/transfer-batches`、`GET /staff/transfer-batches/candidates`、`POST /staff/transfer-batches`、`GET /staff/transfer-batches/{batchId}`、`GET /staff/transfer-batches/{id}/handover`、`POST /staff/transfer-batches/{id}/loads` | 调度查合格自取候选、按岗位/单位查交接中批次、发布分拨与网点操作员装车实发（均已交付）；驿站候选扫码或发布选中「必须上门」的件时返回 `409 PREFERENCE_HOME_ONLY`；详情分别展示应收、实发、实收及差异。 |
-| 分拨 | `GET /staff/transfer-driver/batches`、`GET /staff/transfer-driver/batches/{id}`、`POST /staff/transfer-driver/batches/{id}/load-confirmations`、`POST /staff/transfer-driver/batches/{id}/arrival-confirmations`、`POST /staff/transfer-driver/batches/{id}/return-confirmations`、`POST /staff/transfer-batches/{id}/receipts`、`POST /staff/transfer-batches/{id}/return-receipts` | 司机本人批次与装车/到站/带回确认、站长批签与逐票差异、原网点操作员扫码收回实退件（均已交付；`MISSING` 绝不伪造回交，所有写请求须 `Idempotency-Key`）。 |
+| 分拨 | `POST /staff/transfer-batches/{id}/receipts`、`POST /staff/transfer-batches/{id}/return-receipts` | 站长批签与逐票差异、网点操作员本人扫码一次收回实退件（均已交付；`MISSING` 绝不伪造回交，所有写请求须 `Idempotency-Key`）。 |
 | 驿站 | `GET /staff/pickup-stations/{stationId}/inventory`、`POST /staff/pickup-stations/{stationId}/shelvings`、`POST /staff/pickup-stations/{stationId}/pickup-confirmations`、`POST /staff/pickup-stations/{stationId}/home-delivery-requests` | 站长/分拣员查本站实收库存（可按 `waybillNo` 精确、`phone` 收件人手机尾号模糊、`status` 备货状态筛选；库存项含 `homeRequested` 标记是否有待跟进改上门诉求）并上架备货；仅站长核销自取（写 `delivery_result` 并释放授权）与登记改上门诉求（保持原自取约定与保管；均已交付，写请求须 `Idempotency-Key`）。 |
 | 异常 | `GET /staff/parcel-exceptions`、`POST /staff/parcel-exceptions`、`GET /staff/parcel-exceptions/{id}`、`POST /staff/parcel-exceptions/{id}/actions` | 按角色及异常阶段查询。登记时可用临时编号，跟进提交操作类型、当前版本和所需证明。找回和赔付分别按履约权限与异常状态校验。 |
 | 电商回调 | `POST /integrations/ecommerce/intercepts` | 对绑定网点的运单登记退款拦截或改址待办。返回 `exceptionId`、`eventId`、`kind` 和 `status`，并撤销未实领件的有效授权。 |
@@ -129,7 +129,6 @@
 | 网点操作员 | 本网点实收、分堆、补分、实际分拨出库与实际返站收回。可查本人分拣记录及本网点经手异常。 |
 | 网点调度 | 管理本网点规则、运力、授权岗位账号、直派与分拨计划。跟进发往下属驿站的批次和差异，本站实收由对应站长确认。 |
 | 网点配送员 | 只查看与扫码接手本人在所属网点的直派授权，登记实际持有件的交付、失败、回库或转交。 |
-| 网点转运司机 | 本人获指派的分拨批次。确认实际接手、现场差异及实际接回，查看驿站签收与网点验收回交。 |
 | 驿站站长 | 本站分拨验收、差异、保管查询、备货、实际领取和改上门诉求登记。 |
 | 驿站分拣员 | 本站实际签收且仍由本站保管件的上架和备货。验收、拒收和领取核销由站长确认。 |
 | 收件人 | 每次列表、详情、关注和提醒均从有效会话读取已验证手机号，核对可信运单资料。业务变更走已有的运营入口。 |

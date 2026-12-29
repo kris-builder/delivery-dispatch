@@ -46,7 +46,6 @@ const ACTOR_ROLES: Record<string, string> = {
   NETWORK_OPERATOR: '操作员',
   NETWORK_DISPATCHER: '调度员',
   NETWORK_COURIER: '配送员',
-  NETWORK_TRANSFER_DRIVER: '转运司机',
   PICKUP_STATION_LEADER: '驿站站长',
   PICKUP_STATION_SORTER: '驿站分拣员',
 }
@@ -188,7 +187,6 @@ export const EVENT_TITLES: Record<string, string> = {
   STATION_RETURN_RECEIVED: '网点已收回问题件',
   STATION_TRANSFER_SENT: '已发往驿站',
   STATION_TRANSFER_RECEIVED: '驿站已接收',
-  TRANSFER_RETURN_CARRIED: '司机已领返程件',
   TRANSFER_RETURN_RECEIVED: '网点已收回转运件',
   STATION_PICKUP_READY: '驿站已备好，待取件',
   STATION_PICKED_UP: '已在驿站领取',

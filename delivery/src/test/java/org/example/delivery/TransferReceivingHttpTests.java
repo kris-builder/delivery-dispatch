@@ -1,7 +1,6 @@
 package org.example.delivery;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -31,7 +30,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         properties = {"delivery.demo.temporary-password=Demo-Temporary-001", "spring.application.name=receiving-test"})
 class TransferReceivingHttpTests {
     private static final String BATCHES = "/staff/transfer-batches";
-    private static final String WORKBENCH = "/staff/transfer-driver/batches";
 
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
@@ -47,7 +45,6 @@ class TransferReceivingHttpTests {
             String point = expect(201, dispatcher.post("/staff/pickup-stations",
                     Map.of("stationId", station, "areaId", area, "address", "包干测试驿站"), dispatcher.csrf()))
                     .path("pickupPointId").asText();
-            driver(dispatcher, "contract-driver", network);
             jdbc.sql("UPDATE delivery_area SET fulfillment_mode='PICKUP_STATION', contracted_point_id=:point WHERE id=:area")
                     .param("point", point).param("area", area).update();
             jdbc.sql("""
@@ -79,30 +76,19 @@ class TransferReceivingHttpTests {
                     SELECT a.method FROM delivery_agreement a JOIN parcel p ON p.id=a.parcel_id
                     WHERE p.waybill_no='CONTRACT-HOME-001' AND a.superseded_at IS NULL
                     """));
-            String assignedDriver = value("""
-                    SELECT e.login_name FROM transfer_batch b JOIN employee_account e ON e.worker_id=b.driver_id
-                    WHERE b.id=
-                    """ + transfer);
-            try (var driver = login(port, assignedDriver)) {
-                String driverPath = WORKBENCH + "/" + transfer;
-                String staffPath = BATCHES + "/" + transfer;
-                var load = request("0", List.of(line("SEND", waybill)));
-                expect(200, operator.post(staffPath + "/loads",
-                        commit(load, confirm(driver, driverPath, "load", load, "contract-load-confirm")),
-                        operator.csrf(), "contract-load"));
-                var arrival = request("1", List.of(line("RECEIVE", waybill)));
-                expect(200, leader.post(staffPath + "/receipts",
-                        commit(arrival, confirm(driver, driverPath, "arrival", arrival, "contract-arrival-confirm")),
-                        leader.csrf(), "contract-arrival"));
-                assertEquals(point, value("SELECT holder_point_id FROM parcel WHERE waybill_no='CONTRACT-HOME-001'"));
-                String stationPath = "/staff/pickup-stations/" + station;
-                var shelving = expect(200, leader.post(stationPath + "/shelvings",
-                        Map.of("waybillNo", waybill, "shelf", "A01"), leader.csrf(), "contract-shelve"));
-                expect(200, leader.post(stationPath + "/pickup-confirmations",
-                        Map.of("waybillNo", waybill, "pickupCode", shelving.path("pickupCode").asText()),
-                        leader.csrf(), "contract-pickup"));
-                assertEquals("DELIVERED", value("SELECT stage FROM parcel WHERE waybill_no='CONTRACT-HOME-001'"));
-            }
+            String staffPath = BATCHES + "/" + transfer;
+            var load = request("0", List.of(line("SEND", waybill)));
+            expect(200, operator.post(staffPath + "/loads", load, operator.csrf(), "contract-load"));
+            var arrival = request("1", List.of(line("RECEIVE", waybill)));
+            expect(200, leader.post(staffPath + "/receipts", arrival, leader.csrf(), "contract-arrival"));
+            assertEquals(point, value("SELECT holder_point_id FROM parcel WHERE waybill_no='CONTRACT-HOME-001'"));
+            String stationPath = "/staff/pickup-stations/" + station;
+            var shelving = expect(200, leader.post(stationPath + "/shelvings",
+                    Map.of("waybillNo", waybill, "shelf", "A01"), leader.csrf(), "contract-shelve"));
+            expect(200, leader.post(stationPath + "/pickup-confirmations",
+                    Map.of("waybillNo", waybill, "pickupCode", shelving.path("pickupCode").asText()),
+                    leader.csrf(), "contract-pickup"));
+            assertEquals("DELIVERED", value("SELECT stage FROM parcel WHERE waybill_no='CONTRACT-HOME-001'"));
             // 包干片区收件人要求上门：不自动分拨入驿站，留网点待上门（统一偏好规则）。
             String homeOnlyWaybill = "CONTRACT-HOME-002";
             String inbound2 = expect(201, dispatcher.post("/staff/inbound-batches", manifest("CONTRACT-HOME2",
@@ -136,12 +122,8 @@ class TransferReceivingHttpTests {
             String point = expect(201, dispatcher.post("/staff/pickup-stations",
                     Map.of("stationId", station, "areaId", area, "address", "批签测试驿站"), dispatcher.csrf()))
                     .path("pickupPointId").asText();
-            String driverId = driver(dispatcher, "driver-receiving-a", network);
-            String otherDriverId = driver(dispatcher, "driver-receiving-b", network);
-            driver(foreignDispatcher, "driver-receiving-foreign", value("SELECT id FROM org_unit WHERE code='OTHER-DEMO'"));
             account("receiving-sorter", "PICKUP_STATION_SORTER", station, null);
-            try (var driver = login(port, "driver-receiving-a"); var other = login(port, "driver-receiving-b");
-                 var foreignDriver = login(port, "driver-receiving-foreign"); var sorter = login(port, "receiving-sorter")) {
+            try (var sorter = login(port, "receiving-sorter")) {
                 var items = IntStream.rangeClosed(1, 23).mapToObj(i -> parcel(network, point, waybill(i))).toList();
                 String direct = parcel(network, null, "DIRECT-ONLY").get("parcelId");
                 String inbound = expect(201, dispatcher.post("/staff/inbound-batches",
@@ -150,36 +132,28 @@ class TransferReceivingHttpTests {
                 authorizeDirectPickup(network, inbound, direct);
                 String approval = approval(network, items.get(21).get("parcelId"));
                 var published = expect(201, dispatcher.post(BATCHES,
-                        Map.of("targetUnitId", station, "driverId", driverId, "items", items),
+                        Map.of("targetUnitId", station, "items", items),
                         dispatcher.csrf(), "publish-receiving"));
                 String batch = published.path("id").asText();
                 String staff = BATCHES + "/" + batch;
-                String driverPath = WORKBENCH + "/" + batch;
-                assertEquals(batch, expect(200, driver.get(WORKBENCH)).path("items").get(0).path("id").asText());
-                expect(404, other.get(driverPath));
-                expect(404, foreignDriver.get(driverPath));
-                expect(403, sorter.get(driverPath));
-                expect(403, driver.post("/staff/me/pickups", Map.of("waybillNo", "DIRECT-ONLY", "expectedAuthorizationVersion", "0"),
-                        driver.csrf(), "direct"));
+                String handover = staff + "/handover";
+                assertEquals(batch, expect(200, operator.get(BATCHES)).path("items").get(0).path("id").asText());
+                expect(404, foreignDispatcher.get(handover));
+                expect(403, sorter.get(handover));
                 var loads = new ArrayList<Map<String, String>>();
                 IntStream.rangeClosed(1, 20).forEach(i -> loads.add(line("SEND", waybill(i))));
                 var load = request("0", loads);
-                expect(404, other.post(driverPath + "/load-confirmations", load, other.csrf(), "other-driver"));
-                expect(404, foreignDriver.post(driverPath + "/load-confirmations", load, foreignDriver.csrf(), "foreign"));
-                expect(409, driver.post(driverPath + "/load-confirmations",
-                        request("0", List.of(line("SEND", "DIRECT-ONLY"))), driver.csrf(), "direct-scan"));
+                expect(403, dispatcher.post(staff + "/loads", load, dispatcher.csrf(), "dispatcher-load"));
+                expect(403, sorter.post(staff + "/loads", load, sorter.csrf(), "sorter-load"));
+                expect(409, operator.post(staff + "/loads",
+                        request("0", List.of(line("SEND", "DIRECT-ONLY"))), operator.csrf(), "direct-scan"));
                 jdbc.sql("UPDATE parcel SET stage = 'QUARANTINED' WHERE id = :id")
                         .param("id", items.get(22).get("parcelId")).update();
-                expect(409, driver.post(driverPath + "/load-confirmations",
-                        request("0", List.of(line("SEND", waybill(23)))), driver.csrf(), "quarantined"));
-                var confirm = confirm(driver, driverPath, "load", load, "driver-load");
-                assertEquals(confirm, confirm(driver, driverPath, "load", load, "driver-load"));
-                var loadCommit = commit(load, confirm);
-                expect(403, driver.post(staff + "/loads", loadCommit, driver.csrf(), "driver-load-as-staff"));
-                expect(403, dispatcher.post(staff + "/loads", loadCommit, dispatcher.csrf(), "dispatcher-load"));
-                expect(200, operator.post(staff + "/loads", loadCommit, operator.csrf(), "load"));
+                expect(409, operator.post(staff + "/loads",
+                        request("0", List.of(line("SEND", waybill(23)))), operator.csrf(), "quarantined"));
+                expect(200, operator.post(staff + "/loads", load, operator.csrf(), "load"));
                 assertEquals("20", value("SELECT COUNT(*) FROM transfer_item WHERE sent_event_id IS NOT NULL"));
-                assertEquals("20", value("SELECT COUNT(*) FROM custody_handover WHERE from_kind='NETWORK' AND to_kind='WORKER'"));
+                assertEquals("20", value("SELECT COUNT(*) FROM custody_handover WHERE from_kind='NETWORK' AND to_kind='NETWORK'"));
                 assertEquals("NETWORK", value("SELECT holder_kind FROM parcel WHERE waybill_no='" + waybill(21) + "'"));
                 assertEquals("NETWORK", value("SELECT holder_kind FROM parcel WHERE id=" + direct));
                 assertEquals("ACTIVE", value("SELECT status FROM parcel_authorization WHERE parcel_id=" + direct));
@@ -187,23 +161,20 @@ class TransferReceivingHttpTests {
                 var lines = new ArrayList<Map<String, String>>();
                 IntStream.rangeClosed(1, 18).forEach(i -> lines.add(line("RECEIVE", waybill(i))));
                 lines.add(Map.of("outcome", "DAMAGED", "waybillNo", waybill(19), "evidence", "外包装破损照片 A"));
-                lines.add(Map.of("outcome", "MISSING", "waybillNo", waybill(20), "evidence", "司机与站长清点缺件"));
+                lines.add(Map.of("outcome", "MISSING", "waybillNo", waybill(20), "evidence", "网点与站长清点缺件"));
                 lines.add(Map.of("outcome", "WRONG", "observedWaybillNo", "000Unlisted", "evidence", "错件标签照片 B"));
                 var arrival = request("1", lines);
-                var arrivalConfirm = confirm(driver, driverPath, "arrival", arrival, "driver-arrival");
-                var receiving = commit(arrival, arrivalConfirm);
-                expect(403, driver.post(staff + "/receipts", receiving, driver.csrf(), "driver-receive"));
-                expect(403, sorter.post(staff + "/receipts", receiving, sorter.csrf(), "sorter-receive"));
-                expect(403, dispatcher.post(staff + "/receipts", receiving, dispatcher.csrf(), "dispatcher-receive"));
-                expect(404, otherLeader.post(staff + "/receipts", receiving, otherLeader.csrf(), "other-station"));
+                expect(403, dispatcher.post(staff + "/receipts", arrival, dispatcher.csrf(), "dispatcher-receive"));
+                expect(403, sorter.post(staff + "/receipts", arrival, sorter.csrf(), "sorter-receive"));
+                expect(404, otherLeader.post(staff + "/receipts", arrival, otherLeader.csrf(), "other-station"));
                 expect(409, leader.post(staff + "/receipts",
-                        commit(request("1", lines.subList(1, lines.size())), arrivalConfirm), leader.csrf(), "mismatch"));
+                        request("0", lines), leader.csrf(), "mismatch"));
                 jdbc.sql("""
                         ALTER TABLE exception_action ADD CONSTRAINT fail_transfer_receipt
                         CHECK (reason <> '错件标签照片 B')
                         """).update();
                 try {
-                    expect(500, leader.post(staff + "/receipts", receiving, leader.csrf(), "receive"));
+                    expect(500, leader.post(staff + "/receipts", arrival, leader.csrf(), "receive"));
                     assertEquals("0", value("SELECT COUNT(*) FROM transfer_item WHERE received_event_id IS NOT NULL"));
                     assertEquals("0", value("SELECT COUNT(*) FROM transfer_check"));
                     assertEquals("0", value("SELECT COUNT(*) FROM parcel_exception WHERE transfer_batch_id=" + batch));
@@ -211,11 +182,10 @@ class TransferReceivingHttpTests {
                 } finally {
                     jdbc.sql("ALTER TABLE exception_action DROP CHECK fail_transfer_receipt").update();
                 }
-                var result = concurrentReplay(leader, staff + "/receipts", receiving, "receive", 200);
-                assertEquals(result, expect(200, leader.post(staff + "/receipts", receiving, leader.csrf(), "receive")));
+                var result = concurrentReplay(leader, staff + "/receipts", arrival, "receive", 200);
+                assertEquals(result, expect(200, leader.post(staff + "/receipts", arrival, leader.csrf(), "receive")));
                 assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, leader.post(staff + "/receipts",
-                        commit(request("1", lines.subList(1, lines.size())), arrivalConfirm),
-                        leader.csrf(), "receive")).path("code").asText());
+                        request("1", lines.subList(1, lines.size())), leader.csrf(), "receive")).path("code").asText());
                 assertEquals("18", value("SELECT COUNT(*) FROM transfer_item WHERE received_event_id IS NOT NULL"));
                 assertEquals("18", value("SELECT COUNT(*) FROM parcel WHERE holder_point_id = " + point));
                 assertEquals("18", value("""
@@ -226,7 +196,7 @@ class TransferReceivingHttpTests {
                 assertEquals("2", value("""
                         SELECT COUNT(*) FROM transfer_check c JOIN transfer_item i ON i.id=c.item_id
                         JOIN parcel_exception e ON e.id=c.exception_id AND e.last_handover_event_id=i.sent_event_id
-                        JOIN parcel p ON p.id=i.parcel_id AND p.holder_kind='WORKER'
+                        JOIN parcel p ON p.id=i.parcel_id AND p.holder_kind='NETWORK'
                         WHERE c.difference_type IN ('MISSING','DAMAGED') AND i.received_event_id IS NULL
                         """));
                 assertEquals("1", value("""
@@ -235,39 +205,28 @@ class TransferReceivingHttpTests {
                           AND c.difference_type='WRONG' AND e.last_handover_event_id IS NULL
                         """));
                 assertEquals("0", value("SELECT COUNT(*) FROM transfer_item WHERE returned_event_id IS NOT NULL"));
-                assertEquals("0", value("SELECT COUNT(*) FROM custody_handover WHERE to_kind='NETWORK'"));
-                var view = expect(200, driver.get(driverPath));
+                assertEquals("0", value("SELECT COUNT(*) FROM custody_handover WHERE to_kind='PICKUP_STATION' AND from_kind='NETWORK' AND to_point_id IS NULL"));
+                var view = expect(200, leader.get(handover));
                 assertEquals(23, view.path("items").size());
                 assertEquals(3, view.path("differences").size());
                 assertEquals("外包装破损照片 A", view.path("differences").get(0).path("evidence").asText());
-                assertTrue(view.path("differences").get(0).path("driverConfirmedAt").asText().endsWith("+08:00"));
+                assertEquals("PENDING_RETURN", view.path("differences").get(0).path("returnStatus").asText());
 
                 // A separately approved parcel still requires a separate evidence-based arrival check.
                 var release = request("2", List.of(line("SEND", waybill(22))));
-                expect(200, operator.post(staff + "/loads", commit(release,
-                        confirm(driver, driverPath, "load", release, "approved-load-driver")), operator.csrf(), "approved-load"));
-                expect(409, driver.post(driverPath + "/arrival-confirmations",
-                        request("3", List.of(line("RECEIVE", waybill(22)))), driver.csrf(), "treat-as-normal"));
+                expect(200, operator.post(staff + "/loads", release, operator.csrf(), "approved-load"));
+                expect(409, leader.post(staff + "/receipts",
+                        request("3", List.of(line("RECEIVE", waybill(22)))), leader.csrf(), "treat-as-normal"));
                 var reviewed = request("3", List.of(Map.of("outcome", "RECEIVE_APPROVED", "waybillNo", waybill(22),
                         "approvalId", approval, "evidence", "已对照放行照片 A，外箱无新增损伤")));
-                expect(200, leader.post(staff + "/receipts", commit(reviewed,
-                        confirm(driver, driverPath, "arrival", reviewed, "approved-arrival-driver")),
-                        leader.csrf(), "approved-arrival"));
+                expect(200, leader.post(staff + "/receipts", reviewed, leader.csrf(), "approved-arrival"));
                 assertEquals("1", value("""
                         SELECT COUNT(*) FROM transfer_item i
                         JOIN custody_handover h ON h.event_id=i.received_event_id
                         JOIN parcel p ON p.id=i.parcel_id AND p.waybill_no='000PS22'
                         WHERE h.condition_code='IN_PERSON_INSPECTION'
                         """));
-                assertTrue(expect(200, driver.get(driverPath)).path("items").get(21).path("inPersonInspection").asBoolean());
-
-                jdbc.sql("UPDATE transfer_batch SET driver_id=:driver, version=version+1 WHERE id=:batch")
-                        .param("driver", otherDriverId).param("batch", batch).update();
-                expect(404, driver.get(driverPath));
-                assertEquals(0, expect(200, driver.get(WORKBENCH)).path("items").size());
-                expect(404, driver.post(driverPath + "/arrival-confirmations", arrival, driver.csrf(), "driver-arrival"));
-                expect(409, leader.post(staff + "/receipts", receiving, leader.csrf(), "receive"));
-                expect(200, other.get(driverPath));
+                assertTrue(expect(200, leader.get(handover)).path("items").get(21).path("inPersonInspection").asBoolean());
             }
         }
     }
@@ -297,17 +256,6 @@ class TransferReceivingHttpTests {
         }
     }
 
-    private JsonNode confirm(AuthHttpClient driver, String path, String phase, Map<String, ?> body, String key)
-            throws Exception {
-        return expect(200, driver.post(path + "/" + phase + "-confirmations", body, driver.csrf(), key));
-    }
-
-    private static Map<String, Object> commit(Map<String, ?> request, JsonNode confirmation) {
-        var body = new LinkedHashMap<String, Object>(request);
-        body.put("confirmationId", confirmation.path("confirmationId").asText());
-        return body;
-    }
-
     private static Map<String, ?> request(String version, List<Map<String, String>> items) {
         return Map.of("expectedVersion", version, "items", items);
     }
@@ -318,13 +266,6 @@ class TransferReceivingHttpTests {
 
     private static String waybill(int i) {
         return "000PS%02d".formatted(i);
-    }
-
-    private String driver(AuthHttpClient dispatcher, String name, String network) throws Exception {
-        String id = expect(201, dispatcher.post("/staff/transfer-drivers",
-                Map.of("workerNo", name, "displayName", name), dispatcher.csrf())).path("id").asText();
-        account(name, "NETWORK_TRANSFER_DRIVER", network, id);
-        return id;
     }
 
     private void account(String name, String role, String unit, String worker) {

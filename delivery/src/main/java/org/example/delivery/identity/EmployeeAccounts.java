@@ -18,14 +18,13 @@ public class EmployeeAccounts {
             FROM employee_account a
             JOIN org_unit u ON u.id = a.unit_id AND u.active = TRUE
                 AND u.kind = CASE
-                    WHEN a.role_code IN ('NETWORK_DISPATCHER', 'NETWORK_OPERATOR', 'NETWORK_COURIER',
-                                         'NETWORK_TRANSFER_DRIVER') THEN 'NETWORK'
+                    WHEN a.role_code IN ('NETWORK_DISPATCHER', 'NETWORK_OPERATOR', 'NETWORK_COURIER') THEN 'NETWORK'
                     WHEN a.role_code IN ('PICKUP_STATION_LEADER', 'PICKUP_STATION_SORTER') THEN 'PICKUP_STATION'
                 END
             JOIN org_unit n ON n.id = COALESCE(u.parent_id, u.id) AND n.kind = 'NETWORK' AND n.active = TRUE
                 AND (u.kind <> 'NETWORK' OR u.parent_id IS NULL)
             LEFT JOIN worker_profile w ON w.id = a.worker_id AND w.unit_id = u.id
-                AND w.kind = CASE WHEN a.role_code = 'NETWORK_TRANSFER_DRIVER' THEN 'TRANSFER_DRIVER' ELSE a.role_code END
+                AND w.kind = a.role_code
             WHERE a.id = :id
               AND a.status = 'ACTIVE'
               AND a.role_code = :role
@@ -43,14 +42,13 @@ public class EmployeeAccounts {
             FROM employee_account a
             JOIN org_unit u ON u.id = a.unit_id AND u.active = TRUE
                 AND u.kind = CASE
-                    WHEN a.role_code IN ('NETWORK_DISPATCHER', 'NETWORK_OPERATOR', 'NETWORK_COURIER',
-                                         'NETWORK_TRANSFER_DRIVER') THEN 'NETWORK'
+                    WHEN a.role_code IN ('NETWORK_DISPATCHER', 'NETWORK_OPERATOR', 'NETWORK_COURIER') THEN 'NETWORK'
                     WHEN a.role_code IN ('PICKUP_STATION_LEADER', 'PICKUP_STATION_SORTER') THEN 'PICKUP_STATION'
                 END
             JOIN org_unit n ON n.id = COALESCE(u.parent_id, u.id) AND n.kind = 'NETWORK' AND n.active = TRUE
                 AND (u.kind <> 'NETWORK' OR u.parent_id IS NULL)
             LEFT JOIN worker_profile w ON w.id = a.worker_id AND w.unit_id = u.id
-                AND w.kind = CASE WHEN a.role_code = 'NETWORK_TRANSFER_DRIVER' THEN 'TRANSFER_DRIVER' ELSE a.role_code END
+                AND w.kind = a.role_code
             WHERE a.status = 'ACTIVE' AND (a.worker_id IS NULL OR w.id IS NOT NULL)
             """;
 

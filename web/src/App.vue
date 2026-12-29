@@ -20,7 +20,6 @@ import DispatchOverviewPanel from './DispatchOverviewPanel.vue'
 import ObservabilityPanel from './ObservabilityPanel.vue'
 import ParcelBoardPanel from './ParcelBoardPanel.vue'
 import { listStaffParcels, type ParcelFilter } from './parcelBoard'
-import TransferDriverWorkbench from './TransferDriverWorkbench.vue'
 import PickupStationWorkbench from './PickupStationWorkbench.vue'
 
 interface EmployeeSession {
@@ -38,7 +37,6 @@ const roleNames = {
   NETWORK_DISPATCHER: '网点调度',
   NETWORK_OPERATOR: '网点操作员',
   NETWORK_COURIER: '网点配送员',
-  NETWORK_TRANSFER_DRIVER: '网点转运司机',
   PICKUP_STATION_SORTER: '驿站分拣员',
   PICKUP_STATION_LEADER: '驿站站长',
 }
@@ -277,20 +275,6 @@ async function logout() {
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </PhoneShell>
 
-  <PhoneShell v-else-if="employee?.role === 'NETWORK_TRANSFER_DRIVER' && !employee.mustChangePassword"
-              title="转运司机工作台" :subtitle="employee.unitName">
-    <template #actions>
-      <select v-if="showcase" class="role-switch" aria-label="演示切换角色" :disabled="working"
-        @change="e => { const r = DEMO_ROLES.find(x => x.id === (e.target as HTMLSelectElement).value); (e.target as HTMLSelectElement).value = ''; if (r) void switchDemoRole(r) }">
-        <option value="">切角色…</option>
-        <option v-for="role in DEMO_ROLES" :key="role.id" :value="role.id">{{ role.name }}</option>
-      </select>
-      <button type="button" :disabled="working" @click="logout">退出</button>
-    </template>
-    <TransferDriverWorkbench :key="employee.employeeId" @session-expired="sessionExpired" />
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
-  </PhoneShell>
-
   <!-- 网点操作员手机作业页：顶部计件 + 大字扫码 + 交接常显 + 补分/返站/查询折叠，底部 Tab 锚点切换 -->
   <PhoneShell v-else-if="isOperator && employee" title="网点操作员" :subtitle="`${employee.unitName} · 分拣作业`">
     <template #actions>
@@ -513,7 +497,7 @@ async function logout() {
             <section v-else-if="consoleView === 'transfers'" class="console-group" id="network-transfers">
               <header class="group-head">
                 <h2>驿站交接</h2>
-                <p class="muted">驿站自取分拨发布与转运司机交接</p>
+                <p class="muted">驿站自取分拨发布与驿站交接</p>
               </header>
               <NetworkTransferPanel :key="employee.employeeId"
                                     :dispatcher="true"

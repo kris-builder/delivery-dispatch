@@ -46,7 +46,7 @@ Status: delivered（Stage 4 #01–#04 已合入主干，基线 V22。真实承�
 - `GET /api/v1/staff/parcels/{parcelId}/trace` 按运单列表返回的字符串 ID 按需查询。沿用调度员、操作员的岗位校验及 `parcel.network_id` 范围。无会话返回 `401`，岗位不符返回 `403`，越权与不存在均返回 `404 PARCEL_NOT_FOUND`。成功响应带 `Cache-Control: no-store`，所有数据来自同一个 MySQL 只读 `REPEATABLE_READ` 快照。
 - 成功返回 `{parcelId, currentHolder, authorization, handovers, failedAttempts, exceptions}`。保管方 `{kind, unitId, workerId, workerKind, pointId}` 来自当前运单记录，交接 `{eventId, eventType, occurredAt, from, to}` 来自 `custody_handover` 与所属履约事件。`from`、`to` 使用相同的保管方字段。`failedAttempts` 的每项为 `{id, attemptNo, attemptedAt, reasonCode}`，只取失败尝试，原因公开 `RECIPIENT_UNREACHABLE`、`ACCESS_BLOCKED`、`RECIPIENT_REFUSED`、`WRONG_PHONE`、`WRONG_ADDRESS`、`RECIPIENT_REQUESTED_STATION` 六个结构化码。投递失败可与实物仍在配送员手中同时成立。
 - `exceptions` 的每项为 `{id, kind, status, discoveredAt, responsibleUnitId, responsibleWorkerId, responsibleWorkerKind, handlingUnitId, actions}`。查询归属本网点的异常。责任与处理对象分别取异常记录字段，缺失或超出本网点对象范围时为 `null`。`actions` 的每项为 `{id, actionType, actedAt}`。数组按各自时间正序、同时间按记录 ID 正序，无记录返回 `[]`。
-- `authorization` 为 `null` 或 `{kind, status, workerId, workerKind, targetUnitId, pointId}`。待领件时仅展示与网点保管相符且在有效期内的上门或分拨记录。分拨已经由司机领取时展示记录的司机和目标驿站，驿站接收后仅在本轮分拨收件交接与当前取件点相符时展示驿站及取件点。这些字段用于查看授权记录，实际操作依写入入口实时校验。
+- `authorization` 为 `null` 或 `{kind, status, workerId, workerKind, targetUnitId, pointId}`。待领件时仅展示与网点保管相符且在有效期内的上门或分拨记录。分拨已实发时展示目标驿站（转运授权不指向员工），驿站接收后仅在本轮分拨收件交接与当前取件点相符时展示驿站及取件点。这些字段用于查看授权记录，实际操作依写入入口实时校验。
 - 业务 ID 用字符串，时间带北京时间偏移 `+08:00`。响应只含上述字段。保管和责任主体使用岗位与机构、员工或点位 ID。收件人只展示角色，姓名、手机号、地址、取件码、凭证、自由文本、原始 JSON 和账号标识均不返回。
 
 ## 测试决定

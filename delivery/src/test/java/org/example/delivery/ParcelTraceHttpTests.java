@@ -143,14 +143,6 @@ class ParcelTraceHttpTests {
              var leader = login(port, "station-leader-a")) {
             var point = expect(201, dispatcher.post("/staff/pickup-stations", Map.of("stationId", station,
                     "areaId", area, "address", "追溯测试驿站地址"), dispatcher.csrf())).path("pickupPointId").asText();
-            var worker = expect(201, dispatcher.post("/staff/transfer-drivers",
-                    Map.of("workerNo", "trace-driver", "displayName", "追溯测试转运司机"),
-                    dispatcher.csrf())).path("id").asText();
-            jdbc.sql("""
-                    INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, must_change_password)
-                    SELECT unit_id, :worker, 'trace-driver', password_hash, 'NETWORK_TRANSFER_DRIVER', FALSE
-                    FROM employee_account WHERE login_name='operator-xu'
-                    """).param("worker", worker).update();
             String acceptedWaybill = "000726081812";
             String damagedWaybill = "000726081813";
             var accepted = stationParcel(network, point, acceptedWaybill);
@@ -159,47 +151,46 @@ class ParcelTraceHttpTests {
             String damagedTrace = "/staff/parcels/" + damaged.get("parcelId") + "/trace";
 
             String batch = expect(201, dispatcher.post("/staff/transfer-batches", Map.of(
-                    "targetUnitId", station, "driverId", worker, "items", List.of(accepted, damaged)),
+                    "targetUnitId", station, "items", List.of(accepted, damaged)),
                     dispatcher.csrf(), "trace-transfer-publish")).path("id").asText();
             String staff = "/staff/transfer-batches/" + batch;
-            String mobile = "/staff/transfer-driver/batches/" + batch;
             var issued = expect(200, dispatcher.get(acceptedTrace)).path("authorization");
             assertEquals("ACTIVE", issued.path("status").asText());
-            assertEquals(worker, issued.path("workerId").asText());
+            assertTrue(issued.path("workerId").isNull());
             assertEquals(station, issued.path("targetUnitId").asText());
 
-            try (var driver = login(port, "trace-driver")) {
-                var send = List.of(Map.of("outcome", "SEND", "waybillNo", acceptedWaybill),
-                        Map.of("outcome", "SEND", "waybillNo", damagedWaybill));
-                expect(200, operator.post(staff + "/loads", confirm(driver, mobile, "load", "0", send),
-                        operator.csrf(), "trace-transfer-load"));
-                var inTransfer = expect(200, dispatcher.get(damagedTrace));
-                assertEquals(worker, inTransfer.at("/currentHolder/workerId").asText());
-                assertEquals("USED", inTransfer.at("/authorization/status").asText());
+            var send = List.of(Map.of("outcome", "SEND", "waybillNo", acceptedWaybill),
+                    Map.of("outcome", "SEND", "waybillNo", damagedWaybill));
+            expect(200, operator.post(staff + "/loads", Map.of("expectedVersion", "0", "items", send),
+                    operator.csrf(), "trace-transfer-load"));
+            var inTransfer = expect(200, dispatcher.get(damagedTrace));
+            assertEquals("NETWORK", inTransfer.at("/currentHolder/kind").asText());
+            assertTrue(inTransfer.at("/currentHolder/workerId").isNull());
+            assertEquals("USED", inTransfer.at("/authorization/status").asText());
 
-                var arrival = List.of(Map.of("outcome", "RECEIVE", "waybillNo", acceptedWaybill),
-                        Map.of("outcome", "DAMAGED", "waybillNo", damagedWaybill, "evidence", PRIVATE_ADDRESS));
-                var receipt = expect(200, leader.post(staff + "/receipts",
-                        confirm(driver, mobile, "arrival", "1", arrival), leader.csrf(), "trace-transfer-arrival"));
-                var atStation = expect(200, operator.get(acceptedTrace));
-                assertEquals(point, atStation.at("/currentHolder/pointId").asText());
-                assertEquals(point, atStation.at("/authorization/pointId").asText());
-                assertTrue(atStation.at("/authorization/workerId").isNull());
-                assertEquals(point, atStation.at("/handovers/1/to/pointId").asText());
+            var arrival = List.of(Map.of("outcome", "RECEIVE", "waybillNo", acceptedWaybill),
+                    Map.of("outcome", "DAMAGED", "waybillNo", damagedWaybill, "evidence", PRIVATE_ADDRESS));
+            var receipt = expect(200, leader.post(staff + "/receipts",
+                    Map.of("expectedVersion", "1", "items", arrival), leader.csrf(), "trace-transfer-arrival"));
+            var atStation = expect(200, operator.get(acceptedTrace));
+            assertEquals(point, atStation.at("/currentHolder/pointId").asText());
+            assertEquals(point, atStation.at("/authorization/pointId").asText());
+            assertTrue(atStation.at("/authorization/workerId").isNull());
+            assertEquals(point, atStation.at("/handovers/1/to/pointId").asText());
 
-                var response = dispatcher.get(damagedTrace);
-                var rejected = expect(200, response);
-                var exception = rejected.at("/exceptions/0");
-                assertEquals(worker, rejected.at("/currentHolder/workerId").asText());
-                assertEquals(1, rejected.path("handovers").size());
-                assertEquals(receipt.at("/differences/0/exceptionId"), exception.path("id"));
-                assertEquals(network, exception.path("responsibleUnitId").asText());
-                assertEquals(worker, exception.path("responsibleWorkerId").asText());
-                assertEquals(network, exception.path("handlingUnitId").asText());
-                assertEquals("OPEN", exception.path("status").asText());
-                assertEquals("STATION_ARRIVAL_REJECTED", exception.at("/actions/0/actionType").asText());
-                assertFalse(response.body().contains(PRIVATE_ADDRESS));
-            }
+            var response = dispatcher.get(damagedTrace);
+            var rejected = expect(200, response);
+            var exception = rejected.at("/exceptions/0");
+            assertEquals("NETWORK", rejected.at("/currentHolder/kind").asText());
+            assertTrue(rejected.at("/currentHolder/workerId").isNull());
+            assertEquals(1, rejected.path("handovers").size());
+            assertEquals(receipt.at("/differences/0/exceptionId"), exception.path("id"));
+            assertEquals(network, exception.path("responsibleUnitId").asText());
+            assertTrue(exception.path("responsibleWorkerId").isNull());
+            assertEquals(network, exception.path("handlingUnitId").asText());
+            assertEquals("OPEN", exception.path("status").asText());
+            assertEquals("STATION_ARRIVAL_REJECTED", exception.at("/actions/0/actionType").asText());
+            assertFalse(response.body().contains(PRIVATE_ADDRESS));
         }
     }
 
@@ -242,14 +233,6 @@ class ParcelTraceHttpTests {
                 VALUES (:parcel,'PICKUP',:point,'DEMO',:now)
                 """).param("parcel", parcel).param("point", point).param("now", BeijingTime.now()).update();
         return Map.of("parcelId", parcel, "expectedParcelVersion", "0");
-    }
-
-    private static Map<String, Object> confirm(AuthHttpClient driver, String path, String phase, String version,
-                                               List<Map<String, String>> lines) throws Exception {
-        var result = expect(200, driver.post(path + "/" + phase + "-confirmations",
-                Map.of("expectedVersion", version, "items", lines), driver.csrf(), "trace-driver-" + phase));
-        return Map.of("expectedVersion", version, "items", lines,
-                "confirmationId", result.path("confirmationId").asText());
     }
 
     private String receive(AuthHttpClient dispatcher, AuthHttpClient operator, String waybill) throws Exception {

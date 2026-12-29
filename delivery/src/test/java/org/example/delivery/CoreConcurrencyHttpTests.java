@@ -306,15 +306,11 @@ class CoreConcurrencyHttpTests {
                     INSERT INTO pickup_point (network_id, site_unit_id, area_id, kind, name, address)
                     VALUES (:network, :station, :area, 'PICKUP_STATION', '并发核销驿站', '并发核销地址')
                     """).param("network", network).param("station", station).param("area", area));
-            String driver;
             String code;
             String waybill = "CST-" + shortId();
             long parcelId;
-            try (var dispatcher = login(port, "dispatcher-zhou"); var leader = login(port, "station-leader-a")) {
-                driver = expect(201, dispatcher.post("/staff/transfer-drivers", Map.of(
-                        "workerNo", "conc-drv-" + shortId(), "displayName", "并发测试司机"), dispatcher.csrf()))
-                        .path("id").asText();
-                parcelId = atStation(waybill, point, station, driver, network);
+            try (var leader = login(port, "station-leader-a")) {
+                parcelId = atStation(waybill, point, station, network);
                 code = expect(200, leader.post("/staff/pickup-stations/" + station + "/shelvings",
                         Map.of("waybillNo", waybill, "shelf", "C-1"), leader.csrf(), "conc-shelve-" + waybill))
                         .path("pickupCode").asText();
@@ -465,7 +461,7 @@ class CoreConcurrencyHttpTests {
         return parcel;
     }
 
-    private long atStation(String waybill, long point, long station, String driver, long network) {
+    private long atStation(String waybill, long point, long station, long network) {
         LocalDateTime now = BeijingTime.now();
         long parcel = insert(jdbc.sql("""
                 INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_point_id, created_at, updated_at)
@@ -477,14 +473,14 @@ class CoreConcurrencyHttpTests {
                 """).param("p", parcel).param("pt", point).param("now", now).update();
         long receivedEvent = event(parcel, "STATION_TRANSFER_RECEIVED", "station-leader-a");
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind, to_point_id, condition_code)
-                VALUES (:e, 'WORKER', :d, 'PICKUP_STATION', :pt, 'NORMAL')
-                """).param("e", receivedEvent).param("d", driver).param("pt", point).update();
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_point_id, condition_code)
+                VALUES (:e, 'NETWORK', :n, 'PICKUP_STATION', :pt, 'NORMAL')
+                """).param("e", receivedEvent).param("n", network).param("pt", point).update();
         long transferBatch = insert(jdbc.sql("""
-                INSERT INTO transfer_batch (network_id, target_unit_id, driver_id, batch_no, status, published_by, published_at)
-                SELECT :n, :st, :d, :no, 'CLOSED', id, :now
+                INSERT INTO transfer_batch (network_id, target_unit_id, batch_no, status, published_by, published_at)
+                SELECT :n, :st, :no, 'CLOSED', id, :now
                 FROM employee_account WHERE login_name='dispatcher-zhou'
-                """).param("n", network).param("st", station).param("d", driver)
+                """).param("n", network).param("st", station)
                 .param("no", "TB-" + waybill).param("now", now));
         long item = insert(jdbc.sql("""
                 INSERT INTO transfer_item (batch_id, parcel_id, received_event_id)
@@ -493,8 +489,8 @@ class CoreConcurrencyHttpTests {
         jdbc.sql("""
                 INSERT INTO parcel_authorization
                     (parcel_id, kind, status, unit_id, authorized_worker_id, target_unit_id, transfer_item_id)
-                VALUES (:p, 'STATION_TRANSFER', 'USED', :n, :d, :st, :i)
-                """).param("p", parcel).param("n", network).param("d", driver)
+                VALUES (:p, 'STATION_TRANSFER', 'USED', :n, NULL, :st, :i)
+                """).param("p", parcel).param("n", network)
                 .param("st", station).param("i", item).update();
         return parcel;
     }

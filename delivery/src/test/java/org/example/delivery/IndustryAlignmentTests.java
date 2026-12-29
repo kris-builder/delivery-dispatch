@@ -260,11 +260,9 @@ class IndustryAlignmentTests {
                     SELECT network_id, site_unit_id, area_id, kind, name, 'S9 同站另一测试地址'
                     FROM pickup_point WHERE id=:id
                     """).param("id", point)));
-            String driver = expect(201, dispatcher.post("/staff/transfer-drivers", Map.of(
-                    "workerNo", "s9-driver", "displayName", "测试司机"), dispatcher.csrf())).path("id").asText();
-            String a = atStation("S9-CODE-A", point, station, driver);
-            String b = atStation("S9-CODE-B", anotherPoint, station, driver);
-            String stale = atStation("S9-CODE-STALE", point, station, driver);
+            String a = atStation("S9-CODE-A", point, station);
+            String b = atStation("S9-CODE-B", anotherPoint, station);
+            String stale = atStation("S9-CODE-STALE", point, station);
             long priorReady = event(stale, "STATION_PICKUP_READY", "station-leader-a");
             jdbc.sql("""
                     INSERT INTO delivery_result (parcel_id, event_id, kind, actual_point_id, completed_at)
@@ -350,7 +348,7 @@ class IndustryAlignmentTests {
             assertEquals("DELIVERED", pickedUp.path("displayState").asText());
             assertEquals("RECIPIENT", pickedUp.at("/holder/kind").asText());
 
-            String legacy = atStation("S9-LEGACY-READY", point, station, driver);
+            String legacy = atStation("S9-LEGACY-READY", point, station);
             long ready = event(legacy, "STATION_PICKUP_READY", "station-leader-a");
             jdbc.sql("""
                     INSERT INTO delivery_result (parcel_id, event_id, kind, actual_point_id, completed_at)
@@ -497,7 +495,7 @@ class IndustryAlignmentTests {
                 .param("trip", trip).param("id", parcel).param("event", event).update();
     }
 
-    private String atStation(String waybill, String point, String station, String driver) {
+    private String atStation(String waybill, String point, String station) {
         String parcel = parcel(waybill, PHONE, "AT_PICKUP_STATION", "JIANGAN-DEMO");
         jdbc.sql("UPDATE parcel SET holder_kind='PICKUP_STATION', holder_point_id=:point WHERE id=:id")
                 .param("point", point).param("id", parcel).update();
@@ -507,23 +505,24 @@ class IndustryAlignmentTests {
                 """).param("id", parcel).param("point", point).update();
         long event = event(parcel, "STATION_TRANSFER_RECEIVED", "station-leader-a");
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind, to_point_id, condition_code)
-                VALUES (:event, 'WORKER', :driver, 'PICKUP_STATION', :point, 'NORMAL')
-                """).param("event", event).param("driver", driver).param("point", point).update();
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_point_id, condition_code)
+                SELECT :event, 'NETWORK', network_id, 'PICKUP_STATION', :point, 'NORMAL'
+                FROM parcel WHERE id=:id
+                """).param("event", event).param("point", point).param("id", parcel).update();
         long batch = insert(jdbc.sql("""
-                INSERT INTO transfer_batch (network_id, target_unit_id, driver_id, batch_no, status, published_by, published_at)
-                SELECT unit_id, :station, :driver, :waybill, 'CLOSED', id, NOW(6)
+                INSERT INTO transfer_batch (network_id, target_unit_id, batch_no, status, published_by, published_at)
+                SELECT unit_id, :station, :waybill, 'CLOSED', id, NOW(6)
                 FROM employee_account WHERE login_name='dispatcher-zhou'
-                """).param("station", station).param("driver", driver).param("waybill", waybill));
+                """).param("station", station).param("waybill", waybill));
         long item = insert(jdbc.sql("""
                 INSERT INTO transfer_item (batch_id, parcel_id, received_event_id) VALUES (:batch, :id, :event)
                 """).param("batch", batch).param("id", parcel).param("event", event));
         jdbc.sql("""
                 INSERT INTO parcel_authorization (parcel_id, kind, status, unit_id, authorized_worker_id,
                                                   target_unit_id, transfer_item_id)
-                SELECT id, 'STATION_TRANSFER', 'USED', network_id, :driver, :station, :item
+                SELECT id, 'STATION_TRANSFER', 'USED', network_id, NULL, :station, :item
                 FROM parcel WHERE id=:id
-                """).param("id", parcel).param("driver", driver).param("station", station).param("item", item).update();
+                """).param("id", parcel).param("station", station).param("item", item).update();
         return parcel;
     }
 

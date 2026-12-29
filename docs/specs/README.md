@@ -23,7 +23,6 @@
 | 配送计划 `planning` | [0001 按片区生成和调整领件草案](planning/0001-area-pickup-plan.md) · [0002 发布网点直派清单与逐票领件授权](planning/0002-release-home-pickup-authorizations.md) | 草案与直派发布均已交付并验收，沿用真实 HOME 候选与站内保管规则。 |
 | 账号与身份 `identity` | [0001 网点与驿站员工权限](identity/0001-station-accounts-and-access.md) · [0002 收件人账号与登录](identity/0002-recipient-accounts-and-access.md) | 验网点岗位、站长与收件人各自的单位或运单权限。 |
 | 下属驿站 `pickup-station` | [0001 分拨交接、对账与自取](pickup-station/0001-transfer-and-receiving.md) | 第 2 阶段验实际发出、驿站批签、拒收回交、备货与核销。 |
-| 转运司机工作台 `transfer-driver` | [0001 网点转运司机工作台](transfer-driver/0001-station-transfer-workbench.md) | 使用驿站分拨批次和履约交接，验司机接手、现场核对和异常回交。 |
 | 配送员工作台 `courier` | [0001 按趟领件与配送工作台](courier/0001-trip-delivery-workbench.md) | 先用固定数据验页面，联调依赖配送员登录、已发布清单和履约交接操作。 |
 | 收件人服务 `tracking` | [0001 收件人查件与通知演示](tracking/0001-recipient-parcel-tracking.md) · [0002 收件人 AI 智能客服（已移除）](tracking/0002-recipient-ai-support.md) | MVP 查件依赖收件人会话和履约记录。AI 客服已整体移除（ADR-049），收件人查件保留查件、取件码、业务联系与签收凭证。 |
 

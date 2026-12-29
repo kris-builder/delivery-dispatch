@@ -107,8 +107,6 @@ class CourierPickupHttpTests {
         addCourierAccount("courier-liu-acc", "JIANGAN-DEMO", "courier-liu");
         addCourierAccount("courier-wang-acc", "OTHER-DEMO", "courier-wang");
         addOperatorAccount("operator-other", "OTHER-DEMO");
-        addNonCourierWorkerAccount("driver-jiangan", "JIANGAN-DEMO", "driver-01", "TRANSFER_DRIVER",
-                "NETWORK_TRANSFER_DRIVER", "张司机");
 
         jianganShiftId = createActiveShift("JIANGAN-DEMO", "COURIER-NOW", List.of("courier-chen", "courier-liu"));
         otherShiftId = createActiveShift("OTHER-DEMO", "COURIER-OTHER-NOW", List.of("courier-wang"));
@@ -769,11 +767,10 @@ class CourierPickupHttpTests {
         jdbc.sql("UPDATE parcel_authorization a JOIN parcel p ON p.id = a.parcel_id SET a.valid_until = :past WHERE p.waybill_no = '000726050023'")
                 .param("past", BeijingTime.now().minusMinutes(5)).update();
         jdbc.sql("""
-                INSERT INTO transfer_batch (network_id, target_unit_id, driver_id, batch_no, status, published_by, published_at)
-                SELECT dispatcher.unit_id, station.id, driver.worker_id, 'COURIER-KIND-FIXTURE', 'PUBLISHED', dispatcher.id, :at
+                INSERT INTO transfer_batch (network_id, target_unit_id, batch_no, status, published_by, published_at)
+                SELECT dispatcher.unit_id, station.id, 'COURIER-KIND-FIXTURE', 'PUBLISHED', dispatcher.id, :at
                 FROM employee_account dispatcher
                 JOIN org_unit station ON station.parent_id = dispatcher.unit_id AND station.code = 'PICKUP-DEMO-A'
-                JOIN employee_account driver ON driver.unit_id = dispatcher.unit_id AND driver.login_name = 'driver-jiangan'
                 WHERE dispatcher.login_name = 'dispatcher-zhou'
                 """).param("at", BeijingTime.now()).update();
         jdbc.sql("""
@@ -792,11 +789,10 @@ class CourierPickupHttpTests {
 
         try (var chen = login(port, "courier-chen-acc"); var liu = login(port, "courier-liu-acc");
              var wang = login(port, "courier-wang-acc"); var dispatcher = login(port, "dispatcher-zhou");
-             var operator = login(port, "operator-xu"); var leader = login(port, "station-leader-a");
-             var driver = login(port, "driver-jiangan")) {
+             var operator = login(port, "operator-xu"); var leader = login(port, "station-leader-a")) {
 
             // Non-courier roles rejected with 403 on all endpoints.
-            for (var nonCourier : List.of(dispatcher, operator, leader, driver)) {
+            for (var nonCourier : List.of(dispatcher, operator, leader)) {
                 expect(403, nonCourier.get(PICKUP_ITEMS));
                 expect(403, nonCourier.get(CURRENT_TRIP));
                 expect(403, nonCourier.post(PICKUPS, Map.of("waybillNo", "000726050021"), nonCourier.csrf(), "non-courier"));

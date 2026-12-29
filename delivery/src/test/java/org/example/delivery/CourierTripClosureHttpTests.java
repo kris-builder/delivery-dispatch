@@ -95,8 +95,6 @@ class CourierTripClosureHttpTests {
         addCourierAccount("tc-liu-acc", "JIANGAN-DEMO", "courier-liu");
         addCourierAccount("tc-wang-acc", "OTHER-DEMO", "courier-wang");
         addOperatorAccount("tc-operator-other", "OTHER-DEMO");
-        addNonCourierWorkerAccount("tc-driver-jiangan", "JIANGAN-DEMO", "tc-driver-01", "TRANSFER_DRIVER",
-                "NETWORK_TRANSFER_DRIVER", "关趟张司机");
 
         jianganShiftId = createActiveShift("JIANGAN-DEMO", "TC-NOW", List.of("courier-chen", "courier-liu"));
         otherShiftId = createActiveShift("OTHER-DEMO", "TC-OTHER-NOW", List.of("courier-wang"));

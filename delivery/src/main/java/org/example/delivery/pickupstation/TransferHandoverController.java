@@ -23,38 +23,14 @@ class TransferHandoverController {
         this.returns = returns;
     }
 
-    @GetMapping("/transfer-driver/batches")
-    TransferHandovers.Workbench workbench(@AuthenticationPrincipal EmployeePrincipal employee) {
-        return handovers.workbench(employee);
-    }
-
     @GetMapping("/transfer-batches")
     TransferHandovers.Workbench batches(@AuthenticationPrincipal EmployeePrincipal employee) {
         return handovers.staffWorkbench(employee);
     }
 
-    @GetMapping("/transfer-driver/batches/{id}")
-    TransferHandovers.View driverDetail(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable String id) {
-        return handovers.detail(employee, TransferRoster.number(id, false), true);
-    }
-
     @GetMapping("/transfer-batches/{id}/handover")
     TransferHandovers.View detail(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable String id) {
-        return handovers.detail(employee, TransferRoster.number(id, false), false);
-    }
-
-    @PostMapping("/transfer-driver/batches/{id}/load-confirmations")
-    TransferHandovers.Confirmation confirmLoad(@AuthenticationPrincipal EmployeePrincipal employee,
-            @PathVariable String id, @RequestBody TransferHandovers.Input input,
-            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
-        return handovers.confirm(employee, TransferRoster.number(id, false), input, key, TransferHandovers.Phase.LOAD);
-    }
-
-    @PostMapping("/transfer-driver/batches/{id}/arrival-confirmations")
-    TransferHandovers.Confirmation confirmArrival(@AuthenticationPrincipal EmployeePrincipal employee,
-            @PathVariable String id, @RequestBody TransferHandovers.Input input,
-            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
-        return handovers.confirm(employee, TransferRoster.number(id, false), input, key, TransferHandovers.Phase.ARRIVAL);
+        return handovers.detail(employee, TransferRoster.number(id, false));
     }
 
     @PostMapping("/transfer-batches/{id}/loads")
@@ -70,17 +46,11 @@ class TransferHandoverController {
             @RequestHeader(name = "Idempotency-Key", required = false) String key) {
         return handovers.commit(employee, TransferRoster.number(id, false), input, key, TransferHandovers.Phase.ARRIVAL);
     }
-    @PostMapping("/transfer-driver/batches/{id}/return-confirmations")
-    TransferHandovers.View carry(@AuthenticationPrincipal EmployeePrincipal employee,
-            @PathVariable String id, @RequestBody TransferReturns.Input input,
-            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
-        return returns.record(employee, TransferRoster.number(id, false), input, key, true);
-    }
 
     @PostMapping("/transfer-batches/{id}/return-receipts")
     TransferHandovers.View returnReceipt(@AuthenticationPrincipal EmployeePrincipal employee,
             @PathVariable String id, @RequestBody TransferReturns.Input input,
             @RequestHeader(name = "Idempotency-Key", required = false) String key) {
-        return returns.record(employee, TransferRoster.number(id, false), input, key, false);
+        return returns.record(employee, TransferRoster.number(id, false), input, key);
     }
 }
