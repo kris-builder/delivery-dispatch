@@ -2,7 +2,7 @@
 
 **所属 Spec** `courier/0001`（链接：`../../../docs/specs/courier/0001-trip-delivery-workbench.md`）；工程契约见 `docs/ENGINEERING.md` 配送接口目录与批量写入口段。
 
-**状态** `dev-complete`
+**状态** `merged`（PR #55 · Merge Commit `128cbdf`）
 
 **前置依赖 / Worktree** 基线 B1（`e9c19ec`，分支 `refactor/ux-simplify-eta-removal`）；工作树 `E:\delivery-dispatch-worktrees\ux-simplify`。
 

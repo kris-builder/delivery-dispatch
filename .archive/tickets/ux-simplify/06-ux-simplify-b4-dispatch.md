@@ -2,7 +2,7 @@
 
 **所属 Spec** `planning/0001`（配送草案）；工程契约见 `docs/ENGINEERING.md` 计划接口行。
 
-**状态** `dev-complete`
+**状态** `merged`（PR #55 · Merge Commit `128cbdf`）
 
 **前置依赖 / Worktree** 基线 B3（`e0500c3`，分支 `refactor/ux-simplify-eta-removal`）；工作树 `E:\delivery-dispatch-worktrees\ux-simplify`。
 

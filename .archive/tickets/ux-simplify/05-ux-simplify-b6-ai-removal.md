@@ -2,7 +2,7 @@
 
 **所属 Spec** `tracking/0001`（收件人查件）、`tracking/0002`（已移除，见 ADR-049）；决策见 `docs/ARCHITECTURE.md` ADR-049。
 
-**状态** `dev-complete`（待用户审查）
+**状态** `merged`（PR #55 · Merge Commit `128cbdf`）
 
 **前置依赖 / Worktree** 基线 B5（`d21eee9`，分支 `refactor/ux-simplify-eta-removal`）；工作树 `E:\delivery-dispatch-worktrees\ux-simplify`。main 未触碰。
 

@@ -2,7 +2,7 @@
 
 **所属 Spec** `fulfillment/0001`（链接：`../../../docs/specs/fulfillment/0001-inbound-scan-and-area-matching.md`）；设计变更见 [ADR-048](../../../docs/ARCHITECTURE.md#决策记录)。原 `eta/0001`、`presence/0001` Spec 已随本批删除。
 
-**状态** `dev-complete`
+**状态** `merged`（PR #55 · Merge Commit `128cbdf`）
 
 **前置依赖 / Worktree** 基线 `215c52d`（Task 05 分支 `refactor/remove-manual-trip-closure`，避免配送员工作台冲突）；工作树 `E:\delivery-dispatch-worktrees\ux-simplify`，分支 `refactor/ux-simplify-eta-removal`。
 

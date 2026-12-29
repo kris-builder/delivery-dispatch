@@ -2,7 +2,7 @@
 
 **所属 Spec** `fulfillment/0001`（入库扫码）与 `pickup-station/0001`（驿站库存/核销/改上门）；工程契约见 `docs/ENGINEERING.md` 入站与驿站接口行。
 
-**状态** `dev-complete`
+**状态** `merged`（PR #55 · Merge Commit `128cbdf`）
 
 **前置依赖 / Worktree** 基线 B2（`0595f8c`，分支 `refactor/ux-simplify-eta-removal`）；工作树 `E:\delivery-dispatch-worktrees\ux-simplify`。
 

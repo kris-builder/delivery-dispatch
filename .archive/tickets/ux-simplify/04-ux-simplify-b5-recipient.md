@@ -2,7 +2,7 @@
 
 **所属 Spec** `tracking/0001`（收件人查件）；工程契约见 `docs/ENGINEERING.md` 收件人接口行；数据模型见 `docs/DATABASE.md` parcel 行。
 
-**状态** `dev-complete`
+**状态** `merged`（PR #55 · Merge Commit `128cbdf`）
 
 **前置依赖 / Worktree** 基线 B4（`65c6702`，分支 `refactor/ux-simplify-eta-removal`）；工作树 `E:\delivery-dispatch-worktrees\ux-simplify`。
 
