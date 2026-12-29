@@ -34,11 +34,27 @@
 
 ## B2–B6（待做，整体后端与 B1 一起验证）
 
-- B2 分配与调度：parcel 现任负责人回填、入库按片区生效人自动分配（待补分/待分配分开计数、缺人不致入库失败、重复扫码不重分配/不覆盖人工改派）、待分配首派、改派（服务端核验本网点/实持/目标在岗/可派/版本/无阻断，与领件竞争一方成功）、停用草案发布与上门授权运行时。
-- B3 去趟次：本次领件事件 + 实际保管替代 delivery_trip/trip_parcel；delivery_attempt.trip_parcel_id 先转可空、按 received_event_id/closed_event_id 保全历史尝试/手持/交接/签收/派费，校验无孤儿再删 FK/表；单票/批量/离线切换。
-- B4 受阻及回库：本人扫码一次回库（操作员不复扫）、普通/问题两去向、滞留作普通回库统计原因、两岗处理问题件（同时只生效一次）、删 earliest_pickup_date 日期锁与 DEFER_NEXT_DAY 新写入（历史可读）。
-- B5 页面收敛：调度/操作员/配送员/驿站/收件人按角色精简。
-- B6 清理验收：删 duty_shift/shift_member/delivery_plan*/delivery_trip/trip_parcel 等运行时已清退的表；T01–T14 验收（含 T14 真实 MySQL 升级覆盖旧司机在途/已分配/已实领/旧留仓/旧待返站/已收回/问题件/历史尝试/凭证/派费）。
+### B2+B3 联合改造清单（已摸清耦合与复用点）
+
+复用（不重写）：OperationReceipts 幂等、queries.lockParcelForUpdate 并发锁、events.writeEvent + custody_handover 交接事实、ParcelStateMachine、DeliveryOutcomes 签收、凭证链、OutboxEventService 消息、settlement_ledger 结算。
+
+数据（V40 起，先迁引用再删表）：
+- parcel 增 assigned_worker_id（现任负责人，可空=待分配）+ assigned_event_id（本次指派事实，复用事件 ID，不造改名趟次表）。
+- 入库 createReceipt（InboundReceipts:246）：areaId 非空且 RECEIVE 时，改 authorizeRegularCourier → 按 CourierAttendance.effectiveWorkerId(areaId, 业务日) 写 assigned_worker_id；无片区→待补分(pending_area_reason)，有片区无人→待分配(assigned null)，分开计数；缺人不致入库失败；重复扫码不重分配/不覆盖人工改派。
+- delivery_attempt.trip_parcel_id 转可空、按 event_id 保全历史尝试；校验无孤儿后 B6 删 fk_delivery_attempt_trip_parcel + trip_parcel/delivery_trip。
+- 删 earliest_pickup_date 新写入与 DEFER_NEXT_DAY（历史可读，B4）。
+
+代码：
+- CourierPickups.pickup：去授权/趟次/班次/日期锁；改查 parcel.assigned_worker_id==本人 + CourierAttendance.isOnDuty + holder NETWORK/IN_STATION/无隔离/无拦截；重复扫已持件→recordDuplicatePickup；更新 holder→WORKER + COURIER_PICKED_UP 事件 + custody_handover（复用）。
+- CourierPickupQueries：currentTrip→当前手持（parcel.holder_worker_id + stage，无趟次）；pickupItems 候选按 assigned_worker_id；去 shift_code/trip 列。
+- CourierTripLifecycle：loadReturn→本人扫码一次回库（无 tripId，按 parcel+事件键，B4）；closeIfSettled/openOrLockTrip 移除。
+- HomePickupAuthorizations/DraftPlans/DraftReleases/DraftGenerator/DraftPlanStore/PlanRevocations：停用运行时（B6 删表 delivery_plan*/plan_release*）。
+- HomePickupReassignments：改派改 assigned_worker_id（服务端核验本网点/实持/目标在岗/可派/版本/无阻断，与领件竞争一方成功）。
+- WaybillLookup(191/252)：ON_LEAVE 校验改 courier_leave。
+- 前端 CourierWorkbenchPanel.vue：趟次→当前手持；StationSchedulingPanel 已 B1 改。
+- 测试：领取/草案/授权旧测试按新契约重写；主链（入库→分配→领取→签收）及时验证，不等 B6。
+
+验证策略：B1 出勤已独立绿；B2/B3 每个可验证切片（自动分配、本人领件、回库、签收主链）及时定向跑；整体集成后全量 verify。
 
 ## Tests / Test Results
 
