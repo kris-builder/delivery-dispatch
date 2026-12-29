@@ -98,7 +98,7 @@ class QueryCountBenchmarkTests {
                     "targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", "BENCH-101",
                     "parcels", parcels), dispatcher.csrf())).path("id").asText();
             for (String wb : waybills) {
-                DraftPlanHttpTests.confirmHome(jdbc, wb);
+                InboundBatchTests.confirmHome(jdbc, wb);
                 expect(201, operator.post(BATCHES + "/" + batchId + "/receipts",
                         Map.of("waybillNo", wb), operator.csrf(), "bench-in-" + wb));
             }
@@ -166,7 +166,7 @@ class QueryCountBenchmarkTests {
                     "targetNetworkCode", "JIANGAN-DEMO", "sourceBatchNo", "BENCH-DUP-GUARD",
                     "parcels", List.of(Map.of("waybillNo", wbDup, "street", "基准测试街", "community", "基准东区小区"))),
                     dispatcher.csrf())).path("id").asText();
-            DraftPlanHttpTests.confirmHome(jdbc, wbDup);
+            InboundBatchTests.confirmHome(jdbc, wbDup);
             expect(201, operator.post(BATCHES + "/" + dupBatch + "/receipts",
                     Map.of("waybillNo", wbDup), operator.csrf(), "bench-dup-in"));
             expect(201, chen.post(PICKUPS, Map.of("waybillNo", wbDup), chen.csrf(), "bench-dup-p1"));

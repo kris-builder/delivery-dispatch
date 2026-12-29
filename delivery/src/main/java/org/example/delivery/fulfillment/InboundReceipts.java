@@ -63,7 +63,6 @@ class InboundReceipts {
     private final InboundBatches batches;
     private final BrandWaybillAdapterFactory waybills;
     private final Optional<InboundAreaMatcher> matcher;
-    private final HomePickupAuthorizations homePickups;
     private final HomeAssignments homeAssignments;
     private final ContractedStations contractedStations;
     private final BusinessMetrics metrics;
@@ -71,7 +70,7 @@ class InboundReceipts {
     InboundReceipts(JdbcClient jdbc, ObjectMapper json, InboundBatches batches,
                     Optional<InboundAreaMatcher> matcher, OperationReceipts operations,
                     BrandWaybillAdapterFactory waybills, ReadCache cache, OutboxEventService outbox,
-                    @Lazy HomePickupAuthorizations homePickups, @Lazy HomeAssignments homeAssignments,
+                    @Lazy HomeAssignments homeAssignments,
                     ContractedStations contractedStations, BusinessMetrics metrics) {
         this.outbox = outbox;
         this.cache = cache;
@@ -81,7 +80,6 @@ class InboundReceipts {
         this.batches = batches;
         this.matcher = matcher;
         this.waybills = waybills;
-        this.homePickups = homePickups;
         this.homeAssignments = homeAssignments;
         this.contractedStations = contractedStations;
         this.metrics = metrics;

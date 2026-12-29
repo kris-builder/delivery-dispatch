@@ -28,3 +28,8 @@ WHERE p.holder_kind = 'WORKER';
 
 -- 派送尝试不再强依赖趟次明细；历史尝试按 event_id 保全，新尝试直接关联领取/派送事件。
 ALTER TABLE delivery_attempt MODIFY trip_parcel_id BIGINT NULL;
+
+-- 上门分配单一真相源切换到 parcel.assigned_worker_id：历史 ACTIVE 上门授权收敛为 USED（已消费），
+-- 保留行与历史事件可读，不再作为现行分配依据。驿站 STATION_TRANSFER 授权不受影响。
+UPDATE parcel_authorization SET status = 'USED', version = version + 1
+WHERE kind = 'HOME_PICKUP' AND status = 'ACTIVE';

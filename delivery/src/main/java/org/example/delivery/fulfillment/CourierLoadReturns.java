@@ -32,7 +32,12 @@ import tools.jackson.databind.ObjectMapper;
 class CourierLoadReturns {
     static final String OUTCOME_LOAD_RETURNED = "LOAD_RETURNED";
     static final String REASON_LOAD_RETURN = "LOAD_RETURN";
-    private static final Set<String> LOAD_RETURN_REASONS = Set.of(REASON_LOAD_RETURN);
+    /** 普通回库（含滞留统计原因）：当天可复领，不形成问题件。 */
+    private static final Set<String> NORMAL_REASONS = Set.of(REASON_LOAD_RETURN, "UNDELIVERED_TODAY", "RECIPIENT_RESCHEDULE");
+    /** 问题回库：复用六个配送失败原因，进入问题列表，未解决前不可直接再领。 */
+    private static final Set<String> PROBLEM_REASONS = Set.of(
+            "RECIPIENT_UNREACHABLE", "ACCESS_BLOCKED", "RECIPIENT_REFUSED",
+            "WRONG_PHONE", "WRONG_ADDRESS", "RECIPIENT_REQUESTED_STATION");
     private static final String EVENT_LOAD_RETURNED = "COURIER_LOAD_RETURNED";
 
     private final JdbcClient jdbc;
@@ -42,9 +47,11 @@ class CourierLoadReturns {
     private final ExternalIntercepts intercepts;
     private final CourierPickupQueries queries;
     private final CourierAttendance attendance;
+    private final DeliveryProblems problems;
 
     CourierLoadReturns(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events, ObjectMapper json,
-                       ExternalIntercepts intercepts, CourierPickupQueries queries, CourierAttendance attendance) {
+                       ExternalIntercepts intercepts, CourierPickupQueries queries, CourierAttendance attendance,
+                       DeliveryProblems problems) {
         this.jdbc = jdbc;
         this.operations = operations;
         this.events = events;
@@ -52,6 +59,7 @@ class CourierLoadReturns {
         this.intercepts = intercepts;
         this.queries = queries;
         this.attendance = attendance;
+        this.problems = problems;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -122,7 +130,14 @@ class CourierLoadReturns {
         }
 
         LocalDateTime now = BeijingTime.now();
-        boolean restorable = Objects.equals(parcel.assignedWorkerId(), workerId)
+        boolean isProblem = PROBLEM_REASONS.contains(reasonCode);
+        boolean openProblem = problems.hasOpen(parcel.id());
+        if (!isProblem && openProblem) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_HAS_OPEN_PROBLEM",
+                    "该件有未解决配送问题，请按问题回库或先由网点处理，不能用普通回库覆盖。");
+        }
+        boolean restorable = !isProblem && !openProblem
+                && Objects.equals(parcel.assignedWorkerId(), workerId)
                 && attendance.isOnDuty(workerId, now.toLocalDate())
                 && !intercepts.hasOpenIntercept(parcel.id());
 
@@ -139,12 +154,16 @@ class CourierLoadReturns {
                 .put("workerId", Long.toString(workerId))
                 .put("receivedEventId", Long.toString(parcel.pickupEventId()))
                 .put("reasonCode", reasonCode)
-                .put("restorable", restorable);
+                .put("restorable", restorable)
+                .put("problem", isProblem);
         if (parcel.assignedWorkerId() != null) {
             details.put("assignedWorkerId", Long.toString(parcel.assignedWorkerId()));
         }
         long closedEventId = events.writeEvent(employee, parcel.id(), operation.id(), now,
                 EVENT_LOAD_RETURNED, details);
+        if (isProblem) {
+            problems.open(employee, parcel.id(), unitId, reasonCode, nextStage, operation.id(), now);
+        }
 
         jdbc.sql("""
                 INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind, to_unit_id)
@@ -261,7 +280,7 @@ class CourierLoadReturns {
             return REASON_LOAD_RETURN;
         }
         String reason = InboundBatches.requiredText(reasonNode, 32, "回库原因");
-        if (!LOAD_RETURN_REASONS.contains(reason)) {
+        if (!NORMAL_REASONS.contains(reason) && !PROBLEM_REASONS.contains(reason)) {
             throw InboundBatches.invalid("请选择有效的回库原因。");
         }
         return reason;

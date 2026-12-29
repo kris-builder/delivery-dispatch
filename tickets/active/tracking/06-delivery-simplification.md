@@ -71,11 +71,30 @@
 - 入库自动分配→本人待领清单→本人领取（holder WORKER、pickup_event_id 记录）→当前手持→SELF 签收（DELIVERED、pickup_event_id 清空）。
 - 本人领取→一次回库（IN_STATION、restorable=true、assigned 保留、pickup_event_id 清空）→当天本人直接再领（OUT_FOR_DELIVERY，无需操作员返站）。
 
-待做（B2/B3 收尾，核心闭环后继续）：
-- HomePickupReassignments 改派改 assigned_worker_id；WaybillLookup ON_LEAVE→courier_leave；ConsistencyAudit/RecipientBusinessContacts/DemoShowcaseData 去 trip/班次残留；planning 草案运行时停用。
-- 前端 CourierWorkbenchPanel.vue 趟次→当前手持、回库入口适配新契约。
-- 旧领取/草案/授权/趟次测试按新契约重写（当前走 HTTP 编译绿但运行时红，属退役语义）；V38→V40 存量升级测试。
-- B4 受阻/问题件两岗处理、B5 页面收敛、B6 删表+T01～T14。
+## B2/B3 收尾 + B4 后端 + 测试重写（完成，定向验证通过）
+
+收尾代码（主代码 compile 绿）：
+- HomePickupReassignments：改派改 parcel.assigned_worker_id（parcelId+expectedParcelVersion，单 targetWorkerId+reason）；已实领/pickup_event_id/OUT_FOR_DELIVERY/WORKER 拒绝 PARCEL_ALREADY_PICKED_UP；目标须 isOnDuty；STATION_TRANSFER 互斥；与本人领取并发一方成功。端点 POST /staff/parcels/reassignments（InboundController）。
+- WaybillLookup：去 pa join 改 p.assigned_worker_id；Assignee=(workerId,workerName,onLeave)；onLeaveUncollected 用 courier_leave。
+- ConsistencyAuditService：趟次不变量改 pickup_event_id；授权审计仅 STATION_TRANSFER。RecipientBusinessContacts：去 trip EXISTS 改 pickup_event_id IS NOT NULL。DemoShowcaseData：删 prepareShift/午夜 scheduler。
+- git rm planning/*（DraftGenerator/DraftPlanController/DraftPlanStore/DraftPlans/DraftReleases/PlanRevocations）+ HomePickupAuthorizations。InboundReceipts 去 homePickups 依赖；HomeStagingCandidates 去授权 NOT EXISTS（候选=已确认 HOME 在库件，不再按授权排除）。
+
+B4 后端（受阻仍手持/回库分流/两岗问题处理）：
+- ParcelStateMachine.FAIL_DELIVERY：OUT_FOR_DELIVERY→OUT_FOR_DELIVERY 自环（受阻仍手持，可续派）。FulfillmentEventConsumer PARCEL_DELIVERY_FAILED 期望 stage OUT_FOR_DELIVERY。
+- DeliveryProblems（新，复用 parcel_exception/exception_action，kind=DELIVERY_PROBLEM）：open/hasOpen/resolve（调度+操作员两岗只生效一次）/list。CourierDelivery.fail 登记问题、deliver 自动关闭问题；删 receive/scanReturn/Action.RETURNED（操作员上门复扫移除，驿站退回仍走 pickupstation.TransferReturns）。
+- CourierController：删 station-returns 两端点；加 GET /staff/delivery-problems + POST /staff/delivery-problems/{id}/resolve。
+- CourierLoadReturns：NORMAL{LOAD_RETURN,UNDELIVERED_TODAY,RECIPIENT_RESCHEDULE}/PROBLEM{6 失败原因}；问题回库 open 问题且 restorable=false；普通回库遇未解问题 409 PARCEL_HAS_OPEN_PROBLEM。CourierPickups：ELIGIBLE_PICKUP_BASE 排除未解 DELIVERY_PROBLEM；pickup 内联 open-problem 守卫。
+
+测试重写（退役旧草案/班次/趟次/授权语义，按新契约重建）：
+- 退役删除：planning/*4、DraftAdjustmentHttpTests、DraftPlanHttpTests、CourierTripClosureHttpTests、StationSchedulingHttpTests、StationAuthorizationTests。confirmHome 夹具移入 InboundBatchTests；webhook 夹具提取 WebhookFixtures。
+- 重写：CourierPickupHttpTests（幂等重放/异键 ALREADY_PICKED_UP/非本人 403/并发单事件/拦截阻断，4 用例）、CourierLoadReturnHttpTests（普通回库当天再领+重放/问题回库两岗放行/旧领件事件保护，3 用例）、HomePickupReassignmentHttpTests（未领改派/已领拒绝/与领取并发，3 用例）。
+- 适配：CourierCoreLoopTests 补 T07 受阻仍手持续派（3 用例）；ParcelTraceHttpTests 测试1 改新模型领取→受阻→拦截追溯+隐私；Wave1CrossTrackIntegrationTests 改收件人实时见签收/受阻/回库；InboundReceiptTests 两处旧草案/授权断言改新模型。
+- 各测试类用唯一 spring.application.name 隔离 Testcontainers 库（activate 非幂等）。
+
+定向证据（真实 MySQL/Testcontainers mysql:8.4.13，BUILD SUCCESS）：
+- CourierAttendanceTests 8/8、CourierCoreLoopTests 3/3、CourierPickupHttpTests 4/4、CourierLoadReturnHttpTests 3/3、HomePickupReassignmentHttpTests 3/3、ParcelTraceHttpTests 3/3、Wave1CrossTrackIntegrationTests 1/1、InboundReceiptTests 24/24。
+
+待做：B5 前端页面收敛（CourierWorkbenchPanel 趟次→当前手持/回库原因/问题处理；调度首页）；B6 删表（V41）+V38→V41 升级测试+T01～T14；全量 verify+前端 build；文档/STATE 同步；统一交付审查。
 
 ## Tests / Test Results
 
@@ -94,3 +113,8 @@
 ## Blockers
 
 - 无（B1–B3 整体推进中）。
+## B2 复核待办 · 自动分配与请假并发
+
+- [ ] 用户已确认允许自动分配读完出勤后与请假提交交错。已在途的分配允许按读取时的配置完成，存量由调度改派。请假提交后发起的新分配必须跳过请假人，实际领件仍校验在岗与归属。
+- 核查时（0e6f42f 工作树）HomeAssignments.assignOnInbound → CourierAttendance.effectiveWorkerId/isOnDuty 已用普通查询，不为出勤额外加员工行共享锁。HomeStagingCandidates 的 FOR SHARE 保护实收、片区、收件约定，不能因此删除。
+- V40 的 fk_parcel_assigned_worker 在写 parcel.assigned_worker_id 时可能对 worker_profile 持有外键检查共享锁，和 registerLeave → lockCourier 的 FOR UPDATE 冲突。保留外键。用两个真实 MySQL 事务交错验证同一员工的自动分配和请假，检查等待情况及请假提交后的下一票。仅在确有等待瓶颈时评估缩短持锁时间，勿把潜在争用当成已证实性能问题。

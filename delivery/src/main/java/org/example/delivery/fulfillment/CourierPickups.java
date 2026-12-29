@@ -45,6 +45,8 @@ public class CourierPickups {
               AND p.holder_worker_id IS NULL
               AND p.pending_area_reason IS NULL
               AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = p.id)
+              AND NOT EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id = p.id
+                              AND x.kind = 'DELIVERY_PROBLEM' AND x.status = 'OPEN')
             """;
 
     static final String ELIGIBLE_PICKUPS = ELIGIBLE_PICKUP_BASE + " AND p.assigned_worker_id = :worker\n";
@@ -181,6 +183,14 @@ public class CourierPickups {
 
         if (intercepts.hasOpenIntercept(parcel.id())) {
             throw notAuthorized();
+        }
+        boolean openProblem = jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM parcel_exception WHERE parcel_id = :parcel
+                               AND kind = 'DELIVERY_PROBLEM' AND status = 'OPEN')
+                """).param("parcel", parcel.id()).query(Boolean.class).single();
+        if (openProblem) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_HAS_OPEN_PROBLEM",
+                    "该件有未解决配送问题，需网点处理放行后才能领取。");
         }
 
         queries.requireLockedActiveCourier(workerId, unitId);

@@ -35,7 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ParcelTraceHttpTests {
     private static final String BATCHES = "/staff/inbound-batches";
-    private static final String PLANS = "/staff/delivery-plans";
     private static final String PRIVATE_ADDRESS = "追溯测试私密新地址";
 
     @LocalServerPort int port;
@@ -55,36 +54,31 @@ class ParcelTraceHttpTests {
     }
 
     @Test
-    void readsActualReleasePickupFailureInterceptAndReturnFromMysql() throws Exception {
+    void readsActualPickupFailureAndInterceptFromMysql() throws Exception {
         String waybill = "000726081810";
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu");
              var courier = login(port, "trace-courier"); var webhook = HttpClient.newHttpClient()) {
-            String areaId = expect(200, dispatcher.get("/staff/areas")).path("items").get(0).path("id").asText();
+            String areaId = null;
+            for (var area : expect(200, dispatcher.get("/staff/areas")).path("items")) {
+                if ("EAST".equals(area.path("code").asText())) areaId = area.path("id").asText();
+            }
             expect(201, dispatcher.post("/staff/area-rules", Map.of("street", "追溯街", "community", "追溯小区",
                     "areaId", areaId), dispatcher.csrf()));
-            String batchId = receive(dispatcher, operator, waybill);
-            DraftPlanHttpTests.confirmHome(jdbc, waybill);
-            String shiftId = createShift();
-            var plan = expect(201, dispatcher.post(PLANS, Map.of("batchId", batchId, "shiftId", shiftId,
-                    "at", BeijingTime.fromDatabase(BeijingTime.now()).toString()), dispatcher.csrf()));
-            var item = plan.path("groups").get(0).path("items").get(0);
-            String parcel = item.path("parcelId").asText();
+            receive(dispatcher, operator, waybill);
+            String parcel = expect(200, dispatcher.get("/staff/parcels?waybillNo=" + waybill)).path("parcelId").asText();
             String path = "/staff/parcels/" + parcel;
-            expect(200, dispatcher.post(PLANS + "/" + plan.path("id").asText() + "/releases",
-                    Map.of("expectedVersion", "0", "items", List.of(Map.of("parcelId", parcel,
-                            "expectedParcelVersion", item.path("parcelVersion").asText()))),
-                    dispatcher.csrf(), "trace-release"));
-            var authorized = expect(200, dispatcher.get(path + "/trace"));
-            assertEquals(parcel, authorized.path("parcelId").asText());
-            assertEquals("NETWORK", authorized.path("currentHolder").path("kind").asText());
-            assertEquals("NETWORK_COURIER", authorized.path("authorization").path("workerKind").asText());
-            String worker = authorized.path("authorization").path("workerId").asText();
-            assertTrue(authorized.path("handovers").isEmpty());
+            String worker = jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE id=:id").param("id", parcel)
+                    .query(String.class).single();
+            var before = expect(200, dispatcher.get(path + "/trace"));
+            assertEquals(parcel, before.path("parcelId").asText());
+            assertEquals("NETWORK", before.path("currentHolder").path("kind").asText());
+            assertTrue(before.path("authorization").isNull());
+            assertTrue(before.path("handovers").isEmpty());
 
             expect(201, courier.post("/staff/me/pickups", Map.of("waybillNo", waybill), courier.csrf(), "trace-pick"));
             var failure = expect(200, courier.post(path + "/delivery-attempts",
                     Map.of("reasonCode", "RECIPIENT_UNREACHABLE"), courier.csrf(), "trace-failure"));
-            var exception = expect(200, CourierPickupHttpTests.sendIntercept(port, webhook,
+            var exception = expect(200, WebhookFixtures.sendIntercept(port, webhook,
                     """
                     {"waybillNo":"%s","kind":"REROUTE_REQUEST","newAddress":"%s"}
                     """.formatted(waybill, PRIVATE_ADDRESS), "trace-reroute", true));
@@ -101,13 +95,16 @@ class ParcelTraceHttpTests {
             assertEquals("RECIPIENT_UNREACHABLE", attempt.path("reasonCode").asText());
             assertEquals(0, OffsetDateTime.parse(failure.path("occurredAt").asText())
                     .compareTo(OffsetDateTime.parse(attempt.path("attemptedAt").asText())));
-            var caseRecord = pending.path("exceptions").get(0);
+            JsonNode caseRecord = null;
+            for (var node : pending.path("exceptions")) {
+                if ("REROUTE_REQUEST".equals(node.path("kind").asText())) caseRecord = node;
+            }
             assertEquals("REROUTE_REQUEST", caseRecord.path("kind").asText());
             assertEquals(exception.path("exceptionId").asText(), caseRecord.path("id").asText());
             assertEquals("OPEN", caseRecord.path("status").asText());
             assertTrue(caseRecord.path("responsibleUnitId").isNull());
             assertTrue(caseRecord.path("responsibleWorkerId").isNull());
-            assertEquals(authorized.path("currentHolder").path("unitId"), caseRecord.path("handlingUnitId"));
+            assertEquals(before.path("currentHolder").path("unitId"), caseRecord.path("handlingUnitId"));
             var action = caseRecord.path("actions").get(0);
             assertEquals("WEBHOOK_RECEIVED", action.path("actionType").asText());
             assertEquals(3, action.size());
@@ -117,19 +114,6 @@ class ParcelTraceHttpTests {
                     "requestHash", "newAddress", "evidence")) {
                 assertFalse(response.body().contains("\"" + key + "\""), key);
             }
-
-            expect(200, operator.post(path + "/station-returns", Map.of(), operator.csrf(), "trace-return"));
-            var returned = expect(200, dispatcher.get(path + "/trace"));
-            assertEquals("NETWORK", returned.path("currentHolder").path("kind").asText());
-            assertEquals(2, returned.path("handovers").size());
-            var handover = returned.path("handovers").get(1);
-            assertEquals("STATION_RETURN_RECEIVED", handover.path("eventType").asText());
-            assertEquals(worker, handover.path("from").path("workerId").asText());
-            assertEquals(returned.path("currentHolder"), handover.path("to"));
-            assertTime(handover, "occurredAt", "SELECT occurred_at FROM parcel_event WHERE id=:id",
-                    handover.path("eventId").asText());
-            assertEquals(pending.path("failedAttempts"), returned.path("failedAttempts"));
-            assertEquals(pending.path("exceptions"), returned.path("exceptions"));
         }
     }
 
@@ -239,25 +223,10 @@ class ParcelTraceHttpTests {
         var parcels = List.of(Map.of("waybillNo", waybill, "street", "追溯街", "community", "追溯小区"));
         String batch = expect(201, dispatcher.post(BATCHES, manifest("TRACE-" + waybill, parcels),
                 dispatcher.csrf())).path("id").asText();
+        InboundBatchTests.confirmHome(jdbc, waybill);
         expect(201, operator.post(BATCHES + "/" + batch + "/receipts", Map.of("waybillNo", waybill),
                 operator.csrf(), "trace-in-" + waybill));
         return batch;
-    }
-
-    private String createShift() {
-        var now = BeijingTime.now();
-        jdbc.sql("""
-                INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
-                SELECT id, :day, 'TRACE', :start, :end FROM org_unit WHERE code='JIANGAN-DEMO'
-                """).param("day", now.toLocalDate()).param("start", now.minusHours(1))
-                .param("end", now.plusHours(2)).update();
-        jdbc.sql("""
-                INSERT INTO shift_member (shift_id, worker_id, duty_status)
-                SELECT s.id, w.id, 'ON_DUTY' FROM duty_shift s
-                JOIN worker_profile w ON w.unit_id=s.unit_id AND w.worker_no='courier-chen'
-                WHERE s.code='TRACE'
-                """).update();
-        return jdbc.sql("SELECT id FROM duty_shift WHERE code='TRACE'").query(String.class).single();
     }
 
     private void assertTime(JsonNode body, String field, String sql, String id) {

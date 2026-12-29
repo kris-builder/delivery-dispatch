@@ -202,40 +202,35 @@ public class ConsistencyAuditService {
     }
 
     private void checkTripCustodyInvariants(Map<String, Object> scope, List<Anomaly> out) {
-        var missingTrip = jdbc.sql("""
+        var missingPickup = jdbc.sql("""
                 SELECT p.id, p.waybill_no, p.stage, p.holder_worker_id
                 FROM parcel p
                 WHERE p.network_id = :network
                   AND (:waybill IS NULL OR p.waybill_no = :waybill)
-                  AND p.stage IN ('OUT_FOR_DELIVERY', 'PENDING_STATION_RETURN')
-                  AND NOT EXISTS (
-                      SELECT 1 FROM trip_parcel tp
-                      JOIN delivery_trip t ON t.id = tp.trip_id
-                      WHERE tp.parcel_id = p.id AND tp.closed_event_id IS NULL
-                        AND t.status IN ('OPEN', 'ROLLED_OVER')
-                        AND t.worker_id <=> p.holder_worker_id
-                  )
+                  AND p.stage = 'OUT_FOR_DELIVERY'
+                  AND (p.pickup_event_id IS NULL OR p.holder_kind <> 'WORKER' OR p.holder_worker_id IS NULL)
                 ORDER BY p.id DESC LIMIT :limit
                 """).params(scope).query((rs, i) -> new Anomaly(
                 "TRIP_CUSTODY_MISMATCH", "ERROR", rs.getString("id"), rs.getString("waybill_no"),
-                rs.getString("stage") + " 包裹缺少对应保管配送员（worker=" + rs.getObject("holder_worker_id")
-                        + "）的未结趟次装载记录。"))
+                rs.getString("stage") + " 包裹缺少本次领件事件或实际手持配送员（worker=" + rs.getObject("holder_worker_id")
+                        + "）。"))
                 .list();
-        out.addAll(missingTrip);
+        out.addAll(missingPickup);
 
-        var danglingTrip = jdbc.sql("""
-                SELECT p.id, p.waybill_no, p.stage, tp.trip_id
+        var danglingPickup = jdbc.sql("""
+                SELECT p.id, p.waybill_no, p.stage, p.pickup_event_id
                 FROM parcel p
-                JOIN trip_parcel tp ON tp.parcel_id = p.id AND tp.closed_event_id IS NULL
                 WHERE p.network_id = :network
                   AND (:waybill IS NULL OR p.waybill_no = :waybill)
-                  AND p.stage NOT IN ('OUT_FOR_DELIVERY', 'PENDING_STATION_RETURN')
+                  AND p.pickup_event_id IS NOT NULL
+                  AND (p.stage NOT IN ('OUT_FOR_DELIVERY', 'PENDING_STATION_RETURN')
+                       OR p.holder_kind <> 'WORKER')
                 ORDER BY p.id DESC LIMIT :limit
                 """).params(scope).query((rs, i) -> new Anomaly(
                 "TRIP_CUSTODY_MISMATCH", "ERROR", rs.getString("id"), rs.getString("waybill_no"),
-                rs.getString("stage") + " 包裹仍挂在未结趟次明细（tripId=" + rs.getString("trip_id") + "）上。"))
+                rs.getString("stage") + " 包裹仍挂着未结束的本次领件事件（eventId=" + rs.getString("pickup_event_id") + "）。"))
                 .list();
-        out.addAll(danglingTrip);
+        out.addAll(danglingPickup);
     }
 
     private void checkAuthorizationCustodyInvariants(Map<String, Object> scope, List<Anomaly> out) {
@@ -246,10 +241,10 @@ public class ConsistencyAuditService {
                 WHERE a.unit_id = :network
                   AND (:waybill IS NULL OR p.waybill_no = :waybill)
                   AND a.status = 'ACTIVE'
+                  AND a.kind = 'STATION_TRANSFER'
                   AND (
                     p.stage = 'DELIVERED'
-                    OR (a.kind IN ('HOME_PICKUP', 'STATION_TRANSFER')
-                        AND NOT COALESCE((p.stage = 'IN_STATION' AND p.holder_kind <=> 'NETWORK'), FALSE))
+                    OR NOT COALESCE((p.stage = 'IN_STATION' AND p.holder_kind <=> 'NETWORK'), FALSE)
                   )
                 ORDER BY p.id DESC LIMIT :limit
                 """).params(scope).query((rs, i) -> new Anomaly(

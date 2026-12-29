@@ -69,7 +69,7 @@ public final class ParcelStateMachine {
         transitions.put(Action.PICK_UP, new Transition(Set.of(IN_STATION), OUT_FOR_DELIVERY));
         transitions.put(Action.RETURN_LOAD, new Transition(Set.of(OUT_FOR_DELIVERY), IN_STATION));
         transitions.put(Action.DELIVER, new Transition(Set.of(OUT_FOR_DELIVERY), DELIVERED));
-        transitions.put(Action.FAIL_DELIVERY, new Transition(Set.of(OUT_FOR_DELIVERY), PENDING_STATION_RETURN));
+        transitions.put(Action.FAIL_DELIVERY, new Transition(Set.of(OUT_FOR_DELIVERY), OUT_FOR_DELIVERY));
         transitions.put(Action.RECEIVE_FAILED_RETURN, new Transition(Set.of(PENDING_STATION_RETURN), STATION_RETURNED));
         transitions.put(Action.SEND_TO_STATION, new Transition(Set.of(IN_STATION), IN_TRANSFER));
         transitions.put(Action.RECEIVE_AT_STATION, new Transition(Set.of(IN_TRANSFER), AT_PICKUP_STATION));

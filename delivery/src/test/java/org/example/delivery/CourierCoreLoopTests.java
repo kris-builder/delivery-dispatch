@@ -78,7 +78,7 @@ class CourierCoreLoopTests {
             var batch = expect(201, dispatcher.post(BATCHES, manifest(sourceBatch, List.of(
                     Map.of("waybillNo", waybill, "street", "江岸配送街", "community", "东区直派小区"))),
                     dispatcher.csrf()));
-            DraftPlanHttpTests.confirmHome(jdbc, waybill);
+            InboundBatchTests.confirmHome(jdbc, waybill);
             String scans = BATCHES + "/" + batch.path("id").asText() + "/receipts";
             expect(201, operator.post(scans, Map.of("waybillNo", waybill), operator.csrf(), "recv-" + waybill));
         }
@@ -138,5 +138,31 @@ class CourierCoreLoopTests {
             assertEquals("OUT_FOR_DELIVERY", jdbc.sql("SELECT stage FROM parcel WHERE id = :id").param("id", id)
                     .query(String.class).single());
         }
+    }
+
+    @Test
+    void failedDeliveryKeepsParcelInHandAndCanStillBeDelivered() throws Exception {
+        String waybill = receiveHome("000CORE0003", "CORE-FAIL");
+        long id = parcelId(waybill);
+        try (var courier = login(port, "courier-chen-acc")) {
+            expect(201, courier.post(PICKUPS, Map.of("waybillNo", waybill), courier.csrf(), "pick-" + waybill));
+            var fail = expect(200, courier.post("/staff/parcels/" + id + "/delivery-attempts",
+                    Map.of("reasonCode", "ACCESS_BLOCKED"), courier.csrf(), "fail-" + waybill));
+            assertEquals("OUT_FOR_DELIVERY", fail.path("parcelStage").asText(), "受阻仍手持，不强制回库");
+            assertEquals("WORKER", jdbc.sql("SELECT holder_kind FROM parcel WHERE id = :id").param("id", id)
+                    .query(String.class).single());
+            assertEquals(1, openProblems(id));
+            // 障碍解除后同一配送员直接签收，无需重新领取。
+            var done = expect(200, courier.post("/staff/parcels/" + id + "/delivery-results",
+                    Map.of("signType", "SELF"), courier.csrf(), "sign-" + waybill));
+            assertEquals("DELIVERED", done.path("parcelStage").asText());
+            assertEquals(0, openProblems(id), "签收应自动关闭配送问题");
+        }
+    }
+
+    private int openProblems(long parcelId) {
+        return jdbc.sql("SELECT COUNT(*) FROM parcel_exception WHERE parcel_id = :id "
+                + "AND kind = 'DELIVERY_PROBLEM' AND status = 'OPEN'").param("id", parcelId)
+                .query(Integer.class).single();
     }
 }

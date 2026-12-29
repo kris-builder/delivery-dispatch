@@ -47,11 +47,8 @@ class RecipientBusinessContacts {
                 FROM parcel p
                 JOIN org_unit unit ON unit.id = COALESCE(p.holder_unit_id, p.network_id)
                 LEFT JOIN worker_profile w ON w.id = p.holder_worker_id AND w.kind = 'NETWORK_COURIER'
-                    AND p.stage = 'OUT_FOR_DELIVERY' AND p.holder_kind = 'WORKER' AND EXISTS (
-                        SELECT 1 FROM trip_parcel tp JOIN delivery_trip t ON t.id = tp.trip_id
-                        WHERE tp.active_parcel_id = p.id AND t.status = 'OPEN' AND t.worker_id = w.id
-                          AND t.origin_unit_id = p.network_id
-                    )
+                    AND p.stage = 'OUT_FOR_DELIVERY' AND p.holder_kind = 'WORKER'
+                    AND p.pickup_event_id IS NOT NULL AND p.holder_unit_id IS NULL
                 LEFT JOIN pickup_point pt ON pt.network_id = p.network_id AND pt.id = COALESCE(p.holder_point_id, (
                     SELECT r.actual_point_id FROM delivery_result r
                     WHERE p.stage = 'DELIVERED' AND r.parcel_id = p.id AND NOT EXISTS (

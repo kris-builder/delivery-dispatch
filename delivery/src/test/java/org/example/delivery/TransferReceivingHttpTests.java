@@ -57,7 +57,7 @@ class TransferReceivingHttpTests {
             String inbound = expect(201, dispatcher.post("/staff/inbound-batches", manifest("CONTRACT-HOME",
                     List.of(Map.of("waybillNo", waybill, "street", "江岸配送街", "community", "西区直派小区"))),
                     dispatcher.csrf())).path("id").asText();
-            DraftPlanHttpTests.confirmHome(jdbc, waybill);
+            InboundBatchTests.confirmHome(jdbc, waybill);
             String receipts = "/staff/inbound-batches/" + inbound + "/receipts";
             var scan = Map.of("waybillNo", waybill);
             var received = concurrentReplay(operator, receipts, scan, "contract-scan", 201);
@@ -94,7 +94,7 @@ class TransferReceivingHttpTests {
             String inbound2 = expect(201, dispatcher.post("/staff/inbound-batches", manifest("CONTRACT-HOME2",
                     List.of(Map.of("waybillNo", homeOnlyWaybill, "street", "江岸配送街", "community", "西区直派小区"))),
                     dispatcher.csrf())).path("id").asText();
-            DraftPlanHttpTests.confirmHome(jdbc, homeOnlyWaybill);
+            InboundBatchTests.confirmHome(jdbc, homeOnlyWaybill);
             jdbc.sql("UPDATE parcel SET preference_home_only=TRUE WHERE waybill_no=:w")
                     .param("w", homeOnlyWaybill).update();
             expect(201, operator.post("/staff/inbound-batches/" + inbound2 + "/receipts",

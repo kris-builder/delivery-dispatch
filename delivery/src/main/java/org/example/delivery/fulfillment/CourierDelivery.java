@@ -34,10 +34,11 @@ public class CourierDelivery {
     private final ObjectMapper json;
     private final DeliveryProofService proofs;
     private final BusinessMetrics metrics;
+    private final DeliveryProblems problems;
 
     CourierDelivery(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events,
                     CourierPickups pickups, ObjectMapper json, OutboxEventService outbox,
-                    DeliveryProofService proofs, BusinessMetrics metrics) {
+                    DeliveryProofService proofs, BusinessMetrics metrics, DeliveryProblems problems) {
         this.outbox = outbox;
         this.jdbc = jdbc;
         this.operations = operations;
@@ -46,6 +47,7 @@ public class CourierDelivery {
         this.json = json;
         this.proofs = proofs;
         this.metrics = metrics;
+        this.problems = problems;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -91,22 +93,6 @@ public class CourierDelivery {
         return record(employee, worker, parcelId, key, Action.FAILED, reason, scan, null);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Result receive(EmployeePrincipal employee, long parcelId, String key) {
-        InboundReceipts.requireOperator(employee);
-        return record(employee, null, parcelId, key, Action.RETURNED, null, null, null);
-    }
-
-    @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Result scanReturn(EmployeePrincipal employee, JsonNode waybillNode, String key) {
-        InboundReceipts.requireOperator(employee);
-        String waybill = InboundBatches.requiredText(waybillNode, 64, "运单号");
-        long parcelId = jdbc.sql("SELECT id FROM parcel WHERE network_id = :unit AND waybill_no = :waybill")
-                .param("unit", employee.unitId()).param("waybill", waybill)
-                .query(Long.class).optional().orElseThrow(CourierDelivery::notFound);
-        return record(employee, null, parcelId, key, Action.RETURNED, null, null, null);
-    }
-
     private Result record(EmployeePrincipal employee, Long courier, long parcelId, String key,
                           Action action, String reason, BatchScan scan, String proofUrl) {
         if (parcelId <= 0) {
@@ -147,16 +133,9 @@ public class CourierDelivery {
         }
         long worker = parcel.workerId();
 
-        // Same relative lock order as pickup, load return and trip closure.
-        // Courier writes combine the row lock and active network/courier check into one query;
-        // operator station-return keeps its independent lock so departed couriers' parcels can still be recovered.
-        if (courier != null) {
-            pickups.requireLockedActiveCourier(worker, unit);
-        } else {
-            jdbc.sql("SELECT id FROM worker_profile WHERE id = :worker FOR UPDATE")
-                    .param("worker", worker).query(Long.class).single();
-        }
-        // 本次领取事实（复用事件 ID）；无有效领取记录不允许派送/失败/返站。
+        // 与领件/回库一致的锁序：包裹行锁 + 本网点有效配送员校验。
+        pickups.requireLockedActiveCourier(worker, unit);
+        // 本次领取事实（复用事件 ID）；无有效领取记录不允许派送/失败。
         if (parcel.pickupEventId() == null) {
             throw stateConflict();
         }
@@ -164,7 +143,7 @@ public class CourierDelivery {
                 SELECT id, home_address FROM delivery_agreement WHERE active_parcel_id = :parcel AND method = 'HOME'
                 """).param("parcel", parcelId)
                 .query((row, index) -> new Agreement(row.getLong("id"), row.getString("home_address"))).optional();
-        if (action != Action.RETURNED && agreement.isEmpty()) {
+        if (agreement.isEmpty()) {
             throw stateConflict();
         }
 
@@ -180,13 +159,12 @@ public class CourierDelivery {
             proofs.validateAttachable(unit, parcelId, proofUrl);
         }
         long eventId = events.writeEvent(employee, parcelId, operation.id(), now, action.eventType, details);
-        Long holderUnit = action == Action.RETURNED ? unit : null;
         jdbc.sql("""
-                UPDATE parcel SET stage = :stage, holder_kind = :holder, holder_unit_id = :holderUnit,
+                UPDATE parcel SET stage = :stage, holder_kind = :holder, holder_unit_id = NULL,
                     holder_worker_id = :holderWorker, version = version + 1, updated_at = :now
                 WHERE id = :parcel
                 """).param("stage", nextStage).param("holder", action.holder)
-                .param("holderUnit", holderUnit).param("holderWorker", action == Action.FAILED ? worker : null)
+                .param("holderWorker", action == Action.FAILED ? worker : null)
                 .param("now", now).param("parcel", parcelId).update();
 
         if (action == Action.FAILED) {
@@ -202,21 +180,21 @@ public class CourierDelivery {
                     """).param("parcel", parcelId).param("agreement", agreementId)
                     .param("key", Long.toString(operation.id())).param("number", attempts + 1).param("now", now)
                     .param("reason", reason).param("event", eventId).update();
+            // 受阻仍由本人持有，可继续派送；登记未解决问题供回库分流与两岗处理。
+            problems.open(employee, parcelId, unit, reason, nextStage, operation.id(), now);
         } else {
-            if (action == Action.DELIVERED) {
-                jdbc.sql("""
-                        INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, completed_at, sign_type, proof_url)
-                        VALUES (:parcel, :event, :kind, :address, :now, :signType, :proof)
-                        """).param("parcel", parcelId).param("event", eventId).param("kind", action.eventType)
-                        .param("address", agreement.orElseThrow().homeAddress()).param("now", now)
-                        .param("signType", reason).param("proof", proofUrl).update();
-            }
+            problems.resolveOpenForParcel(parcelId, unit, operation.id(), now, "签收完成，自动关闭配送问题。");
+            jdbc.sql("""
+                    INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, completed_at, sign_type, proof_url)
+                    VALUES (:parcel, :event, :kind, :address, :now, :signType, :proof)
+                    """).param("parcel", parcelId).param("event", eventId).param("kind", action.eventType)
+                    .param("address", agreement.orElseThrow().homeAddress()).param("now", now)
+                    .param("signType", reason).param("proof", proofUrl).update();
             jdbc.sql("""
                     INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind, to_unit_id)
-                    VALUES (:event, 'WORKER', :worker, :holder, :unit)
-                    """).param("event", eventId).param("worker", worker)
-                    .param("holder", action.holder).param("unit", holderUnit).update();
-            // 终态（签收/返站实收）结束本次领取。
+                    VALUES (:event, 'WORKER', :worker, 'RECIPIENT', NULL)
+                    """).param("event", eventId).param("worker", worker).update();
+            // 签收终态结束本次领取。
             jdbc.sql("UPDATE parcel SET pickup_event_id = NULL WHERE id = :parcel")
                     .param("parcel", parcelId).update();
         }
@@ -228,7 +206,6 @@ public class CourierDelivery {
         outbox.append(unit, parcelId, parcel.waybillNo(), eventId, switch (action) {
             case DELIVERED -> "PARCEL_DELIVERED";
             case FAILED -> "PARCEL_DELIVERY_FAILED";
-            case RETURNED -> "PARCEL_RETURNED_TO_STATION";
         }, 0);
         if (action == Action.DELIVERED) {
             metrics.recordCourierDelivered(unit);
@@ -248,8 +225,7 @@ public class CourierDelivery {
 
     private enum Action {
         DELIVERED("DELIVERED_TO_RECIPIENT", ParcelStateMachine.Action.DELIVER, "RECIPIENT"),
-        FAILED("DELIVERY_FAILED", ParcelStateMachine.Action.FAIL_DELIVERY, "WORKER"),
-        RETURNED("STATION_RETURN_RECEIVED", ParcelStateMachine.Action.RECEIVE_FAILED_RETURN, "NETWORK");
+        FAILED("DELIVERY_FAILED", ParcelStateMachine.Action.FAIL_DELIVERY, "WORKER");
 
         final String eventType;
         final ParcelStateMachine.Action transition;
