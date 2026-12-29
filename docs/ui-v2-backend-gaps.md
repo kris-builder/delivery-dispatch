@@ -24,7 +24,7 @@
   `tracking/RecipientParcels.java:179` Event 有 stationName/stationAddress 但无 courierName/courierPhone；
   `eta/RouteEstimates.java:125` ActualDelivery 仅 deliveredAt/kind/destination，无 proofUrl/signatureUrl。
 - 现状后果：时间线只能展示"发生了什么+时间"，无法展示操作主体与签收照片/签名；
-  收件人 AI 客服的"现在谁在保管"只能靠 holderText 推断兜底。
+  收件人查件的"现在谁在保管"由 businessContact 提供当前保管方（AI 客服已移除）。
 - 建议契约：Event 增加 `actorName`/`actorRole`（脱敏电话可选）；ActualDelivery 增加 `proofUrl`。
 
 ## 4. 全仓库没有取件码（菜鸟一键取件 / 取件码卡片做不了）
@@ -36,13 +36,11 @@
   新增收件人侧 `GET /me/parcels/{id}/pickup-code` 与驿站侧核销校验接口。
 
 ## 5. 收件偏好写入面过窄（配送时间窗等写不进去）
-- 证据：`tracking/RecipientTrackingController.java:40-53` `PUT /api/v1/recipient/preferences`
-  请求体仅 {parcelId, homeOnly}。
-- 现状后果：收件端「收件偏好」只能写"必须送货上门 / 允许驿站或柜自取"一个布尔；
-  配送时间窗、放门口/勿电联等结构化要求无写入路径，相关展示只能只读。
-- 建议契约：Preference 扩展 `timeWindow`、`leaveAtDoor`、`contactPreference` 等可选字段并落库。
+- **更新（体验精简）**：经业务审视，配送时间窗、放门口、联系偏好三项仅回显给收件人、无任何作业侧消费，属死数据，已整体移除（V37）。收件偏好仅保留有真实业务的「必须送货上门」（`homeOnly`，拦截驿站分拨）。本节「扩展结构化偏好」建议作废，不再扩展业务范围。
+- 历史基线：`tracking/RecipientTrackingController.java` `PUT /api/v1/recipient/preferences` 请求体仅 `{parcelId, homeOnly}`；曾设想的 `timeWindow`/`leaveAtDoor`/`contactPreference` 落库路径已随 V37 删除。
 
 ## 6. staff ETA 只有单票接口（已对接，但列表化缺批量契约）
+- **更新（体验精简）**：ETA 已整体移除（V36，ADR-048），本节仅存历史基线；工作台「预计送达」列同步删除，签收后展示实际交付。
 - 证据：`eta/RouteEstimateController.java:56-60` `GET /parcels/{parcelId}/route-estimate` 单票。
 - 现状：本轮工作台已为派送中运单限并发对接该接口（预计送达列 + 详情行），功能不缺；
   但若要把 ETA 铺到全部状态桶或下推到列表接口，需要批量估时契约以避免 N+1。
@@ -57,6 +55,6 @@
 ## 前端本轮已自洽补齐（不依赖上述缺口）
 - 待取件独立状态桶（修正 STATION_PICKUP_READY 误归已签收，与收件端口径对齐）+ 概览待取件指标卡直达。
 - 工作台搜索框（运单号/地址子串）、更新时间列排序（aria-sort）、收件地址列（批次 expected 真实数据）、
-  预计送达列（staff route-estimate 真实对接）、计数 footer、sticky 表头、选中行高亮、Esc 关闭、开详情焦点落关闭按钮。
+  预计送达列（曾对接 staff route-estimate，已随 V36 移除）、计数 footer、sticky 表头、选中行高亮、Esc 关闭、开详情焦点落关闭按钮。
 - 宽屏详情改不遮罩右侧栏（ShipStation 式，aria-modal=false），窄屏保留底部 sheet（aria-modal=true）。
 - 收件人详情首屏横向四步进度（上门/驿站两套文案，派送异常红步），列表卡补驿站名行（菜鸟式）。

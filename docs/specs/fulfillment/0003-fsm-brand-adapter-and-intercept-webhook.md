@@ -16,7 +16,7 @@ Status: delivered（Stage 4 #01–#04 已合入主干，基线 V22。真实承�
 5. **逐票收货偏好**：`PUT /api/v1/recipient/preferences` 用收件人会话和 CSRF 接收 `{parcelId, homeOnly}`，成功 `200` 返回同形对象。查件详情回传 `homeOnly`，越权与不存在均返回同构 `404 RESOURCE_NOT_FOUND`。为真时，`GET /api/v1/staff/transfer-batches/candidates` 驿站候选扫码和 `POST /api/v1/staff/transfer-batches` 发布均返回 `409 PREFERENCE_HOME_ONLY`。发布在运单行锁下复核偏好。改回允许自取后按现行约定与授权规则校验。
 6. **配送员离线扫码与批量投递**：使用员工会话与 CSRF，每批接收 1–100 条。业务冲突逐条返回，已有提交以 `clientEventId` 幂等。
    - `POST /api/v1/staff/scan-events/batch-sync` 接收 `{events: [{clientEventId, waybillNo, action, occurredAt, payload}]}`。`action` 支持 `PICKUP`、`SIGNOFF`、`FAILURE`，领件可传 `payload.expectedAuthorizationVersion`，问题件须传 `payload.reasonCode`，`occurredAt` 使用带 `+08:00` 的 ISO 8601 时间。按入队顺序提交，返回 `200 {accepted, rejected: [{clientEventId, code, message}]}`。
-   - `POST /api/v1/staff/delivery-signoffs/batch` 与 `POST /api/v1/staff/delivery-failures/batch` 接收 `{items: [{clientEventId, parcelId, reasonCode?}]}`，按 `parcelId` 数值升序提交，返回 `200 {succeeded, failed: [{clientEventId, code, message}]}`。问题件须传 `reasonCode`（`RECIPIENT_UNREACHABLE` 或 `ACCESS_BLOCKED`），离线问题件同样适用。
+   - `POST /api/v1/staff/delivery-signoffs/batch` 与 `POST /api/v1/staff/delivery-failures/batch` 接收 `{items: [{clientEventId, parcelId, reasonCode?}]}`，按 `parcelId` 数值升序提交，返回 `200 {succeeded, failed: [{clientEventId, code, message}]}`。问题件须传 `reasonCode`（`RECIPIENT_UNREACHABLE` 联系不上、`ACCESS_BLOCKED` 门禁受阻、`RECIPIENT_REFUSED` 拒收、`WRONG_PHONE` 电话错误、`WRONG_ADDRESS` 地址错误、`RECIPIENT_REQUESTED_STATION` 收件人口头要求驿站自取），离线问题件同样适用。
    - `accepted` 与 `succeeded` 是成功的 ID 数组。超时、断网或 500 后沿用原 `clientEventId` 和原请求内容重试。已提交项按原结果重放。浏览器按账号隔离离线队列，跨标签页更新时保留已保存记录，同步回包只更新本次提交的 ID。
 
 ## 实现决定
@@ -44,7 +44,7 @@ Status: delivered（Stage 4 #01–#04 已合入主干，基线 V22。真实承�
 ### 员工逐票保管与异常追溯
 
 - `GET /api/v1/staff/parcels/{parcelId}/trace` 按运单列表返回的字符串 ID 按需查询。沿用调度员、操作员的岗位校验及 `parcel.network_id` 范围。无会话返回 `401`，岗位不符返回 `403`，越权与不存在均返回 `404 PARCEL_NOT_FOUND`。成功响应带 `Cache-Control: no-store`，所有数据来自同一个 MySQL 只读 `REPEATABLE_READ` 快照。
-- 成功返回 `{parcelId, currentHolder, authorization, handovers, failedAttempts, exceptions}`。保管方 `{kind, unitId, workerId, workerKind, pointId}` 来自当前运单记录，交接 `{eventId, eventType, occurredAt, from, to}` 来自 `custody_handover` 与所属履约事件。`from`、`to` 使用相同的保管方字段。`failedAttempts` 的每项为 `{id, attemptNo, attemptedAt, reasonCode}`，只取失败尝试，原因只公开 `RECIPIENT_UNREACHABLE`、`ACCESS_BLOCKED` 两个结构化码。投递失败可与实物仍在配送员手中同时成立。
+- 成功返回 `{parcelId, currentHolder, authorization, handovers, failedAttempts, exceptions}`。保管方 `{kind, unitId, workerId, workerKind, pointId}` 来自当前运单记录，交接 `{eventId, eventType, occurredAt, from, to}` 来自 `custody_handover` 与所属履约事件。`from`、`to` 使用相同的保管方字段。`failedAttempts` 的每项为 `{id, attemptNo, attemptedAt, reasonCode}`，只取失败尝试，原因公开 `RECIPIENT_UNREACHABLE`、`ACCESS_BLOCKED`、`RECIPIENT_REFUSED`、`WRONG_PHONE`、`WRONG_ADDRESS`、`RECIPIENT_REQUESTED_STATION` 六个结构化码。投递失败可与实物仍在配送员手中同时成立。
 - `exceptions` 的每项为 `{id, kind, status, discoveredAt, responsibleUnitId, responsibleWorkerId, responsibleWorkerKind, handlingUnitId, actions}`。查询归属本网点的异常。责任与处理对象分别取异常记录字段，缺失或超出本网点对象范围时为 `null`。`actions` 的每项为 `{id, actionType, actedAt}`。数组按各自时间正序、同时间按记录 ID 正序，无记录返回 `[]`。
 - `authorization` 为 `null` 或 `{kind, status, workerId, workerKind, targetUnitId, pointId}`。待领件时仅展示与网点保管相符且在有效期内的上门或分拨记录。分拨已经由司机领取时展示记录的司机和目标驿站，驿站接收后仅在本轮分拨收件交接与当前取件点相符时展示驿站及取件点。这些字段用于查看授权记录，实际操作依写入入口实时校验。
 - 业务 ID 用字符串，时间带北京时间偏移 `+08:00`。响应只含上述字段。保管和责任主体使用岗位与机构、员工或点位 ID。收件人只展示角色，姓名、手机号、地址、取件码、凭证、自由文本、原始 JSON 和账号标识均不返回。

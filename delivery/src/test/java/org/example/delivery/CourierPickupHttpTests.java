@@ -1260,30 +1260,6 @@ class CourierPickupHttpTests {
     }
 
     @Test
-    void calculatesDefaultEtaAfterPickupWithoutManualStopOrder() throws Exception {
-        closeOpenTrips();
-        var parcels = List.of(
-                Map.of("waybillNo", "000726059921", "street", "江岸配送街", "community", "东区直派小区"),
-                Map.of("waybillNo", "000726059922", "street", "江岸配送街", "community", "东区直派小区"));
-        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, parcels);
-        try (var courier = login(port, "courier-chen-acc"); var operator = login(port, "operator-xu")) {
-            var first = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059921"),
-                    courier.csrf(), "eta-default-first"));
-            String firstPath = "/staff/parcels/" + first.path("parcelId").asText() + "/route-estimate";
-            assertEquals("AVAILABLE", expect(200, operator.get(firstPath)).path("availabilityStatus").asText());
-            var second = expect(201, courier.post(PICKUPS, Map.of("waybillNo", "000726059922"),
-                    courier.csrf(), "eta-default-second"));
-            var estimate = expect(200, operator.get("/staff/parcels/" + second.path("parcelId").asText() + "/route-estimate"));
-            assertEquals("AVAILABLE", estimate.path("availabilityStatus").asText());
-            assertEquals(1, estimate.path("remainingStops").asInt());
-            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM trip_stop WHERE trip_id=:trip")
-                    .param("trip", first.path("tripId").asText()).query(Integer.class).single());
-        } finally {
-            closeOpenTrips();
-        }
-    }
-
-    @Test
     void autoClosesSettledTripAndOpensFreshTripForSubsequentSameDayOrNextShiftPickup() throws Exception {
         closeOpenTrips();
         var parcels = List.of(
@@ -1341,12 +1317,6 @@ class CourierPickupHttpTests {
             String oldTrip = first.path("tripId").asText();
             assertEquals("ROLLED_OVER", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")
                     .param("id", oldTrip).query(String.class).single());
-            try (var operator = login(port, "operator-xu")) {
-                var estimate = expect(200, operator.get("/staff/parcels/" + first.path("parcelId").asText()
-                        + "/route-estimate"));
-                assertEquals("AVAILABLE", estimate.path("availabilityStatus").asText());
-                assertEquals("DEFAULT", estimate.path("fallbackLevel").asText());
-            }
             expect(200, courier.post("/staff/parcels/" + first.path("parcelId").asText() + "/delivery-results",
                     Map.of(), courier.csrf(), "rollover-old-deliver"));
             assertEquals("CLOSED", jdbc.sql("SELECT status FROM delivery_trip WHERE id=:id")

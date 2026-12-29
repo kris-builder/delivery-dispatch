@@ -12,7 +12,7 @@ const playwright = process.env.E_RETURN_PLAYWRIGHT
 const [signed, target, other] = ['002', '003', '004'].map(suffix => `000726080${suffix}`)
 const overviewPath = '/api/v1/staff/dashboard/overview'
 const returnPath = '/api/v1/staff/station-returns'
-const checks = { browserVersion: '', http: [], mysql: {}, layouts: [], pendingCounts: [], support: [], ready: false }
+const checks = { browserVersion: '', http: [], mysql: {}, layouts: [], pendingCounts: [], ready: false }
 const pageErrors = []
 
 assert.match(project, /^delivery-interview-[a-z0-9-]{1,32}$/)
@@ -23,7 +23,7 @@ const instance = config.get('DEMO_INSTANCE')
 const password = config.get('DELIVERY_DEMO_TEMPORARY_PASSWORD')
 const binding = `127.0.0.1:${config.get('WEB_HOST_PORT')}`
 assert.match(instance ?? '', /^[a-f0-9]{12}$/)
-assert.ok(password && !config.get('LLM_API_KEY') && !config.get('LLM_MODEL'), 'Use the offline demo configuration')
+assert.ok(password, 'Use the offline demo configuration')
 const compose = ['compose', '-p', project, '-f', 'compose.demo.yaml', '--env-file', envFile]
 function docker(args, input) {
   return execFileSync('docker', args, { input, encoding: 'utf8', timeout: 15000, stdio: ['pipe', 'pipe', 'pipe'] }).trim()
@@ -34,7 +34,6 @@ assert.equal(resolve(labels['com.docker.compose.project.working_dir']), resolve(
 assert.equal(docker(['inspect', '--format', '{{range .Mounts}}{{if eq .Destination "/var/lib/mysql"}}{{.Name}}{{end}}{{end}}', mysqlId]),
   `${project}_mysql-demo-${instance}`)
 assert.equal(docker([...compose, 'port', 'web', '80']), binding)
-assert.equal(docker([...compose, 'exec', '-T', 'ai', 'sh', '-c', 'test -z "$LLM_API_KEY" && test -z "$LLM_MODEL" && echo offline']), 'offline')
 
 function sql(query) {
   return docker([...compose, 'exec', '-T', 'mysql', 'sh', '-c',
@@ -145,33 +144,23 @@ async function scan(tab, waybill) {
   await button(tab, '确认实物收回').click()
 }
 
-async function ask(tab, label, holderKind, wording) {
-  await button(tab, 'AI 客服').click()
-  const response = await action(tab, label, '/support-messages/stream', () => button(tab, '现在谁在保管').click())
-  assert.match(response.headers()['content-type'], /^text\/event-stream/)
-  // Read the stream bytes through Fetch in the browser. DevTools can decode
-  // charset-less text as Windows-1252 when returning the body to Playwright.
-  await tab.waitForFunction(() => typeof window.eReturnSupportStream === 'string')
-  const stream = await tab.evaluate(() => {
-    const body = window.eReturnSupportStream
-    delete window.eReturnSupportStream
-    return body
-  })
-  const done = stream.match(/event:\s*done\r?\ndata:\s*([^\r\n]+)/)
-  assert.ok(done, 'SSE completes with authoritative facts')
-  const reply = JSON.parse(done[1])
-  assert.equal(reply.degraded, false)
-  assert.equal(reply.facts.waybillNo, target)
-  assert.equal(reply.facts.holderKind, holderKind)
-  assert.equal(reply.facts.latestEvent.eventType, holderKind === 'WORKER' ? 'DELIVERY_FAILED' : 'STATION_RETURN_RECEIVED')
-  assert.match(reply.answer, wording)
-  assert.doesNotMatch(JSON.stringify(reply), /10000000101|403室|courier-chen|https?:\/\//)
-  await tab.locator('.ai-msg.assistant').getByText(reply.answer, { exact: true }).waitFor()
-  checks.support.push({ holderKind, answer: reply.answer, event: reply.facts.latestEvent.eventType,
-    eventTime: reply.facts.latestEvent.occurredAt, degraded: reply.degraded })
-  assert.match(reply.facts.latestEvent.occurredAt, /\+08:00$/)
+// B4 调度收敛：派费流水移至独立「派费结算」视图。核验指定运单无派费流水后返回调度概览。
+async function assertNoLedger(tab, waybill) {
+  await tab.locator('details').filter({ hasText: '更多业务' }).first().evaluate(el => { el.open = true })
+  await button(tab, '派费结算').click()
+  const settle = tab.getByRole('region', { name: '派费流水与对账' })
+  await field(settle, '运单号').fill(waybill)
+  await button(settle, '查询流水').click()
+  await settle.getByText('筛选范围内暂无派费流水。', { exact: true }).waitFor()
+  await button(tab, '调度概览').click()
+}
+
+async function checkRecipient(tab, label) {
+  // AI 客服已移除（ADR-049）：收件人详情随附当前保管方业务联系入口，核验 tel: 拨号链接后截图。
+  const link = tab.getByTestId('recipient-contact')
+  await link.waitFor()
+  assert.match(await link.getAttribute('href'), /^tel:/)
   await capture(tab, label)
-  await tab.getByRole('dialog').getByRole('button', { name: '关闭客服' }).click()
 }
 
 try {
@@ -192,7 +181,7 @@ try {
 
   await button(row(courier, signed), '登记投递失败').waitFor()
   const delivered = await action(courier, '002 signed', '/delivery-results',
-    () => button(row(courier, signed), '确认交给收件人').click())
+    () => button(row(courier, signed), '确认送达').click())
   assert.equal((await delivered.json()).parcelStage, 'DELIVERED')
   await button(operator, '补分·返站').click()
   const received004 = await action(operator, '004 returned with scanner Enter suffix', returnPath, async () => {
@@ -201,8 +190,9 @@ try {
   })
   assert.equal((await received004.json()).parcelStage, 'STATION_RETURNED')
   await courier.getByTestId('refresh-btn').click()
+  await courier.getByTestId('processed-section').evaluate(el => { el.open = true })
   await row(courier, other).getByText('网点已收回').waitFor()
-  await row(courier, target).getByText('有效投递尝试 1 次', { exact: false }).waitFor()
+  await row(courier, target).getByText('已尝试 1 次', { exact: false }).waitFor()
   await capture(courier, '01-courier-pending-390', row(courier, target))
 
   await assertPending(1)
@@ -214,26 +204,15 @@ try {
   await button(dispatcher, '调度概览').click()
   await field(overview, '完整运单号').fill(target)
   await button(overview, '查件').click()
-  await overview.getByText(/^待返站 · /).waitFor()
-  await button(overview, '结算流水').click()
-  await overview.getByText('筛选范围内暂无结算流水。', { exact: true }).waitFor()
+  await overview.getByTestId('staff-parcel-detail').getByText('待返站', { exact: true }).waitFor()
+  await assertNoLedger(dispatcher, target)
 
-  await recipient.addInitScript(() => {
-    const fetch = window.fetch.bind(window)
-    window.fetch = async (...args) => {
-      const response = await fetch(...args)
-      if (response.ok && response.url.endsWith('/support-messages/stream')) {
-        void response.clone().text().then(body => { window.eReturnSupportStream = body })
-      }
-      return response
-    }
-  })
   await recipient.goto('/recipient.html')
   await button(recipient, '以张先生登录').click()
   await button(recipient, new RegExp(target)).click()
   await recipient.locator('.hero-status').getByText('派送异常').waitFor()
   assert.equal(await recipient.getByText('网点已收回', { exact: true }).count(), 0)
-  await ask(recipient, '03-support-worker-390', 'WORKER', /当前保管方是配送作业人员/)
+  await checkRecipient(recipient, '03-recipient-worker-390')
 
   const before = snapshot('before-rejections')
   const failedId = sql(`SELECT id FROM parcel WHERE waybill_no='${target}';`)
@@ -296,8 +275,10 @@ try {
   await dispatcher.setViewportSize({ width: 1366, height: 768 })
   await assertPending(0)
   await button(overview, /^待返站\s+0$/).waitFor()
-  await overview.getByText('筛选范围内暂无结算流水。', { exact: true }).waitFor()
-  await overview.getByText(/^已收回 · /).waitFor()
+  // 派费视图切换会重挂调度概览，重新查件打开详情后再核验已收回状态与追溯。
+  await field(overview, '完整运单号').fill(target)
+  await button(overview, '查件').click()
+  await overview.getByTestId('staff-parcel-detail').getByText('已收回', { exact: true }).waitFor()
   for (const event of ['网点已收回问题件', '本次派送未成功']) {
     const node = overview.locator('.v-node').filter({ hasText: event })
     assert.match(await node.locator('time').getAttribute('datetime'), /\+08:00$/)
@@ -305,19 +286,19 @@ try {
   const trace = overview.getByRole('region', { name: '保管与异常追溯' })
   await trace.getByRole('heading', { name: '交接记录' }).waitFor()
   await trace.getByText('第 1 次 · 联系不上收件人', { exact: true }).waitFor()
-  await button(overview, '结算流水').click()
+  await assertNoLedger(dispatcher, target)
   await capture(dispatcher, '07-dispatch-returned-1366')
 
   await courier.getByTestId('refresh-btn').click()
   await courier.getByTestId('trip-empty').waitFor()
-  await courier.getByTestId('processed-section').locator('summary').click()
+  await courier.getByTestId('processed-section').evaluate(el => { el.open = true })
   await row(courier, target).getByText('网点已收回').waitFor()
   await recipient.reload()
   await button(recipient, new RegExp(target)).click()
   await recipient.locator('.hero-status').getByText('网点已收回').waitFor()
   await recipient.getByText('本次派送未成功', { exact: true }).waitFor()
   await capture(recipient, '08-recipient-returned-390')
-  await ask(recipient, '09-support-network-390', 'NETWORK', /当前保管方是网点/)
+  await checkRecipient(recipient, '09-recipient-network-390')
 
   await capture(courier, '10-auto-settled-390', courier.getByTestId('trip-empty'))
   assert.match(snapshot('after-auto-settled'), /000726080003\tSTATION_RETURNED\tNETWORK\tJIANGAN-DEMO\t-\t\d+\tCLOSED\t/)

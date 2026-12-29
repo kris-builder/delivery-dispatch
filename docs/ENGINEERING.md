@@ -4,14 +4,14 @@
 
 ## 快速定位目录
 
-- RESTful API 接口规范：L16–L116
+- RESTful API 接口规范：L16–L109
 - 通用契约：L18–L32
 - 时间约定：L33–L38
-- 核心接口目录：L39–L92
-- 用户认证和权限设计：L117–L145
-- 异常处理和日志规范：L146–L184
-- 测试策略：L185–L221
-- 开发验证与自检：L212–L221
+- 核心接口目录：L39–L85
+- 用户认证和权限设计：L110–L138
+- 异常处理和日志规范：L139–L176
+- 测试策略：L177–L213
+- 开发验证与自检：L204–L213
 
 ## RESTful API 接口规范
 
@@ -20,7 +20,7 @@
 | 项目 | 约定 |
 | --- | --- |
 | 基础路径 | 浏览器同源访问 `/api/v1`。下表路径省略此前缀。跨进程接口仅由 Java 服务端调用，按对应 Spec 定义请求、响应和超时。 |
-| 资源与动作 | `GET` 查资源，`POST` 创建资源或提交独立业务动作，`PATCH` 修改草案及允许部分更新的资料。`PUT` 更新指定运单的收货偏好。实际领件、签收、更正和返站各有写入入口。 [HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110.html) |
+| 资源与动作 | `GET` 查资源，`POST` 创建资源或提交独立业务动作，`PATCH` 修改草案及允许部分更新的资料。`PUT` 更新指定运单的送货要求。实际领件、签收、更正和返站各有写入入口。 [HTTP 语义](https://www.rfc-editor.org/rfc/rfc9110.html) |
 | 请求与响应 | 正常响应使用 JSON。详情返回对象，列表返回 `{items, page, pageSize, total}`。`page` 从 1 起，默认 20 条，上限 100 条，按业务时间及 ID 稳定排序。`total` 限当前权限和筛选条件。二进制凭证按专用上传入口提交。 |
 | 字段类型 | JSON 字段用 `lowerCamelCase`。运单号和 `BIGINT` 业务标识用字符串，版本号同样用十进制字符串。时间用带 `+08:00` 的 ISO 8601 时间，班次日期用 `YYYY-MM-DD`。金额用带小数的字符串和币种。 |
 | 成功状态 | 查询及产生结果的动作返回 `200`。创建可独立查询的资源返回 `201` 并给出 `Location`。注销和无响应体的更新返回 `204`。模拟验证码投递受理返回 `202`。各 Spec 锁定自己接口的状态码和响应字段。 |
@@ -38,7 +38,7 @@
 
 ### 核心接口目录
 
-操作账号、执行单位和角色由服务端会话解析。表内出现的 `*Id` 用于指定目标资源。以 `GET /operations/{command}/{operationKey}` 查询本人的操作回执（已落地命令：`INBOUND_RECEIPT`、`COURIER_PICKUP`、`COURIER_LOAD_RETURN`），敏感的登录、验证码和客服请求使用各自的校验与重试策略。
+操作账号、执行单位和角色由服务端会话解析。表内出现的 `*Id` 用于指定目标资源。以 `GET /operations/{command}/{operationKey}` 查询本人的操作回执（已落地命令：`INBOUND_RECEIPT`、`COURIER_PICKUP`、`COURIER_LOAD_RETURN`），敏感的登录与验证码请求使用各自的校验与重试策略。
 
 | 模块 | 方法与路径 | 主要输入与可核对结果 |
 | --- | --- | --- |
@@ -48,16 +48,16 @@
 | 身份 | `GET /staff/accounts`、`POST /staff/accounts`、`POST /staff/accounts/{id}/password-resets`、`PATCH /staff/accounts/{id}` | 网点调度按授权岗位查本网点账号、开户、重置、停用。停用或重置使旧会话失效。 |
 | 网点与运力 | `GET /staff/areas`、`GET /staff/workers`、`GET/POST /staff/area-rules`、`GET/PATCH /staff/area-rules/{id}`、`GET/POST /staff/pickup-stations`、`GET/POST /staff/transfer-drivers` | 读取片区、在岗配送员，维护本网点街道/小区地址匹配规则，以及本网点下属驿站与转运司机候选名册。 |
 | 网点与运力 | `GET /staff/shifts`、`POST /staff/shifts`、`GET /staff/shift-couriers`、`POST /staff/shifts/{shiftId}/members/{workerId}/duty-status` | 网点排班、可排班配送员查询与在岗/请假状态变更（`worker_profile` 行锁序列化）。 |
-| 入站 | `POST /staff/inbound-batches`、`GET /staff/inbound-batches`、`GET /staff/inbound-batches/{batchId}`、`GET /staff/inbound-batches/{batchId}/home-staging` | 导入及列表查询可信演示清单；详情分列应到、有效实收、异常及核对后未收；`home-staging` 查真实在站上门候选。 |
-| 入站 | `POST /staff/inbound-batches/{batchId}/receipts`、`GET /staff/inbound-receipts/{receiptId}` | 提交 `waybillNo`（可选 `brandCode`/`brandPayload` 做共配适配与三段码解析）。返回 `RECEIVED`、`PENDING_AREA` 或 `ALREADY_RECEIVED`、片区与实收时间，能在同一页继续扫码。详情可核对该次实收及作废状态。 |
+| 入站 | `POST /staff/inbound-batches`、`GET /staff/inbound-batches`、`GET /staff/inbound-batches/locate`、`GET /staff/inbound-batches/{batchId}`、`GET /staff/inbound-batches/{batchId}/home-staging` | 导入及列表查询可信演示清单；`locate?waybillNo=` 按网点与运单号一次定位应到批次（清单外或外网点返回同构 `404 WAYBILL_NOT_EXPECTED`）；详情分列应到、有效实收、异常及核对后未收；`home-staging` 查真实在站上门候选。 |
+| 入站 | `POST /staff/inbound-batches/{batchId}/receipts`、`GET /staff/inbound-receipts/{receiptId}` | 提交 `waybillNo`（可选 `brandCode`/`brandPayload` 做共配适配与三段码解析）。返回 `RECEIVED`、`PENDING_AREA` 或 `ALREADY_RECEIVED`、片区与实收时间，能在同一页继续扫码。扫到另一批次应到件返回 `409 INBOUND_BATCH_MISMATCH`，工作台调 `GET /staff/inbound-batches/locate` 由后端一次定位应到批次，再以原操作键重试，无需手工选批次、也不逐批拉取应到清单。详情可核对该次实收及作废状态。 |
 | 入站 | `POST /staff/inbound-batches/{batchId}/quarantines`、`POST /staff/inbound-batches/{batchId}/quarantines/{quarantineId}/reviews` | 无单号/异常入站隔离登记与上游复核放行。 |
 | 入站 | `GET /staff/parcels/pending-area`、`POST /staff/parcels/{parcelId}/area-assignments` | 操作员读取本站仍在站且待分区的实收件。补分提交 `areaId` 和 `Idempotency-Key`，首次补分同事务记录分区和计件。 |
 | 入站 | `GET /staff/me/sort-credits` | 按会话所属网点和员工查询本人有效计件数 `effectiveCount`、有效明细 `items` 及作废明细 `voidedItems`。作废明细包含实收编号、运单号、原因和作废时间。可选 `date=YYYY-MM-DD`，默认北京时间当天，均按原计件日筛选。 |
 | 入站 | `POST /staff/inbound-receipts/{receiptId}/voids` | 本网点调度提交 `Idempotency-Key`、1–256 字符的 `reason` 和字符串 `expectedVersion`（从实收详情获取 `parcelVersion`）。校验当前有效实收尚无实物交接及现行授权，作废并同步扣回已有计件。成功 `200` 返回 `receiptId`、`parcelId`、`parcelVersion`、`voidEventId`、`reason`、`voidedAt`。 |
-| 内部查件 | `GET /staff/parcels?waybillNo=…`、`GET /staff/parcels/{parcelId}` | 在授权单位内按完整运单号查件，列表式入口返回字符串 parcelId，可继续查该票估时。明细展示状态、当前保管和有权看到的履约时间线。 |
-| 计划 | `GET /staff/delivery-plans/eligible-shifts`、`POST /staff/delivery-plans`、`GET /staff/delivery-plans/{planId}`、`PATCH /staff/delivery-plans/{planId}`、`GET /staff/delivery-plans/{id}/support-workers` | 查可用班次、生成草案、查草案分组、显式调整条目及查支援配送员列表。 |
+| 内部查件 | `GET /staff/parcels?waybillNo=…`、`GET /staff/parcels/{parcelId}` | 在授权单位内按完整运单号查件，列表式入口返回字符串 parcelId。明细展示状态、当前保管和有权看到的履约时间线。 |
+| 计划 | `GET /staff/delivery-plans/eligible-shifts`、`GET /staff/delivery-plans`、`POST /staff/delivery-plans`、`GET /staff/delivery-plans/{planId}`、`PATCH /staff/delivery-plans/{planId}`、`GET /staff/delivery-plans/{id}/support-workers` | 查可用班次、查本网点最近草案列表（`limit` 1–50，只读按网点隔离）、生成草案、查草案分组、显式调整条目及查支援配送员列表。 |
 | 计划 | `POST /staff/delivery-plans/{planId}/releases`、`POST /staff/delivery-plans/{planId}/revocations` | 本网点调度发布时原子建立授权并推进版本。撤销提交 `Idempotency-Key` 与字符串 `expectedVersion`，整批撤销归属该计划的现行直派授权，有件处于出站占用或版本冲突时整批拒绝。成功 `200` 返回 `planId`、`planVersion`、`status`、`revokedCount`、`revokedAt`。 |
-| 配送 | `GET /staff/me/pickup-items`、`GET /staff/me/delivery-trips/current` | 网点配送员查本人有效候领与当前实际趟次。 |
+| 配送 | `GET /staff/me/pickup-items`、`GET /staff/me/delivery-trips/current` | 网点配送员查本人有效候领与当前实际趟次。当前趟次中本人实际在持的件附带 `recipientPhone` 供一键拨号；候领清单与已处理件不返回电话。 |
 | 配送 | `POST /staff/me/pickups`、`POST /staff/delivery-trips/{tripId}/load-returns` | 连续领件提交运单号与已见授权版本，首件成功时返回新趟次。复扫回库返回实领数和实物状态。 |
 | 配送 | `POST /staff/parcels/{parcelId}/delivery-attempts`、`POST /staff/parcels/{parcelId}/delivery-results`、`POST /staff/parcels/{parcelId}/station-returns`、`POST /staff/station-returns` | 登记实际尝试、交付结果及网点返站收回（支持按 `parcelId` 与按 `waybillNo` 扫码两种入口）。失败待返站保留原持有人。 |
 | 配送 | `POST /staff/scan-events/batch-sync` | 网点配送员提交 `{events: [{clientEventId, waybillNo, action, occurredAt, payload}]}`，按输入顺序逐条提交。返回 `200 {accepted, rejected: [{clientEventId, code, message}]}`，`accepted` 为成功的 ID 数组。 |
@@ -65,28 +65,21 @@
 | 配送 | `POST /staff/courier-transfers`、`POST /staff/courier-transfers/{id}/handoffs`、`POST /staff/courier-transfers/{id}/receipts` | 调度确认转交方案，原配送员确认交出，接手人扫码接收。网点上门派送已取消人工关趟，最后一票实物交接后内部记录自动收尾。 |
 | 分拨 | `GET /staff/transfer-batches`、`GET /staff/transfer-batches/candidates`、`POST /staff/transfer-batches`、`GET /staff/transfer-batches/{batchId}`、`GET /staff/transfer-batches/{id}/handover`、`POST /staff/transfer-batches/{id}/loads` | 调度查合格自取候选、按岗位/单位查交接中批次、发布分拨与网点操作员装车实发（均已交付）；驿站候选扫码或发布选中「必须上门」的件时返回 `409 PREFERENCE_HOME_ONLY`；详情分别展示应收、实发、实收及差异。 |
 | 分拨 | `GET /staff/transfer-driver/batches`、`GET /staff/transfer-driver/batches/{id}`、`POST /staff/transfer-driver/batches/{id}/load-confirmations`、`POST /staff/transfer-driver/batches/{id}/arrival-confirmations`、`POST /staff/transfer-driver/batches/{id}/return-confirmations`、`POST /staff/transfer-batches/{id}/receipts`、`POST /staff/transfer-batches/{id}/return-receipts` | 司机本人批次与装车/到站/带回确认、站长批签与逐票差异、原网点操作员扫码收回实退件（均已交付；`MISSING` 绝不伪造回交，所有写请求须 `Idempotency-Key`）。 |
-| 驿站 | `GET /staff/pickup-stations/{stationId}/inventory`、`POST /staff/pickup-stations/{stationId}/shelvings`、`POST /staff/pickup-stations/{stationId}/pickup-confirmations`、`POST /staff/pickup-stations/{stationId}/home-delivery-requests` | 站长/分拣员查本站实收库存并上架备货；仅站长核销自取（写 `delivery_result` 并释放授权）与登记改上门诉求（保持原自取约定与保管；均已交付，写请求须 `Idempotency-Key`）。 |
+| 驿站 | `GET /staff/pickup-stations/{stationId}/inventory`、`POST /staff/pickup-stations/{stationId}/shelvings`、`POST /staff/pickup-stations/{stationId}/pickup-confirmations`、`POST /staff/pickup-stations/{stationId}/home-delivery-requests` | 站长/分拣员查本站实收库存（可按 `waybillNo` 精确、`phone` 收件人手机尾号模糊、`status` 备货状态筛选；库存项含 `homeRequested` 标记是否有待跟进改上门诉求）并上架备货；仅站长核销自取（写 `delivery_result` 并释放授权）与登记改上门诉求（保持原自取约定与保管；均已交付，写请求须 `Idempotency-Key`）。 |
 | 异常 | `GET /staff/parcel-exceptions`、`POST /staff/parcel-exceptions`、`GET /staff/parcel-exceptions/{id}`、`POST /staff/parcel-exceptions/{id}/actions` | 按角色及异常阶段查询。登记时可用临时编号，跟进提交操作类型、当前版本和所需证明。找回和赔付分别按履约权限与异常状态校验。 |
 | 电商回调 | `POST /integrations/ecommerce/intercepts` | 对绑定网点的运单登记退款拦截或改址待办。返回 `exceptionId`、`eventId`、`kind` 和 `status`，并撤销未实领件的有效授权。 |
 | 配送员拦截提醒 | `GET /staff/me/intercept-events`、`GET /staff/me/intercept-tasks` | 本人实持包裹的上游待办。前者返回 SSE 刷新信号，后者返回当前开放待办裸数组。订阅权限、事件与字段见[履约拦截 Spec](specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md#实现决定)。 |
-| 停靠与估时 | `GET/POST /staff/delivery-trips/{tripId}/stop-orders`、`POST /staff/delivery-trips/{tripId}/stop-orders/skips` | 配送员读取本人开放趟次的站序，按 `expectedRouteVersion` 确认、改序或跳站。确认站序时每站可选填 WGS84 `coordinates: {longitude, latitude}`。写入返回 `routeVersion`。 |
-| 停靠与估时 | `GET /staff/parcels/{parcelId}/route-estimate` | 调度和操作员查本网点票件，配送员仅查本人开放趟次中实际持有的件。返回估时、依据或实际交付。 |
-| 在途位置 | `POST /staff/delivery-trips/{tripId}/positions` | 网点配送员为本人开放趟次上报 WGS84 坐标、精度和采集时间。Redis 不可用返回 `503 POSITION_UNAVAILABLE`。 |
-| 在途位置 | `GET /staff/parcels/{parcelId}/trip-position` | 网点调度与操作员查本单位票件。返回待送的前置站数和有效点位，`details=true` 按需查询附近地址。响应带 `Cache-Control: no-store`。点位过期或 Redis 不可用时返回 `UNAVAILABLE` 且保留可用进度。 |
-| 在途位置 | `GET /staff/parcels/{parcelId}/remaining-route` | 同一网点角色按需查询，响应禁缓存。`AVAILABLE` 返回计算时刻、点位采集时刻、站序版本、距离和道路耗时。`NO_CONFIRMED_STOP`、`NO_POSITION`、`MAP_UNAVAILABLE` 或 `STALE` 时保留可用进度与点位，基础 ETA 独立。 |
+| 实际交付 | `GET /staff/parcels/{parcelId}/delivery-outcome`、`POST /staff/delivery-outcomes:batch` | 调度和操作员查本网点票件，配送员仅查本人开放趟次中实际持有的件。单票返回 `parcelStage` 与 `actualDelivery`；批量提交 `{parcelIds: […]}`（1–100 个十进制字符串），返回 `{items: {parcelId: {parcelStage, actualDelivery}}}`。未完成交接时 `actualDelivery` 为空。 |
 | 驿站围栏 | `GET /staff/pickup-points/nearest`、`GET /staff/pickup-points/{pickupPointId}/fence-check` | 启用网点调度与操作员按 WGS84 坐标查本网点最近启用驿站列表及指定驿站电子围栏命中状态（默认半径 300m，Redis 不可用回源 Haversine 复算；跨网点或未配坐标返回 `404`）。 |
 | 消息与预警 | `GET /staff/retention-alerts`、`GET /staff/notifications`、`GET /staff/mq/dlq`、`POST /staff/mq/dlq/{dedupId}/replay` | 本网点员工分页查 6h/24h「有派无签」分级滞留待办与脱敏模拟通知；`NETWORK_DISPATCHER` 查本网点死信并触发重放（跨网点 `404`，非法角色 `403`，非 `DLQ` 返回 `409`）。配置 `delivery.rocketmq.*`。 |
 | 派费与对账 | `POST /staff/settlement/accrue`、`POST /staff/settlement/penalties`、`POST /staff/settlement/appeals/{penaltyLedgerId}/approve`、`GET /staff/settlement/ledger`、`GET /staff/settlement/summary`、`POST /staff/settlement/reconcile/run`、`GET /staff/settlement/reconcile/diffs` | `NETWORK_DISPATCHER` 按 `Idempotency-Key` 触发单票派费入账、负数扣款、申诉红冲及手工 T+1 漏账对账补偿（跨网点 `404`）；`NETWORK_COURIER` 仅查本人流水与按北京时间统计的汇总余额（两位小数字符串 + `CNY`）。配置 `delivery.settlement.default-delivery-fee`、`delivery.settlement.reconcile-schedule.*`（当前由 Spring `@Scheduled` 进程内执行，默认关闭，兼容旧键 `delivery.xxl-job.*`，目标架构接入 XXL-JOB 执行器）。 |
 | 治理与压测 | `GET /staff/governance/metrics` | 已登录员工读取三类隔离有界线程池实时快照（核心/最大/活跃/队列容量/拒绝数）及 Sentinel 四条热点链路（`inbound:scan`、`tracking:recipient`、`webhook:intercept`、`settlement:query`）的通过/限流/熔断计数。阈值配置 `delivery.sentinel.*`。 |
-| 收件人 | `GET /me/parcels`、`GET /me/parcels/{parcelId}`、`POST /me/parcel-follows`、`GET /me/notices` | 本人列表、授权详情、按运单号关注和站内消息。展示实际履约及可用预计时段。其他收件人的运单与不存在的运单对调用方返回同一结果。 |
-| 收件人 | `PUT /recipient/preferences` | 收件人提交 `{parcelId, homeOnly}`，`parcelId` 为十进制字符串，`homeOnly` 为布尔值。成功 `200` 返回同形对象，`GET /me/parcels/{parcelId}` 同步返回 `homeOnly`。不存在或越权均返回同构 `404 RESOURCE_NOT_FOUND`。 |
-| AI 客服 | `POST /me/parcels/{parcelId}/support-messages` | 咨询绑定已授权运单。后端只读工具再次核对归属，返回可核实事实、有效 ETA 或取件信息。模型不可用时仍可查件及联系人工。 |
+| 收件人 | `GET /me/parcels`、`GET /me/parcels/{parcelId}`、`POST /me/parcel-follows`、`GET /me/notices` | 本人列表、授权详情（随附当前保管方业务联系方式 `businessContact`，含 `contactName`/`businessPhone`，随详情刷新、保管方变化同步更新，无独立联系端点）、按运单号关注和站内消息。展示实际履约进度与签收后的实际交付。其他收件人的运单与不存在的运单对调用方返回同一结果。 |
+| 收件人 | 送货要求（只读） | `homeOnly` 仅随详情只读回显；主动修改表单与 `PUT /recipient/preferences` 已退役（仅收件人页使用）。其余结构化偏好（时间窗/放门口/联系偏好）无作业侧消费已移除（V37）。必须上门约定由驿站分拨拦截规则强制，已进入驿站履约后改上门走驿站诉求。 |
 
-配送员的三个批量写入口使用员工会话与 CSRF，每次 1–100 条。离线 `action` 支持 `PICKUP`、`SIGNOFF`、`FAILURE`，`occurredAt` 使用带 `+08:00` 的 ISO 8601 时间。领件可在 `payload` 中传 `expectedAuthorizationVersion`，问题件须传 `reasonCode`（`RECIPIENT_UNREACHABLE` 或 `ACCESS_BLOCKED`）。在线批量问题件使用相同原因。逐票业务拒绝不影响其余条目。网络中断、超时或服务端返回 500 时，提交结果可能部分已落库，重试须沿用原 `clientEventId` 和该条原始内容。已提交的同 ID 同内容重放只返回原结果，同 ID 换参按条返回 `IDEMPOTENCY_KEY_REUSED`。
+配送员的三个批量写入口使用员工会话与 CSRF，每次 1–100 条。离线 `action` 支持 `PICKUP`、`SIGNOFF`、`FAILURE`，`occurredAt` 使用带 `+08:00` 的 ISO 8601 时间。领件可在 `payload` 中传 `expectedAuthorizationVersion`，问题件须传 `reasonCode`（`RECIPIENT_UNREACHABLE` 联系不上、`ACCESS_BLOCKED` 门禁受阻、`RECIPIENT_REFUSED` 收件人拒收、`WRONG_PHONE` 电话错误、`WRONG_ADDRESS` 地址错误、`RECIPIENT_REQUESTED_STATION` 收件人口头要求驿站自取）。在线批量问题件使用相同原因。逐票业务拒绝不影响其余条目。网络中断、超时或服务端返回 500 时，提交结果可能部分已落库，重试须沿用原 `clientEventId` 和该条原始内容。已提交的同 ID 同内容重放只返回原结果，同 ID 换参按条返回 `IDEMPOTENCY_KEY_REUSED`。
 
-站序查询返回 `routeVersion`、`stops[{stopNo, displayName, state, parcels: [{parcelId, waybillNo}]}]` 和 `unassigned[{parcelId, waybillNo}]`，只列本趟仍待送且由配送员持有的运单。确认与改序提交 `{expectedRouteVersion, stops: [{displayName, parcelIds}]}`，跳站提交 `{expectedRouteVersion, stopNo}`。运单 ID 与版本为十进制字符串，站号为正整数。写请求带 `Idempotency-Key`，过期版本返回 `409 ROUTE_VERSION_CONFLICT`，已无法跳过的站点返回 `409 STOP_STATE_CONFLICT`，不可访问趟次返回 `404 RESOURCE_NOT_FOUND`。
-
-网点估时响应含 `parcelStage`、`remainingStops`、`calculatedAt`、`routeVersion`、`etaFrom`、`etaUntil`、`availabilityStatus`、`fallbackLevel`，有估算记录时附 `basis`。样本不足保留本次计算依据及 `UNAVAILABLE`，无有效记录时版本、时段、站数和计算时间为空。收件人详情在完成本人归属校验后以 `eta` 返回相同估时（内部计算依据仅员工可见）。已交付详情返回 `actualDelivery{deliveredAt, kind, destination}`，收件人的 `eta` 为空，员工估时时段为空。两个查询均只读，收件人越权与不存在维持同构 404。
+实际交付查询只读。员工单票响应含 `parcelStage` 与 `actualDelivery{deliveredAt, kind, destination, signType?, proofUrl?, proofRegistered}`；未完成交接时 `actualDelivery` 为空，凭证链接仅对有权限的员工返回。收件人详情在完成本人归属校验后返回同构 `actualDelivery`（不含员工凭证入口）。系统不返回预计送达时段；在途催件以实际进度和「以实际交接为准」说明。收件人越权与不存在维持同构 404。
 
 电商回调使用独立配置 `delivery.ecommerce-webhook.network-code` 和 `delivery.ecommerce-webhook.secret`。发送 `application/json`，正文不超过 8 KiB，字段为 `waybillNo`、`kind`（`INTERCEPT_REFUND` 或 `REROUTE_REQUEST`）及改址必填的 `newAddress`。将幂等键放在 `Idempotency-Key` 头或 `idempotencyKey` 字段，两处同时提供时须相同。用 UTF-8 编码的密钥对「幂等键头原值（缺省为空）+ LF + 原始请求体字节」做 HMAC-SHA256，将十六进制签名放在 `X-Webhook-Signature` 头。不合法的签名返回 `401 INVALID_WEBHOOK_SIGNATURE`，未绑定或已停用网点返回 `403 FORBIDDEN`。本次回调接入同一异常待办，保留实际保管人及原地址。同键同请求返回首次结果，同键换参返回 `409 IDEMPOTENCY_KEY_REUSED`，新拦截命中终态返回 `409 PARCEL_STATE_CONFLICT`。
 
@@ -139,7 +132,7 @@
 | 网点转运司机 | 本人获指派的分拨批次。确认实际接手、现场差异及实际接回，查看驿站签收与网点验收回交。 |
 | 驿站站长 | 本站分拨验收、差异、保管查询、备货、实际领取和改上门诉求登记。 |
 | 驿站分拣员 | 本站实际签收且仍由本站保管件的上架和备货。验收、拒收和领取核销由站长确认。 |
-| 收件人 | 每次列表、详情、关注、提醒和客服均从有效会话读取已验证手机号，核对可信运单资料。客服只读取绑定运单的授权事实，业务变更走已有的运营入口。 |
+| 收件人 | 每次列表、详情、关注和提醒均从有效会话读取已验证手机号，核对可信运单资料。业务变更走已有的运营入口。 |
 
 所属单位和业务权限由服务端决定。 [岗位与组织实体](DATABASE.md#网点运力账号)
 
@@ -155,21 +148,20 @@
 | `401` | `SESSION_REQUIRED`、`SESSION_EXPIRED`、`INVALID_CREDENTIALS`、`INVALID_OTP` | 登录入口给统一验证失败提示。已登录页面的会话失效时，重新登录后读取业务数据。 |
 | `403` | `FORBIDDEN`、`CSRF_INVALID`、`PASSWORD_CHANGE_REQUIRED`、`PICKUP_NOT_AUTHORIZED`、`LOAD_RETURN_NOT_AUTHORIZED` | 按类型提示无权执行、会话校验或改密。CSRF 更新后由用户确认原动作，幂等写入沿用原键。 |
 | `404` | `RESOURCE_NOT_FOUND`、`WAYBILL_NOT_FOUND`、`OPERATION_NOT_FOUND`、`INBOUND_BATCH_NOT_FOUND`、`DELIVERY_PLAN_NOT_FOUND`、`AREA_RULE_NOT_FOUND` | 资源不存在和资源超出访问范围使用统一提示；**收件人查件防枚举**：不存在与越权访问返回完全同构的 `404 RESOURCE_NOT_FOUND` 响应体（`requestId` 仅放响应头 `X-Request-Id`）。 |
-| `409` | `VERSION_CONFLICT`、`PARCEL_STATE_CONFLICT`、`WAYBILL_BRAND_CONFLICT`、`IDEMPOTENCY_KEY_REUSED`、`TRIP_UNSETTLED_PARCELS`、`TRIP_ALREADY_CLOSED`、`TRIP_NOT_OPEN`、`AUTHORIZATION_VERSION_CONFLICT`、`PICKUP_AUTHORIZATION_EXPIRED`、`TRIP_LOAD_RETURNED_PARCEL_CONFLICT`、`HOME_PICKUP_UNAVAILABLE`、`DRAFT_VERSION_CONFLICT`、`DRAFT_PARCEL_CONFLICT`、`WAYBILL_QUARANTINED`、`INBOUND_BATCH_MISMATCH`、`TRANSFER_PARCEL_CONFLICT`、`TRANSFER_ROSTER_CONFLICT`、`PREFERENCE_HOME_ONLY`、`PASSWORD_ALREADY_CHANGED` | 显示冲突票件和可重核范围。系统保留输入，等人工重新确认再发起新操作。 |
+| `409` | `VERSION_CONFLICT`、`PARCEL_STATE_CONFLICT`、`WAYBILL_BRAND_CONFLICT`、`IDEMPOTENCY_KEY_REUSED`、`TRIP_SHIFT_CONFLICT`、`TRIP_NOT_OPEN`、`AUTHORIZATION_VERSION_CONFLICT`、`PICKUP_AUTHORIZATION_EXPIRED`、`HOME_PICKUP_UNAVAILABLE`、`DRAFT_VERSION_CONFLICT`、`DRAFT_PARCEL_CONFLICT`、`WAYBILL_QUARANTINED`、`INBOUND_BATCH_MISMATCH`、`TRANSFER_PARCEL_CONFLICT`、`TRANSFER_ROSTER_CONFLICT`、`PREFERENCE_HOME_ONLY`、`PASSWORD_ALREADY_CHANGED` | 显示冲突票件和可重核范围。系统保留输入，等人工重新确认再发起新操作。 |
 | `429` | `RATE_LIMITED` | 等待限流窗口，适用时读取 `Retry-After`。 |
 | `500` / `503` | `INTERNAL_ERROR`、`DEPENDENCY_UNAVAILABLE`、`SERVICE_DEGRADED` | 显示可提供给运维的请求号与追踪号；`SERVICE_DEGRADED` 表示 Sentinel 熔断保护中（仅由非业务 5xx 系统故障触发）。写结果未知时先查回执，无法确认再用原键重试。 |
 
-核心数据读取成功时保留页面可用性。最近位置过期、地图算路失败或估时服务超时时，查件保留已提交的进度，受影响的指标返回空值及原因。已提交的投递事实与外部消息或客服调用分别处理。重复入站、找不到片区、装不下回库及联系不上等场景使用各自业务结果或状态。只有事务成功提交后，页面才显示实际出库、交接、签收或计件成功。
+核心数据读取成功时保留页面可用性。只读缓存或 Redis 不可用时，查件保留已提交的进度，受影响的指标返回空值及原因。已提交的投递事实与外部消息分别处理。重复入站、找不到片区、装不下回库及联系不上等场景使用各自业务结果或状态。只有事务成功提交后，页面才显示实际出库、交接、签收或计件成功。
 
 ```json
 {
   "type": "about:blank",
   "title": "Conflict",
   "status": 409,
-  "detail": "本趟仍有未结清包裹，请先完成投递、转交、返站或装车回库后再关趟。",
-  "code": "TRIP_UNSETTLED_PARCELS",
-  "requestId": "01JDD09QV8Y9STXG4BP8CG41DZ",
-  "conflicts": [{ "parcelId": "218", "waybillNo": "000726050018", "reason": "UNSETTLED_IN_TRIP" }]
+  "detail": "该运单的领件授权已更新，请刷新候领清单后再扫。",
+  "code": "AUTHORIZATION_VERSION_CONFLICT",
+  "requestId": "01JDD09QV8Y9STXG4BP8CG41DZ"
 }
 ```
 
@@ -177,10 +169,10 @@
 
 | 层级 | 记录内容 |
 | --- | --- |
-| HTTP 和应用日志 | 结构化记录 `timestamp`、`level`、`traceId` / `requestId`（MDC 全链路透传 HTTP → 独立线程池 → RocketMQ → Python AI Facade）、`module`、`route`（路径模板）、`method`、`status`、`durationMs`、`errorCode`。适用时附内部账号 ID、单位 ID 和业务 ID。 |
+| HTTP 和应用日志 | 结构化记录 `timestamp`、`level`、`traceId` / `requestId`（MDC 全链路透传 HTTP → 独立线程池 → RocketMQ）、`module`、`route`（路径模板）、`method`、`status`、`durationMs`、`errorCode`。适用时附内部账号 ID、单位 ID 和业务 ID。 |
 | Java 到外部服务 | 传递请求号，记录依赖名、耗时、失败类型及降级结果。地图、模型、短信等调用的请求或响应正文默认排除。 |
 | 业务审计 | 包裹的入站、授权变更、转交、返站、投递、更正及计件走同事务的持久化事件。记录操作人、时间、受影响对象及必要前后状态。账号重置和停用记录操作者与目标。使用数据库审计追溯实际责任，应用日志用于排障。 |
-| 分级与数据范围 | 正常完成及预期业务冲突用 `INFO`，依赖降级和需关注的失败用 `WARN`，未处理异常或数据一致性故障用 `ERROR`。异常只在统一边界记录一次。密码、验证码、Cookie、令牌、完整手机号、详细地址、取件码、原始凭证和客服正文从应用日志中排除。 |
+| 分级与数据范围 | 正常完成及预期业务冲突用 `INFO`，依赖降级和需关注的失败用 `WARN`，未处理异常或数据一致性故障用 `ERROR`。异常只在统一边界记录一次。密码、验证码、Cookie、令牌、完整手机号、详细地址、取件码和原始凭证从应用日志中排除。 |
 
 ## 测试策略
 
@@ -188,10 +180,10 @@
 
 | 层级 | 验什么 | 工具及方法 |
 | --- | --- | --- |
-| 单元测试 | 自动分区、状态流转、网点有效投递次数、估时输入和响应映射。 | JUnit，时间和外部接口使用可控输入。覆盖正常、边界和拒绝路径。 |
+| 单元测试 | 自动分区、状态流转、网点有效投递次数、实际交付响应映射。 | JUnit，时间和外部接口使用可控输入。覆盖正常、边界和拒绝路径。 |
 | HTTP 契约 | 会话类型、资源归属、CSRF、请求字段、状态码、幂等重试和 Problem Details。 | Spring Boot 测试及 MockMvc，从实际入口发请求。定点故障用可控替身验证返回与状态。 |
 | MySQL 集成 | 唯一键、行锁、库存与计件事务、Flyway 空库和有数据升级。 | MySQL 8.4 Testcontainers，固定镜像版本。并发使用独立事务和可控同步点，核对授权、保管、事件、计件和回执。 [MySQL Testcontainers](https://java.testcontainers.org/modules/databases/mysql/) |
-| 阶段依赖 | Redis、RocketMQ、XXL-JOB、治理与 AI 各自验证正常、并发与故障降级路径。 | GEO 围栏、分布式锁、位置过期与乱序用真实 Redis；RocketMQ 用真实/容器代理验 Outbox 回滚、分区顺序、延时预警、10 次并发幂等与 DLQ 重放；百并发派费结算验红冲账平与 T+1 漏账检出；Stage 7 输出 JMeter 压测报告；Stage 8 用模拟与真实模型（100+ Eval）验越权拦截与降级。 |
+| 阶段依赖 | Redis、RocketMQ、XXL-JOB、治理与 AI 各自验证正常、并发与故障降级路径。 | GEO 围栏与分布式锁用真实 Redis；RocketMQ 用真实/容器代理验 Outbox 回滚、分区顺序、延时预警、10 次并发幂等与 DLQ 重放；百并发派费结算验红冲账平与 T+1 漏账检出；Stage 7 输出 JMeter 压测报告；Stage 8 用模拟与真实模型（100+ Eval）验越权拦截与降级。 |
 | 前端端到端 | 角色入口、跨角色结果一致、扫码枪回车后缀、焦点、前导零、连扫与弱网重试。 | 先用模拟数据跑页面，再用合成账号和独立测试库跑实际 HTTP。浏览器验证操作反馈，数据库核对事件数量和实际状态。 |
 
 ### 必验业务场景
@@ -205,7 +197,7 @@
 | 转运实发 20 件、驿站正常批签 18 件 | 破损与缺件可逐票追溯，破损回交后才更新实际保管。两票差异不入驿站正常库存。 |
 | 站长备货、实际自取和诉求登记 | 仅本站实际保管及符合约定的件可备货和核销。重复核销只有一次领取交接。诉求登记后原约定、保管和授权维持。 |
 | 投递失败、实际返站及找回 | 失败待返站由配送员保管，实际收回才转移。遗失超时和找回并发只提交符合当前状态的结果。 |
-| 收件人查件、定位过期或客服超时 | 本人能查看真实进度，同一票与内部履约一致。失效估时不展示数值，未知事实用人工联系入口承接。 |
+| 收件人查件超时 | 本人能查看真实进度，同一票与内部履约一致。不承诺预计送达时段，未知事实用人工联系入口承接。 |
 
 任务单记录环境、合成数据、测试命令、执行数和实际结果，并分别填自动验证、本人实测和待验证项。空库、迁移、并发及真实依赖测试的通过状态以执行记录为准。独立审查使用[交付审查规则](../.agents/skills/review-delivery/SKILL.md)，批次验收与 T3 派工见[主协调者操作手册](ORCHESTRATION.md#主协调者专用)。
 

@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import TripStopOrderPanel from './TripStopOrderPanel.vue'
-import TripPositionReport from './TripPositionReport.vue'
 import OfflineSyncPanel from './OfflineSyncPanel.vue'
 import { ApiError, postJson, requestJson } from './api'
 import { failureReasons as batchFailureReasons, type ScanRejection } from './batchScanApi'
@@ -53,6 +51,9 @@ const error = ref('')
 let refreshGeneration = 0
 let manualRefreshGeneration = 0
 let activeRefreshController: AbortController | null = null
+// 组件卸载后停止后续提交与自动重试，避免退出页面仍发请求；查证/留仓请求随该控制器中止。
+let disposed = false
+const operationController = new AbortController()
 
 const scanMode = ref<ScanMode>('idle')
 const scanning = computed(() => scanMode.value !== 'idle')
@@ -240,9 +241,6 @@ const totalUnsettledCount = computed(() =>
   unsettledOutForDeliveryCount.value + unsettledPendingReturnCount.value,
 )
 const processedItems = computed(() => trip.value?.processedItems ?? [])
-const hasOpenRoute = computed(() =>
-  !!trip.value?.tripId && (trip.value.items ?? []).some(item => item.stage === 'OUT_FOR_DELIVERY' && item.tripId === trip.value?.tripId),
-)
 // 展示层：待送按接手时间升序（最紧急在前）并支持地址/运单号筛单；tripGroups 原始数据不变。
 const visibleTripGroups = computed(() => filterVisibleTripGroups(tripGroups.value, deliveryFilter.value))
 const visibleUnsettledGroups = computed(() => visibleTripGroups.value.filter(g => g.key !== 'PROCESSED'))
@@ -275,11 +273,43 @@ function isBatchEligible(item: TripParcelItem): boolean {
 const visibleEligibleItems = computed(() =>
   (visibleTripGroups.value.find(g => g.key === 'OUT_FOR_DELIVERY')?.items ?? []).filter(isBatchEligible),
 )
-const eligibleIdSet = computed(() => new Set(visibleEligibleItems.value.map(item => item.parcelId)))
+// 统一可选列表：排除留仓待确认锁定项。全选、取消全选、计数与禁用状态均以此为准，锁定项不参与。
+const selectableItems = computed(() => visibleEligibleItems.value.filter(item => !isDeferPending(item)))
+const eligibleIdSet = computed(() => new Set(selectableItems.value.map(item => item.parcelId)))
 const allVisibleSelected = computed(() => {
-  const cap = Math.min(visibleEligibleItems.value.length, BATCH_LIMIT)
+  const cap = Math.min(selectableItems.value.length, BATCH_LIMIT)
   return cap > 0 && selectedBatchIds.value.size >= cap
 })
+
+// 留仓待确认锁定：按领件明细 tripParcelId 区分同一票的多次实领。待确认项退出普通勾选，
+// 阻止从全选、单票或再次批量发起新的留仓请求，只允许原键查证或重试。
+const deferPendingLocks = computed(() => {
+  const locks = new Set<string>()
+  for (const entry of batchDeferResults.value) {
+    if (entry.status === 'unconfirmed') locks.add(entry.tripParcelId || entry.parcelId)
+  }
+  if (pendingDefer.value) locks.add(pendingDefer.value.tripParcelId || pendingDefer.value.parcelId)
+  return locks
+})
+function isDeferPending(item: TripParcelItem): boolean {
+  return deferPendingLocks.value.has(item.tripParcelId || item.parcelId)
+}
+function refreshDeferSummary() {
+  const list = batchDeferResults.value
+  if (!list.length) return
+  const ok = list.filter(e => e.status === 'succeeded').length
+  const fail = list.filter(e => e.status === 'failed').length
+  const pending = list.filter(e => e.status === 'unconfirmed').length
+  batchStatus.value = `批量留仓已交回：成功 ${ok} 件${fail ? `，失败 ${fail} 件` : ''}${pending ? `，待确认 ${pending} 件` : ''}。`
+}
+// 绿色徽标只反映「已交回」事实，能否再领由逐票文案（formatLoadReturnOutcome）单独说明，避免撤销/未恢复时误承诺明日再派。
+function deferBadgeLabel(entry: BatchDeferResultEntry): string {
+  if (entry.status === 'failed') return '失败'
+  if (entry.status === 'unconfirmed') return '结果待确认'
+  if (entry.message.includes('明日再派')) return '已交回明日再派'
+  if (entry.message.includes('当天可再领')) return '已回库可再领'
+  return '已交回网点'
+}
 
 function pruneBatchSelection() {
   const valid = eligibleIdSet.value
@@ -332,7 +362,7 @@ function toggleBatchMode() {
 }
 
 function toggleBatchItem(item: TripParcelItem) {
-  if (batchBusy.value || batchSubmission.value || !eligibleIdSet.value.has(item.parcelId)) return
+  if (batchBusy.value || batchSubmission.value || !eligibleIdSet.value.has(item.parcelId) || isDeferPending(item)) return
   batchLimitWarning.value = ''
   const next = new Set(selectedBatchIds.value)
   if (next.has(item.parcelId)) {
@@ -352,25 +382,25 @@ function toggleSelectAllVisible() {
   batchLimitWarning.value = ''
   if (allVisibleSelected.value) {
     const next = new Set(selectedBatchIds.value)
-    for (const item of visibleEligibleItems.value) next.delete(item.parcelId)
+    for (const item of selectableItems.value) next.delete(item.parcelId)
     selectedBatchIds.value = next
     return
   }
   const next = new Set<string>()
-  for (const item of visibleEligibleItems.value) {
+  for (const item of selectableItems.value) {
     if (next.size >= BATCH_LIMIT) break
     next.add(item.parcelId)
   }
   selectedBatchIds.value = next
-  if (visibleEligibleItems.value.length > BATCH_LIMIT) {
-    batchLimitWarning.value = `当前符合条件共 ${visibleEligibleItems.value.length} 件，单次批量接口上限 ${BATCH_LIMIT} 件，已选中前 ${BATCH_LIMIT} 件，其余请分批处理。`
+  if (selectableItems.value.length > BATCH_LIMIT) {
+    batchLimitWarning.value = `当前符合条件共 ${selectableItems.value.length} 件，单次批量接口上限 ${BATCH_LIMIT} 件，已选中前 ${BATCH_LIMIT} 件，其余请分批处理。`
   }
 }
 
 async function submitBatch(operation: BatchOperation) {
   if (batchBusy.value || loading.value) return
   if (!batchSubmission.value) {
-    const picked = visibleEligibleItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
+    const picked = selectableItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
     if (!picked.length) return
     if (picked.length > BATCH_LIMIT) {
       batchLimitWarning.value = `已选 ${picked.length} 件，超过单次批量上限 ${BATCH_LIMIT} 件，请缩减后分批提交。`
@@ -430,7 +460,7 @@ async function submitBatch(operation: BatchOperation) {
     batchSubmission.value = null
     await runRefresh(page.value, {
       manual: false,
-      fallbackError: '批量提交已完成，但刷新当前趟次失败，请手动刷新。',
+      fallbackError: '批量提交已完成，但刷新待送列表失败，请手动刷新。',
     })
   } catch (reason) {
     if (reason instanceof ApiError && reason.status === 401) {
@@ -444,11 +474,11 @@ async function submitBatch(operation: BatchOperation) {
       if (reason.status === 409) {
         await runRefresh(page.value, {
           manual: false,
-          fallbackError: '刷新当前趟次失败，请手动刷新。',
+          fallbackError: '刷新待送列表失败，请手动刷新。',
         })
       }
     } else {
-      batchError.value = `${retryableFailureNote(reason)} 请点击「重试原批次」复用原操作标识。`
+      batchError.value = `${retryableFailureNote(reason)} 请点击「重试原批次」。`
     }
   } finally {
     batchBusy.value = false
@@ -466,7 +496,7 @@ function cancelBatchDeferConfirm() {
 
 async function confirmBatchDefer() {
   if (batchBusy.value || loading.value) return
-  const picked = visibleEligibleItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
+  const picked = selectableItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
   if (!picked.length) {
     batchDeferConfirming.value = false
     return
@@ -479,6 +509,7 @@ async function confirmBatchDefer() {
   const entries: BatchDeferResultEntry[] = []
   const nextSelected = new Set(selectedBatchIds.value)
   for (const item of picked) {
+    if (disposed) break
     const key = crypto.randomUUID()
     const targetTripId = item.tripId || trip.value?.tripId || ''
     try {
@@ -490,7 +521,7 @@ async function confirmBatchDefer() {
           tripParcelId: item.tripParcelId,
           receivedEventId: item.receivedEventId,
         },
-        { operationKey: key, signal: AbortSignal.timeout(8000) },
+        { operationKey: key, signal: AbortSignal.any([AbortSignal.timeout(8000), operationController.signal]) },
       )
       nextSelected.delete(item.parcelId)
       entries.push({
@@ -521,6 +552,7 @@ async function confirmBatchDefer() {
           message: reason.message,
         })
       } else {
+        nextSelected.delete(item.parcelId)
         entries.push({
           tripId: targetTripId,
           parcelId: item.parcelId,
@@ -536,14 +568,18 @@ async function confirmBatchDefer() {
     }
   }
   selectedBatchIds.value = nextSelected
-  batchDeferResults.value = entries
-  const okCount = entries.filter(e => e.status === 'succeeded').length
+  // 保留上一批仍未确认/失败的逐票记录，按领件明细区分同一票多次实领，不被本批结果覆盖丢失。
+  const entryLockKey = (e: BatchDeferResultEntry) => e.tripParcelId || e.parcelId
+  const priorUnsettled = batchDeferResults.value.filter(
+    e => e.status !== 'succeeded' && !entries.some(n => entryLockKey(n) === entryLockKey(e)),
+  )
+  batchDeferResults.value = [...priorUnsettled, ...entries]
+  refreshDeferSummary()
   const failCount = entries.filter(e => e.status === 'failed').length
   const pendingCount = entries.filter(e => e.status === 'unconfirmed').length
-  batchStatus.value = `已交回明日再派：成功 ${okCount} 件${failCount ? `，失败 ${failCount} 件` : ''}${pendingCount ? `，待确认 ${pendingCount} 件` : ''}。`
   emitToast(batchStatus.value, failCount || pendingCount ? 'warning' : 'info')
   batchBusy.value = false
-  await refreshQuietly('load_return')
+  if (!disposed) await refreshQuietly('load_return')
 }
 
 async function verifyBatchDeferEntry(entry: BatchDeferResultEntry) {
@@ -553,8 +589,9 @@ async function verifyBatchDeferEntry(entry: BatchDeferResultEntry) {
     const outcome = await verifyOperationReceipt<LoadReturnOperation>(
       'COURIER_LOAD_RETURN',
       entry.key,
-      '未查到已提交回执，请使用原操作标识重试。',
-      '查证回执时网络异常，可再次查证或原键重试。',
+      '未查到已提交结果，请重试。',
+      '网络异常，结果待确认，请重试。',
+      operationController.signal,
     )
     if (outcome.kind === 'unauthorized') {
       emit('sessionExpired')
@@ -563,6 +600,7 @@ async function verifyBatchDeferEntry(entry: BatchDeferResultEntry) {
     if (outcome.kind === 'committed') {
       entry.status = 'succeeded'
       entry.message = formatLoadReturnOutcome(outcome.operation.result, true)
+      refreshDeferSummary()
       const nextSelected = new Set(selectedBatchIds.value)
       nextSelected.delete(entry.parcelId)
       selectedBatchIds.value = nextSelected
@@ -587,10 +625,11 @@ async function retryBatchDeferEntry(entry: BatchDeferResultEntry) {
         tripParcelId: entry.tripParcelId,
         receivedEventId: entry.receivedEventId,
       },
-      { operationKey: entry.key, signal: AbortSignal.timeout(8000) },
+      { operationKey: entry.key, signal: AbortSignal.any([AbortSignal.timeout(8000), operationController.signal]) },
     )
     entry.status = 'succeeded'
     entry.message = formatLoadReturnOutcome(result)
+    refreshDeferSummary()
     const nextSelected = new Set(selectedBatchIds.value)
     nextSelected.delete(entry.parcelId)
     selectedBatchIds.value = nextSelected
@@ -603,6 +642,7 @@ async function retryBatchDeferEntry(entry: BatchDeferResultEntry) {
     if (isNonRetryableApiError(reason)) {
       entry.status = 'failed'
       entry.message = reason.message
+      refreshDeferSummary()
       if (reason.status === 409) await refreshQuietly('load_return')
     } else {
       entry.message = retryableFailureNote(reason)
@@ -615,7 +655,7 @@ async function retryBatchDeferEntry(entry: BatchDeferResultEntry) {
 function onOfflineSynced() {
   void runRefresh(page.value, {
     manual: false,
-    fallbackError: '离线同步已完成，但刷新当前趟次失败，请手动刷新。',
+    fallbackError: '离线同步已完成，但刷新待送列表失败，请手动刷新。',
   })
 }
 
@@ -624,20 +664,35 @@ async function submitDelivery(submission: DeliverySubmission) {
   sendingDelivery.value = true
   deliveryFeedback.value = ''
   try {
-    const result = await recordDelivery(
-      submission.parcelId,
-      submission.reason,
-      submission.key,
-      submission.signType,
-      submission.proofUrl,
-    )
+    let result: { waybillNo: string }
+    try {
+      result = await recordDelivery(
+        submission.parcelId,
+        submission.reason,
+        submission.key,
+        submission.signType,
+        submission.proofUrl,
+      )
+    } catch (first) {
+      // 网络抖动自动重试一次（同一操作键幂等），仍失败才交给配送员手动重试。
+      if (!needsDeliveryRetry(first)) throw first
+      await new Promise(resolve => setTimeout(resolve, 600))
+      if (disposed) return
+      result = await recordDelivery(
+        submission.parcelId,
+        submission.reason,
+        submission.key,
+        submission.signType,
+        submission.proofUrl,
+      )
+    }
     pendingDelivery.value = null
     failureDraft.value = null
     delete proofKeys.value[submission.parcelId]
     const signed = { SELF: '已交给收件人。', FAMILY: '已登记家人代收。', GUARD: '已登记门卫或物业代收。' }
     deliveryFeedback.value = `${result.waybillNo} ${submission.reason ? '已登记失败，待返站。' : signed[submission.signType]}`
     emitToast(deliveryFeedback.value, submission.reason ? 'warning' : 'success')
-    await loadAll()
+    if (!disposed) await loadAll()
   } catch (reason) {
     if (needsDeliveryRetry(reason)) {
       pendingDelivery.value = submission
@@ -650,7 +705,7 @@ async function submitDelivery(submission: DeliverySubmission) {
         deliveryFeedback.value = reason.message
         await runRefresh(page.value, {
           manual: false,
-          fallbackError: '刷新当前趟次失败，请手动刷新。',
+          fallbackError: '刷新待送列表失败，请手动刷新。',
         })
       } else {
         if (reason instanceof ApiError && reason.code === 'INVALID_PROOF_OWNER') delete proofKeys.value[submission.parcelId]
@@ -706,7 +761,7 @@ async function submitDeferNextDay(
   tripParcelId?: string | null,
   receivedEventId?: string | null,
 ) {
-  if (deferringParcelId.value) return
+  if (deferringParcelId.value || disposed) return
   deferringParcelId.value = parcelId
   deliveryFeedback.value = ''
   try {
@@ -718,7 +773,7 @@ async function submitDeferNextDay(
       body,
       {
         operationKey: key,
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.any([AbortSignal.timeout(8000), operationController.signal]),
       },
     )
     pendingDefer.value = null
@@ -763,7 +818,7 @@ async function submitDeferNextDay(
 
 function deferNextDay(item: TripParcelItem) {
   if (item.stage !== 'OUT_FOR_DELIVERY') return
-  if (deferringParcelId.value || pendingDefer.value || sendingDelivery.value || pendingDelivery.value) return
+  if (deferringParcelId.value || pendingDefer.value || sendingDelivery.value || pendingDelivery.value || isDeferPending(item)) return
   const targetTripId = item.tripId || trip.value?.tripId
   if (!targetTripId) return
   return submitDeferNextDay(
@@ -784,8 +839,9 @@ async function verifyPendingDefer() {
     const outcome = await verifyOperationReceipt<LoadReturnOperation>(
       'COURIER_LOAD_RETURN',
       pending.key,
-      '未查到已提交留仓回执，结果待确认，请使用原操作标识重试。',
-      '查证留仓回执时网络异常，可再次查证或使用原操作标识重试。',
+      '未查到已提交结果，请重试。',
+      '网络异常，结果待确认，请重试。',
+      operationController.signal,
     )
     if (outcome.kind === 'unauthorized') {
       emit('sessionExpired')
@@ -901,6 +957,8 @@ onMounted(() => {
   ageTimer = setInterval(() => { nowTick.value = Date.now() }, 30000)
 })
 onUnmounted(() => {
+  disposed = true
+  operationController.abort()
   stopInterceptEvents()
   activeRefreshController?.abort()
   clearInterval(ageTimer)
@@ -966,10 +1024,10 @@ function refreshQuietly(mode: 'pickup' | 'load_return' = 'pickup') {
 }
 
 async function processQueue() {
-  if (sending.value || pendingConfirmation.value || scanIntercept.value || !scanQueue.value.length) return
+  if (disposed || sending.value || pendingConfirmation.value || scanIntercept.value || !scanQueue.value.length) return
   sending.value = true
   try {
-    while (scanQueue.value.length && !pendingConfirmation.value && !scanIntercept.value) {
+    while (!disposed && scanQueue.value.length && !pendingConfirmation.value && !scanIntercept.value) {
       const scan = scanQueue.value[0]
       if (scan.mode === 'load_return') {
         const targetTripId = scan.tripId ?? trip.value?.tripId ?? null
@@ -996,10 +1054,11 @@ async function processQueue() {
             loadReturnBody,
             {
               operationKey: scan.key,
-              signal: AbortSignal.timeout(8000),
+              signal: AbortSignal.any([AbortSignal.timeout(8000), operationController.signal]),
             },
           )
         } catch (reason) {
+          if (disposed) return
           if (reason instanceof ApiError && reason.status === 401) {
             emit('sessionExpired')
             return
@@ -1028,6 +1087,7 @@ async function processQueue() {
           continue
         }
 
+        if (disposed) return
         pushHistory({
           key: scan.key,
           mode: 'load_return',
@@ -1053,9 +1113,10 @@ async function processQueue() {
       try {
         result = await postJson<PickupResult>('/staff/me/pickups', payload, {
           operationKey: scan.key,
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.any([AbortSignal.timeout(8000), operationController.signal]),
         })
       } catch (reason) {
+        if (disposed) return
         if (reason instanceof ApiError && reason.status === 401) {
           emit('sessionExpired')
           return
@@ -1084,6 +1145,7 @@ async function processQueue() {
         continue
       }
 
+      if (disposed) return
       pushHistory({
         key: scan.key,
         mode: 'pickup',
@@ -1111,8 +1173,9 @@ async function verifyPendingScan() {
     const outcome = await verifyOperationReceipt<PickupOperation | LoadReturnOperation>(
       command,
       pending.scan.key,
-      '未查到已提交回执，结果待确认，请使用原操作标识重试。',
-      '查证回执时网络异常，可再次查证或使用原操作标识重试。',
+      '未查到已提交结果，请重试。',
+      '网络异常，结果待确认，请重试。',
+      operationController.signal,
     )
     if (outcome.kind === 'unauthorized') {
       emit('sessionExpired')
@@ -1226,7 +1289,6 @@ function goToPage(nextPage: number) {
       <p class="error">
         明日再派运单 <code>{{ pendingDefer.waybillNo }}</code> 结果待确认：{{ pendingDefer.note }}
       </p>
-      <p class="op-key">原操作标识：<code>{{ pendingDefer.key }}</code></p>
       <div class="pending-actions">
         <button
           type="button"
@@ -1234,7 +1296,7 @@ function goToPage(nextPage: number) {
           :disabled="pendingDefer.verifying || !!deferringParcelId"
           @click="verifyPendingDefer"
         >
-          {{ pendingDefer.verifying ? '正在查证…' : '查证回执' }}
+          {{ pendingDefer.verifying ? '正在确认…' : '确认结果' }}
         </button>
         <button
           type="button"
@@ -1242,7 +1304,7 @@ function goToPage(nextPage: number) {
           :disabled="pendingDefer.verifying || !!deferringParcelId"
           @click="retryPendingDefer"
         >
-          原键重试
+          重试
         </button>
       </div>
     </div>
@@ -1259,7 +1321,7 @@ function goToPage(nextPage: number) {
             data-testid="scan-mode-badge"
           >
             <template v-if="scanMode === 'pickup'">领件扫码模式 · 就绪</template>
-            <template v-else-if="scanMode === 'load_return'">装车回库模式 · 复扫恢复未出库</template>
+            <template v-else-if="scanMode === 'load_return'">回库复扫 · 扫已领件恢复未出库</template>
             <template v-else>未开启扫码模式</template>
           </span>
           <div class="mode-actions">
@@ -1287,7 +1349,7 @@ function goToPage(nextPage: number) {
               :disabled="loading || !unsettledOutForDeliveryCount"
               @click="startLoadReturnScanning"
             >
-              进入回库模式
+              回库复扫
             </button>
             <button v-if="scanning" type="button" data-testid="stop-scan-btn" @click="stopScanning">退出扫码</button>
           </div>
@@ -1359,7 +1421,6 @@ function goToPage(nextPage: number) {
           {{ pendingConfirmation.scan.mode === 'load_return' ? '回库' : '领件' }}运单
           <code>{{ pendingConfirmation.scan.waybillNo }}</code> 结果待确认：{{ pendingConfirmation.note }}
         </p>
-        <p class="op-key">原操作标识：<code>{{ pendingConfirmation.scan.key }}</code></p>
         <div class="pending-actions">
           <button
             type="button"
@@ -1367,7 +1428,7 @@ function goToPage(nextPage: number) {
             :disabled="pendingConfirmation.verifying || sending"
             @click="verifyPendingScan"
           >
-            {{ pendingConfirmation.verifying ? '正在查证…' : '查证回执' }}
+            {{ pendingConfirmation.verifying ? '正在确认…' : '确认结果' }}
           </button>
           <button
             type="button"
@@ -1375,7 +1436,7 @@ function goToPage(nextPage: number) {
             :disabled="pendingConfirmation.verifying || sending"
             @click="retryPendingScan"
           >
-            原键重试
+            重试
           </button>
         </div>
       </div>
@@ -1430,8 +1491,7 @@ function goToPage(nextPage: number) {
                 </div>
                 <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
                 <p class="meta">
-                  有效期至 <time :datetime="item.validUntil">{{ stationTime.format(item.validUntil) }}</time>
-                  · 授权版本 {{ item.authorizationVersion }}
+                  可领至 <time :datetime="item.validUntil">{{ stationTime.format(item.validUntil) }}</time>
                 </p>
               </li>
           </ul>
@@ -1482,10 +1542,10 @@ function goToPage(nextPage: number) {
             <input
               type="checkbox"
               :checked="allVisibleSelected"
-              :disabled="!visibleEligibleItems.length || batchBusy || !!batchSubmission"
+              :disabled="!selectableItems.length || batchBusy || !!batchSubmission"
               @change="toggleSelectAllVisible"
             >
-            全选当前可操作（{{ visibleEligibleItems.length }} 件）
+            全选当前可操作（{{ selectableItems.length }} 件）
           </label>
           <span class="meta" data-testid="batch-selection-summary">
             已选 {{ selectedBatchIds.size }} / 上限 {{ BATCH_LIMIT }} 件
@@ -1570,24 +1630,20 @@ function goToPage(nextPage: number) {
           <div class="row-top">
             <code class="waybill">{{ entry.waybillNo }}</code>
             <span class="badge" :class="entry.status === 'succeeded' ? 'badge--green' : entry.status === 'failed' ? 'badge--red' : 'badge--orange'">
-              {{ entry.status === 'succeeded' ? '已交回明日再派' : entry.status === 'failed' ? '失败' : '结果待确认' }}
+              {{ deferBadgeLabel(entry) }}
             </span>
           </div>
           <p class="meta">{{ entry.message }}</p>
           <div v-if="entry.status === 'unconfirmed'" class="pending-actions">
             <button type="button" data-testid="batch-defer-verify-btn" :disabled="entry.verifying || batchBusy" @click="verifyBatchDeferEntry(entry)">
-              {{ entry.verifying ? '正在查证…' : '查证回执' }}
+              {{ entry.verifying ? '正在确认…' : '确认结果' }}
             </button>
             <button type="button" data-testid="batch-defer-retry-btn" :disabled="entry.verifying || batchBusy" @click="retryBatchDeferEntry(entry)">
-              原键重试
+              重试
             </button>
           </div>
         </li>
       </ul>
-      <TripPositionReport v-if="trip?.tripId" :key="'position-' + trip.tripId" :trip-id="trip.tripId"
-        @session-expired="emit('sessionExpired')" />
-      <TripStopOrderPanel v-if="hasOpenRoute && trip?.tripId" :key="trip.tripId" :trip-id="trip.tripId"
-        :trip-version="trip.version ?? '0'" @session-expired="emit('sessionExpired')" />
       <p v-if="deliveryFeedback" role="status">{{ deliveryFeedback }}</p>
       <button v-if="pendingDelivery" :disabled="sendingDelivery" @click="submitDelivery(pendingDelivery)">
         重试本次登记
@@ -1623,13 +1679,14 @@ function goToPage(nextPage: number) {
               <input
                 type="checkbox"
                 :checked="selectedBatchIds.has(item.parcelId)"
-                :disabled="!isBatchEligible(item) || batchBusy || !!batchSubmission"
+                :disabled="!isBatchEligible(item) || batchBusy || !!batchSubmission || isDeferPending(item)"
                 :aria-label="isBatchEligible(item) ? `选择 ${item.waybillNo}` : `${item.waybillNo} 不可批量操作`"
                 @change="toggleBatchItem(item)"
               >
             </label>
             <code class="waybill">{{ item.waybillNo }}</code>
             <span v-if="batchMode && !isBatchEligible(item)" class="tag">不可批量</span>
+            <span v-if="batchMode && isDeferPending(item)" class="tag" data-testid="defer-pending-tag">留仓待确认</span>
             <span v-if="item.area" class="tag">{{ item.area.name }}</span>
             <span
               v-if="group.key === 'OUT_FOR_DELIVERY' && overnightBadge(item)"
@@ -1649,35 +1706,39 @@ function goToPage(nextPage: number) {
           <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
           <p class="meta">
             接手时间 <time :datetime="item.pickedUpAt">{{ stationTime.format(item.pickedUpAt) }}</time>
-            · 有效投递尝试 {{ item.attemptCount }} 次
+            · 已尝试 {{ item.attemptCount }} 次
+            <a v-if="item.recipientPhone" class="tel-link" :href="'tel:' + item.recipientPhone" data-testid="recipient-tel">拨打收件人</a>
           </p>
           <p v-if="batchFailedByParcel[item.parcelId]" class="error" role="alert">
             批量失败：{{ batchFailedByParcel[item.parcelId] }}
           </p>
           <div v-if="!batchMode && group.key === 'OUT_FOR_DELIVERY' && item.deliveryMethod === 'HOME'" class="mode-actions">
-            <label>签收类型
-              <select v-model="signTypes[item.parcelId]" :disabled="sendingDelivery || !!pendingDelivery">
-                <option :value="undefined">本人签收</option>
-                <option value="FAMILY">家人代收</option>
-                <option value="GUARD">门卫或物业代收</option>
-              </select>
-            </label>
-            <label class="proof-upload">签收凭证（可选）
-              <input type="file" accept="image/jpeg,image/png,image/webp"
-                :disabled="sendingDelivery || !!pendingDelivery || !!uploadingProofs[item.parcelId]"
-                @change="onProofFileChange(item, $event)" />
-            </label>
-            <span v-if="uploadingProofs[item.parcelId]" class="meta">正在上传凭证…</span>
-            <span v-else-if="proofKeys[item.parcelId]" class="meta">
-              已上传凭证
-              <button type="button" class="link-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="clearProof(item.parcelId)">移除</button>
-            </span>
-            <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery || !!uploadingProofs[item.parcelId] || !!deferringParcelId || !!pendingDefer" @click="startDelivery(item, null)">{{ signTypes[item.parcelId] ? '确认代收' : '确认交给收件人' }}</button>
+            <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery || !!uploadingProofs[item.parcelId] || !!deferringParcelId || !!pendingDefer" @click="startDelivery(item, null)">{{ signTypes[item.parcelId] ? '确认代收' : '确认送达' }}</button>
             <button type="button" :disabled="sendingDelivery || !!pendingDelivery || !!deferringParcelId || !!pendingDefer"
               @click="failureDraft = { parcelId: item.parcelId, reason: '' }">登记投递失败</button>
             <button type="button" data-testid="defer-next-day-btn"
               :disabled="sendingDelivery || !!pendingDelivery || !!deferringParcelId || !!pendingDefer"
               @click="deferNextDay(item)">{{ deferringParcelId === item.parcelId ? '正在提交…' : '已交回，明日再派' }}</button>
+            <details class="sign-options">
+              <summary>代收或加凭证</summary>
+              <label>签收类型
+                <select v-model="signTypes[item.parcelId]" :disabled="sendingDelivery || !!pendingDelivery">
+                  <option :value="undefined">本人签收</option>
+                  <option value="FAMILY">家人代收</option>
+                  <option value="GUARD">门卫或物业代收</option>
+                </select>
+              </label>
+              <label class="proof-upload">签收凭证（可选）
+                <input type="file" accept="image/jpeg,image/png,image/webp"
+                  :disabled="sendingDelivery || !!pendingDelivery || !!uploadingProofs[item.parcelId]"
+                  @change="onProofFileChange(item, $event)" />
+              </label>
+              <span v-if="uploadingProofs[item.parcelId]" class="meta">正在上传凭证…</span>
+              <span v-else-if="proofKeys[item.parcelId]" class="meta">
+                已上传凭证
+                <button type="button" class="link-btn" :disabled="sendingDelivery || !!pendingDelivery" @click="clearProof(item.parcelId)">移除</button>
+              </span>
+            </details>
           </div>
           <form v-if="failureDraft?.parcelId === item.parcelId && group.key === 'OUT_FOR_DELIVERY'" class="mode-actions"
             @submit.prevent="failureDraft.reason && startDelivery(item, failureDraft.reason)">
@@ -1716,7 +1777,7 @@ function goToPage(nextPage: number) {
             <p v-if="item.homeAddress" class="address">{{ item.homeAddress }}</p>
             <p class="meta">
               接手时间 <time :datetime="item.pickedUpAt">{{ stationTime.format(item.pickedUpAt) }}</time>
-              · 有效投递尝试 {{ item.attemptCount }} 次
+              · 已尝试 {{ item.attemptCount }} 次
             </p>
           </li>
         </ul>

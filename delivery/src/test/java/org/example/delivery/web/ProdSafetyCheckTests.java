@@ -19,10 +19,7 @@ class ProdSafetyCheckTests {
                 .withProperty("management.info.env.enabled", "false")
                 .withProperty("springdoc.api-docs.enabled", "false")
                 .withProperty("springdoc.swagger-ui.enabled", "false")
-                .withProperty("delivery.ops.fault-demo-enabled", "false")
-                .withProperty("delivery.ai-support.enabled", "true")
-                .withProperty("delivery.ai-support.internal-token", "real-internal-token-987654")
-                .withProperty("delivery.ai-support.scope-secret", "real-scope-secret-987654");
+                .withProperty("delivery.ops.fault-demo-enabled", "false");
         env.setActiveProfiles("prod");
         return env;
     }
@@ -100,7 +97,7 @@ class ProdSafetyCheckTests {
     }
 
     @Test
-    void rejectsWeakDbPasswordAndPlaceholderOrBlankAiSecrets() {
+    void rejectsWeakDbPasswordAndPlaceholder() {
         var blankDb = validProdEnv().withProperty("spring.datasource.password", "");
         assertThrows(IllegalStateException.class, () -> new ProdSafetyCheck(blankDb).afterPropertiesSet());
 
@@ -109,18 +106,5 @@ class ProdSafetyCheckTests {
 
         var placeholderDb = validProdEnv().withProperty("spring.datasource.password", "replace-with-strong-db-password");
         assertThrows(IllegalStateException.class, () -> new ProdSafetyCheck(placeholderDb).afterPropertiesSet());
-
-        var internalEnv = validProdEnv().withProperty("delivery.ai-support.internal-token", "local-ai-internal-token");
-        assertThrows(IllegalStateException.class, () -> new ProdSafetyCheck(internalEnv).afterPropertiesSet());
-
-        var example = validProdEnv().withProperty("delivery.ai-support.internal-token",
-                "replace-with-a-random-internal-service-token");
-        assertThrows(IllegalStateException.class, () -> new ProdSafetyCheck(example).afterPropertiesSet());
-
-        var scopeEnv = validProdEnv().withProperty("delivery.ai-support.scope-secret", "local-ai-scope-secret");
-        assertThrows(IllegalStateException.class, () -> new ProdSafetyCheck(scopeEnv).afterPropertiesSet());
-
-        var missingScope = validProdEnv().withProperty("delivery.ai-support.scope-secret", "");
-        assertThrows(IllegalStateException.class, () -> new ProdSafetyCheck(missingScope).afterPropertiesSet());
     }
 }

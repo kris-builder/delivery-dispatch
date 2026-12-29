@@ -30,6 +30,10 @@ type ReleaseAttempt = {
   planId: string; key: string
   body: { expectedVersion: string; items: { parcelId: string; expectedParcelVersion: string }[] }
 }
+type DraftSummary = {
+  id: string; batchNumber: string; status: string; version: string; createdAt: string
+  total: number; assigned: number; pending: number
+}
 
 const time = createStationTime()
 const verified = ref(false)
@@ -44,6 +48,7 @@ const shiftId = ref('')
 const at = ref(time.toInput(new Date().toISOString()))
 const queriedAt = ref('')
 const reopenId = ref('')
+const recentDrafts = ref<DraftSummary[]>([])
 const draft = ref<Draft | null>(null)
 const workers = ref<Worker[]>([])
 const selected = ref<string[]>([])
@@ -121,7 +126,17 @@ onMounted(() => run(async () => {
   batchId.value = batches.value[0]?.id ?? ''
   ready.value = true
   await queryShifts()
+  recentDrafts.value = await requestJson<DraftSummary[]>('/staff/delivery-plans?limit=10')
 }))
+
+async function refreshRecent() {
+  recentDrafts.value = await requestJson<DraftSummary[]>('/staff/delivery-plans?limit=10')
+}
+
+function openRecent(id: string) {
+  reopenId.value = id
+  return reopenDraft()
+}
 
 function createDraft() {
   return run(async () => {
@@ -132,6 +147,7 @@ function createDraft() {
     })
     await showDraft(saved)
     status.value = '草案已保存。'
+    await refreshRecent()
   })
 }
 
@@ -140,6 +156,7 @@ function reopenDraft() {
     await showDraft(await requestJson<Draft>(`/staff/delivery-plans/${encodeURIComponent(reopenId.value)}`))
     releaseResult.value = null
     status.value = '已重新读取保存的草案。'
+    await refreshRecent()
   })
 }
 
@@ -303,11 +320,23 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
       </section>
 
       <section v-if="verified" class="panel" aria-labelledby="reopen-title">
-        <h2 id="reopen-title">重新打开</h2>
-        <form @submit.prevent="reopenDraft">
-          <label>草案编号 <input v-model.trim="reopenId" inputmode="numeric" pattern="[1-9][0-9]*" placeholder="例如 1…" required></label>
-          <button type="submit" :disabled="editingDisabled">查草案</button>
-        </form>
+        <h2 id="reopen-title">最近草案</h2>
+        <ul v-if="recentDrafts.length" class="recent-drafts">
+          <li v-for="d in recentDrafts" :key="d.id">
+            <button type="button" :disabled="editingDisabled" @click="openRecent(d.id)">
+              <strong>#{{ d.id }} · {{ d.batchNumber }}</strong>
+              <span class="muted">{{ time.format(d.createdAt) }} · 总 {{ d.total }} / 已拟派 {{ d.assigned }} / 待安排 {{ d.pending }}</span>
+            </button>
+          </li>
+        </ul>
+        <p v-else class="empty-note">本网点暂无保存的草案。</p>
+        <details class="reopen-manual">
+          <summary>按编号打开</summary>
+          <form @submit.prevent="reopenDraft">
+            <label>草案编号 <input v-model.trim="reopenId" inputmode="numeric" pattern="[1-9][0-9]*" placeholder="例如 1…" required></label>
+            <button type="submit" :disabled="editingDisabled">查草案</button>
+          </form>
+        </details>
       </section>
     </div>
 
@@ -346,13 +375,13 @@ function submitAdjustment(action: { workerId: string } | { action: 'HOLD' }) {
           </button>
         </div>
         <table>
-          <thead><tr><th scope="col">选择</th><th scope="col">运单号</th><th scope="col">包裹版本</th><th scope="col">拟领件人</th><th scope="col">草案状态</th></tr></thead>
+          <thead><tr><th scope="col">选择</th><th scope="col">运单号</th><th scope="col">拟领件人</th><th scope="col">草案状态</th></tr></thead>
           <tbody><tr v-for="item in group.items" :key="item.parcelId">
             <td>
               <input v-if="group.areaId && !item.released" v-model="selected" type="checkbox" :value="item.parcelId"
                 :aria-label="`选择运单 ${item.waybillNo}`" :disabled="editingDisabled">
             </td>
-            <td><code>{{ item.waybillNo }}</code></td><td>{{ item.parcelVersion }}</td><td>{{ item.proposedWorkerName ?? '—' }}</td>
+            <td><code>{{ item.waybillNo }}</code></td><td>{{ item.proposedWorkerName ?? '—' }}</td>
             <td v-if="item.released"><span class="badge badge--green">已发布</span></td>
             <td v-else-if="item.pendingReason"><span class="badge badge--orange">{{ pendingLabels[item.pendingReason] ?? item.pendingReason }}</span></td>
             <td v-else><span class="badge badge--blue">{{ item.hasAgreementSnapshot ? '已拟派' : '需重新生成草案后发布' }}</span></td>
@@ -481,4 +510,15 @@ input[type='checkbox'] { width: 18px; min-height: 18px; }
 }
 .release-banner ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
 .release-banner code { font-weight: 600; }
+.recent-drafts { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.recent-drafts button {
+  width: 100%; display: grid; gap: 2px; text-align: start; padding: 8px 12px;
+  border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-surface-2);
+  font: inherit; cursor: pointer;
+}
+.recent-drafts button:hover:not(:disabled) { border-color: var(--c-brand); }
+.recent-drafts .muted { font-size: 12px; }
+.reopen-manual { margin-top: 10px; }
+.reopen-manual summary { cursor: pointer; font-size: 13px; color: var(--c-muted); }
+.reopen-manual form { margin-top: 8px; }
 </style>

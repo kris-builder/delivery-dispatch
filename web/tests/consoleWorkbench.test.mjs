@@ -10,8 +10,8 @@ const { DISPLAY_STATES, displayMeta, eventTitle, holderLabel, sortRows,
   listStaffParcels, getStaffParcel, actorLabel } = loadModule('parcelBoard', { './api': api })
 
 const recipientApi = loadModule('recipientApi', { './api': api })
-const { getRecipientPickupCode, putRecipientPreference } = recipientApi
-const { batchStaffEstimates, deliveryProofLink } = loadModule('etaApi', { './api': api })
+const { getRecipientPickupCode } = recipientApi
+const { batchStaffOutcomes } = loadModule('deliveryOutcomeApi', { './api': api })
 
 function loadModule(name, dependencies = {}) {
   return evaluate(readFileSync(new URL(`../src/${name}.ts`, import.meta.url), 'utf8'), dependencies)
@@ -200,22 +200,20 @@ test('运单工作台使用服务端分页并显示真实字段', () => {
   assert.match(template, /下一页/)
 })
 
-test('员工分页、精确查件及批量估时使用不同的请求契约', async t => {
+test('员工分页、精确查件及批量实际交付使用不同的请求契约', async t => {
   const parcel = {
     parcelId: '7', waybillNo: '000007', status: 'RECEIVED',
     recipientName: '测试收件人', maskedPhone: '100****0037', address: '测试路 12 号',
     events: [{ type: 'COURIER_PICKED_UP', actorName: '陈**', actorRole: 'NETWORK_COURIER' }],
-    estimate: { availabilityStatus: 'AVAILABLE', etaFrom: '2026-12-08T18:00:00+08:00',
-      etaUntil: '2026-12-08T18:30:00+08:00' },
   }
   const page = { items: [parcel], page: 2, pageSize: 20, total: 21 }
-  const batch = { items: { '7': { ...parcel.estimate, parcelStage: 'OUT_FOR_DELIVERY', actualDelivery: null } } }
+  const batch = { items: { '7': { parcelStage: 'OUT_FOR_DELIVERY', actualDelivery: null } } }
   const fetch = t.mock.method(globalThis, 'fetch', async (path, options) => {
     const url = new URL(path, 'http://test.local')
     assert.equal(options.credentials, 'same-origin')
     if (url.pathname.endsWith('/auth/csrf')) return json({ headerName: 'X-XSRF-TOKEN', token: 'csrf' })
-    if (url.pathname.endsWith('route-estimates:batch')) {
-      assert.equal(url.pathname, '/api/v1/staff/route-estimates:batch')
+    if (url.pathname.endsWith('delivery-outcomes:batch')) {
+      assert.equal(url.pathname, '/api/v1/staff/delivery-outcomes:batch')
       assert.equal(options.method, 'POST')
       assert.equal(options.headers.get('X-XSRF-TOKEN'), 'csrf')
       assert.deepEqual(JSON.parse(options.body), { parcelIds: ['7'] })
@@ -238,33 +236,23 @@ test('员工分页、精确查件及批量估时使用不同的请求契约', as
   }, signal), page)
   assert.equal(fetch.mock.calls[0].arguments[1].signal, signal)
   assert.deepEqual(await getStaffParcel('000007'), parcel)
-  assert.deepEqual(await batchStaffEstimates(['7']), batch)
+  assert.deepEqual(await batchStaffOutcomes(['7']), batch)
   assert.equal(fetch.mock.callCount(), 4)
 })
 
-test('收件人取件码保留前导零，409 和结构化偏好经现有 HTTP/CSRF 契约处理', async t => {
+test('收件人取件码保留前导零，409 经现有 HTTP/CSRF 契约处理', async t => {
   const pickup = { parcelId: '7', waybillNo: '000007', pickupCode: '000031',
     stationName: '东驿站', stationAddress: '测试路 12 号', readyAt: '2026-12-08T18:00:00+08:00' }
-  const preference = { parcelId: '7', homeOnly: false, timeWindow: '18:00-21:00',
-    leaveAtDoor: true, contactPreference: 'SMS_ONLY' }
   let ready = true
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     assert.equal(options.credentials, 'same-origin')
     if (path === '/api/v1/auth/csrf') return json({ headerName: 'X-XSRF-TOKEN', token: 'csrf' })
-    if (path === '/api/v1/me/parcels/7/pickup-code') {
-      return ready ? json(pickup) : json({ code: 'PICKUP_CODE_UNAVAILABLE' }, 409)
-    }
-    assert.equal(path, '/api/v1/recipient/preferences')
-    assert.equal(options.method, 'PUT')
-    assert.equal(options.headers.get('X-XSRF-TOKEN'), 'csrf')
-    const body = JSON.parse(options.body)
-    assert.deepEqual(body, preference)
-    return json(body)
+    assert.equal(path, '/api/v1/me/parcels/7/pickup-code')
+    return ready ? json(pickup) : json({ code: 'PICKUP_CODE_UNAVAILABLE' }, 409)
   })
   assert.deepEqual(await getRecipientPickupCode('7'), pickup)
   ready = false
   await assert.rejects(getRecipientPickupCode('7'), { status: 409, code: 'PICKUP_CODE_UNAVAILABLE' })
-  assert.deepEqual(await putRecipientPreference(preference), preference)
 })
 
 test('包裹详情渲染已授权的真实信息、取件码及人工核验分支', async () => {
@@ -272,64 +260,60 @@ test('包裹详情渲染已授权的真实信息、取件码及人工核验分�
   const pickupFact = { eventType: 'STATION_PICKUP_READY', label: '驿站已备好',
     occurredAt: readyAt, actorName: '徐**', actorRole: 'PICKUP_STATION_SORTER' }
   const state = {
-    recipientSubtitle: '我的包裹', loading: false, busy: false, chatOpen: false, error: '',
-    savingPreference: false, homeOnly: true, leaveAtDoor: true, customTimeWindow: '',
-    timeWindow: '18:00-21:00', contactPreference: 'SMS_ONLY', etaFailed: false,
-    closeParcel() {}, savePreference() {},
+    recipientSubtitle: '我的包裹', loading: false, busy: false, error: '',
+    contact: { contactName: '江岸网点', businessPhone: '027-12345678' },
+    closeParcel() {},
     session: { type: 'RECIPIENT' }, detail: { parcelId: '7', waybillNo: '000007',
       recipientName: '测试收件人', maskedPhone: '100****0037', address: '测试路 12 号',
-      timeline: [pickupFact] },
+      homeOnly: true, timeline: [pickupFact] },
     heroEvent: pickupFact, stepper: [], pickupFact, pickupLoading: false,
     visiblePickup: { pickupCode: '000031', stationName: '东驿站', readyAt },
-    timelineDesc: [pickupFact], actorLabel, timeWindows: [{ value: '18:00-21:00', label: '晚间' }],
+    timelineDesc: [pickupFact], actorLabel,
     classifyFromEventType: () => ({ tone: 'blue', label: '待取件' }),
     nodeTitle: event => event.label, formatBeijingTime: value => value,
   }
   const Shell = { inheritAttrs: false, render() { return this.$slots.default() } }
   const Empty = { render: () => null }
-  const components = { PhoneShell: Shell, EtaPanel: Empty, ToastHost: Empty, TechDetails: Shell, AiChatPanel: Empty }
+  const components = { PhoneShell: Shell, DeliveryOutcomePanel: Empty, ToastHost: Empty, TechDetails: Shell }
   const readyHtml = await renderTemplate('RecipientPage.vue', state, components)
   assert.doesNotMatch(readyHtml, /parcelId：|技术详情（调试）/)
   for (const expected of ['000031', '复制取件码', '测试收件人', '100****0037', '测试路 12 号', '驿站分拣员 徐**']) {
     assert.ok(readyHtml.includes(expected), expected)
   }
-  assert.match(readyHtml, /<option value="SMS_ONLY">短信通知<\/option>/)
-  assert.match(readyHtml, /<option value="18:00-21:00">晚间<\/option>/)
-  assert.match(readyHtml, /<input[^>]*type="checkbox"[^>]*checked/)
+  assert.match(readyHtml, /必须送货上门/)
+  assert.match(readyHtml, /当前要求/)
+  assert.doesNotMatch(readyHtml, /保存送货要求|允许驿站或柜自取/)
+  assert.match(readyHtml, /联系 江岸网点：027-12345678/)
+  assert.match(readyHtml, /href="tel:027-12345678"/)
+  assert.doesNotMatch(readyHtml, /node-raw|UTC\+08:00|配送时间|联系偏好|允许放门口/)
   const fallbackHtml = await renderTemplate('RecipientPage.vue', { ...state, visiblePickup: null }, components)
   assert.match(fallbackHtml, /出示运单号与收件手机号/)
   assert.match(fallbackHtml, /复制运单号/)
   assert.doesNotMatch(fallbackHtml, /000031|复制取件码/)
 })
 
-test('收件页按履约状态加载取件码并用服务端保存结果回显偏好', async t => {
+test('收件页按履约状态加载取件码并只读回显送货要求', async t => {
   const parcelBoard = loadModule('parcelBoard', { './api': api })
   const scope = vue.effectScope()
   t.after(() => scope.stop())
   const panel = scope.run(() => setupPanel('RecipientPage.vue', {
     vue: { ...vue, onMounted: () => {} }, './api': api, './parcelBoard': parcelBoard,
-    './etaApi': { startEtaRefresh: () => () => {} }, './demoData': {}, './toast': { notify() {} },
-    './EtaPanel.vue': {}, './ToastHost.vue': {}, './PhoneShell.vue': {}, './AiChatPanel.vue': {},
+    './deliveryOutcomeApi': { startOutcomeRefresh: () => () => {} }, './demoData': {}, './toast': { notify() {} },
+    './DeliveryOutcomePanel.vue': {}, './ToastHost.vue': {}, './PhoneShell.vue': {},
     './TechDetails.vue': {}, './recipientApi': recipientApi,
   }))
   const readyEvent = { eventType: 'STATION_PICKUP_READY', occurredAt: '2026-12-08T18:00:00+08:00' }
   const parcel = {
     parcelId: '7', waybillNo: '000007', timeline: [readyEvent], homeOnly: false,
-    preferenceTimeWindow: '09:00-12:00', preferenceContactMode: 'CALL_BEFORE', preferenceLeaveAtDoor: false,
+    businessContact: { contactName: '江岸网点', businessPhone: '027-12345678' },
   }
-  const write = { parcelId: '7', homeOnly: true, timeWindow: '18:00-21:00',
-    leaveAtDoor: true, contactPreference: 'SMS_ONLY' }
   let pickupRequests = 0
-  t.mock.method(globalThis, 'fetch', async (path, options) => {
+  t.mock.method(globalThis, 'fetch', async (path) => {
     if (path === '/api/v1/me/parcels/7/pickup-code') {
       pickupRequests++
       return json({ code: 'PICKUP_CODE_UNAVAILABLE' }, 409)
     }
     if (path === '/api/v1/auth/csrf') return json({ headerName: 'X-XSRF-TOKEN', token: 'csrf' })
-    if (path === '/api/v1/recipient/preferences') {
-      assert.deepEqual(JSON.parse(options.body), write)
-      return json({ ...write, timeWindow: '14:00-18:00' })
-    }
     assert.equal(path, '/api/v1/me/parcels/7')
     return json(parcel)
   })
@@ -338,17 +322,8 @@ test('收件页按履约状态加载取件码并用服务端保存结果回显�
   assert.equal(pickupRequests, 1)
   assert.equal(panel.pickupLoading.value, false)
   assert.equal(panel.visiblePickup.value, null)
-  assert.equal(panel.timeWindow.value, '09:00-12:00')
-  assert.equal(panel.contactPreference.value, 'CALL_BEFORE')
-  panel.homeOnly.value = true
-  panel.timeWindow.value = '18:00-21:00'
-  panel.leaveAtDoor.value = true
-  panel.contactPreference.value = 'SMS_ONLY'
-  await panel.savePreference()
-  assert.equal(panel.detail.value.preferenceLeaveAtDoor, true)
-  assert.equal(panel.detail.value.preferenceContactMode, 'SMS_ONLY')
-  assert.equal(panel.timeWindow.value, '14:00-18:00')
-  assert.equal(pickupRequests, 1)
+  assert.equal(panel.detail.value.homeOnly, false)
+  assert.equal(panel.contact.value.businessPhone, '027-12345678')
   parcel.timeline = [{ ...readyEvent, eventType: 'STATION_PICKED_UP' }]
   await panel.openParcel('7')
   assert.equal(pickupRequests, 1)
@@ -357,11 +332,21 @@ test('收件页按履约状态加载取件码并用服务端保存结果回显�
 test('签收凭证使用实际交付字段，只渲染可导航的 HTTP 链接', async () => {
   const actual = { deliveredAt: '2026-12-08T18:00:00+08:00', kind: 'DELIVERED_TO_RECIPIENT',
     destination: null, proofUrl: '/demo-proof/signoff-sample' }
-  const state = { actual, proofLink: deliveryProofLink(actual.proofUrl), format: value => value }
-  assert.match(await renderTemplate('EtaPanel.vue', state), /href="\/demo-proof\/signoff-sample"[^>]*>查看签收凭证/)
+  const stationTime = loadModule('stationTime')
+  const panel = setupPanel('DeliveryOutcomePanel.vue', {
+    vue: { ...vue, onBeforeUnmount: () => {} },
+    './deliveryOutcomeApi': {
+      staffOutcome: () => new Promise(() => {}),
+      startOutcomeRefresh: () => () => {},
+      deliveryProofLink: id => `/api/v1/staff/parcels/${id}/proof`,
+    },
+    './stationTime': stationTime,
+  }, { parcelId: '7', actualDelivery: actual })
+  const state = { ...panel, parcelId: '7', refreshable: false }
+  assert.match(await renderTemplate('DeliveryOutcomePanel.vue', state), /href="\/demo-proof\/signoff-sample"[^>]*>查看签收凭证/)
   for (const value of [null, 'javascript:alert(1)', '//example.com/proof', '/\\example.com/proof', '/\t/example.com/proof']) {
-    assert.equal(deliveryProofLink(value), null)
-    assert.doesNotMatch(await renderTemplate('EtaPanel.vue', { ...state, proofLink: deliveryProofLink(value) }), /查看签收凭证/)
+    panel.outcome.value = { ...actual, proofUrl: value }
+    assert.doesNotMatch(await renderTemplate('DeliveryOutcomePanel.vue', state), /查看签收凭证/)
   }
 })
 
@@ -398,13 +383,12 @@ test('驿站核销保留原运单扫码请求，选填取件码时保留前导�
   ])
 })
 
-test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t => {
+test('运单台请求翻页并防止过期筛选响应覆盖当前结果', async t => {
   const { createStationTime } = loadModule('stationTime')
   const parcelBoard = loadModule('parcelBoard', { './api': api })
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
     './api': api, './StaffParcelDetail.vue': {}, './SettlementLedgerPanel.vue': {},
-    './etaApi': { batchStaffEstimates },
     './stationTime': { createStationTime }, './parcelBoard': parcelBoard,
   })
   const latestAt = '2026-12-08T18:00:00+08:00'
@@ -413,8 +397,6 @@ test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t
     displayState: 'OUT_FOR_DELIVERY', holder: { kind: 'WORKER', name: '当前配送员' },
     recipientName: '测试收件人', maskedPhone: '100****0037', address: '测试路 12 号',
     events: [{ type: 'SOMETHING_NEW', occurredAt: latestAt, actorName: '陈**', actorRole: 'NETWORK_COURIER' }],
-    estimate: { availabilityStatus: 'AVAILABLE', etaFrom: latestAt,
-      etaUntil: '2026-12-08T18:30:00+08:00' },
   }
   let oldRequest
   const fetch = t.mock.method(globalThis, 'fetch', async (path, options) => {
@@ -437,7 +419,6 @@ test('运单台请求翻页并防止过期筛选响应覆盖内嵌 ETA', async t
   assert.equal(row.parcel.recipientName, '测试收件人')
   assert.equal(row.stageLabel, '派送中')
   assert.equal(row.latestTitle, 'SOMETHING_NEW')
-  assert.match(panel.etaLabel(row), /18:00.*18:30/)
   await panel.openDetail(row)
   assert.equal(panel.detail.value.parcel.events[0].actorName, '陈**')
   assert.equal(panel.detailView.value, 'tracking')
@@ -565,7 +546,6 @@ test('指标下钻沿用服务器返回的业务日，查询失败不渲染空�
   const panel = setupPanel('ParcelBoardPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
     './api': api, './StaffParcelDetail.vue': {}, './SettlementLedgerPanel.vue': {},
-    './etaApi': { batchStaffEstimates },
     './stationTime': loadModule('stationTime'), './parcelBoard': loadModule('parcelBoard', { './api': api }),
   }, { initialFilter: { activity: 'DELIVERED', businessDate: '2026-12-11' } })
   const fetch = t.mock.method(globalThis, 'fetch', async () => json({ detail: '运单查询超时' }, 503))

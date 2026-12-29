@@ -231,6 +231,9 @@ class CourierLoadReturnHttpTests {
                             "tripParcelId", p2.path("tripParcelId").asText(),
                             "receivedEventId", p2.path("receivedEventId").asText()),
                     chen.csrf(), "lr-stale-diff-key-after-repick")).path("code").asText());
+            // 同趟已有两条领件明细（回库后再领）时，无明细标识的新键回库被拒绝，绝不默认退最新领件。
+            assertEquals("PARCEL_STATE_CONFLICT", expect(409, chen.post(loadReturnPath(tripId),
+                    Map.of("waybillNo", "000726060002"), chen.csrf(), "lr-no-id-after-repick")).path("code").asText());
             assertLoadReturnDelta(countsBefore, 1, 1);
             assertEquals(snapshotAfterRepick, parcelCustodySnapshot("000726060002"));
 

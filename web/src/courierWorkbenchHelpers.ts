@@ -50,6 +50,7 @@ export interface TripParcelItem {
   attemptCount: number
   outcome: string | null
   signType: 'SELF' | 'FAMILY' | 'GUARD' | null
+  recipientPhone?: string | null
 }
 
 export interface TripDetail {
@@ -220,29 +221,39 @@ export async function verifyOperationReceipt<T>(
   key: string,
   notFoundNote: string,
   networkNote: string,
+  signal?: AbortSignal,
 ): Promise<VerifyReceiptOutcome<T>> {
-  try {
-    const operation = await requestJson<T>(
-      `/operations/${command}/${encodeURIComponent(key)}`,
-      { signal: AbortSignal.timeout(8000) },
-    )
-    return { kind: 'committed', operation }
-  } catch (reason) {
-    if (reason instanceof ApiError && reason.status === 401) {
-      return { kind: 'unauthorized' }
+  // 网络抖动时自动重试查证（同一操作键幂等），避免让配送员手工反复点「查证」。
+  for (let attempt = 0; ; attempt += 1) {
+    if (signal?.aborted) return { kind: 'unverified', note: networkNote }
+    try {
+      const operation = await requestJson<T>(
+        `/operations/${command}/${encodeURIComponent(key)}`,
+        { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000) },
+      )
+      return { kind: 'committed', operation }
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) {
+        return { kind: 'unauthorized' }
+      }
+      if (reason instanceof ApiError && reason.status === 404) {
+        return { kind: 'unverified', note: notFoundNote }
+      }
+      if (reason instanceof ApiError) {
+        return { kind: 'unverified', note: reason.message }
+      }
+      if (signal?.aborted) return { kind: 'unverified', note: networkNote }
+      if (attempt < 2) {
+        await new Promise(resolve => setTimeout(resolve, 700 * (attempt + 1)))
+        continue
+      }
+      return { kind: 'unverified', note: networkNote }
     }
-    if (reason instanceof ApiError && reason.status === 404) {
-      return { kind: 'unverified', note: notFoundNote }
-    }
-    if (reason instanceof ApiError) {
-      return { kind: 'unverified', note: reason.message }
-    }
-    return { kind: 'unverified', note: networkNote }
   }
 }
 
 export function formatPickupOutcome(result: PickupResult, verified = false): string {
-  const prefix = verified ? '已查证生效 · ' : ''
+  const prefix = verified ? '已确认 · ' : ''
   if (result.status === 'ALREADY_PICKED_UP') {
     return `${prefix}已在派送清单（重复扫码未重复计件）`
   }
@@ -250,17 +261,29 @@ export function formatPickupOutcome(result: PickupResult, verified = false): str
 }
 
 export function formatLoadReturnOutcome(result: LoadReturnResult, verified = false): string {
-  const prefix = verified ? '已查证生效 · ' : ''
-  if (result.reasonCode === 'DEFER_NEXT_DAY') {
-    if (result.status === 'ALREADY_LOAD_RETURNED') {
-      return `${prefix}已标记明日再派（重复提交未重复扣减）`
-    }
-    return `${prefix}已交回，明日再派 · 实物已回交网点`
+  const prefix = verified ? '已确认 · ' : ''
+  // 授权已撤销（如拦截/退款）时不能再承诺复领或明日再派，统一交由网点处理。
+  if (result.authorizationStatus === 'REVOKED') {
+    return `${prefix}已回交网点 · 授权已撤销，需网点处理后才能再领`
   }
-  if (result.status === 'ALREADY_LOAD_RETURNED') {
+  const duplicate = result.status === 'ALREADY_LOAD_RETURNED'
+  if (result.reasonCode === 'DEFER_NEXT_DAY') {
+    // 留仓的 authorizationRestored 恒为 false，须以有效授权（ACTIVE）且给出最早再领日为准；
+    // 重复回执无法确认本人资格（ACTIVE 可能已改派他人），一律中性提示，不承诺明日再派。
+    if (!duplicate && result.authorizationStatus === 'ACTIVE' && result.earliestPickupDate) {
+      return `${prefix}已交回，明日再派 · 最早 ${result.earliestPickupDate} 可领`
+    }
+    return `${prefix}已交回网点 · 待网点处理${duplicate ? '（重复提交未重复扣减）' : ''}`
+  }
+  if (duplicate) {
+    // 重复回库 restored 恒 false，ACTIVE 可能已改派他人，缺本人资格依据时不承诺当天可再领。
     return `${prefix}已回库（未出库 · 重复复扫未重复扣减）`
   }
-  return `${prefix}装车回库成功 · 当天可再领`
+  // 普通回库仅在确认恢复本人资格（authorizationRestored）时承诺当天可再领，USED/未恢复一律待网点处理。
+  if (result.authorizationRestored === true) {
+    return `${prefix}装车回库成功 · 当天可再领`
+  }
+  return `${prefix}已交回网点 · 待网点处理`
 }
 
 export function beijingDateKey(isoOrMs: string | number): string {

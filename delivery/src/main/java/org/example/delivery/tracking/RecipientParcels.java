@@ -10,7 +10,7 @@ import java.util.Optional;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 
-import org.example.delivery.eta.RouteEstimates;
+import org.example.delivery.fulfillment.DeliveryOutcomes;
 import org.example.delivery.fulfillment.DeliveryProofService;
 import org.example.delivery.fulfillment.ParcelReadFields;
 import org.example.delivery.fulfillment.StationPickupCodes;
@@ -52,18 +52,18 @@ class RecipientParcels {
 
     private final JdbcClient jdbc;
 
-    private final RouteEstimates estimates;
+    private final DeliveryOutcomes outcomes;
 
     private final ReadCache cache;
     private final StationPickupCodes codes;
     private final DeliveryProofService proofs;
 
-    RecipientParcels(JdbcClient jdbc, RouteEstimates estimates, ReadCache cache, StationPickupCodes codes,
+    RecipientParcels(JdbcClient jdbc, DeliveryOutcomes outcomes, ReadCache cache, StationPickupCodes codes,
                      DeliveryProofService proofs) {
         this.proofs = proofs;
         this.cache = cache;
         this.jdbc = jdbc;
-        this.estimates = estimates;
+        this.outcomes = outcomes;
         this.codes = codes;
     }
 
@@ -105,17 +105,14 @@ class RecipientParcels {
         // Probe the recipient's phone/id index for both misses, before reading any event or agreement.
         var parcel = ownedQuery("""
                 SELECT p.id, p.waybill_no, p.stage, p.preference_home_only, p.version,
-                       p.recipient_name, p.recipient_phone, p.preference_time_window,
-                       p.preference_leave_at_door, p.preference_contact_mode,
+                       p.recipient_name, p.recipient_phone,
                 """ + ParcelReadFields.ADDRESS + """
                 FROM parcel p FORCE INDEX (ix_parcel_recipient_phone)
                 WHERE p.id = :id AND
                 """ + OWN_PHONE, phone).param("id", parcelId)
                 .query((row, index) -> new Parcel(row.getString("id"), row.getString("waybill_no"), row.getString("stage"),
                         row.getBoolean("preference_home_only"), row.getLong("version"), row.getString("recipient_name"),
-                        ParcelReadFields.maskedPhone(row.getString("recipient_phone")), row.getString("parcel_address"),
-                        row.getString("preference_time_window"), row.getBoolean("preference_leave_at_door"),
-                        row.getString("preference_contact_mode"))).optional();
+                        ParcelReadFields.maskedPhone(row.getString("recipient_phone")), row.getString("parcel_address"))).optional();
         if (parcel.isEmpty()) {
             return Optional.empty();
         }
@@ -124,13 +121,12 @@ class RecipientParcels {
                 new TypeReference<TrackingProjection>() {}, () -> loadProjection(parcelId),
                 data -> data.timeline().isEmpty());
         return projection.map(data -> new Detail(owned.id(), owned.waybillNo(), data.method(), data.timeline(),
-                estimates.recipientEstimate(parcelId, owned.stage()), recipientDelivery(parcelId, owned.stage()),
-                owned.homeOnly(), owned.recipientName(), owned.maskedPhone(), owned.address(),
-                owned.timeWindow(), owned.leaveAtDoor(), owned.contactMode()));
+                recipientDelivery(parcelId, owned.stage()),
+                owned.homeOnly(), owned.recipientName(), owned.maskedPhone(), owned.address(), null));
     }
 
-    private RouteEstimates.ActualDelivery recipientDelivery(long id, String stage) {
-        var actual = estimates.actualDelivery(id, stage);
+    private DeliveryOutcomes.ActualDelivery recipientDelivery(long id, String stage) {
+        var actual = outcomes.actualDelivery(id, stage);
         if (actual == null || !proofs.isDownloadable(id, actual.proofKey())) return actual;
         return actual.withProofLink("/api/v1/me/parcels/" + id + "/proof");
     }
@@ -174,41 +170,6 @@ class RecipientParcels {
                 HttpStatus.CONFLICT, "PICKUP_CODE_UNAVAILABLE", "当前运单没有可用的取件码。")));
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Optional<PreferenceView> updatePreference(String phone, long parcelId, PreferenceUpdate input) {
-        var owned = ownedQuery("""
-                SELECT p.id FROM parcel p FORCE INDEX (ix_parcel_recipient_phone)
-                WHERE p.id = :id AND
-                """ + OWN_WITH_FULFILLMENT, phone).param("id", parcelId).query(Long.class).optional();
-        if (owned.isEmpty()) {
-            return Optional.empty();
-        }
-        // Recheck under the primary row lock used by inbound writes and transfer publication.
-        var locked = ownedQuery("""
-                SELECT p.id FROM parcel p FORCE INDEX (PRIMARY) WHERE p.id = :id AND
-                """ + OWN_WITH_FULFILLMENT + " FOR UPDATE", phone).param("id", parcelId)
-                .query(Long.class).optional();
-        if (locked.isEmpty()) {
-            return Optional.empty();
-        }
-        jdbc.sql("""
-                UPDATE parcel SET preference_home_only = :homeOnly,
-                    preference_time_window = IF(:setTimeWindow, :timeWindow, preference_time_window),
-                    preference_leave_at_door = COALESCE(:leaveAtDoor, preference_leave_at_door),
-                    preference_contact_mode = IF(:setContact, :contact, preference_contact_mode)
-                WHERE id = :id
-                """).param("id", parcelId).param("homeOnly", input.homeOnly())
-                .param("setTimeWindow", input.setTimeWindow()).param("timeWindow", input.timeWindow())
-                .param("leaveAtDoor", input.leaveAtDoor())
-                .param("setContact", input.setContactPreference()).param("contact", input.contactPreference()).update();
-        return jdbc.sql("""
-                SELECT id, preference_home_only, preference_time_window, preference_leave_at_door, preference_contact_mode
-                FROM parcel WHERE id = :id
-                """).param("id", parcelId).query((row, index) -> new PreferenceView(row.getString("id"),
-                        row.getBoolean("preference_home_only"), row.getString("preference_time_window"),
-                        row.getBoolean("preference_leave_at_door"), row.getString("preference_contact_mode"))).optional();
-    }
-
     private JdbcClient.StatementSpec ownedQuery(String sql, String phone) {
         // Older manifests may store the same verified mainland number without the +86 prefix.
         return jdbc.sql(sql).param("phone", phone).param("localPhone", phone.substring(3));
@@ -235,8 +196,7 @@ class RecipientParcels {
     }
 
     private record Parcel(String id, String waybillNo, String stage, boolean homeOnly, long version,
-                          String recipientName, String maskedPhone, String address, String timeWindow,
-                          boolean leaveAtDoor, String contactMode) {}
+                          String recipientName, String maskedPhone, String address) {}
     private record TrackingProjection(String method, List<Event> timeline) {}
     private record Agreement(String method) {}
     record Summary(String parcelId, String waybillNo, Event latestEvent) {}
@@ -246,11 +206,7 @@ class RecipientParcels {
                  @JsonInclude(JsonInclude.Include.ALWAYS) String actorRole) {}
     record Page(List<Summary> items, int page, int pageSize, long total) {}
     record Detail(String parcelId, String waybillNo, String agreedMethod, List<Event> timeline,
-                  RouteEstimates.EstimateView eta, RouteEstimates.ActualDelivery actualDelivery, boolean homeOnly,
-                  String recipientName, String maskedPhone, String address, String preferenceTimeWindow,
-                  boolean preferenceLeaveAtDoor, String preferenceContactMode) {}
-    record PreferenceUpdate(boolean homeOnly, boolean setTimeWindow, String timeWindow, Boolean leaveAtDoor,
-                            boolean setContactPreference, String contactPreference) {}
-    record PreferenceView(String parcelId, boolean homeOnly, String timeWindow, boolean leaveAtDoor,
-                          String contactPreference) {}
+                  DeliveryOutcomes.ActualDelivery actualDelivery, boolean homeOnly,
+                  String recipientName, String maskedPhone, String address,
+                  RecipientBusinessContacts.BusinessContact businessContact) {}
 }

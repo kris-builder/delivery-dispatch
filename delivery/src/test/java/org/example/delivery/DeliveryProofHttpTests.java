@@ -144,14 +144,14 @@ class DeliveryProofHttpTests {
             expect(200, clientA.post("/staff/parcels/" + parcelA + "/delivery-results",
                     Map.of("signType", "SELF", "proofUrl", objectKey), clientA.csrf(), "del-proof-" + waybillA));
 
-            // Staff single & batch route-estimate expose staff proof download URL; staff can download inline or attachment.
-            var staffEstimate = expect(200, dispatcher.get("/staff/parcels/" + parcelA + "/route-estimate"));
+            // Staff single & batch delivery-outcome expose staff proof download URL; staff can download inline or attachment.
+            var staffOutcome = expect(200, dispatcher.get("/staff/parcels/" + parcelA + "/delivery-outcome"));
             assertEquals("/api/v1/staff/parcels/" + parcelA + "/proof",
-                    staffEstimate.path("actualDelivery").path("proofUrl").asText());
-            var batchEstimate = expect(200, dispatcher.post("/staff/route-estimates:batch",
+                    staffOutcome.path("actualDelivery").path("proofUrl").asText());
+            var batchOutcome = expect(200, dispatcher.post("/staff/delivery-outcomes:batch",
                     Map.of("parcelIds", java.util.List.of(Long.toString(parcelA))), dispatcher.csrf()));
             assertEquals("/api/v1/staff/parcels/" + parcelA + "/proof",
-                    batchEstimate.path("items").path(Long.toString(parcelA)).path("actualDelivery").path("proofUrl").asText());
+                    batchOutcome.path("items").path(Long.toString(parcelA)).path("actualDelivery").path("proofUrl").asText());
             var staffDownload = getBytes(dispatcher, "/staff/parcels/" + parcelA + "/proof");
             assertEquals(200, staffDownload.statusCode());
             assertEquals("image/png", staffDownload.headers().firstValue("Content-Type").orElseThrow());
@@ -367,8 +367,8 @@ class DeliveryProofHttpTests {
                 WHERE s.unit_id=:n AND m.worker_id=:w ORDER BY s.id DESC LIMIT 1
                 """).param("n", network).param("w", worker).query(Long.class).single();
         long trip = insert(jdbc.sql("""
-                INSERT INTO delivery_trip (origin_unit_id, shift_id, worker_id, status, opened_at, route_version)
-                VALUES (:u, :s, :w, 'OPEN', :now, 0)
+                INSERT INTO delivery_trip (origin_unit_id, shift_id, worker_id, status, opened_at)
+                VALUES (:u, :s, :w, 'OPEN', :now)
                 """).param("u", network).param("s", shift).param("w", worker).param("now", now));
         long pickedEvent = event(parcel, "COURIER_PICKED_UP", "dispatcher-zhou");
         jdbc.sql("INSERT INTO trip_parcel (trip_id, parcel_id, received_event_id) VALUES (:t, :p, :e)")

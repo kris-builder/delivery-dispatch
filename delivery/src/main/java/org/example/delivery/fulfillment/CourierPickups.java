@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
-import org.example.delivery.eta.TripEta;
 import org.example.delivery.fulfillment.CourierPickupQueries.LockedAuthorization;
 import org.example.delivery.fulfillment.CourierPickupQueries.LockedParcel;
 import org.example.delivery.identity.EmployeePrincipal;
@@ -78,12 +77,11 @@ public class CourierPickups {
     private final OperationReceipts operations;
     private final InboundReceipts events;
     private final ObjectMapper json;
-    private final TripEta eta;
     private final ExternalIntercepts intercepts;
     private final CourierPickupQueries queries;
     private final CourierTripLifecycle lifecycle;
 
-    CourierPickups(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events, ObjectMapper json, TripEta eta,
+    CourierPickups(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events, ObjectMapper json,
                    OutboxEventService outbox, ExternalIntercepts intercepts, CourierPickupQueries queries,
                    CourierTripLifecycle lifecycle) {
         this.outbox = outbox;
@@ -91,7 +89,6 @@ public class CourierPickups {
         this.operations = operations;
         this.events = events;
         this.json = json;
-        this.eta = eta;
         this.intercepts = intercepts;
         this.queries = queries;
         this.lifecycle = lifecycle;
@@ -298,7 +295,6 @@ public class CourierPickups {
                 """).param("trip", trip.tripId()).param("parcel", parcel.id()).param("event", eventId)
                 .update(tripParcelKey, "id");
         long tripParcelId = Objects.requireNonNull(tripParcelKey.getKey()).longValue();
-        eta.pickupChanged(trip.tripId(), now);
 
         outbox.append(unitId, parcel.id(), parcel.waybillNo(), eventId, "PARCEL_PICKED_UP", 0);
         outbox.append(unitId, parcel.id(), parcel.waybillNo(), eventId, "RETENTION_CHECK_24H", 86400);
@@ -399,7 +395,6 @@ public class CourierPickups {
                             THEN NULL ELSE :now END, version=version+1
                     WHERE id=:trip AND status='OPEN'
                     """).param("trip", trip.id()).param("now", now).update();
-            eta.invalidate(trip.id(), now);
         }
         var tripKey = new GeneratedKeyHolder();
         jdbc.sql("""
@@ -479,7 +474,7 @@ public class CourierPickups {
     public record TripParcelItem(String tripParcelId, String parcelId, String waybillNo, Area area,
                                  String deliveryMethod, String homeAddress, String stage,
                                  OffsetDateTime pickedUpAt, String receivedEventId, int attemptCount, String outcome,
-                                 String tripId, String signType) {}
+                                 String tripId, String signType, String recipientPhone) {}
     public record TripDetail(String tripId, String originUnitId, String workerId, String shiftId,
                              String shiftCode, String status, OffsetDateTime openedAt, String version,
                              int pickedUpCount, List<TripParcelItem> items, List<TripParcelItem> processedItems) {}

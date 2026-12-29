@@ -13,7 +13,7 @@
 
 ## 业务结果
 
-Linux Compose 能无个人密钥验证登录、造数、真实查件和确定性客服；README 首屏可按真实流程演示。G 保留为交接单中的专项实验计划。
+Linux Compose 能无个人密钥验证登录、造数、真实查件和确定性客服；README 首屏可按真实流程演示。G 保留为交接单中的专项实验计划。（注：AI 客服与 Python 服务已随 ADR-049 整体移除，Compose 现为 mysql/redis/backend/web 四服务，冒烟改验 businessContact；以下客服/Python 历史证据仅作归档参考。）
 
 ## 验收场景
 

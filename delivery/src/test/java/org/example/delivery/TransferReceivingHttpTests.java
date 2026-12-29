@@ -103,6 +103,21 @@ class TransferReceivingHttpTests {
                         leader.csrf(), "contract-pickup"));
                 assertEquals("DELIVERED", value("SELECT stage FROM parcel WHERE waybill_no='CONTRACT-HOME-001'"));
             }
+            // 包干片区收件人要求上门：不自动分拨入驿站，留网点待上门（统一偏好规则）。
+            String homeOnlyWaybill = "CONTRACT-HOME-002";
+            String inbound2 = expect(201, dispatcher.post("/staff/inbound-batches", manifest("CONTRACT-HOME2",
+                    List.of(Map.of("waybillNo", homeOnlyWaybill, "street", "江岸配送街", "community", "西区直派小区"))),
+                    dispatcher.csrf())).path("id").asText();
+            DraftPlanHttpTests.confirmHome(jdbc, homeOnlyWaybill);
+            jdbc.sql("UPDATE parcel SET preference_home_only=TRUE WHERE waybill_no=:w")
+                    .param("w", homeOnlyWaybill).update();
+            expect(201, operator.post("/staff/inbound-batches/" + inbound2 + "/receipts",
+                    Map.of("waybillNo", homeOnlyWaybill), operator.csrf(), "contract-home-only-scan"));
+            assertEquals("IN_STATION", value("SELECT stage FROM parcel WHERE waybill_no='CONTRACT-HOME-002'"));
+            assertEquals("0", value("""
+                    SELECT COUNT(*) FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id
+                    WHERE p.waybill_no='CONTRACT-HOME-002' AND e.event_type='STATION_TRANSFER_AUTHORIZED'
+                    """));
         }
     }
 

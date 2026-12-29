@@ -607,14 +607,6 @@ class CourierTripClosureHttpTests {
             long parcelAId = pickA1.path("parcelId").asLong();
             long parcelBId = pickB.path("parcelId").asLong();
 
-            // Confirm stop order for A and B.
-            expect(200, chen.post("/staff/delivery-trips/" + tripId + "/stop-orders", Map.of(
-                    "expectedRouteVersion", "0",
-                    "stops", List.of(
-                            Map.of("displayName", "Stop A", "parcelIds", List.of(Long.toString(parcelAId))),
-                            Map.of("displayName", "Stop B", "parcelIds", List.of(Long.toString(parcelBId))))),
-                    csrf, "s3-route-1"));
-
             // Normal LOAD_RETURN for A while holding B.
             var retA1 = expect(200, chen.post(loadReturnPath(tripId), Map.of(
                     "waybillNo", wbA,
@@ -640,15 +632,11 @@ class CourierTripClosureHttpTests {
                     "receivedEventId", pickA1.path("receivedEventId").asText()), csrf, "s3-lr-a1-stale")
             ).path("code").asText());
 
-            // A and B are both still OUT_FOR_DELIVERY held by courier; route view has no duplicate A.
+            // A and B are both still OUT_FOR_DELIVERY held by courier.
             assertEquals("OUT_FOR_DELIVERY", jdbc.sql("SELECT stage FROM parcel WHERE id = :id")
                     .param("id", parcelAId).query(String.class).single());
             assertEquals("OUT_FOR_DELIVERY", jdbc.sql("SELECT stage FROM parcel WHERE id = :id")
                     .param("id", parcelBId).query(String.class).single());
-            var routeView = expect(200, chen.get("/staff/delivery-trips/" + tripId + "/stop-orders"));
-            long aCountInRoute = routeView.findValues("parcelId").stream()
-                    .map(JsonNode::asText).filter(id -> id.equals(Long.toString(parcelAId))).count();
-            assertEquals(1L, aCountInRoute);
 
             // Deliver A and B: exactly 1 settlement fee per parcel, trip auto-closes, and old load-return receipt remains verifiable.
             expect(200, chen.post("/staff/parcels/" + parcelAId + "/delivery-results", Map.of(), csrf, "s3-del-a"));
@@ -819,16 +807,10 @@ class CourierTripClosureHttpTests {
             assertEquals("OUT_FOR_DELIVERY", jdbc.sql("SELECT stage FROM parcel WHERE waybill_no = :wb")
                     .param("wb", wb3).query(String.class).single());
 
-            // 4. Confirm route & ETA for wb3, then deliver wb3 -> trip auto-closes, old ETA superseded, processedItems still queryable with tripId = null.
-            expect(200, chenA.post("/staff/delivery-trips/" + p3Trip + "/stop-orders", Map.of(
-                    "expectedRouteVersion", "0",
-                    "stops", List.of(Map.of("displayName", "Stop 3", "parcelIds", List.of(p3.path("parcelId").asText())))),
-                    chenA.csrf(), "s5-route-3"));
+            // 4. Deliver wb3 -> trip auto-closes, processedItems still queryable with tripId = null.
             expect(200, chenA.post("/staff/parcels/" + p3.path("parcelId").asText() + "/delivery-results",
                     Map.of(), chenA.csrf(), "s5-del-3"));
             assertEquals("CLOSED", readTripRow(Long.parseLong(p3Trip)).get("status"));
-            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM eta_estimate WHERE trip_id = :trip AND superseded_at IS NULL")
-                    .param("trip", Long.parseLong(p3Trip)).query(Integer.class).single());
             var settledView = expect(200, chenA.get(CURRENT_TRIP)).path("trip");
             assertFalse(settledView.isNull());
             assertTrue(settledView.path("tripId").isNull());
@@ -1344,6 +1326,47 @@ class CourierTripClosureHttpTests {
                 SELECT id, origin_unit_id, worker_id, shift_id, status, opened_at, closed_at, version, active_worker_id
                 FROM delivery_trip WHERE id = :id
                 """).param("id", tripId).query().singleRow();
+    }
+
+    @Test
+    void acceptsExpandedFailureReasonsAndExposesRecipientPhoneForHeldParcels() throws Exception {
+        var codes = List.of("RECIPIENT_REFUSED", "WRONG_PHONE", "WRONG_ADDRESS", "RECIPIENT_REQUESTED_STATION");
+        var parcels = new java.util.ArrayList<Map<String, String>>();
+        for (int i = 0; i < codes.size(); i++) {
+            String wb = "00072609999" + (5 + i);
+            parcels.add(Map.of("waybillNo", wb, "street", "江岸关趟街", "community", "关趟东区小区"));
+        }
+        releaseParcels("JIANGAN-DEMO", "dispatcher-zhou", "operator-xu", jianganShiftId, parcels);
+        for (int i = 0; i < codes.size(); i++) {
+            jdbc.sql("UPDATE parcel SET recipient_phone = :p WHERE waybill_no = :w")
+                    .param("p", "1390000222" + i).param("w", "00072609999" + (5 + i)).update();
+        }
+        try (var chen = login(port, "tc-chen-acc")) {
+            var heldPhones = new java.util.HashMap<String, String>();
+            for (int i = 0; i < codes.size(); i++) {
+                String wb = "00072609999" + (5 + i);
+                var pickup = expect(201, chen.post(PICKUPS, Map.of("waybillNo", wb), chen.csrf(), "b2-pick-" + i));
+                heldPhones.put(pickup.path("parcelId").asText(), "1390000222" + i);
+            }
+            // 实际在持的趟次件暴露收件人电话，供配送员一键拨号。
+            var items = expect(200, chen.get(CURRENT_TRIP)).path("trip").path("items");
+            for (var item : items) {
+                String pid = item.path("parcelId").asText();
+                if (heldPhones.containsKey(pid)) {
+                    assertEquals(heldPhones.get(pid), item.path("recipientPhone").asText());
+                }
+            }
+            for (int i = 0; i < codes.size(); i++) {
+                String wb = "00072609999" + (5 + i);
+                String pid = expect(200, chen.get(CURRENT_TRIP)).path("trip").path("items").valueStream()
+                        .filter(it -> wb.equals(it.path("waybillNo").asText()))
+                        .findFirst().orElseThrow().path("parcelId").asText();
+                expect(200, chen.post("/staff/parcels/" + pid + "/delivery-attempts",
+                        Map.of("reasonCode", codes.get(i)), chen.csrf(), "b2-fail-" + i));
+                assertEquals(codes.get(i), jdbc.sql("SELECT reason_code FROM delivery_attempt WHERE parcel_id = :p ORDER BY id DESC LIMIT 1")
+                        .param("p", Long.parseLong(pid)).query(String.class).single());
+            }
+        }
     }
 
     private JsonNode releaseParcels(String networkCode, String dispatcherName, String operatorName,

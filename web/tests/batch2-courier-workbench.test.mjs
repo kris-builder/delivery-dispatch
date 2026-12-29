@@ -30,8 +30,6 @@ function loadCourierPanel(api, props = {}) {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
     './api': { ApiError: MockApiError, ...api },
     './stationTime': stationTime,
-    './TripStopOrderPanel.vue': { default: {} },
-    './TripPositionReport.vue': { default: {} },
     './OfflineSyncPanel.vue': { default: {} },
   }
   for (const mod of ['batchScanApi', 'courierDeliveryApi', 'courierWorkbenchHelpers']) {

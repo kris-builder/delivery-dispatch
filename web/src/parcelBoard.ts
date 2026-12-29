@@ -1,5 +1,4 @@
 import { postJson, requestJson } from './api'
-import type { EtaEstimate } from './etaApi'
 import type { PendingAreaReason } from './inboundAreaReasons'
 import type { Page } from './stationApi'
 
@@ -41,7 +40,6 @@ export interface StaffParcel extends ParcelRecipient {
   pendingAreaReason: PendingAreaReason | null
   expectedBatches: InboundBatch[]
   events: ({ type: string; occurredAt: string } & TimelineActor)[]
-  estimate?: EtaEstimate | null
 }
 
 const ACTOR_ROLES: Record<string, string> = {

@@ -6,7 +6,6 @@ import java.util.Objects;
 import java.util.Set;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import org.example.delivery.eta.TripEta;
 import org.example.delivery.governance.BusinessMetrics;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.messaging.OutboxEventService;
@@ -23,7 +22,9 @@ import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class CourierDelivery {
-    private static final Set<String> FAILURE_REASONS = Set.of("RECIPIENT_UNREACHABLE", "ACCESS_BLOCKED");
+    private static final Set<String> FAILURE_REASONS = Set.of(
+            "RECIPIENT_UNREACHABLE", "ACCESS_BLOCKED", "RECIPIENT_REFUSED",
+            "WRONG_PHONE", "WRONG_ADDRESS", "RECIPIENT_REQUESTED_STATION");
 
     private final OutboxEventService outbox;
     private final JdbcClient jdbc;
@@ -31,12 +32,11 @@ public class CourierDelivery {
     private final InboundReceipts events;
     private final CourierPickups pickups;
     private final ObjectMapper json;
-    private final TripEta eta;
     private final DeliveryProofService proofs;
     private final BusinessMetrics metrics;
 
     CourierDelivery(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events,
-                    CourierPickups pickups, ObjectMapper json, TripEta eta, OutboxEventService outbox,
+                    CourierPickups pickups, ObjectMapper json, OutboxEventService outbox,
                     DeliveryProofService proofs, BusinessMetrics metrics) {
         this.outbox = outbox;
         this.jdbc = jdbc;
@@ -44,7 +44,6 @@ public class CourierDelivery {
         this.events = events;
         this.pickups = pickups;
         this.json = json;
-        this.eta = eta;
         this.proofs = proofs;
         this.metrics = metrics;
     }
@@ -224,13 +223,7 @@ public class CourierDelivery {
                     .param("holder", action.holder).param("unit", holderUnit).update();
             jdbc.sql("UPDATE trip_parcel SET closed_event_id = :event, outcome = :outcome WHERE id = :tripParcel")
                     .param("event", eventId).param("outcome", action.eventType).param("tripParcel", tripParcelId).update();
-            eta.parcelChanged(tripId, parcelId, now);
-            if (pickups.closeIfSettled(tripId, now)) {
-                eta.invalidate(tripId, now);
-            }
-        }
-        if (action == Action.FAILED) {
-            eta.parcelChanged(tripId, parcelId, now);
+            pickups.closeIfSettled(tripId, now);
         }
         var result = new Result(Long.toString(parcelId), parcel.waybillNo(), Long.toString(tripId),
                 Long.toString(unit), Long.toString(worker), action.eventType, nextStage, action.holder,

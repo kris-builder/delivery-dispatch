@@ -333,6 +333,24 @@ class DraftPlanHttpTests {
                 before.get(3) + items, before.get(4) + batches), releaseCounts());
     }
 
+    @Test
+    void listsRecentDraftsScopedToOwnNetwork() throws Exception {
+        try (var dispatcher = login(port, "dispatcher-zhou"); var foreign = login(port, "dispatcher-other")) {
+            var plan = releaseDraft(dispatcher, releaseBatch(dispatcher, "0000000990", true));
+            String planId = plan.path("id").asText();
+            var recent = expect(200, dispatcher.get(PLANS + "?limit=10"));
+            assertTrue(recent.isArray());
+            var found = recent.valueStream().filter(node -> planId.equals(node.path("id").asText()))
+                    .findFirst().orElseThrow();
+            assertEquals(plan.path("batchNumber").asText(), found.path("batchNumber").asText());
+            assertTrue(found.path("total").asInt() >= 1);
+            assertEquals(found.path("total").asInt(), found.path("assigned").asInt() + found.path("pending").asInt());
+            var foreignRecent = expect(200, foreign.get(PLANS + "?limit=50"));
+            assertTrue(foreignRecent.valueStream().noneMatch(node -> planId.equals(node.path("id").asText())));
+            expect(400, dispatcher.get(PLANS + "?limit=0"));
+        }
+    }
+
     private String releaseBatch(AuthHttpClient dispatcher, String prefix, boolean includePendingAndHold) throws Exception {
         var parcels = new ArrayList<Map<String, String>>();
         for (int i = 1; i <= (includePendingAndHold ? 3 : 2); i++) {

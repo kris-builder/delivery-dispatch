@@ -163,6 +163,26 @@ class DraftPlanStore {
     }
 
     @Transactional(readOnly = true)
+    public List<Summary> recent(long network, int limit) {
+        return jdbc.sql("""
+                SELECT d.id, b.source_batch_no, d.status, d.version, d.created_at,
+                    (SELECT COUNT(*) FROM plan_item i WHERE i.plan_id = d.id) AS total,
+                    (SELECT COUNT(*) FROM plan_item i WHERE i.plan_id = d.id
+                        AND i.proposed_worker_id IS NOT NULL AND i.reason_code IS NULL) AS assigned
+                FROM delivery_plan d JOIN inbound_batch b ON b.id = d.inbound_batch_id
+                WHERE d.network_id = :network ORDER BY d.id DESC LIMIT :limit
+                """).param("network", network).param("limit", limit)
+                .query((row, index) -> {
+                    int total = row.getInt("total");
+                    int assigned = row.getInt("assigned");
+                    return new Summary(row.getString("id"), row.getString("source_batch_no"),
+                            row.getString("status"), row.getString("version"),
+                            BeijingTime.fromDatabase(row.getObject("created_at", LocalDateTime.class)),
+                            total, assigned, total - assigned);
+                }).list();
+    }
+
+    @Transactional(readOnly = true)
     public Detail detail(long network, long id) {
         Header header = jdbc.sql("""
                 SELECT d.id, d.inbound_batch_id, b.source_batch_no, d.shift_id, d.created_by, d.created_at,
@@ -253,4 +273,6 @@ class DraftPlanStore {
     record Detail(String id, String batchId, String batchNumber, String shiftId, String createdBy, OffsetDateTime createdAt,
                   OffsetDateTime evaluatedAt, String status, String version, int total, int assigned, int pending,
                   List<Group> groups, List<Adjustment> adjustments) {}
+    record Summary(String id, String batchNumber, String status, String version, OffsetDateTime createdAt,
+                   int total, int assigned, int pending) {}
 }

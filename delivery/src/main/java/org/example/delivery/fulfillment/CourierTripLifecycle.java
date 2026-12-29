@@ -8,7 +8,6 @@ import java.util.Set;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 
-import org.example.delivery.eta.TripEta;
 import org.example.delivery.fulfillment.CourierPickupQueries.AuthorizationSource;
 import org.example.delivery.fulfillment.CourierPickupQueries.LockedAuthorization;
 import org.example.delivery.fulfillment.CourierPickupQueries.LockedParcel;
@@ -42,17 +41,15 @@ class CourierTripLifecycle {
     private final OperationReceipts operations;
     private final InboundReceipts events;
     private final ObjectMapper json;
-    private final TripEta eta;
     private final ExternalIntercepts intercepts;
     private final CourierPickupQueries queries;
 
     CourierTripLifecycle(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events, ObjectMapper json,
-                         TripEta eta, ExternalIntercepts intercepts, CourierPickupQueries queries) {
+                         ExternalIntercepts intercepts, CourierPickupQueries queries) {
         this.jdbc = jdbc;
         this.operations = operations;
         this.events = events;
         this.json = json;
-        this.eta = eta;
         this.intercepts = intercepts;
         this.queries = queries;
     }
@@ -143,8 +140,12 @@ class CourierTripLifecycle {
                             && (expectedReceivedEventId == null || tp.receivedEventId() == expectedReceivedEventId))
                     .findFirst()
                     .orElseThrow(CourierTripLifecycle::loadReturnStateConflict);
-        } else {
+        } else if (tripParcels.size() == 1) {
             target = tripParcels.getFirst();
+        } else {
+            // 同一趟存在多条领件明细（回库后再领）时，无明细标识无法判定目标，
+            // 拒绝默认选最新，避免延迟到达的旧请求误退新领件。
+            throw loadReturnStateConflict();
         }
         if (target.closedEventId() != null) {
             boolean hasActiveTripParcel = jdbc.sql("""
@@ -292,11 +293,8 @@ class CourierTripLifecycle {
             throw loadReturnStateConflict();
         }
 
-        eta.parcelChanged(trip.id(), parcel.id(), now);
         int pickedUpCount = queries.countActiveTripParcels(trip.id());
-        if (queries.closeIfSettled(trip.id(), now)) {
-            eta.invalidate(trip.id(), now);
-        }
+        queries.closeIfSettled(trip.id(), now);
         Area area = parcel.addressAreaId() == null ? null
                 : new Area(parcel.addressAreaId().toString(), parcel.addressAreaName());
         var result = new LoadReturnResult(

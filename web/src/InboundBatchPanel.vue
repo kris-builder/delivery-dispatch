@@ -38,6 +38,7 @@ interface Scan {
   waybillNo: string
   key: string
   quarantineKey?: string
+  autoResolved?: boolean
 }
 
 const quarantineNames = { DAMAGED: '已识别破损', MISSING_LABEL: '缺单号', UNLISTED: '清单外暂存' }
@@ -304,11 +305,11 @@ function addResult(scan: Scan, message: string, errorCode?: string | null) {
 async function sendQueued() {
   if (sending.value || blocked.value || awaitingQuarantineConfirmation.value || !queue.value.length || props.dispatcher) return
   sending.value = true
-  const path = `${root}/${selected.value}`
   let creditsChanged = false
   try {
     while (queue.value.length) {
       const scan = queue.value[0]
+      const path = `${root}/${selected.value}`
       let receipt: Receipt
       try {
         const body = scan.quarantineKey
@@ -327,6 +328,20 @@ async function sendQueued() {
           const note = reason instanceof ApiError ? reason.message : '提交结果待确认。'
           blocked.value = `${scan.waybillNo} · ${note}`
           return
+        }
+        // 扫到另一批次的应到件：自动定位对应批次并重试，免去手工选批次。
+        if (reason.status === 409 && reason.code === 'INBOUND_BATCH_MISMATCH' && !scan.autoResolved) {
+          const target = await resolveBatchForWaybill(scan.waybillNo)
+          if (target) {
+            scan.autoResolved = true
+            selected.value = target
+            try {
+              detail.value = await requestJson<BatchDetail>(`${root}/${target}`, { signal: AbortSignal.timeout(5000) })
+            } catch (refreshFailure) {
+              showError(refreshFailure)
+            }
+            continue
+          }
         }
         addResult(scan, reason.message, reason.code ?? 'REQUEST_FAILED')
         if (reason.status === 409 && reason.code === 'WAYBILL_NOT_EXPECTED' && !scan.quarantineKey) {
@@ -352,6 +367,18 @@ async function sendQueued() {
       creditRevision.value++
       emit('credited')
     }
+  }
+}
+
+// 扫码命中其他批次时，由后端按网点+运单号一次定位应到批次（复用入库事务），不再逐批拉取应到清单。
+async function resolveBatchForWaybill(waybillNo: string): Promise<string | null> {
+  try {
+    const located = await requestJson<BatchSummary>(
+      `${root}/locate?waybillNo=${encodeURIComponent(waybillNo)}`, { signal: AbortSignal.timeout(5000) })
+    return located.id
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 401) emit('sessionExpired')
+    return null
   }
 }
 

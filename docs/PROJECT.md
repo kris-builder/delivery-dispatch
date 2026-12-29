@@ -16,7 +16,7 @@
 | 网点转运司机 | 按调拨单从网点接手整批货，送到指定驿站，当场共同核对正常接收件和异常件。 |
 | 驿站站长 | 查本站分拨清单，扫码验收和登记差异，确认本站备货与领取。收件人提出改上门时记录诉求，由网点跟进。 |
 | 驿站分拣员 | 仅对本站已验收且仍由本站保管的包裹办理上架和备货。 |
-| 收件人 | 验证手机号后查看本人快件，也可通过运单号添加关注。能查当前进度、预计时段和实际投递去向，并在该票件下向智能客服提问。需要核实未收到或希望重新安排时，可联系网点员工。 |
+| 收件人 | 验证手机号后查看本人快件，也可通过运单号添加关注。能查当前进度、实际投递去向、取件码与签收凭证。需要核实未收到或希望重新安排时，可联系当前保管方网点员工。 |
 
 ## 业务流程
 
@@ -42,10 +42,8 @@
 | 能力 | 业务结果 |
 | --- | --- |
 | 核心业务 | 网点运营、入站分拣、直派、异常处理和实际履约追踪。驿站补齐分拨验收、拒收回交、本站保管、备货与核销。 |
-| 智能预测 | 基础动态 ETA 根据计划、配送进度、剩余停靠、片区及历史耗时估算送达时段。增强阶段接入 Redis 最近位置，评估地图路程与耗时的预测收益。 |
-| AI 应用 | 收件人用自然语言查本人包裹，客服通过只读工具查询实际履约、有效 ETA 和取件信息，并评估回答质量。 |
 
-依次完成网点直派 MVP、驿站轻量协作、基础 ETA、状态机与多品牌拦截收口、Redis 在途/围栏治理、RocketMQ 异步与派费红冲对账、工程压测治理，最后在 Stage 8 交付独立 Python AI 客服。各阶段验收和当前进度见[路线图](ROADMAP.md)。
+依次完成网点直派 MVP、驿站轻量协作、状态机与多品牌拦截收口、Redis 围栏治理、RocketMQ 异步与派费红冲对账、工程压测治理，Stage 8 交付收件人查件收尾；独立 Python AI 客服曾交付后整体移除（ADR-049）。ETA 预计送达与在途位置曾按阶段交付，已在体验精简中整体移除（V36）：网点不做送达时间承诺，收件人与员工都以实际履约进度和实际交接时间为准。各阶段验收和当前进度见[路线图](ROADMAP.md)。
 
 端到端演示先走直派送达和失败实际返站。驿站阶段再演示同一分拨批次的正常实收、拒收回交、缺件待查及备货自取。逐票核对保管、实际去向和收件人可见时间线。 [履约设计](MODULES.md#履约状态与计划发布)
 
@@ -53,14 +51,12 @@
 
 - 从 Fleet-Ops 借鉴任务、司机、配送清单、执行结果和送达凭证的工作流。 [Fleet-Ops 核心概念](https://fleetbase.io/docs/fleet-ops/getting-started/core-concepts)
 - 从 Onfleet 借鉴班次、预约时段、趟次限制和批次调度规则。 [Onfleet 批次调度](https://docs.onfleet.com/reference/team-auto-dispatch)
-- 路线优化可参考 jsprit 的容量和时间窗约束示例，用合成运单、班次和可复放的耗时数据做对比。 [jsprit 约束](https://github.com/graphhopper/jsprit/blob/master/docs/Walkthrough%20%20%20Constraints.md)
-- ETA 使用公开历史数据做留出评估，仓库保留数据来源、处理方式和可公开样例。出站估时和途中更新各按对应的预测时点核对可用输入。 [菜鸟 LaDe-D](https://huggingface.co/datasets/Cainiao-AI/LaDe-D)
 
 ### 实现时回查的源码
 
 本机检出位于 `E:\reference`，链接固定到本次阅读的提交。实现对应模块时打开相关入口。
 
-- **配送进度与在途查件。** Fleet-Ops 保存配送员位置，把部分实时更新交给后台并限制算路频率。本网点按运单查件时，先从交接记录找实际配送员，筛掉已处理的停靠点，距离累加到目标站。只在请求剩余路程或预计时段时算路。 [配送状态入口](https://github.com/fleetbase/fleetops/blob/f91a197586b9e41c179f3cf7f730d0fa7f1c256a/server/src/Http/Controllers/Api/v1/OrderController.php#L1361) · [定位上报](https://github.com/fleetbase/fleetops/blob/f91a197586b9e41c179f3cf7f730d0fa7f1c256a/server/src/Http/Controllers/Api/v1/DriverController.php#L321) · [剩余站点](https://github.com/fleetbase/fleetops/blob/f91a197586b9e41c179f3cf7f730d0fa7f1c256a/server/src/Tracking/TrackingContextBuilder.php#L59) · [后台更新](https://github.com/fleetbase/fleetops/blob/f91a197586b9e41c179f3cf7f730d0fa7f1c256a/server/src/Jobs/PublishTrackingUpdate.php#L33)
+- **配送进度与在途查件（已随体验精简移除，V36；以下仅作历史参考）。** Fleet-Ops 保存配送员位置，把部分实时更新交给后台并限制算路频率。本网点按运单查件时，先从交接记录找实际配送员，筛掉已处理的停靠点，距离累加到目标站。只在请求剩余路程或预计时段时算路。 [配送状态入口](https://github.com/fleetbase/fleetops/blob/f91a197586b9e41c179f3cf7f730d0fa7f1c256a/server/src/Http/Controllers/Api/v1/OrderController.php#L1361) · [定位上报](https://github.com/fleetbase/fleetops/blob/f91a197586b9e41c179f3cf7f730d0fa7f1c256a/server/src/Http/Controllers/Api/v1/DriverController.php#L321) · [剩余站点](https://github.com/fleetbase/fleetops/blob/f91a197586b9e41c179f3cf7f730d0fa7f1c256a/server/src/Tracking/TrackingContextBuilder.php#L59) · [后台更新](https://github.com/fleetbase/fleetops/blob/f91a197586b9e41c179f3cf7f730d0fa7f1c256a/server/src/Jobs/PublishTrackingUpdate.php#L33)
 - **批量排线。** jsprit 用停靠点间的耗时和距离矩阵求解，容量和时间窗有可复用的测试样例。若后续做路线优化，可用同一矩阵对照规则基线，核对预约时窗和每趟容量。求解结果能列出未安排任务，未安排的业务原因由本网点规则给出。 [容量测试](https://github.com/graphhopper/jsprit/blob/da13281b178f0c3c128763a718d87674db53fd6a/jsprit-core/src/test/java/com/graphhopper/jsprit/core/algorithm/CapacityConstraint_IT.java#L39) · [时间窗与矩阵测试](https://github.com/graphhopper/jsprit/blob/da13281b178f0c3c128763a718d87674db53fd6a/jsprit-core/src/test/java/com/graphhopper/jsprit/core/algorithm/MeetTimeWindowConstraint_IT.java#L268) · [未安排任务](https://github.com/graphhopper/jsprit/blob/da13281b178f0c3c128763a718d87674db53fd6a/jsprit-core/src/main/java/com/graphhopper/jsprit/core/problem/solution/VehicleRoutingProblemSolution.java#L118)
 - **任务接口与运营事件。** `pyonfleet` 封装路线计划、批量任务和班次 API。`onfleet-developer` 演示导入预约起止时间，以及接收任务完成和失败的回调。两份源码用于参考请求和事件的边界。 [SDK](https://github.com/onfleet/pyonfleet/blob/c8ad6733c89b3940c22690b2a32d0232b042a3f7/onfleet/onfleet.py#L49) · [导入示例](https://github.com/onfleet/developer/blob/924a3ba3320c326bb5e4c60934518e1086e73ddb/api-tools/import-tasks/task-import.py#L69) · [完成与失败事件](https://github.com/onfleet/developer/blob/924a3ba3320c326bb5e4c60934518e1086e73ddb/api-tools/webhooks/python/testwebhooks.py#L44)
-- **估时离线验证。** LaDe 用历史配送事件构造剩余任务和实际耗时标签，其速度基线读取实际投递顺序。本项目用预测时已知的配送顺序和已完成进度。增强阶段再测试当时可用的位置特征，按时间切分后在同一留出集比较误差及覆盖率。 [派件样本构造](https://github.com/wenhaomin/LaDe/blob/4d64660aa0c49c7dc9cf627411743faac7753e6f/time_prediction/data/dataset_delivery.py#L159) · [速度基线](https://github.com/wenhaomin/LaDe/blob/4d64660aa0c49c7dc9cf627411743faac7753e6f/time_prediction/algorithm/speed/speed.py#L79)
+- **估时离线验证（已随体验精简移除，V36；以下仅作历史参考）。** LaDe 用历史配送事件构造剩余任务和实际耗时标签，其速度基线读取实际投递顺序。本项目用预测时已知的配送顺序和已完成进度。增强阶段再测试当时可用的位置特征，按时间切分后在同一留出集比较误差及覆盖率。 [派件样本构造](https://github.com/wenhaomin/LaDe/blob/4d64660aa0c49c7dc9cf627411743faac7753e6f/time_prediction/data/dataset_delivery.py#L159) · [速度基线](https://github.com/wenhaomin/LaDe/blob/4d64660aa0c49c7dc9cf627411743faac7753e6f/time_prediction/algorithm/speed/speed.py#L79)

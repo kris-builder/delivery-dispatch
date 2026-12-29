@@ -1,7 +1,7 @@
 # Loaded by demo.ps1 only for -Action Smoke.
 
 function Get-SmokeImageTags {
-    foreach ($service in 'backend', 'ai', 'web') {
+    foreach ($service in 'backend', 'web') {
         $tag = "${ProjectName}-${service}:latest"
         $match = @(docker image ls -q --filter "reference=$tag" 2>$null)
         if ($LASTEXITCODE -ne 0) { throw '无法列出演示镜像。' }
@@ -40,7 +40,7 @@ function Write-SmokeLogSummary([string]$Source, $Lines) {
 
 function Write-SmokeDiagnostics($Config) {
     $compose = $Config.Compose
-    foreach ($service in 'mysql', 'redis', 'backend', 'ai', 'web') {
+    foreach ($service in 'mysql', 'redis', 'backend', 'web') {
         $id = docker compose @compose ps -a -q $service 2>$null
         if ($LASTEXITCODE -ne 0 -or !$id) {
             Write-Host "$service 未取得容器状态"
@@ -101,7 +101,7 @@ function Invoke-DemoSmoke($Config) {
         $response
     }
 
-    $script:smokePhase = '构建镜像并等待五服务'
+    $script:smokePhase = '构建镜像并等待四服务'
     Write-Host "启动 $ProjectName，nginx 端口 $($Config.Port)。"
     $build = @(docker compose @compose up -d --build --wait --wait-timeout 240 2>&1 | ForEach-Object { "$_" })
     if ($LASTEXITCODE -ne 0) {
@@ -110,18 +110,16 @@ function Invoke-DemoSmoke($Config) {
     }
     $containers = @(Get-DemoContainers)
     Assert-DemoTarget $Config $containers
-    foreach ($service in 'mysql', 'redis', 'backend', 'ai', 'web') {
+    foreach ($service in 'mysql', 'redis', 'backend', 'web') {
         $container = $containers | Where-Object { $_.Config.Labels.'com.docker.compose.service' -eq $service }
         if ($container.State.Health.Status -ne 'healthy') { throw "服务 $service 未就绪。" }
         Write-Host "$service healthy"
     }
 
-    $script:smokePhase = '空库迁移与规则模式'
+    $script:smokePhase = '空库迁移'
     $count = 'SELECT COUNT(*) FROM parcel;' | docker compose @compose exec -T mysql sh -c 'export MYSQL_PWD="$MYSQL_PASSWORD"; exec mysql --batch --skip-column-names --user="$MYSQL_USER" "$MYSQL_DATABASE"' 2>$null
     if ($LASTEXITCODE -ne 0 -or $count -cne '0') { throw '迁移后的运单表应为空。' }
-    $mode = docker compose @compose exec -T ai python -c 'import json, urllib.request; print(json.load(urllib.request.urlopen("http://127.0.0.1:18081/health", timeout=5))["mode"])' 2>$null
-    if ($LASTEXITCODE -ne 0 -or $mode -cne 'deterministic') { throw '客服应使用规则模式。' }
-    Write-Host '空库迁移完成，运单表 0 行，客服为 deterministic。'
+    Write-Host '空库迁移完成，运单表 0 行。'
 
     $script:smokePhase = '经 nginx 登录员工并装载 8 票'
     Invoke-ShowcaseSeed $Config 2>$null
@@ -142,15 +140,8 @@ function Invoke-DemoSmoke($Config) {
         throw '查件缺少真实交接记录。'
     }
 
-    $script:smokePhase = '经 nginx 验证客服问答'
-    $reply = Invoke-SmokeRequest "$path/support-messages" @{ question = '这票实际是什么时候、怎么交接的？' }
-    if ($reply.degraded -ne $false -or $reply.facts.parcelId -cne $parcel.parcelId -or
-        $reply.facts.holderKind -cne 'RECIPIENT' -or
-        $reply.facts.actualDelivery.kind -cne $detail.actualDelivery.kind -or
-        $reply.facts.actualDelivery.deliveredAt -ne $detail.actualDelivery.deliveredAt -or
-        $reply.facts.actualDelivery.signType -cne $detail.actualDelivery.signType -or
-        $reply.answer -notmatch '实际交接时间为北京时间.+交接方式为本人签收') {
-        throw '客服未返回与查件一致的本人签收记录。'
+    if (!$detail.businessContact.contactName -or !$detail.businessContact.businessPhone) {
+        throw '查件缺少当前保管方业务联系方式。'
     }
-    Write-Host '冒烟通过。运单 000726080001 已由本人签收，规则问答返回实际北京时间，degraded=false。'
+    Write-Host '冒烟通过。运单 000726080001 已由本人签收，查件返回实际交接记录与业务联系方式。'
 }

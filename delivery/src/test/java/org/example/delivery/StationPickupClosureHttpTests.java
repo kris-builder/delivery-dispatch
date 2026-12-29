@@ -22,6 +22,8 @@ import static org.example.delivery.AuthHttpClient.expect;
 import static org.example.delivery.InboundBatchTests.activate;
 import static org.example.delivery.InboundBatchTests.login;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Import(TestcontainersConfiguration.class)
 @ActiveProfiles({"identity-demo", "recipient-demo"})
@@ -193,6 +195,14 @@ class StationPickupClosureHttpTests {
                 expect(200, leader.post(site + "/home-delivery-requests", requestHome, leader.csrf(), "request-home"));
                 assertEquals(agreement, value(agreementSql));
                 assertEquals(authorization, value(authSql));
+                // M7 手机尾号搜索 + M9 改上门诉求状态回显（库存项 homeRequested）。
+                var byPhone = expect(200, leader.get(site + "/inventory?phone=0101&waybillNo=000A"));
+                assertEquals(1, byPhone.path("total").asInt());
+                assertTrue(byPhone.at("/items/0/homeRequested").asBoolean());
+                assertEquals(0, expect(200, leader.get(site + "/inventory?phone=9999")).path("total").asInt());
+                expect(400, leader.get(site + "/inventory?phone=abc"));
+                var noRequest = expect(200, leader.get(site + "/inventory?waybillNo=000B"));
+                assertFalse(noRequest.at("/items/0/homeRequested").asBoolean());
                 assertEquals(point, value("SELECT holder_point_id FROM parcel WHERE id=" + parcel));
                 assertEquals(network, value("""
                         SELECT e.handling_unit_id FROM parcel_exception e JOIN exception_action a ON a.exception_id=e.id

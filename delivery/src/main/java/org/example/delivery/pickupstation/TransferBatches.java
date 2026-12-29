@@ -110,8 +110,6 @@ class TransferBatches {
                 SELECT EXISTS (
                     SELECT 1 FROM parcel p JOIN org_unit s ON s.id = :station AND s.parent_id = :unit
                     WHERE p.network_id = :unit AND p.waybill_no = :waybill AND p.preference_home_only
-                      AND NOT EXISTS (SELECT 1 FROM delivery_area a WHERE a.id=p.address_area_id
-                          AND a.fulfillment_mode='PICKUP_STATION')
                       AND s.kind = 'PICKUP_STATION' AND s.active
                 )
                 """).param("unit", unit).param("station", station).param("waybill", waybill)
@@ -144,8 +142,7 @@ class TransferBatches {
     private String lockParcel(long unit, long parcel, long version) {
         var current = jdbc.sql("""
                 SELECT waybill_no, version, stage, holder_kind, holder_unit_id, holder_worker_id, holder_point_id,
-                       preference_home_only AND NOT EXISTS (SELECT 1 FROM delivery_area a
-                           WHERE a.id=parcel.address_area_id AND a.fulfillment_mode='PICKUP_STATION') AS preference_home_only
+                       preference_home_only
                 FROM parcel WHERE id = :id AND network_id = :unit FOR UPDATE
                 """).param("id", parcel).param("unit", unit).query((row, index) -> new Parcel(
                 row.getString("waybill_no"), row.getLong("version"), row.getString("stage"),

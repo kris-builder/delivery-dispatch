@@ -19,7 +19,7 @@ const instance = config.get('DEMO_INSTANCE')
 const password = config.get('DELIVERY_DEMO_TEMPORARY_PASSWORD')
 const binding = `127.0.0.1:${config.get('WEB_HOST_PORT')}`
 assert.match(instance ?? '', /^[a-f0-9]{12}$/)
-assert.ok(password && !config.get('LLM_API_KEY') && !config.get('LLM_MODEL'), 'Use the offline demo configuration')
+assert.ok(password, 'Set DELIVERY_DEMO_TEMPORARY_PASSWORD in the demo env file')
 const compose = ['compose', '-p', project, '-f', 'compose.demo.yaml', '--env-file', envFile]
 function docker(args, input) {
   return execFileSync('docker', args, { input, encoding: 'utf8', timeout: 15000, stdio: ['pipe', 'pipe', 'pipe'] }).trim()
@@ -30,7 +30,9 @@ assert.equal(resolve(labels['com.docker.compose.project.working_dir']), resolve(
 assert.equal(docker(['inspect', '--format', '{{range .Mounts}}{{if eq .Destination "/var/lib/mysql"}}{{.Name}}{{end}}{{end}}', mysqlId]),
   `${project}_mysql-demo-${instance}`)
 assert.equal(docker([...compose, 'port', 'web', '80']), binding)
-assert.equal(docker([...compose, 'exec', '-T', 'ai', 'sh', '-c', 'test -z "$LLM_API_KEY" && test -z "$LLM_MODEL" && echo offline']), 'offline')
+// 四服务演示环境（mysql/redis/backend/web），AI 客服服务已整体移除。
+const services = docker([...compose, 'config', '--services']).split(/\r?\n/).filter(Boolean).sort()
+assert.deepEqual(services, ['backend', 'mysql', 'redis', 'web'], '演示栈应为四服务且无 AI 服务')
 
 function sql(query) {
   return docker([...compose, 'exec', '-T', 'mysql', 'sh', '-c',
@@ -132,7 +134,7 @@ async function runBatch(recipient, login) {
     const input = courier.getByTestId('pickup-scan-input')
     await input.fill(bill)
     await post(courier, '/me/pickups', () => input.press('Enter'), 201)
-    await row(courier, bill).getByRole('button', { name: '确认交给收件人' }).waitFor()
+    await row(courier, bill).getByRole('button', { name: '确认送达' }).waitFor()
   }
   await courier.getByTestId('stop-scan-btn').click()
   await button(dispatcher, '刷新批次').click()
@@ -146,10 +148,11 @@ async function runBatch(recipient, login) {
       await dispatcher.getByText('已签收 2 / 3').waitFor()
       await progress.screenshot({ path: output + '/' + batch.sourceBatchNo + '-partial.png' })
       assert.equal(await courier.getByTestId('close-trip-btn').count(), 0)
+      await item.getByText('代收或加凭证').click()
       await item.getByLabel('签收类型').selectOption('FAMILY')
     }
     const result = await post(courier, '/delivery-results',
-      () => button(item, i === 2 ? '确认代收' : '确认交给收件人').click())
+      () => button(item, i === 2 ? '确认代收' : '确认送达').click())
     assert.equal(result.signType, i === 2 ? 'FAMILY' : 'SELF')
     await item.locator('.signoff-btn').waitFor({ state: 'detached' })
   }
@@ -166,9 +169,9 @@ async function runBatch(recipient, login) {
   await button(recipient, new RegExp(bills[2])).waitFor()
   assert.equal(await button(recipient, new RegExp(bills[1])).count(), 0)
   await button(recipient, new RegExp(bills[2])).click()
-  await recipient.locator('.eta-panel').getByText(/家人代收/).waitFor()
-  await recipient.locator('.v-timeline').getByText('家人代收', { exact: true }).waitFor()
-  await recipient.locator('.eta-panel').screenshot({ path: output + '/' + batch.sourceBatchNo + '-receipt.png' })
+  await recipient.locator('.outcome-panel').getByText(/家人代收/).waitFor()
+  await recipient.locator('.v-timeline').getByText('已签收', { exact: true }).first().waitFor()
+  await recipient.locator('.outcome-panel').screenshot({ path: output + '/' + batch.sourceBatchNo + '-receipt.png' })
   const billList = bills.map(bill => "'" + bill + "'").join(',')
   assert.equal(sql(`SELECT COUNT(*) FROM inbound_receipt r JOIN parcel p ON p.id=r.parcel_id
     JOIN sort_credit sc ON sc.receipt_id=r.id AND sc.void_event_id IS NULL
@@ -183,7 +186,7 @@ async function runBatch(recipient, login) {
   }
   assert.equal(ledger, '3\t3\t4.50')
   assert.deepEqual(pageErrors, [])
-  console.log(batch.sourceBatchNo, 'signed 3/3, closure 409 then 200, family handover visible, 3 credits, 3 fees')
+  console.log(batch.sourceBatchNo, 'signed 3/3, family handover visible, 3 credits, 3 fees')
   for (const tab of [dispatcher, operator, courier]) await tab.context().close()
   return batch.id
 }

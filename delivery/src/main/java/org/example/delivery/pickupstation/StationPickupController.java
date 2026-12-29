@@ -25,9 +25,10 @@ class StationPickupController {
 
     @GetMapping("/inventory")
     StationPickups.Page inventory(@AuthenticationPrincipal EmployeePrincipal actor, @PathVariable String stationId,
-            @RequestParam(required = false) String waybillNo, @RequestParam(required = false) String status,
+            @RequestParam(required = false) String waybillNo, @RequestParam(required = false) String phone,
+            @RequestParam(required = false) String status,
             @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int pageSize) {
-        return pickups.inventory(actor, TransferRoster.number(stationId, false), waybillNo, status, page, pageSize);
+        return pickups.inventory(actor, TransferRoster.number(stationId, false), waybillNo, phone, status, page, pageSize);
     }
 
     @PostMapping("/shelvings")

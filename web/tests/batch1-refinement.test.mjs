@@ -353,6 +353,61 @@ test('1.3 批次统计：2 签收 1 网点已收回展示正确，STATION_RETURN
   assert.deepEqual(emitted, [{ event: 'openParcels', payload: { displayState: 'PENDING_STATION_RETURN' } }])
 })
 
+test('1.3 入库扫码命中其他批次自动定位并重试，免手工选批次', async () => {
+  const component = { render: () => null }
+  const line = (waybillNo) => ({ waybillNo, street: null, community: null, progress: 'EXPECTED' })
+  const detail10 = { id: '10', sourceBatchNo: 'B-10', expectedCount: 1, receivedCount: 0, assignedCount: 0,
+    pendingAreaCount: 0, sortCreditCount: 0, expected: [line('WB-A')], quarantines: [], quarantineReviews: [] }
+  const detail20 = { ...detail10, id: '20', sourceBatchNo: 'B-20', expected: [line('WB-X')] }
+  const summaries = [{ id: '10', sourceBatchNo: 'B-10', expectedCount: 1, receivedCount: 0 },
+    { id: '20', sourceBatchNo: 'B-20', expectedCount: 1, receivedCount: 0 }]
+  const posts = []
+  const panel = setupPanel('InboundBatchPanel.vue', {
+    vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
+    './api': {
+      ApiError: api.ApiError,
+      requestJson: async (path) => {
+        if (path === '/staff/inbound-batches') return summaries
+        if (path.startsWith('/staff/inbound-batches/locate?waybillNo=')) {
+          return { id: '20', sourceBatchNo: 'B-20', expectedCount: 1, receivedCount: 0 }
+        }
+        if (path === '/staff/inbound-batches/10') return detail10
+        if (path === '/staff/inbound-batches/20') return detail20
+        throw new Error('unexpected read ' + path)
+      },
+      postJson: async (path, body) => {
+        posts.push(path)
+        if (path === '/staff/inbound-batches/10/receipts') {
+          throw new api.ApiError('此运单在本网点另一批次的应到清单', 409, null, 'INBOUND_BATCH_MISMATCH')
+        }
+        if (path === '/staff/inbound-batches/20/receipts') {
+          return { status: 'RECEIVED', waybillNo: body.waybillNo, area: { id: '1', name: '东片区' }, pendingAreaReason: null }
+        }
+        throw new Error('unexpected post ' + path)
+      },
+    },
+    './inboundAreaReasons': { pendingAreaReasons: {} },
+    './AreaAssignmentPanel.vue': { default: component },
+    './WaybillLookupPanel.vue': { default: component },
+    './SortCreditsPanel.vue': { default: component },
+    './QuarantineReviewPanel.vue': { default: component },
+    './WaybillBarcodeModal.vue': { default: component },
+    './stationTime': stationTimeModule,
+    './parcelBoard': {},
+  }, { dispatcher: false })
+  panel.batches.value = summaries
+  panel.selected.value = '10'
+  panel.detail.value = detail10
+  panel.scanning.value = true
+  panel.waybill.value = 'WB-X'
+  panel.queueScan()
+  for (let i = 0; i < 50 && panel.queue.value.length; i++) await new Promise(r => setTimeout(r, 5))
+  assert.equal(panel.selected.value, '20', '应自动切换到应到批次')
+  assert.deepEqual(posts, ['/staff/inbound-batches/10/receipts', '/staff/inbound-batches/20/receipts'])
+  assert.equal(panel.queue.value.length, 0)
+  assert.match(panel.history.value[0].message, /东片区/)
+})
+
 test('1.3 演练文案：统一本实例 Outbox 投递措辞并基于实际查询刷新剩余积压', async () => {
   const source = readFileSync(new URL('../src/ObservabilityPanel.vue', import.meta.url), 'utf8')
   assert.match(source, /暂停本实例 Outbox 投递/)

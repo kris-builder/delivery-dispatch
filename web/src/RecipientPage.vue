@@ -1,17 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import EtaPanel from './EtaPanel.vue'
-import { startEtaRefresh } from './etaApi'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import DeliveryOutcomePanel from './DeliveryOutcomePanel.vue'
+import { startOutcomeRefresh } from './deliveryOutcomeApi'
 import { ApiError, postJson, requestJson, showcaseAvailable } from './api'
 import { classifyFromEventType } from './demoData'
 import { actorLabel } from './parcelBoard'
 import { notify } from './toast'
 import ToastHost from './ToastHost.vue'
 import PhoneShell from './PhoneShell.vue'
-import AiChatPanel from './AiChatPanel.vue'
 import {
-  getRecipientParcel, getRecipientPickupCode, listRecipientParcels, putRecipientPreference,
-  type ContactPreference, type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
+  getRecipientParcel, getRecipientPickupCode, listRecipientParcels,
+  type RecipientParcel, type RecipientParcelDetail, type RecipientParcelPage,
   type RecipientPickupCode,
 } from './recipientApi'
 
@@ -34,70 +33,42 @@ const challenge = ref<Challenge | null>(null)
 const error = ref('')
 const parcels = ref<RecipientParcelPage | null>(null)
 const detail = ref<RecipientParcelDetail | null>(null)
-const etaFailed = ref(false)
-const homeOnly = ref(false)
-const timeWindow = ref('')
-const leaveAtDoor = ref(false)
-const contactPreference = ref<ContactPreference | ''>('')
-const timeWindows = [
-  { value: '09:00-12:00', label: '上午 09:00-12:00' },
-  { value: '14:00-18:00', label: '下午 14:00-18:00' },
-  { value: '18:00-21:00', label: '晚间 18:00-21:00' },
-]
-const customTimeWindow = computed(() =>
-  timeWindow.value && !timeWindows.some(option => option.value === timeWindow.value)
-    ? timeWindow.value : '',
-)
 const pickup = ref<RecipientPickupCode | null>(null)
 const pickupLoading = ref(false)
-const savingPreference = ref(false)
-const chatOpen = ref(false)
-const chatWaybill = ref('')
-const chatParcelId = ref('')
-function setPreferenceForm(parcel: RecipientParcelDetail | null) {
-  homeOnly.value = parcel?.homeOnly ?? false
-  timeWindow.value = parcel?.preferenceTimeWindow ?? ''
-  leaveAtDoor.value = parcel?.preferenceLeaveAtDoor ?? false
-  contactPreference.value = parcel?.preferenceContactMode ?? ''
-}
-
-watch(() => detail.value?.parcelId, () => setPreferenceForm(detail.value))
-
-async function savePreference() {
-  const parcelId = detail.value?.parcelId
-  if (!parcelId || savingPreference.value) return
-  savingPreference.value = true
-  try {
-    const saved = await putRecipientPreference({
-      parcelId,
-      homeOnly: homeOnly.value,
-      timeWindow: timeWindow.value || null,
-      leaveAtDoor: leaveAtDoor.value,
-      contactPreference: contactPreference.value || null,
-    })
-    if (detail.value?.parcelId === saved.parcelId) {
-      detail.value = {
-        ...detail.value,
-        homeOnly: saved.homeOnly,
-        preferenceTimeWindow: saved.timeWindow,
-        preferenceLeaveAtDoor: saved.leaveAtDoor,
-        preferenceContactMode: saved.contactPreference,
-      }
-      setPreferenceForm(detail.value)
-    }
-    notify('收件偏好已保存。', 'success')
-  } catch (reason) {
-    if (reason instanceof ApiError && reason.status === 401) showError(reason)
-    else notify(reason instanceof Error ? reason.message : '保存偏好失败。', 'error')
-  } finally {
-    savingPreference.value = false
+// 取件码过期/失效后清除旧码与复制入口，页面停留跨过截止时间也能及时降级为人工核验。
+const pickupExpired = ref(false)
+let pickupExpiryTimer: ReturnType<typeof setTimeout> | undefined
+function clearPickupExpiryTimer() {
+  if (pickupExpiryTimer !== undefined) {
+    clearTimeout(pickupExpiryTimer)
+    pickupExpiryTimer = undefined
   }
 }
-function openChat(parcelId: string, waybillNo?: string) {
-  chatParcelId.value = parcelId
-  chatWaybill.value = waybillNo ?? ''
-  chatOpen.value = true
+function expirePickup() {
+  pickupExpired.value = true
+  pickup.value = null
 }
+// 依据后端给出的真实截止时间排定清码，不在页面写死可配置的 TTL。
+function schedulePickupExpiry(expiresAt: string | null | undefined) {
+  clearPickupExpiryTimer()
+  if (!expiresAt) return
+  const delay = Date.parse(expiresAt) - Date.now()
+  if (!Number.isFinite(delay)) return
+  if (delay <= 0) {
+    expirePickup()
+    return
+  }
+  pickupExpiryTimer = setTimeout(expirePickup, Math.min(delay, 2_147_483_647))
+}
+onUnmounted(clearPickupExpiryTimer)
+
+// M10：业务联系方式随详情返回并刷新，保管方变化时同步更新（不再单独请求、不再仅监听 parcelId）。
+// 无可靠号码（businessPhone 为空）时不展示拨号链接。
+const contact = computed(() => {
+  const value = detail.value?.businessContact
+  return value && value.businessPhone && value.businessPhone.trim() ? value : null
+})
+
 // 倒序时间轴：最新节点置顶（对标商用查件页）
 const timelineDesc = computed(() => [...(detail.value?.timeline ?? [])].reverse())
 const heroEvent = computed(() => detail.value?.timeline.at(-1))
@@ -107,24 +78,32 @@ const pickupFact = computed(() => {
 })
 const readyAt = computed(() => pickupFact.value?.eventType === 'STATION_PICKUP_READY' ? pickupFact.value.occurredAt : null)
 const visiblePickup = computed(() =>
-  readyAt.value && pickup.value?.parcelId === detail.value?.parcelId ? pickup.value : null,
+  readyAt.value && !pickupExpired.value && pickup.value?.parcelId === detail.value?.parcelId ? pickup.value : null,
 )
 const recipientSubtitle = computed(() => session.value?.type === 'RECIPIENT' ? '我的包裹' : '江岸末端配送 · 实时追踪')
 
 watch([() => detail.value?.parcelId, readyAt], async ([parcelId, ready], _, onCleanup) => {
   pickup.value = null
+  pickupExpired.value = false
+  clearPickupExpiryTimer()
   pickupLoading.value = false
   if (!parcelId || !ready) return
   const request = new AbortController()
-  onCleanup(() => request.abort())
+  onCleanup(() => {
+    request.abort()
+    clearPickupExpiryTimer()
+  })
   pickupLoading.value = true
   try {
     const result = await getRecipientPickupCode(parcelId, request.signal)
-    if (!request.signal.aborted) pickup.value = result
+    if (request.signal.aborted) return
+    pickup.value = result
+    schedulePickupExpiry(result.expiresAt)
   } catch (reason) {
     if (request.signal.aborted) return
     if (reason instanceof ApiError && reason.status === 401) showError(reason)
-    // 409 或其他暂不可用情况使用人工核验。
+    // 409（过期/核销/查证失效）或其他暂不可用情况清除旧码，使用人工核验。
+    pickup.value = null
   } finally {
     if (!request.signal.aborted) pickupLoading.value = false
   }
@@ -192,12 +171,11 @@ async function copyCredential(value: string) {
 }
 
 watch(() => detail.value?.parcelId, (parcelId, _, onCleanup) => {
-  etaFailed.value = false
   if (!parcelId) return
   let pending: AbortController | undefined
-  const stopRefresh = startEtaRefresh(async () => {
+  const stopRefresh = startOutcomeRefresh(async () => {
     const current = detail.value
-    if (pending || busy.value || savingPreference.value
+    if (pending || busy.value
         || !current || current.parcelId !== parcelId || current.actualDelivery) return
     const request = new AbortController()
     pending = request
@@ -205,16 +183,12 @@ watch(() => detail.value?.parcelId, (parcelId, _, onCleanup) => {
       const fresh = await getRecipientParcel(parcelId, request.signal)
       if (!request.signal.aborted && detail.value === current) {
         detail.value = fresh
-        etaFailed.value = false
       }
     } catch (reason) {
       if (request.signal.aborted || detail.value !== current) return
       if (reason instanceof ApiError && (reason.status === 401 || reason.status === 404)) {
         detail.value = null
         showError(reason)
-      } else {
-        detail.value = { ...current, eta: null }
-        etaFailed.value = true
       }
     } finally {
       pending = undefined
@@ -293,7 +267,6 @@ function openParcel(parcelId: string) {
   return run(async () => {
     try {
       detail.value = await getRecipientParcel(parcelId)
-      etaFailed.value = false
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 404) detail.value = null
       throw reason
@@ -389,18 +362,10 @@ function logout() {
         <span v-for="i in 3" :key="i" class="skeleton skeleton-card" />
       </div>
 
-      <Transition name="overlay">
-        <button v-if="chatOpen" type="button" class="drawer-overlay" aria-label="关闭客服" @click="chatOpen = false" />
-      </Transition>
-      <Transition name="drawer">
-        <AiChatPanel v-if="chatOpen" :parcel-id="chatParcelId" :waybill-no="chatWaybill" @close="chatOpen = false" />
-      </Transition>
-
       <!-- 包裹详情 + 纵向物流详情 -->
       <template v-if="detail">
         <div class="detail-nav">
           <button type="button" class="back-btn" :disabled="busy" @click="closeParcel">← 返回包裹列表</button>
-          <button type="button" class="chat-entry" @click="openChat(detail.parcelId, detail.waybillNo)">AI 客服</button>
         </div>
 
         <div class="detail-card">
@@ -434,9 +399,12 @@ function logout() {
             收件人：{{ detail.recipientName }} {{ detail.maskedPhone }}
           </p>
           <p v-if="detail.address" class="detail-meta">收货地址：{{ detail.address }}</p>
+          <a v-if="contact" class="contact-link" :href="`tel:${contact.businessPhone}`" data-testid="recipient-contact">
+            联系 {{ contact.contactName }}：{{ contact.businessPhone }}
+          </a>
         </div>
 
-        <EtaPanel :estimate="detail.eta" :actual-delivery="detail.actualDelivery" :refresh-error="etaFailed"
+        <DeliveryOutcomePanel :actual-delivery="detail.actualDelivery"
           :refreshable="!busy" @refresh="openParcel(detail.parcelId)" />
 
         <section v-if="pickupFact" class="panel stack" aria-label="驿站自取">
@@ -481,7 +449,6 @@ function logout() {
                 <span v-if="index === 0" class="badge"
                       :class="`badge--${classifyFromEventType(event.eventType).tone}`">最新</span>
               </div>
-              <p class="detail-meta node-raw">{{ event.label }}</p>
               <p v-if="event.actorName || event.actorRole" class="detail-meta">{{ actorLabel(event.actorName, event.actorRole) }}</p>
               <p v-if="event.stationName" class="detail-meta">
                 {{ event.stationName }}<template v-if="event.stationAddress"> · {{ event.stationAddress }}</template>
@@ -490,35 +457,13 @@ function logout() {
             </div>
           </li>
         </ol>
-        <p v-if="detail.timeline.length" class="tz-note">所有节点均按北京时间（UTC+08:00）展示。</p>
-        <details class="panel preference-card" aria-label="收件偏好" data-testid="recipient-preferences">
-          <summary>配送偏好设置</summary>
+        <details class="panel preference-card" aria-label="送货要求" data-testid="recipient-preferences">
+          <summary>送货要求</summary>
           <div class="stack preference-body">
-            <label class="preference-option">送货要求
-              <select v-model="homeOnly" :disabled="savingPreference">
-                <option :value="false">允许驿站或柜自取</option>
-                <option :value="true">必须送货上门</option>
-              </select>
-            </label>
-            <label class="preference-option">配送时间
-              <select v-model="timeWindow" :disabled="savingPreference">
-                <option value="">不限</option>
-                <option v-if="customTimeWindow" :value="customTimeWindow">{{ customTimeWindow }}</option>
-                <option v-for="option in timeWindows" :key="option.value" :value="option.value">{{ option.label }}</option>
-              </select>
-            </label>
-            <label class="preference-option">联系偏好
-              <select v-model="contactPreference" :disabled="savingPreference">
-                <option value="">不限</option>
-                <option value="CALL_BEFORE">派前电联</option>
-                <option value="SMS_ONLY">短信通知</option>
-                <option value="DO_NOT_CALL">勿电联</option>
-              </select>
-            </label>
-            <label class="preference-option">
-              <input v-model="leaveAtDoor" type="checkbox" :disabled="savingPreference" />允许放门口
-            </label>
-            <button type="button" class="primary" :disabled="savingPreference" @click="savePreference">保存偏好</button>
+            <p class="preference-readonly" data-testid="home-only-readonly">
+              当前要求：<strong>{{ detail.homeOnly ? '必须送货上门' : '按约定方式交付' }}</strong>
+            </p>
+            <p class="muted">送货要求由网点按已有约定执行；如需改上门，请联系当前保管方登记诉求。</p>
           </div>
         </details>
       </template>
@@ -682,7 +627,10 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 .h-stepper li.failed .s-label { color: var(--c-red-strong); font-weight: 600; }
 .hero-status { font-size: 24px; line-height: 1.2; letter-spacing: .01em; }
 .hero-sub { font-size: 13px; color: var(--c-muted); }
-.node-raw { opacity: .75; }
+.contact-link {
+  display: inline-block; margin-top: 10px; padding: 8px 14px; border-radius: 10px;
+  background: var(--c-violet); color: #fff; font-size: 14px; font-weight: 600; text-decoration: none;
+}
 .parcel-foot {
   display: flex;
   align-items: center;
@@ -736,21 +684,7 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 .skeleton-stack { display: grid; gap: 8px; }
 .skeleton-list { display: grid; gap: 10px; }
 .detail-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.chat-entry { min-height: 36px; padding: 5px 12px; color: var(--c-violet-strong); border-color: var(--c-violet-line); background: var(--c-violet-soft); font-weight: 600; }
-.chat-entry:hover { border-color: var(--c-violet); }
-.preference-options { display: grid; gap: 8px; }
-.preference-option {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  font-size: 14px;
-  font-weight: 500;
-  background: var(--c-surface-2);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-sm);
-}
-.preference-option input { width: auto; min-height: auto; }
+.preference-readonly { font-size: 14px; font-weight: 500; }
 
 /* 纵向履约时间轴 */
 .v-timeline {
@@ -803,5 +737,4 @@ label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
 .v-node.latest strong { font-size: 15px; color: var(--c-text); }
 .v-node.done strong { font-size: 14px; color: #334155; }
 .v-content time { font-size: 12px; color: var(--c-muted); font-family: var(--font-mono); }
-.tz-note { font-size: 12px; color: var(--c-muted); text-align: center; }
 </style>

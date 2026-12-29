@@ -63,28 +63,34 @@ public class StationPickups {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Page inventory(EmployeePrincipal actor, long station, String waybill, String status, int page, int pageSize) {
+    public Page inventory(EmployeePrincipal actor, long station, String waybill, String phone, String status, int page, int pageSize) {
         requireStation(actor, station, true);
         waybill = text(waybill, 64);
+        phone = text(phone, 11);
+        if (phone != null && !phone.matches("[0-9]{1,11}")) throw invalid();
         if (page < 1 || pageSize < 1 || pageSize > 100 ||
                 status != null && !List.of("RECEIVED", "READY").contains(status)) throw invalid();
         String filter = """
                 AND (:waybill IS NULL OR p.waybill_no=:waybill)
+                AND (:phone IS NULL OR p.recipient_phone LIKE CONCAT('%', :phone))
                 AND (:status IS NULL OR :status=CASE WHEN r.id IS NULL THEN 'RECEIVED' ELSE 'READY' END)
                 """;
         long total = jdbc.sql("SELECT COUNT(*) " + INVENTORY + filter)
                 .param("network", actor.networkId()).param("station", station).param("waybill", waybill)
-                .param("status", status).query(Long.class).single();
+                .param("phone", phone).param("status", status).query(Long.class).single();
         var items = jdbc.sql("""
                 SELECT p.id, p.waybill_no, pt.id AS point_id, p.stage, r.pickup_reference, r.pickup_code, r.completed_at,
-                    CASE WHEN r.id IS NULL THEN 'RECEIVED' ELSE 'READY' END AS pickup_status
+                    CASE WHEN r.id IS NULL THEN 'RECEIVED' ELSE 'READY' END AS pickup_status,
+                    EXISTS(SELECT 1 FROM parcel_exception e WHERE e.parcel_id=p.id
+                        AND e.kind='HOME_DELIVERY_REQUESTED' AND e.status='OPEN') AS home_requested
                 """ + INVENTORY + filter + " ORDER BY p.id DESC LIMIT :limit OFFSET :offset")
                 .param("network", actor.networkId()).param("station", station).param("waybill", waybill)
-                .param("status", status).param("limit", pageSize).param("offset", (long) (page - 1) * pageSize)
+                .param("phone", phone).param("status", status).param("limit", pageSize).param("offset", (long) (page - 1) * pageSize)
                 .query((row, index) -> new InventoryItem(row.getString("id"), row.getString("waybill_no"),
                         row.getString("point_id"), row.getString("stage"), row.getString("pickup_status"),
                         row.getString("pickup_reference"),
-                        codes.isExpired(row.getObject("completed_at", LocalDateTime.class)) ? null : row.getString("pickup_code"))).list();
+                        codes.isExpired(row.getObject("completed_at", LocalDateTime.class)) ? null : row.getString("pickup_code"),
+                        row.getBoolean("home_requested"))).list();
         return new Page(items, page, pageSize, total);
     }
 
@@ -288,7 +294,7 @@ public class StationPickups {
     private record Authorization(String status, String kind, long network, long station, long item) {}
     private record Receipt(long event, String name, String address, String condition) {}
     public record InventoryItem(String parcelId, String waybillNo, String pickupPointId, String stage,
-                                String status, String shelf, String pickupCode) {}
+                                String status, String shelf, String pickupCode, boolean homeRequested) {}
     public record Page(List<InventoryItem> items, int page, int pageSize, long total) {}
     public record Result(String parcelId, String waybillNo, String pickupPointId, String outcome, String factId,
                          String occurredAt, String pickupCode) {}

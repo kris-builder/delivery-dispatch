@@ -8,10 +8,11 @@ const props = defineProps<{ stationId: string; leader: boolean }>()
 const emit = defineEmits<{ 'session-expired': [] }>()
 const { busy, error, status, write, run } = useStationActions(() => emit('session-expired'))
 const base = `${stationsPath}/${props.stationId}`
-type Inventory = { parcelId: string; waybillNo: string; shelf: string | null; status: 'RECEIVED' | 'READY' }
+type Inventory = { parcelId: string; waybillNo: string; shelf: string | null; status: 'RECEIVED' | 'READY'; homeRequested: boolean }
 type Action = 'shelvings' | 'pickup-confirmations' | 'home-delivery-requests'
 const inventory = ref<Page<Inventory> | null>(null)
 const search = ref('')
+const phoneSearch = ref('')
 const filter = ref('')
 const waybill = ref('')
 const scanInput = ref<HTMLInputElement | null>(null)
@@ -21,14 +22,20 @@ const manualVerified = ref(false)
 const shelf = ref('')
 const reason = ref('')
 const actionLabels = {
-  shelvings: '扫码上架',
+  shelvings: '上架备货',
   'pickup-confirmations': '核销自取',
-  'home-delivery-requests': '登记改上门诉求',
+  'home-delivery-requests': '改上门诉求',
+}
+function setAction(next: Action) {
+  action.value = next
+  manualVerified.value = false
+  pickupCode.value = ''
 }
 
 async function load(page: number) {
   const query = new URLSearchParams({ page: String(page) })
   if (search.value.trim()) query.set('waybillNo', search.value.trim())
+  if (phoneSearch.value.trim()) query.set('phone', phoneSearch.value.trim())
   if (filter.value) query.set('status', filter.value)
   inventory.value = await requestJson<Page<Inventory>>(`${base}/inventory?${query}`)
 }
@@ -52,7 +59,9 @@ async function submit() {
     if (action.value === 'home-delivery-requests') data.reason = reason.value.trim()
     await write(`${base}/${action.value}`, data)
     saved = true
-    status.value = `${data.waybillNo} · ${actionLabels[action.value]}已登记。`
+    status.value = action.value === 'home-delivery-requests'
+      ? `${data.waybillNo} · 改上门诉求已登记，待网点跟进；当前自取保管与约定不变。`
+      : `${data.waybillNo} · ${actionLabels[action.value]}已登记。`
     manualVerified.value = false
     waybill.value = reason.value = pickupCode.value = ''
     await load(1)
@@ -72,7 +81,8 @@ async function submit() {
       <h2>本站库存</h2>
       <form @submit.prevent="refresh()">
         <fieldset class="transfer-row" :disabled="busy">
-          <label>库存运单号 <input v-model="search" maxlength="64"></label>
+          <label>运单号 <input v-model="search" maxlength="64"></label>
+          <label>手机尾号 <input v-model="phoneSearch" maxlength="11" inputmode="numeric" placeholder="收件人手机尾号"></label>
           <label>备货状态
             <select v-model="filter">
               <option value="">全部</option>
@@ -89,6 +99,7 @@ async function submit() {
           <li v-for="item in inventory.items" :key="item.parcelId">
             <code>{{ item.waybillNo }}</code> · {{ item.status === 'READY' ? '已备好待取' : '已实收待上架' }}
             <template v-if="item.shelf"> · 货架 {{ item.shelf }}</template>
+            <span v-if="item.homeRequested" class="home-request-badge">改上门待跟进</span>
           </li>
         </ul>
         <div v-if="inventory.total > inventory.pageSize" class="transfer-row">
@@ -106,11 +117,11 @@ async function submit() {
       <p v-if="status" role="status">{{ status }}</p>
       <form @submit.prevent="submit">
         <fieldset :disabled="busy">
-          <label v-if="leader">扫码操作
-            <select v-model="action" @change="manualVerified = false; pickupCode = ''">
-              <option v-for="(label, value) in actionLabels" :key="value" :value="value">{{ label }}</option>
-            </select>
-          </label>
+          <div v-if="leader" class="action-tabs" role="tablist" aria-label="驿站扫码操作">
+            <button v-for="(label, value) in actionLabels" :key="value" type="button" role="tab"
+              :aria-selected="action === value" :class="{ active: action === value }"
+              @click="setAction(value)">{{ label }}</button>
+          </div>
           <label>本站实物运单 <input ref="scanInput" v-model="waybill" @input="manualVerified = false" maxlength="64" required></label>
           <label v-if="action === 'pickup-confirmations'">取件码
             <input v-model.trim="pickupCode" @input="manualVerified = false" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="off">
@@ -139,4 +150,15 @@ async function submit() {
 .transfer-list code { font-weight: 600; font-size: 14px; }
 input { font-family: var(--font-mono); letter-spacing: .03em; }
 button[type='submit'] { min-height: 46px; font-size: 15px; }
+.action-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+.action-tabs button {
+  min-height: 40px; padding: 6px 14px; font-size: 14px; font-weight: 600;
+  border: 1px solid var(--c-border); border-radius: var(--radius-sm);
+  background: var(--c-surface-2); color: var(--c-muted);
+}
+.action-tabs button.active { border-color: var(--c-brand); background: var(--c-brand-soft); color: var(--c-brand-strong); }
+.home-request-badge {
+  margin-inline-start: 6px; padding: 1px 8px; font-size: 12px; font-weight: 600;
+  color: #874009; background: #fff4db; border: 1px solid #f0d9a8; border-radius: 999px;
+}
 </style>

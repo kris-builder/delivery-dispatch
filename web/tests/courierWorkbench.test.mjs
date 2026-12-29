@@ -144,7 +144,7 @@ test('候领按交接区分组，连续扫码保留前导零并保持输入框�
   assert.match(panel.scanHistory.value[1].message, /领件成功/)
 })
 
-test('领件超时后展示结果待确认，先查证回执未命中再用原操作标识重试', async () => {
+test('领件超时后展示结果待确认，先确认结果未命中再重试', async () => {
   const posts = []
   const verifiedKeys = []
   let failOnce = true
@@ -219,7 +219,7 @@ test('领件超时后展示结果待确认，先查证回执未命中再用原�
   assert.equal(verifiedKeys.length, 1)
   assert.equal(verifiedKeys[0], '/operations/COURIER_PICKUP/' + encodeURIComponent(originalKey))
   assert.ok(panel.pendingConfirmation.value)
-  assert.match(panel.pendingConfirmation.value.note, /未查到已提交回执/)
+  assert.match(panel.pendingConfirmation.value.note, /未查到已提交结果/)
 
   panel.retryPendingScan()
   await flushAsync()
@@ -233,7 +233,7 @@ test('领件超时后展示结果待确认，先查证回执未命中再用原�
   assert.match(panel.scanHistory.value[0].message, /领件成功/)
 })
 
-test('领件超时但服务端已提交时，查证回执直接确认并继续后续队列', async () => {
+test('领件超时但服务端已提交时，确认结果直接确认并继续后续队列', async () => {
   const posts = []
 
   const panel = loadPanel({
@@ -297,7 +297,7 @@ test('领件超时但服务端已提交时，查证回执直接确认并继续�
   assert.equal(panel.scanHistory.value[0].waybillNo, '000999999999')
   assert.equal(panel.scanHistory.value[0].errorCode, 'PICKUP_NOT_AUTHORIZED')
   assert.equal(panel.scanHistory.value[1].waybillNo, '000726050010')
-  assert.match(panel.scanHistory.value[1].message, /已查证生效/)
+  assert.match(panel.scanHistory.value[1].message, /已确认/)
 })
 
 test('第 2 页扫掉最后 1 条后自动修正到第 1 页并加载有效候领', async () => {
@@ -672,7 +672,7 @@ test('进入装车回库模式复扫保留前导零并保持焦点，回库与�
   assert.match(panel.scanHistory.value[0].message, /重复/)
 })
 
-test('回库超时后查证回执 COURIER_LOAD_RETURN 未命中再用原操作标识重试，查证命中则继续队列', async () => {
+test('回库超时后确认结果 COURIER_LOAD_RETURN 未命中再重试，确认命中则继续队列', async () => {
   const posts = []
   const verifiedPaths = []
   let failOnce = true
@@ -800,7 +800,7 @@ test('回库超时后查证回执 COURIER_LOAD_RETURN 未命中再用原操作�
   await panel.verifyPendingScan()
   await flushAsync()
   assert.equal(panel.pendingConfirmation.value, null)
-  assert.match(panel.scanHistory.value[0].message, /已查证生效/)
+  assert.match(panel.scanHistory.value[0].message, /已确认/)
 })
 
 test('派送中多选「已交回，明日再派」逐票展示成功、失败与待确认，并仅对未确认票用原键查证或重试', async () => {
@@ -973,7 +973,6 @@ test('在手包裹清空后无当前路线但今日已处理仍可查，全程�
 
   await panel.loadAll(1)
   assert.equal(panel.totalUnsettledCount.value, 0)
-  assert.equal(panel.hasOpenRoute.value, false)
   assert.equal(panel.processedItems.value.length, 1)
   assert.equal(panel.processedItems.value[0].signType, 'FAMILY')
   assert.ok(seenPaths.every(p => !p.includes('/closures')))
@@ -1066,7 +1065,7 @@ test('投递登记冲突后收起表单并在后台刷新当前趟次', async ()
   assert.equal(panel.deliveryFeedback.value, '包裹状态已变化。')
 })
 
-test('返站扫码挂载时不抢焦，超时后原键重试并恢复扫码', async () => {
+test('返站扫码挂载时不抢焦，超时后重试并恢复扫码', async () => {
   const posts = []
   const mounted = []
   const panel = loadPanel({
@@ -1231,6 +1230,7 @@ test('分类统计派送中与待返站件，单票明日再派按 item.tripId �
             authorizationStatus: 'ACTIVE',
             authorizationVersion: '2',
             authorizationRestored: false,
+            earliestPickupDate: '2026-12-02',
             returnedAt: '2026-12-01T18:00:00+08:00',
             returnedBy: '7',
             receivedEventId: '301',
@@ -1313,8 +1313,6 @@ function loadPanel(api, filename = 'CourierWorkbenchPanel.vue', onMounted = () =
     vue: { ...vue, onMounted, onUnmounted },
     './api': { ApiError: MockApiError, ...api },
     './stationTime': stationTime,
-    './TripStopOrderPanel.vue': { default: {} },
-    './TripPositionReport.vue': { default: {} },
     './OfflineSyncPanel.vue': { default: {} },
   }
   const batchScanSource = readFileSync(new URL('../src/batchScanApi.ts', import.meta.url), 'utf8')
@@ -1339,3 +1337,385 @@ function loadPanel(api, filename = 'CourierWorkbenchPanel.vue', onMounted = () =
   }, exports)
   return exports.default.setup({}, { emit: () => {}, expose: () => {} })
 }
+
+function loadHelpers() {
+  const source = readFileSync(new URL('../src/courierWorkbenchHelpers.ts', import.meta.url), 'utf8')
+  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } })
+  const exports = {}
+  const deps = { './api': { ApiError: MockApiError, requestJson: async () => {} }, './courierDeliveryApi': {} }
+  new Function('require', 'exports', outputText)(name => deps[name], exports)
+  return exports
+}
+
+const deferItem = (id, wb, tp, ev) => ({
+  tripId: '95', tripParcelId: tp, parcelId: id, waybillNo: wb,
+  area: { id: '2', name: '东片区' }, deliveryMethod: 'HOME', homeAddress: '江岸路 1 号',
+  stage: 'OUT_FOR_DELIVERY', pickedUpAt: '2026-12-01T08:15:00+08:00', receivedEventId: ev,
+  attemptCount: 0, outcome: null, signType: null,
+})
+const deferTrip = items => ({
+  tripId: '95', originUnitId: '1', workerId: '3', shiftId: '9', shiftCode: 'MORNING',
+  status: 'OPEN', openedAt: '2026-12-01T08:15:00+08:00', version: '0',
+  pickedUpCount: items.length, items, processedItems: [],
+})
+const deferOk = wb => ({ status: 'LOAD_RETURNED', reasonCode: 'DEFER_NEXT_DAY', tripId: '95', waybillNo: wb, authorizationStatus: 'ACTIVE', authorizationRestored: false, earliestPickupDate: '2026-12-02' })
+
+test('批量留仓第二批保留第一批未确认记录，不被覆盖丢失', async () => {
+  const tripState = deferTrip([deferItem('101', '000726070001', '201', '301'), deferItem('102', '000726070002', '202', '302'), deferItem('103', '000726070003', '203', '303')])
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      return { trip: tripState }
+    },
+    async postJson(path, body) {
+      if (body.waybillNo === '000726070001') throw new Error('The operation was aborted due to timeout')
+      return deferOk(body.waybillNo)
+    },
+  })
+  await panel.loadAll(1)
+  panel.toggleBatchMode()
+  panel.selectedBatchIds.value = new Set(['101', '102'])
+  await panel.confirmBatchDefer()
+  await flushAsync()
+  assert.equal(panel.batchDeferResults.value.find(e => e.parcelId === '101').status, 'unconfirmed')
+  assert.equal(panel.batchDeferResults.value.find(e => e.parcelId === '102').status, 'succeeded')
+
+  panel.selectedBatchIds.value = new Set(['103'])
+  await panel.confirmBatchDefer()
+  await flushAsync()
+  assert.ok(panel.batchDeferResults.value.some(e => e.parcelId === '101' && e.status === 'unconfirmed'), '第一批未确认记录应保留')
+  assert.ok(panel.batchDeferResults.value.some(e => e.parcelId === '103' && e.status === 'succeeded'))
+  assert.ok(!panel.batchDeferResults.value.some(e => e.parcelId === '102'), '已成功记录无需重复保留')
+})
+
+test('批量留仓中途卸载页面停止提交后续包裹', async () => {
+  const posts = []
+  let unmountCb = () => {}
+  const tripState = deferTrip([deferItem('101', '000726070001', '201', '301'), deferItem('102', '000726070002', '202', '302'), deferItem('103', '000726070003', '203', '303')])
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      return { trip: tripState }
+    },
+    async postJson(path, body) {
+      posts.push(body.waybillNo)
+      if (body.waybillNo === '000726070001') unmountCb()
+      return deferOk(body.waybillNo)
+    },
+  }, 'CourierWorkbenchPanel.vue', () => {}, cb => { unmountCb = cb })
+  await panel.loadAll(1)
+  panel.toggleBatchMode()
+  panel.selectedBatchIds.value = new Set(['101', '102', '103'])
+  await panel.confirmBatchDefer()
+  await flushAsync()
+  assert.equal(posts.length, 1, '卸载后不应继续提交后续包裹')
+})
+
+test('签收超时自动重试前卸载页面不再发第二次签收请求', async () => {
+  const posts = []
+  let unmountCb = () => {}
+  const tripState = deferTrip([deferItem('101', '000726070001', '201', '301')])
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      return { trip: tripState }
+    },
+    async postJson(path) {
+      posts.push(path)
+      throw new Error('The operation was aborted due to timeout')
+    },
+  }, 'CourierWorkbenchPanel.vue', () => {}, cb => { unmountCb = cb })
+  await panel.loadAll(1)
+  const promise = panel.submitDelivery({ parcelId: '101', waybillNo: '000726070001', reason: null, key: 'sign-key-1', signType: 'SELF' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(posts.length, 1)
+  unmountCb()
+  await new Promise(resolve => setTimeout(resolve, 650))
+  await promise
+  assert.equal(posts.length, 1, '卸载后不应再发第二次签收请求')
+})
+
+test('回库成功与能否再领分离：USED/未恢复不承诺当天可再领，留仓须 ACTIVE+最早再领日', () => {
+  const { formatLoadReturnOutcome } = loadHelpers()
+  const revokedNormal = { status: 'LOAD_RETURNED', reasonCode: 'LOAD_RETURN', authorizationStatus: 'REVOKED', authorizationRestored: false }
+  assert.match(formatLoadReturnOutcome(revokedNormal), /授权已撤销/)
+  assert.ok(!formatLoadReturnOutcome(revokedNormal).includes('当天可再领'))
+  const revokedDefer = { status: 'LOAD_RETURNED', reasonCode: 'DEFER_NEXT_DAY', authorizationStatus: 'REVOKED' }
+  assert.match(formatLoadReturnOutcome(revokedDefer), /授权已撤销/)
+  assert.ok(!formatLoadReturnOutcome(revokedDefer).includes('明日再派'))
+  // 普通回库：ACTIVE 且确认恢复本人资格才承诺当天可再领。
+  const activeNormal = { status: 'LOAD_RETURNED', reasonCode: 'LOAD_RETURN', authorizationStatus: 'ACTIVE', authorizationRestored: true }
+  assert.match(formatLoadReturnOutcome(activeNormal), /当天可再领/)
+  // 普通回库 USED 且未恢复（非排班日/请假）：不得承诺当天可再领。
+  const usedNormal = { status: 'LOAD_RETURNED', reasonCode: 'LOAD_RETURN', authorizationStatus: 'USED', authorizationRestored: false }
+  assert.match(formatLoadReturnOutcome(usedNormal), /待网点处理/)
+  assert.ok(!formatLoadReturnOutcome(usedNormal).includes('当天可再领'))
+  // 留仓 authorizationRestored 恒 false，须 ACTIVE+最早再领日才承诺明日再派。
+  const activeDefer = { status: 'LOAD_RETURNED', reasonCode: 'DEFER_NEXT_DAY', authorizationStatus: 'ACTIVE', authorizationRestored: false, earliestPickupDate: '2026-12-02' }
+  assert.match(formatLoadReturnOutcome(activeDefer), /明日再派/)
+  assert.match(formatLoadReturnOutcome(activeDefer), /2026-12-02/)
+  // 留仓缺有效授权或缺最早再领日：只显示已交回待网点处理。
+  const usedDefer = { status: 'LOAD_RETURNED', reasonCode: 'DEFER_NEXT_DAY', authorizationStatus: 'USED', authorizationRestored: false }
+  assert.match(formatLoadReturnOutcome(usedDefer), /待网点处理/)
+  assert.ok(!formatLoadReturnOutcome(usedDefer).includes('明日再派'))
+  const activeDeferNoDate = { status: 'LOAD_RETURNED', reasonCode: 'DEFER_NEXT_DAY', authorizationStatus: 'ACTIVE', authorizationRestored: false }
+  assert.ok(!formatLoadReturnOutcome(activeDeferNoDate).includes('明日再派'))
+  // R7-1：重复回执 restored 恒 false，ACTIVE 可能已改派他人，缺本人资格依据一律中性，不承诺再领。
+  const dupNormal = { status: 'ALREADY_LOAD_RETURNED', reasonCode: 'LOAD_RETURN', authorizationStatus: 'USED', authorizationRestored: false }
+  assert.match(formatLoadReturnOutcome(dupNormal), /已回库/)
+  assert.ok(!formatLoadReturnOutcome(dupNormal).includes('当天可再领'))
+  // 改派后的重复扫码：授权 ACTIVE 但已属他人（restored=false），不得承诺本人当天可再领。
+  const reassignedDupNormal = { status: 'ALREADY_LOAD_RETURNED', reasonCode: 'LOAD_RETURN', authorizationStatus: 'ACTIVE', authorizationRestored: false }
+  assert.match(formatLoadReturnOutcome(reassignedDupNormal), /已回库/)
+  assert.ok(!formatLoadReturnOutcome(reassignedDupNormal).includes('当天可再领'))
+  // 改派后的首次回库同样 restored=false，不承诺当天可再领。
+  const reassignedNormal = { status: 'LOAD_RETURNED', reasonCode: 'LOAD_RETURN', authorizationStatus: 'ACTIVE', authorizationRestored: false }
+  assert.match(formatLoadReturnOutcome(reassignedNormal), /待网点处理/)
+  assert.ok(!formatLoadReturnOutcome(reassignedNormal).includes('当天可再领'))
+  // 重复留仓即使 ACTIVE+最早再领日，也无法确认本人资格，中性提示不承诺明日再派。
+  const dupDefer = { status: 'ALREADY_LOAD_RETURNED', reasonCode: 'DEFER_NEXT_DAY', authorizationStatus: 'ACTIVE', authorizationRestored: false, earliestPickupDate: '2026-12-02' }
+  assert.match(formatLoadReturnOutcome(dupDefer), /待网点处理/)
+  assert.ok(!formatLoadReturnOutcome(dupDefer).includes('明日再派'))
+})
+
+test('批量留仓绿色徽标随资格区分，撤销/未恢复不再写明日再派', () => {
+  const panel = loadPanel({ async requestJson() { return { trip: null } }, async postJson() { return {} } })
+  assert.equal(panel.deferBadgeLabel({ status: 'succeeded', message: '已交回，明日再派 · 最早 2026-12-02 可领' }), '已交回明日再派')
+  assert.equal(panel.deferBadgeLabel({ status: 'succeeded', message: '已回交网点 · 授权已撤销，需网点处理后才能再领' }), '已交回网点')
+  assert.equal(panel.deferBadgeLabel({ status: 'succeeded', message: '已交回网点 · 待网点处理' }), '已交回网点')
+  assert.equal(panel.deferBadgeLabel({ status: 'succeeded', message: '装车回库成功 · 当天可再领' }), '已回库可再领')
+  assert.equal(panel.deferBadgeLabel({ status: 'unconfirmed', message: 'x' }), '结果待确认')
+  assert.equal(panel.deferBadgeLabel({ status: 'failed', message: 'x' }), '失败')
+})
+
+test('R7-1 改派后重复扫码回库：ACTIVE 但非本人，扫码历史不承诺当天可再领', async () => {
+  const tripState = deferTrip([deferItem('101', '000726070001', '201', '301')])
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      return { trip: tripState }
+    },
+    async postJson(path) {
+      if (path.endsWith('/load-returns')) {
+        return { status: 'ALREADY_LOAD_RETURNED', reasonCode: 'LOAD_RETURN', authorizationStatus: 'ACTIVE', authorizationRestored: false, tripId: '95', parcelId: '101', waybillNo: '000726070001', tripParcelId: '201', receivedEventId: '301', operationKey: 'k', closedEventId: '401', returnedAt: '2026-12-01T10:00:00+08:00' }
+      }
+      throw new Error('unexpected ' + path)
+    },
+  })
+  await panel.loadAll(1)
+  panel.scanInput.value = { focus() {} }
+  panel.startLoadReturnScanning()
+  await vue.nextTick()
+  panel.waybillInput.value = '000726070001'
+  panel.queueScan()
+  await flushAsync()
+  assert.equal(panel.scanHistory.value.length, 1)
+  assert.match(panel.scanHistory.value[0].message, /已回库/)
+  assert.ok(!panel.scanHistory.value[0].message.includes('当天可再领'), '改派后 ACTIVE 不得承诺本人当天可再领')
+})
+
+test('R7-2 存在锁定项时连续两次全选：先选未锁定再取消，计数不含锁定项', async () => {
+  const tripState = deferTrip([deferItem('101', '000726070001', '201', '301'), deferItem('102', '000726070002', '202', '302'), deferItem('103', '000726070003', '203', '303')])
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      return { trip: tripState }
+    },
+    async postJson() { throw new Error('The operation was aborted due to timeout') },
+  })
+  await panel.loadAll(1)
+  panel.toggleBatchMode()
+  // 仅选 A 后确认留仓超时 → A 锁定并退出勾选。
+  panel.toggleBatchItem(tripState.items[0])
+  await panel.confirmBatchDefer()
+  await flushAsync()
+  assert.ok(panel.isDeferPending(tripState.items[0]))
+  assert.equal(panel.selectableItems.value.length, 2, '可选列表排除锁定项 A')
+  // 第一次全选：只选 B、C，且达到「已全选」状态。
+  panel.toggleSelectAllVisible()
+  assert.equal(panel.selectedBatchIds.value.size, 2)
+  assert.ok(!panel.selectedBatchIds.value.has('101'))
+  assert.ok(panel.allVisibleSelected.value, '未锁定项全选后应为已全选状态')
+  // 第二次全选：取消全部，回到空选。
+  panel.toggleSelectAllVisible()
+  assert.equal(panel.selectedBatchIds.value.size, 0)
+  assert.ok(!panel.allVisibleSelected.value)
+})
+
+test('R7-2 全部锁定时全选禁用且不选中任何项', async () => {
+  const tripState = deferTrip([deferItem('101', '000726070001', '201', '301')])
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      return { trip: tripState }
+    },
+    async postJson() { throw new Error('The operation was aborted due to timeout') },
+  })
+  await panel.loadAll(1)
+  panel.toggleBatchMode()
+  panel.toggleBatchItem(tripState.items[0])
+  await panel.confirmBatchDefer()
+  await flushAsync()
+  assert.ok(panel.isDeferPending(tripState.items[0]))
+  assert.equal(panel.selectableItems.value.length, 0, '唯一项锁定后无可选项')
+  assert.ok(!panel.allVisibleSelected.value, '无可选项时不应处于已全选状态')
+  panel.toggleSelectAllVisible()
+  assert.equal(panel.selectedBatchIds.value.size, 0, '全部锁定时全选不选中任何项')
+})
+
+test('留仓超时项退出勾选并锁定，再勾他票确认只发新票，原票仍可原键查证', async () => {
+  const posts = []
+  let receipt = null
+  const tripState = deferTrip([deferItem('101', '000726070001', '201', '301'), deferItem('102', '000726070002', '202', '302')])
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      if (path.startsWith('/operations/COURIER_LOAD_RETURN/')) {
+        assert.ok(receipt, '查证应返回已提交回执')
+        return receipt
+      }
+      return { trip: tripState }
+    },
+    async postJson(path, body, opts) {
+      posts.push({ waybillNo: body.waybillNo, key: opts && opts.operationKey })
+      if (body.waybillNo === '000726070001') throw new Error('The operation was aborted due to timeout')
+      return deferOk(body.waybillNo)
+    },
+  })
+  await panel.loadAll(1)
+  panel.toggleBatchMode()
+  const [itemA, itemB] = tripState.items
+  panel.toggleBatchItem(itemA)
+  assert.ok(panel.selectedBatchIds.value.has('101'))
+  await panel.confirmBatchDefer()
+  await flushAsync()
+  const entryA = panel.batchDeferResults.value.find(e => e.parcelId === '101')
+  assert.equal(entryA.status, 'unconfirmed')
+  assert.ok(!panel.selectedBatchIds.value.has('101'), '待确认项应退出普通勾选')
+  assert.ok(panel.isDeferPending(itemA), '待确认项应锁定')
+  panel.toggleBatchItem(itemA)
+  assert.ok(!panel.selectedBatchIds.value.has('101'), '锁定项不能重新勾选')
+  panel.toggleBatchItem(itemB)
+  assert.ok(panel.selectedBatchIds.value.has('102'))
+  await panel.confirmBatchDefer()
+  await flushAsync()
+  assert.equal(posts.filter(p => p.waybillNo === '000726070001').length, 1, 'A 只发一次，不被新键重发')
+  assert.equal(posts.filter(p => p.waybillNo === '000726070002').length, 1, 'B 只发一次')
+  receipt = { status: 200, result: deferOk('000726070001') }
+  await panel.verifyBatchDeferEntry(entryA)
+  await flushAsync()
+  assert.equal(entryA.status, 'succeeded', '原票仍能查证')
+  assert.equal(entryA.key, posts[0].key, '查证复用原操作键')
+  assert.ok(!panel.isDeferPending(itemA), '查证成功后解锁')
+  assert.match(panel.batchStatus.value, /成功 2 件/, '查证后汇总及时更新（A 查证成功 + B 成功）')
+  assert.ok(!panel.batchStatus.value.includes('待确认'), '查证后不再有待确认项')
+})
+
+test('全选跳过留仓待确认项，同键重试复用原键不产生新请求键', async () => {
+  const posts = []
+  const tripState = deferTrip([deferItem('101', '000726070001', '201', '301'), deferItem('102', '000726070002', '202', '302')])
+  let firstA = true
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      return { trip: tripState }
+    },
+    async postJson(path, body, opts) {
+      posts.push({ waybillNo: body.waybillNo, key: opts && opts.operationKey })
+      if (body.waybillNo === '000726070001' && firstA) { firstA = false; throw new Error('The operation was aborted due to timeout') }
+      return deferOk(body.waybillNo)
+    },
+  })
+  await panel.loadAll(1)
+  panel.toggleBatchMode()
+  const [itemA] = tripState.items
+  panel.toggleBatchItem(itemA)
+  await panel.confirmBatchDefer()
+  await flushAsync()
+  const entryA = panel.batchDeferResults.value.find(e => e.parcelId === '101')
+  assert.equal(entryA.status, 'unconfirmed')
+  panel.toggleSelectAllVisible()
+  assert.ok(!panel.selectedBatchIds.value.has('101'), '全选应跳过待确认项')
+  assert.ok(panel.selectedBatchIds.value.has('102'))
+  const originalKey = entryA.key
+  await panel.retryBatchDeferEntry(entryA)
+  await flushAsync()
+  assert.equal(entryA.status, 'succeeded')
+  const aPosts = posts.filter(p => p.waybillNo === '000726070001')
+  assert.equal(aPosts.length, 2, '重试是第二次请求')
+  assert.ok(aPosts.every(p => p.key === originalKey), '同键重试复用原键，服务端幂等保证最多一条实际交接')
+})
+
+test('领件扫码队列卸载后停止：迟到响应不发下一票也不刷新新页面', async () => {
+  const posts = []
+  let refreshAfterUnmount = 0
+  let unmounted = false
+  let releaseA
+  const aDone = new Promise(resolve => { releaseA = resolve })
+  let unmountCb = null
+  const pickupOk = wb => ({ status: 'PICKED_UP', waybillNo: wb, area: null, pickedUpAt: '2026-12-01T08:00:00+08:00' })
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      if (unmounted) refreshAfterUnmount += 1
+      return { trip: null }
+    },
+    async postJson(path, body) {
+      posts.push(body.waybillNo)
+      if (body.waybillNo === 'WB-A') { await aDone; return pickupOk('WB-A') }
+      return pickupOk(body.waybillNo)
+    },
+  }, 'CourierWorkbenchPanel.vue', () => {}, cb => { unmountCb = cb })
+  panel.scanMode.value = 'pickup'
+  panel.waybillInput.value = 'WB-A'
+  panel.queueScan()
+  await flushAsync()
+  panel.waybillInput.value = 'WB-B'
+  panel.queueScan()
+  await flushAsync()
+  assert.deepEqual(posts, ['WB-A'], 'A 未返回前 B 排队不发送')
+  unmounted = true
+  unmountCb()
+  releaseA()
+  await flushAsync()
+  assert.deepEqual(posts, ['WB-A'], '卸载后不发下一票 B')
+  assert.equal(refreshAfterUnmount, 0, '迟到响应不刷新新页面')
+})
+
+test('回库扫码队列卸载后停止：迟到响应不发下一票也不刷新新页面', async () => {
+  const posts = []
+  let refreshAfterUnmount = 0
+  let unmounted = false
+  let releaseA
+  const aDone = new Promise(resolve => { releaseA = resolve })
+  let unmountCb = null
+  const tripState = deferTrip([deferItem('101', '000726070001', '201', '301'), deferItem('102', '000726070002', '202', '302')])
+  const returnOk = wb => ({ status: 'LOAD_RETURNED', waybillNo: wb, area: null, returnedAt: '2026-12-01T18:00:00+08:00', reasonCode: 'LOAD_RETURN', authorizationStatus: 'ACTIVE', authorizationRestored: true })
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      if (unmounted) refreshAfterUnmount += 1
+      return { trip: tripState }
+    },
+    async postJson(path, body) {
+      posts.push(body.waybillNo)
+      if (body.waybillNo === '000726070001') { await aDone; return returnOk('000726070001') }
+      return returnOk(body.waybillNo)
+    },
+  }, 'CourierWorkbenchPanel.vue', () => {}, cb => { unmountCb = cb })
+  await panel.loadAll(1)
+  panel.scanMode.value = 'load_return'
+  panel.waybillInput.value = '000726070001'
+  panel.queueScan()
+  await flushAsync()
+  panel.waybillInput.value = '000726070002'
+  panel.queueScan()
+  await flushAsync()
+  assert.deepEqual(posts, ['000726070001'], 'A 未返回前 B 排队不发送')
+  unmounted = true
+  unmountCb()
+  releaseA()
+  await flushAsync()
+  assert.deepEqual(posts, ['000726070001'], '卸载后不发下一票 B')
+  assert.equal(refreshAfterUnmount, 0, '迟到响应不刷新新页面')
+})

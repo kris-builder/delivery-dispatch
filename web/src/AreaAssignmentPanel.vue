@@ -80,7 +80,8 @@ async function assign() {
     confirmation.value = `${result.waybillNo} 已补到${result.area.name}。`
     pending.value = pending.value.filter(parcel => parcel.parcelId !== request.parcelId)
     selectedParcel.value = ''
-    areaId.value = ''
+    // 补分记忆：保留上次目标片区，连续补分到同一片区时无需重复选择。
+    areaId.value = result.area.id
     emit('assigned')
     await refresh()
   } catch (reason) {

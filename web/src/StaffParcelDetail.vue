@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import EtaPanel from './EtaPanel.vue'
+import DeliveryOutcomePanel from './DeliveryOutcomePanel.vue'
 import ParcelTracePanel from './ParcelTracePanel.vue'
 import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
-import TripPositionPanel from './TripPositionPanel.vue'
 import WaybillBarcodeModal from './WaybillBarcodeModal.vue'
 import { pendingAreaReasons } from './inboundAreaReasons'
 import { actorLabel, displayMeta, eventTitle, holderLabel, type StaffParcel } from './parcelBoard'
@@ -70,12 +69,7 @@ const nextActionHint = computed(() => {
 })
 
 const eventsDesc = computed(() => [...(props.parcel.events ?? [])].reverse())
-const showEta = computed(() =>
-  props.parcel.displayState === 'OUT_FOR_DELIVERY' || props.parcel.displayState === 'DELIVERED',
-)
-const showTripPosition = computed(() =>
-  props.active && props.parcel.displayState === 'OUT_FOR_DELIVERY',
-)
+const showOutcome = computed(() => props.parcel.displayState === 'DELIVERED')
 </script>
 
 <template>
@@ -138,20 +132,10 @@ const showTripPosition = computed(() =>
       />
     </div>
 
-    <EtaPanel
-      v-if="showEta"
-      :key="'eta-' + parcel.parcelId"
+    <DeliveryOutcomePanel
+      v-if="showOutcome"
+      :key="'outcome-' + parcel.parcelId"
       :parcel-id="parcel.parcelId"
-      @session-expired="emit('sessionExpired')"
-    />
-
-    <TripPositionPanel
-      v-if="showTripPosition"
-      :key="'pos-' + parcel.parcelId"
-      :parcel-id="parcel.parcelId"
-      :display-state="parcel.displayState"
-      :visible="active"
-      @session-expired="emit('sessionExpired')"
     />
 
     <ParcelTracePanel

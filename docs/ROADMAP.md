@@ -4,9 +4,9 @@
 
 ## 当前阶段与开工入口
 
-**网点直派 MVP（Wave 1/2）、阶段 2 · 驿站轻量协作与阶段 3 · 基础动态 ETA 已全部交付并合入 `main`。** 驿站分拨发布、司机接手、20/18/1/1 到站核对批签与差异、破损拒收网点收回、驿站备货自取核销及改上门诉求已在独立 MySQL 8.4 + 前后端真实浏览器完成全链路验收（`pickup-station-0001/01..04`）；基础动态 ETA 引擎、防枚举联动、前端面板及零泄漏历史回放已随 `eta-0001/01..03` 合入主干。
+**网点直派 MVP（Wave 1/2）与阶段 2 · 驿站轻量协作已全部交付并合入 `main`。** 驿站分拨发布、司机接手、20/18/1/1 到站核对批签与差异、破损拒收网点收回、驿站备货自取核销及改上门诉求已在独立 MySQL 8.4 + 前后端真实浏览器完成全链路验收（`pickup-station-0001/01..04`）。阶段 3 基础动态 ETA 曾交付合入，已随体验精简整体移除（V36）：网点不做送达时间承诺，以实际履约进度和实际交接时间为准。
 
-按 [ADR-047](ARCHITECTURE.md#决策记录)，阶段 4 履约收口、阶段 5 Redis 治理及在途位置（V24）、阶段 6 Outbox/RocketMQ 与派费对账（V26）、阶段 7 工程治理与本地 JMeter 压测验收（V27，PR #32）及终局 **阶段 8 · Python AI 智能客服**（PR #33）已全部交付合入并归档收官。
+按 [ADR-047](ARCHITECTURE.md#决策记录)，阶段 4 履约收口、阶段 5 Redis 治理（V24，在途位置已随体验精简移除）、阶段 6 Outbox/RocketMQ 与派费对账（V26）、阶段 7 工程治理与本地 JMeter 压测验收（V27，PR #32）及终局 **阶段 8 · Python AI 智能客服**（PR #33，后随 [ADR-049](ARCHITECTURE.md#决策记录) 整体移除，收件人查件 H5 保留）已全部交付合入并归档收官。
 
 ## 开工前的一轮准备
 
@@ -79,12 +79,12 @@
 | 阶段 | 交付 | 验收门槛 |
 | --- | --- | --- |
 | **2 · 驿站轻量协作（已交付验收）** | [分拨交接](specs/pickup-station/0001-transfer-and-receiving.md)与[司机工作台](specs/transfer-driver/0001-station-transfer-workbench.md)同批对齐实发、验收差异与返还。本站库存读取履约保管事实，站长备货并核销自取。 | 已通过真实浏览器 + MySQL 8.4 验收：实发 20 件、实收 18 件、破损拒收实退 1 件、缺件 1 件待查（0 伪回交），走通备货与自取核销及改上门诉求保留原状态。 |
-| **3 · 基础动态 ETA（已交付合入）** | [ETA](specs/eta/0001-in-transit-delivery-estimate.md)在 Spring Boot 内使用网点计划、实际趟次进度、剩余停靠、片区、任务特征和历史耗时。 | 已落地停靠版控、基础估时接口与 `EtaPanel.vue`；确定性历史回放无未来泄漏，真实回库归入 `RETURNED`，合成回放报告 MAE、覆盖率与宽度并单列异常桶。 |
+| **3 · 基础动态 ETA（已移除）** | 曾交付停靠版控、基础估时接口与历史回放；已随体验精简整体移除（V36）。网点不做送达时间承诺，收件人与员工以实际履约进度和实际交接时间为准。 | 删除迁移 `V36__drop_eta_and_trip_stops.sql`；前后端与 AI 客服同步收敛为实际交付事实查询。 |
 | **4 · 核心状态机、多品牌、拦截与合规批量** | [状态机与拦截](specs/fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md)收敛显式有限状态机（FSM）、`BrandWaybillAdapter`、外部电商拦截 Webhook、入站作废与计划撤销，并补齐收货偏好硬约束（`PREFERENCE_HOME_ONLY`）与离线/批量扫码幂等同步。 | `#01` 已合入；非法状态跃迁拦截；拦截 Webhook 验签+幂等；作废扣回 `sort_credit`、撤销释放授权；「必须上门」件禁入驿站格口；批量同步逐条幂等且部分失败返回明细。 |
-| **5 · Redis 治理与在途位置（已交付合入）** | 引入 Redis 与 Redisson：GEO 电子围栏校验与最近驿站计算（V24）、片区/查件只读缓存、分布式锁，落地 [在途位置](specs/presence/0001-trip-location-and-remaining-route.md)（点位+TTL，高德算路）与增强 ETA 收益对比，并接上游拦截轻量 SSE 推送。 | PR #27–#30 已合入并完成 173 项单容器全量验证：真实 Redis 验 GEO 围栏、防穿透缓存、Redisson 发布锁、位置乱序与过期；拦截 SSE 实时触达；模拟高德验改序与降级；同口径对比静态/基础/增强 ETA 收益。 |
+| **5 · Redis 治理（已交付合入）** | 引入 Redis 与 Redisson：GEO 电子围栏校验与最近驿站计算（V24）、片区/查件只读缓存、分布式锁，并接上游拦截轻量 SSE 推送。在途位置与增强 ETA 曾随本阶段交付，已随体验精简移除（V36）。 | PR #27–#30 已合入并完成 173 项单容器全量验证：真实 Redis 验 GEO 围栏、防穿透缓存、Redisson 发布锁；拦截 SSE 实时触达。 |
 | **6 · RocketMQ 异步、预警、派费红冲与对账（已交付合入）** | 落地 `outbox_event` + **RocketMQ**（按 `waybill_no` 顺序消费、6h/24h 延时滞留预警支撑有派无签工作清单、模拟通知 `notify_record` 落库、`mq_consume_dedup` 去重、3 次重试进 DLQ 重放）；新增不可变 `settlement_ledger`（派费/申诉红冲）与 **XXL-JOB** T+1 对账补偿。 | PR #31 已合入并完成 183 项单容器全量验证：真实 MySQL 验 10 并发去重（`ON DUPLICATE KEY` 防锁升级死锁）、乱序抑制、6h/24h 有派无签预警与 DLQ 授权重放；百并发派费与申诉红冲分毫不差；T+1 检出漏账并幂等补平。 |
 | **7 · 工程治理与压测验收（已交付合入）** | 拆分三类隔离有界 `ThreadPoolExecutor`（批量入站/外部回调/跨语言）；接入纯 Java **Sentinel** 限流（`429 RATE_LIMITED`）与 5xx 异常隔离熔断（`503 SERVICE_DEGRADED`）；打通 SLF4J + **MDC `X-Trace-Id`** 透传至日志、`parcel_event` 与 `outbox_event`（V27）；沉淀 **JMeter** 压测脚本与采集编排。 | PR #32 已合入并完成 188 项单容器全量验证及本地 Apache JMeter 5.6.3 实压：核心基准 600 样本 `115.38 QPS`、`P99 = 87 ms`、`0%` 错误率；突刺 300 样本 `800 QPS` 精确拦截 `200` 次 `429` 且零 `5xx`，报告已回填 README。 |
-| **8 · AI 智能客服（已交付合入）** | [客服](specs/tracking/0002-recipient-ai-support.md)按 **80% Java 核心 + 20% 独立 Python（`FastAPI + LangGraph`）**架构交付：逐票鉴权只读 Java Facade API（HMAC 作用域令牌 + PII 脱敏 + 禁直连核心库）+ SSE + 服务端人工摘要兜底，Java 侧用 `crossLanguageExecutor` + Sentinel 5s 超时熔断降级。 | PR #33 已合入并归档：Java 196 项全量回归（含 `RecipientAiSupportTests` 8 项真实 MySQL Testcontainers）、Python `pytest` 26 项、真实跨进程联调与 120 用例离线 Eval（工具/事实准确率 100%，越权与写操作拦截率 100%，PII 泄漏率 0%，P95 2.786 ms）。 |
+| **8 · AI 智能客服（已交付后移除）** | [客服](specs/tracking/0002-recipient-ai-support.md)曾按 **80% Java 核心 + 20% 独立 Python（`FastAPI + LangGraph`）**架构交付，后随 [ADR-049](ARCHITECTURE.md#决策记录) 整体移除：删除 Java 客服链路/前端聊天/`ai-agent-service`/部署 CI，业务联系提取为独立查件服务 `RecipientBusinessContacts`，收件人查件 H5 保留。 | PR #33 曾合入归档（Java 全量回归、Python `pytest`、跨进程联调与 120 用例离线 Eval）；移除后收件人查件/取件码/业务联系/凭证经定向 Java 与前端测试验证。 |
 
 装车回库、实际转交、返站后再投、遗失找回和入站更正仍按[既有履约增量](specs/fulfillment/0002-exception-ownership-and-recovery.md)及相应 Ticket 补齐。按实际依赖排批次，复用已验收的分拣计件、入站隔离等结果。
 
@@ -92,4 +92,4 @@
 
 ## 开工时可以直接给总管的任务
 
-> 阶段 7（V27，PR #32）已合入并完成自动复盘。从 V27 主干接续终局阶段 8（[客服 Spec](specs/tracking/0002-recipient-ai-support.md)）：按「80% Java 核心 + 20% 独立 Python（`FastAPI + LangGraph`）」落盘逐票鉴权只读 Java Facade API（严禁 Python 直连核心库）、Java `WebClient`/独立 `crossLanguageExecutor` + Sentinel 5s 超时降级与 SSE/人工工单兜底，并完成 100+ 边界用例 Python 离线 Eval 报告。
+> 阶段 7（V27，PR #32）与阶段 8（PR #33）均已合入并完成自动复盘。阶段 8 的独立 Python AI 客服后随 [ADR-049](ARCHITECTURE.md#决策记录) 整体移除，收件人查件 H5 保留查件、取件码、当前保管方业务联系与签收凭证；业务联系查询由独立查件服务 `RecipientBusinessContacts` 提供。

@@ -46,8 +46,7 @@ class IndustryAlignmentTests {
     private static final String PHONE = "+8610000000101";
     private static final String OTHER_PHONE = "+8610000000102";
     private static final String PARCELS = "/staff/parcels";
-    private static final String BATCH_ETA = "/staff/route-estimates:batch";
-    private static final String PREFERENCES = "/recipient/preferences";
+    private static final String BATCH_OUTCOME = "/staff/delivery-outcomes:batch";
 
     @TempDir static Path inbox;
     @LocalServerPort int port;
@@ -86,7 +85,7 @@ class IndustryAlignmentTests {
     }
 
     @Test
-    void paginatesWithinNetworkAndReturnsCurrentEtaWithTheLegacyExactShape() throws Exception {
+    void paginatesWithinNetworkAndReturnsDeliveryOutcomes() throws Exception {
         try (var dispatcher = showcaseLogin("dispatcher-zhou"); var outsider = login(port, "dispatcher-other");
              var courier = showcaseLogin("courier-chen"); var leader = login(port, "station-leader-a");
              var operator = showcaseLogin("operator-xu")) {
@@ -111,7 +110,6 @@ class IndustryAlignmentTests {
             var exact = expect(200, dispatcher.get(PARCELS + "?waybillNo=000S9-Search-A"));
             assertEquals(active, exact.path("parcelId").asText());
             assertEquals("吴女士", exact.path("recipientName").asText());
-            assertEquals("AVAILABLE", exact.at("/estimate/availabilityStatus").asText());
             expect(404, dispatcher.get(PARCELS + "?waybillNo=000s9-search-a"));
 
             var first = expect(200, dispatcher.get(PARCELS + "?q=000S9-Search&pageSize=1"));
@@ -122,7 +120,6 @@ class IndustryAlignmentTests {
                     .at("/items/0/parcelId").asText());
             var route = expect(200, dispatcher.get(PARCELS + "?status=OUT_FOR_DELIVERY&area=" + area()));
             assertEquals(1, route.path("total").asInt());
-            assertEquals(exact.path("estimate"), route.at("/items/0/estimate"));
             assertEquals(1, expect(200, dispatcher.get(PARCELS + "?area=" + encode("S9 测试片区")))
                     .path("total").asInt());
             for (String q : List.of("周先生", "0101", "测试街", "样例小区")) {
@@ -130,7 +127,6 @@ class IndustryAlignmentTests {
                 assertEquals(other, found.at("/items/0/parcelId").asText());
                 assertEquals("100****0101", found.at("/items/0/maskedPhone").asText());
                 assertEquals("测试街 样例小区", found.at("/items/0/address").asText());
-                assertTrue(found.at("/items/0/estimate").isNull());
             }
             for (String page : List.of("1", "")) {
                 assertEquals(1, expect(200, dispatcher.get(PARCELS + "?waybillNo=000S9-Search-A&page=" + page))
@@ -140,17 +136,18 @@ class IndustryAlignmentTests {
             expect(400, dispatcher.get(PARCELS + "?pageSize=101"));
             expect(403, leader.get(PARCELS));
 
-            var batch = expect(200, dispatcher.post(BATCH_ETA, Map.of("parcelIds", List.of(active, other, active)),
+            var batch = expect(200, dispatcher.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(active, other, active)),
                     dispatcher.csrf()));
             assertEquals(2, batch.path("items").size());
-            assertEquals("AVAILABLE", batch.at("/items/" + active + "/availabilityStatus").asText());
-            assertEquals("UNAVAILABLE", batch.at("/items/" + other + "/availabilityStatus").asText());
-            expect(404, dispatcher.post(BATCH_ETA, Map.of("parcelIds", List.of(active, foreign)), dispatcher.csrf()));
-            expect(404, outsider.post(BATCH_ETA, Map.of("parcelIds", List.of(active)), outsider.csrf()));
-            expect(200, courier.post(BATCH_ETA, Map.of("parcelIds", List.of(active)), courier.csrf()));
-            expect(404, courier.post(BATCH_ETA, Map.of("parcelIds", List.of(active, other)), courier.csrf()));
-            expect(400, dispatcher.post(BATCH_ETA, Map.of("parcelIds", List.of(1)), dispatcher.csrf()));
-            expect(400, dispatcher.post(BATCH_ETA, Map.of("parcelIds", java.util.Collections.nCopies(101, active)),
+            assertEquals("OUT_FOR_DELIVERY", batch.at("/items/" + active + "/parcelStage").asText());
+            assertTrue(batch.at("/items/" + active + "/actualDelivery").isNull());
+            assertEquals("EXPECTED", batch.at("/items/" + other + "/parcelStage").asText());
+            expect(404, dispatcher.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(active, foreign)), dispatcher.csrf()));
+            expect(404, outsider.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(active)), outsider.csrf()));
+            expect(200, courier.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(active)), courier.csrf()));
+            expect(404, courier.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(active, other)), courier.csrf()));
+            expect(400, dispatcher.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(1)), dispatcher.csrf()));
+            expect(400, dispatcher.post(BATCH_OUTCOME, Map.of("parcelIds", java.util.Collections.nCopies(101, active)),
                     dispatcher.csrf()));
 
             expect(201, operator.post("/staff/inbound-batches/" + imported.path("id").asText() + "/receipts",
@@ -188,7 +185,7 @@ class IndustryAlignmentTests {
     }
 
     @Test
-    void returnsRecipientFieldsAndProofAndPersistsStructuredPreferences() throws Exception {
+    void returnsRecipientFieldsAndProofAndPersistsHomeOnlyLockingTerminal() throws Exception {
         String own = parcel("S9-PREF", PHONE.substring(3), "DELIVERED", "JIANGAN-DEMO");
         update("UPDATE parcel SET recipient_name='赵女士', address='测试门牌 8 号', holder_kind='RECIPIENT' WHERE id=:id", own);
         long event = event(own, "DELIVERED_TO_RECIPIENT", "courier-chen");
@@ -207,38 +204,44 @@ class IndustryAlignmentTests {
             assertTrue(detail.at("/timeline/0/actorName").asText().matches(".[*]{2}"));
             assertEquals("NETWORK_COURIER", detail.at("/timeline/0/actorRole").asText());
             assertEquals("/synthetic/proof-s9", detail.at("/actualDelivery/proofUrl").asText());
-            assertEquals("/synthetic/proof-s9", expect(200, employee.get(PARCELS + "/" + own + "/route-estimate"))
+            assertEquals("/synthetic/proof-s9", expect(200, employee.get(PARCELS + "/" + own + "/delivery-outcome"))
                     .at("/actualDelivery/proofUrl").asText());
-            assertEquals("/synthetic/proof-s9", expect(200, employee.post(BATCH_ETA, Map.of("parcelIds", List.of(own)),
+            assertEquals("/synthetic/proof-s9", expect(200, employee.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(own)),
                     employee.csrf())).at("/items/" + own + "/actualDelivery/proofUrl").asText());
 
-            var body = Map.of("parcelId", own, "homeOnly", true, "timeWindow", "18:00–20:00",
-                    "leaveAtDoor", true, "contactPreference", "SMS_ONLY");
-            var saved = expect(200, owner.put(PREFERENCES, body, owner.csrf()));
-            assertEquals("SMS_ONLY", saved.path("contactPreference").asText());
-            assertTrue(saved.path("leaveAtDoor").asBoolean());
-            expect(200, owner.put(PREFERENCES, Map.of("parcelId", own, "homeOnly", false), owner.csrf()));
-            detail = expect(200, owner.get("/me/parcels/" + own));
-            assertFalse(detail.path("homeOnly").asBoolean());
-            assertTrue(detail.path("preferenceLeaveAtDoor").asBoolean());
-            assertEquals("18:00–20:00", detail.path("preferenceTimeWindow").asText());
-            assertEquals("SMS_ONLY", detail.path("preferenceContactMode").asText());
-            assertEquals("SMS_ONLY", jdbc.sql("SELECT preference_contact_mode FROM parcel WHERE id=:id")
-                    .param("id", own).query(String.class).single());
-            expect(400, owner.put(PREFERENCES, Map.of("parcelId", own, "homeOnly", false,
-                    "contactPreference", "sms_only"), owner.csrf()));
-            expect(400, owner.put(PREFERENCES, Map.of("parcelId", own, "homeOnly", false,
-                    "timeWindow", "字".repeat(65)), owner.csrf()));
-            var clear = new LinkedHashMap<String, Object>();
-            clear.put("parcelId", own);
-            clear.put("homeOnly", false);
-            clear.put("timeWindow", null);
-            clear.put("leaveAtDoor", false);
-            clear.put("contactPreference", null);
-            saved = expect(200, owner.put(PREFERENCES, clear, owner.csrf()));
-            assertTrue(saved.path("timeWindow").isNull());
-            assertTrue(saved.path("contactPreference").isNull());
-            assertFalse(saved.path("leaveAtDoor").asBoolean());
+            // 送货要求只读回显（主动修改表单已退役，必须上门约定由履约分拨规则强制）。
+            assertTrue(detail.has("homeOnly"));
+            // M10：业务联系方式随详情一起返回并刷新，无需独立请求。
+            long custodianUnit = jdbc.sql("SELECT COALESCE(holder_unit_id, network_id) FROM parcel WHERE id=:id")
+                    .param("id", own).query(Long.class).single();
+            String originalPhone = jdbc.sql("SELECT business_phone FROM org_unit WHERE id=:id")
+                    .param("id", custodianUnit).query(String.class).optional().orElse(null);
+            Object contacts = context.getBean("recipientBusinessContacts");
+            Object originalProps = ReflectionTestUtils.getField(contacts, "properties");
+            try {
+                // 有效保管方业务电话原样展示。
+                jdbc.sql("UPDATE org_unit SET business_phone=:phone WHERE id=:id")
+                        .param("phone", "027-88886666").param("id", custodianUnit).update();
+                var withPhone = expect(200, owner.get("/me/parcels/" + own));
+                assertFalse(withPhone.at("/businessContact/contactName").asText().isBlank());
+                assertEquals("027-88886666", withPhone.at("/businessContact/businessPhone").asText());
+                // 无可靠号码且未配置兜底热线（默认空）：不返回拨号号码，前端据此隐藏拨号链接。
+                jdbc.sql("UPDATE org_unit SET business_phone=NULL WHERE id=:id").param("id", custodianUnit).update();
+                var noPhone = expect(200, owner.get("/me/parcels/" + own)).at("/businessContact/businessPhone");
+                assertTrue(noPhone.isNull() || noPhone.asText("").isBlank(), "无号码且无兜底热线时不应返回拨号号码");
+                // 自定义热线透传：显式配置兜底热线后，无公开电话时使用该号码。
+                try {
+                    ReflectionTestUtils.setField(contacts, "properties",
+                            new org.example.delivery.tracking.RecipientContactProperties("400-123-4567"));
+                    var withHotline = expect(200, owner.get("/me/parcels/" + own));
+                    assertEquals("400-123-4567", withHotline.at("/businessContact/businessPhone").asText());
+                } finally {
+                    ReflectionTestUtils.setField(contacts, "properties", originalProps);
+                }
+            } finally {
+                jdbc.sql("UPDATE org_unit SET business_phone=:phone WHERE id=:id")
+                        .param("phone", originalPhone).param("id", custodianUnit).update();
+            }
         }
     }
 
@@ -307,6 +310,9 @@ class IndustryAlignmentTests {
             assertEquals(codeA, credential.path("pickupCode").asText());
             assertEquals("S9 驿站测试地址", credential.path("stationAddress").asText());
             assertTrue(credential.path("readyAt").asText().endsWith("+08:00"));
+            assertTrue(credential.path("expiresAt").asText().endsWith("+08:00"));
+            assertEquals(java.time.OffsetDateTime.parse(credential.path("readyAt").asText()).plusHours(72),
+                    java.time.OffsetDateTime.parse(credential.path("expiresAt").asText()));
             assertEquals(codeA, expect(200, leader.get(base + "/inventory?waybillNo=S9-CODE-A"))
                     .at("/items/0/pickupCode").asText());
             var found = expect(200, dispatcher.get(PARCELS + "?q=S9-CODE&status=AWAITING_PICKUP"));
@@ -482,24 +488,13 @@ class IndustryAlignmentTests {
                 """).param("id", parcel).param("area", area()).update();
         long event = event(parcel, "COURIER_PICKED_UP", "courier-chen");
         long trip = insert(jdbc.sql("""
-                INSERT INTO delivery_trip (origin_unit_id, worker_id, shift_id, opened_at, route_version)
-                SELECT p.network_id, p.holder_worker_id, s.id, NOW(6), 1 FROM parcel p
+                INSERT INTO delivery_trip (origin_unit_id, worker_id, shift_id, opened_at)
+                SELECT p.network_id, p.holder_worker_id, s.id, NOW(6) FROM parcel p
                 JOIN duty_shift s ON s.unit_id=p.network_id AND s.service_date=CURDATE() AND s.code='SHOWCASE'
                 WHERE p.id=:id
                 """).param("id", parcel));
         jdbc.sql("INSERT INTO trip_parcel (trip_id, parcel_id, received_event_id) VALUES (:trip, :id, :event)")
                 .param("trip", trip).param("id", parcel).param("event", event).update();
-        jdbc.sql("""
-                INSERT INTO trip_stop (trip_id, route_version, stop_no, display_name, confirmed_at, multi_parcel)
-                VALUES (:trip, 1, 1, 'S9', NOW(6), FALSE)
-                """).param("trip", trip).update();
-        jdbc.sql("INSERT INTO trip_stop_item VALUES (:trip, 1, 1, :id)")
-                .param("trip", trip).param("id", parcel).update();
-        jdbc.sql("""
-                INSERT INTO eta_estimate (trip_id, route_version, parcel_id, calculated_at, remaining_stops, eta_from,
-                                          eta_until, availability_status, fallback_level, basis_json)
-                VALUES (:trip, 1, :id, NOW(6), 1, NOW(6), NOW(6)+INTERVAL 15 MINUTE, 'AVAILABLE', 'NARROW', JSON_OBJECT())
-                """).param("trip", trip).param("id", parcel).update();
     }
 
     private String atStation(String waybill, String point, String station, String driver) {
