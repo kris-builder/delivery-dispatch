@@ -2,7 +2,6 @@ import { ref } from 'vue'
 import { ApiError, postJson } from './api'
 
 export const batchesPath = '/staff/transfer-batches'
-export const driverBatchesPath = '/staff/transfer-driver/batches'
 export const stationsPath = '/staff/pickup-stations'
 
 export interface Page<T> { items: T[]; total: number; page: number; pageSize: number }
@@ -26,7 +25,7 @@ export interface Difference {
   waybillNo: string | null
   observedWaybillNo: string | null
   type: 'DAMAGED' | 'MISSING' | 'WRONG'
-  returnStatus: 'MISSING' | 'RETURNED' | 'CARRIED' | 'PENDING_CARRY'
+  returnStatus: 'MISSING' | 'RETURNED' | 'PENDING_RETURN'
   evidence: string | null
 }
 export interface Handover { batch: Batch; items: Item[]; differences: Difference[] }

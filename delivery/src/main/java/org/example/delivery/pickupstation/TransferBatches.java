@@ -83,7 +83,6 @@ class TransferBatches {
                     .orElseThrow(() -> conflict(waybill, "当前约定未确认在驿站自取。"));
             roster.requireStationPoint(unit, request.targetUnitId(), point);
         }
-        roster.requireDriver(unit, request.driverId());
 
         LocalDateTime now = BeijingTime.now();
         long batch = insertBatch(employee, request, operation.id(), now);
@@ -167,11 +166,11 @@ class TransferBatches {
     private long insertBatch(EmployeePrincipal employee, Request request, long operation, LocalDateTime now) {
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
-                INSERT INTO transfer_batch (network_id, target_unit_id, driver_id, batch_no, status,
+                INSERT INTO transfer_batch (network_id, target_unit_id, batch_no, status,
                                             published_by, published_at)
-                VALUES (:unit, :target, :driver, :number, 'PUBLISHED', :actor, :now)
+                VALUES (:unit, :target, :number, 'PUBLISHED', :actor, :now)
                 """).param("unit", employee.unitId()).param("target", request.targetUnitId())
-                .param("driver", request.driverId()).param("number", "TR-" + operation)
+                .param("number", "TR-" + operation)
                 .param("actor", employee.accountId()).param("now", now).update(key, "id");
         return key.getKey().longValue();
     }
@@ -185,16 +184,15 @@ class TransferBatches {
         jdbc.sql("""
                 INSERT INTO parcel_authorization
                     (parcel_id, kind, status, unit_id, authorized_worker_id, target_unit_id, transfer_item_id)
-                VALUES (:parcel, 'STATION_TRANSFER', 'ACTIVE', :unit, :driver, :target, :item)
+                VALUES (:parcel, 'STATION_TRANSFER', 'ACTIVE', :unit, NULL, :target, :item)
                 ON DUPLICATE KEY UPDATE kind = 'STATION_TRANSFER', status = 'ACTIVE', unit_id = :unit,
-                    authorized_worker_id = :driver, target_unit_id = :target, transfer_item_id = :item,
+                    authorized_worker_id = NULL, target_unit_id = :target, transfer_item_id = :item,
                     shift_id = NULL, release_id = NULL, auto_operation_id = NULL, valid_until = NULL,
                     earliest_pickup_date = NULL, version = parcel_authorization.version + 1
-                """).param("parcel", parcel).param("unit", employee.unitId()).param("driver", request.driverId())
+                """).param("parcel", parcel).param("unit", employee.unitId())
                 .param("target", request.targetUnitId()).param("item", item).update();
         var details = json.createObjectNode().put("batchId", Long.toString(batch))
                 .put("transferItemId", Long.toString(item))
-                .put("driverId", Long.toString(request.driverId()))
                 .put("targetUnitId", Long.toString(request.targetUnitId()));
         jdbc.sql("""
                 INSERT INTO parcel_event
@@ -213,16 +211,16 @@ class TransferBatches {
                 WHERE i.batch_id = :batch ORDER BY i.parcel_id
                 """).param("batch", id).query((row, index) -> new Item(row.getString("id"),
                 row.getString("parcel_id"), row.getString("waybill_no"))).list();
-        return new Batch(batch.id(), batch.batchNo(), batch.targetUnitId(), batch.driverId(), batch.status(),
+        return new Batch(batch.id(), batch.batchNo(), batch.targetUnitId(), batch.status(),
                 batch.version(), batch.publishedBy(), batch.publishedAt(), items);
     }
 
     private Header header(long unit, long id) {
         return jdbc.sql("""
-                SELECT id, batch_no, target_unit_id, driver_id, status, version, published_by, published_at
+                SELECT id, batch_no, target_unit_id, status, version, published_by, published_at
                 FROM transfer_batch WHERE id = :id AND network_id = :unit
                 """).param("unit", unit).param("id", id).query((row, index) -> new Header(row.getString("id"),
-                row.getString("batch_no"), row.getString("target_unit_id"), row.getString("driver_id"),
+                row.getString("batch_no"), row.getString("target_unit_id"),
                 row.getString("status"), row.getString("version"), row.getString("published_by"),
                 BeijingTime.fromDatabase(row.getObject("published_at", LocalDateTime.class)).toString()))
                 .optional().orElseThrow(TransferRoster::notFound);
@@ -239,8 +237,7 @@ class TransferBatches {
                 throw invalidSelection();
             }
         }
-        return new Request(TransferRoster.number(input.targetUnitId(), false),
-                TransferRoster.number(input.driverId(), false), items);
+        return new Request(TransferRoster.number(input.targetUnitId(), false), items);
     }
 
     private static ApiProblems.Failure invalidSelection() {
@@ -251,14 +248,14 @@ class TransferBatches {
         return new ApiProblems.Failure(HttpStatus.CONFLICT, "TRANSFER_PARCEL_CONFLICT", "运单 " + waybill + " " + detail);
     }
 
-    record Input(String targetUnitId, String driverId, List<Selection> items) {}
+    record Input(String targetUnitId, List<Selection> items) {}
     record Selection(String parcelId, String expectedParcelVersion) {}
-    private record Request(long targetUnitId, long driverId, TreeMap<Long, Long> items) {}
+    private record Request(long targetUnitId, TreeMap<Long, Long> items) {}
     private record Parcel(String waybill, long version, String stage, String holderKind, Long holderUnitId,
                           Long holderWorkerId, Long holderPointId, boolean homeOnly) {}
-    private record Header(String id, String batchNo, String targetUnitId, String driverId, String status,
+    private record Header(String id, String batchNo, String targetUnitId, String status,
                           String version, String publishedBy, String publishedAt) {}
-    record Batch(String id, String batchNo, String targetUnitId, String driverId, String status,
+    record Batch(String id, String batchNo, String targetUnitId, String status,
                  String version, String publishedBy, String publishedAt, List<Item> items) {}
     record Item(String id, String parcelId, String waybillNo) {}
 }

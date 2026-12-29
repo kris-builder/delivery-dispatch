@@ -9,10 +9,8 @@ const emit = defineEmits<{ 'session-expired': [] }>()
 const { busy, error, status, write, run } = useStationActions(() => emit('session-expired'))
 const handover = ref<InstanceType<typeof TransferHandoverPanel> | null>(null)
 const stations = ref<{ id: string; code: string; name: string; address: string }[]>([])
-const drivers = ref<{ id: string; workerNo: string; displayName: string }[]>([])
 const areas = ref<{ id: string; code: string; name: string; active: boolean }[]>([])
 const target = ref('')
-const driver = ref('')
 const scan = ref('')
 const scanInput = ref<HTMLInputElement | null>(null)
 const candidates = ref<Candidate[]>([])
@@ -22,8 +20,6 @@ const stationCode = ref('')
 const stationName = ref('')
 const areaId = ref('')
 const address = ref('')
-const workerNo = ref('')
-const workerName = ref('')
 
 async function all<T>(path: string) {
   const items: T[] = []
@@ -35,13 +31,11 @@ async function all<T>(path: string) {
 }
 
 async function roster() {
-  const [sites, workers, deliveryAreas] = await Promise.all([
+  const [sites, deliveryAreas] = await Promise.all([
     all<(typeof stations.value)[number]>(stationsPath),
-    all<(typeof drivers.value)[number]>('/staff/transfer-drivers'),
     all<(typeof areas.value)[number]>('/staff/areas'),
   ])
   stations.value = sites
-  drivers.value = workers
   areas.value = deliveryAreas.filter(area => area.active)
 }
 
@@ -54,15 +48,6 @@ function registerStation() {
     await write(stationsPath, { ...identity, areaId: areaId.value, address: address.value.trim() })
     stationId.value = stationCode.value = stationName.value = address.value = ''
     status.value = '已登记驿站自取点。'
-    await roster()
-  })
-}
-
-function registerDriver() {
-  return run(async () => {
-    await write('/staff/transfer-drivers', { workerNo: workerNo.value.trim(), displayName: workerName.value.trim() })
-    workerNo.value = workerName.value = ''
-    status.value = '已登记转运司机档案。'
     await roster()
   })
 }
@@ -86,7 +71,6 @@ function publish() {
   return run(async () => {
     const result = await write<{ id: string; batchNo: string }>(batchesPath, {
       targetUnitId: target.value,
-      driverId: driver.value,
       items: candidates.value.map(({ parcelId, expectedParcelVersion }) => ({ parcelId, expectedParcelVersion })),
     })
     candidates.value = []
@@ -99,9 +83,9 @@ function publish() {
 <template>
   <div class="transfer-stack nt-root">
     <template v-if="dispatcher">
-      <section class="panel transfer-stack" aria-label="驿站和转运司机名册">
+      <section class="panel transfer-stack" aria-label="驿站名册">
         <div class="transfer-row">
-          <h2>驿站和转运司机名册</h2>
+          <h2>驿站名册</h2>
           <button type="button" :disabled="busy" @click="run(roster)">刷新名册</button>
         </div>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -131,20 +115,6 @@ function publish() {
             </fieldset>
           </form>
         </details>
-        <details>
-          <summary>转运司机（{{ drivers.length }}）</summary>
-          <ul class="transfer-list">
-            <li v-for="worker in drivers" :key="worker.id">{{ worker.displayName }} · {{ worker.workerNo }}</li>
-          </ul>
-          <form @submit.prevent="registerDriver">
-            <fieldset :disabled="busy">
-              <legend>登记转运司机</legend>
-              <label>司机工号 <input v-model="workerNo" maxlength="64" required></label>
-              <label>司机姓名 <input v-model="workerName" maxlength="128" required></label>
-              <button type="submit">登记司机</button>
-            </fieldset>
-          </form>
-        </details>
       </section>
 
       <section class="panel transfer-stack" aria-label="发布自取分拨">
@@ -163,12 +133,6 @@ function publish() {
         </form>
         <form @submit.prevent="publish">
           <fieldset :disabled="busy">
-            <label>指派司机
-              <select v-model="driver" required>
-                <option value="">选择转运司机</option>
-                <option v-for="worker in drivers" :key="worker.id" :value="worker.id">{{ worker.displayName }} · {{ worker.workerNo }}</option>
-              </select>
-            </label>
             <p>待发布 {{ candidates.length }} 件</p>
             <ul class="transfer-list">
               <li v-for="item in candidates" :key="item.parcelId" class="transfer-row">

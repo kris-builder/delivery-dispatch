@@ -22,20 +22,17 @@ import static org.example.delivery.pickupstation.TransferHandovers.conflict;
 
 @Service
 class TransferReturns {
-    private static final String CARRY = "TRANSFER_RETURN_CARRIED";
     private static final String RECEIVE = "TRANSFER_RETURN_RECEIVED";
 
     private final TransferHandoverRecords records;
-    private final TransferRoster roster;
     private final TransferCustody custody;
     private final OperationReceipts operations;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
 
-    TransferReturns(TransferHandoverRecords records, TransferRoster roster, TransferCustody custody,
+    TransferReturns(TransferHandoverRecords records, TransferCustody custody,
                     OperationReceipts operations, JdbcClient jdbc, ObjectMapper json) {
         this.records = records;
-        this.roster = roster;
         this.custody = custody;
         this.operations = operations;
         this.jdbc = jdbc;
@@ -43,26 +40,23 @@ class TransferReturns {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public TransferHandovers.View record(EmployeePrincipal actor, long batchId, Input input, String key,
-                                          boolean driver) {
-        if (!(driver ? "NETWORK_TRANSFER_DRIVER" : "NETWORK_OPERATOR").equals(actor.role())) {
+    public TransferHandovers.View record(EmployeePrincipal actor, long batchId, Input input, String key) {
+        if (!"NETWORK_OPERATOR".equals(actor.role())) {
             throw new ApiProblems.Failure(HttpStatus.FORBIDDEN, "FORBIDDEN", "当前岗位无权确认该回交。");
         }
         var batch = records.batch(actor.networkId(), batchId);
-        requireScope(actor, batch, driver);
+        requireScope(actor, batch);
         long version = TransferRoster.number(input.expectedVersion(), true);
         long differenceId = TransferRoster.number(input.differenceId(), false);
         String waybill = TransferHandovers.waybill(input.waybillNo());
         String evidence = TransferHandovers.text(input.evidence(), 500);
         if (waybill == null || evidence == null) throw TransferHandovers.invalid();
-        String command = driver ? CARRY : RECEIVE;
         var request = new Request(batchId, version, differenceId, waybill, evidence);
         OperationReceipts.requireOperationKey(key);
-        var operation = operations.reserveOperation(actor.accountId(), command, key,
+        var operation = operations.reserveOperation(actor.accountId(), RECEIVE, key,
                 OperationReceipts.hash(json.writeValueAsBytes(request)));
         if (operation.result() != null) {
-            if (driver) roster.requireDriver(batch.network(), batch.driver());
-            requireScope(actor, records.lockBatch(batch), driver);
+            requireScope(actor, records.lockBatch(batch));
             return json.readValue(operation.result(), TransferHandovers.View.class);
         }
 
@@ -83,24 +77,16 @@ class TransferReturns {
         }
         jdbc.sql("SELECT id FROM parcel_exception WHERE id=:exception FOR UPDATE")
                 .param("exception", difference.exception()).query(Long.class).single();
-        if (driver) {
-            roster.requireDriver(batch.network(), batch.driver());
-        } else {
-            // A former driver may still hand back cargo already in their custody.
-            jdbc.sql("SELECT id FROM worker_profile WHERE id=:driver FOR SHARE")
-                    .param("driver", batch.driver()).query(Long.class).single();
-        }
         var current = records.lockBatch(batch);
-        requireScope(actor, current, driver);
+        requireScope(actor, current);
         if (!batch.equals(current) || current.version() != version || !"PUBLISHED".equals(current.status())) {
             throw conflict("批次已变化，请重新读取并核对。");
         }
         if (item != null && !damaged) {
             requireReturnableObservedItem(item.id());
         }
-        boolean carried = hasAction(difference.exception(), CARRY);
-        if (driver == carried || hasAction(difference.exception(), RECEIVE)) {
-            throw conflict(driver ? "司机已登记带回凭证。" : "请先确认司机带回，或核对网点是否已收回。");
+        if (hasAction(difference.exception(), RECEIVE)) {
+            throw conflict("该差异件已确认收回，请刷新核对。");
         }
 
         LocalDateTime now = BeijingTime.now();
@@ -108,22 +94,17 @@ class TransferReturns {
                 .put("operationReceiptId", Long.toString(operation.id()));
         Long event = null;
         if (item != null) {
-            if (driver) {
-                event = custody.recordCarry(actor, item.parcel(), operation.id(), now, details);
-            } else {
-                event = custody.returnToNetwork(actor, batch.driver(), item.parcel(), operation.id(), now, details,
-                        difference.type());
-                jdbc.sql("UPDATE transfer_item SET returned_event_id=:event WHERE id=:item")
-                        .param("event", event).param("item", item.id()).update();
-            }
+            event = custody.returnToNetwork(actor, item.parcel(), operation.id(), now, details, difference.type());
+            jdbc.sql("UPDATE transfer_item SET returned_event_id=:event WHERE id=:item")
+                    .param("event", event).param("item", item.id()).update();
         }
         jdbc.sql("""
                 INSERT INTO exception_action (exception_id,event_id,action_type,actor_id,acted_at,reason,details)
                 VALUES (:exception,:event,:command,:actor,:now,:evidence,:details)
-                """).param("exception", difference.exception()).param("event", event).param("command", command)
+                """).param("exception", difference.exception()).param("event", event).param("command", RECEIVE)
                 .param("actor", actor.accountId()).param("now", now).param("evidence", evidence)
                 .param("details", json.writeValueAsString(details)).update();
-        if (!driver && damaged) {
+        if (damaged) {
             jdbc.sql("""
                     UPDATE parcel_exception SET last_handover_event_id=:event, version=version+1
                     WHERE id=:exception
@@ -159,8 +140,8 @@ class TransferReturns {
                 """).param("exception", exception).param("command", command).query(Boolean.class).single();
     }
 
-    private static void requireScope(EmployeePrincipal actor, TransferHandoverRecords.Batch batch, boolean driver) {
-        if (actor.unitId() != batch.network() || (driver && !Objects.equals(actor.workerId(), batch.driver()))) {
+    private static void requireScope(EmployeePrincipal actor, TransferHandoverRecords.Batch batch) {
+        if (actor.unitId() != batch.network()) {
             throw TransferRoster.notFound();
         }
     }

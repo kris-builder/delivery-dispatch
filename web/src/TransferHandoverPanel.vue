@@ -1,21 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { requestJson } from './api'
-import { batchesPath, driverBatchesPath, useStationActions, type Batch, type Handover } from './stationApi'
+import { batchesPath, useStationActions, type Batch, type Handover } from './stationApi'
 
-const props = defineProps<{ role: 'driver' | 'operator' | 'leader' | 'dispatcher' }>()
+const props = defineProps<{ role: 'operator' | 'leader' | 'dispatcher' }>()
 const emit = defineEmits<{ 'session-expired': []; changed: []; 'pending-count': [count: number] }>()
 const { busy, error, status, write, run } = useStationActions(() => emit('session-expired'))
-const driver = props.role === 'driver'
 const readOnly = props.role === 'dispatcher'
-const base = driver ? driverBatchesPath : batchesPath
+const base = batchesPath
 const batches = ref<Batch[]>([])
 const view = ref<Handover | null>(null)
 const selected = ref('')
-const mode = ref<'load' | 'arrival'>('load')
-const phase = computed(() => props.role === 'leader' ? 'arrival' : props.role === 'operator' ? 'load' : mode.value)
-const confirmation = ref('')
-const issued = ref('')
+const phase = computed(() => props.role === 'leader' ? 'arrival' : 'load')
 const returnScan = ref('')
 const returnEvidence = ref('')
 const returnId = ref('')
@@ -32,17 +28,15 @@ const wrongEvidence = ref('')
 const itemLabels = { PENDING_SEND: '待实发', SENT: '已实发', RECEIVED: '已实收', REJECTED: '验收差异', RETURNED: '已收回' }
 const batchLabels = { PUBLISHED: '交接中', RECEIVED: '已实收', CLOSED: '已结清' }
 const differenceLabels = { DAMAGED: '破损', MISSING: '缺件', WRONG: '错件' }
-const returnLabels = { MISSING: '待查', RETURNED: '网点已收回', CARRIED: '司机已带回', PENDING_CARRY: '待司机带回' }
+const returnLabels = { MISSING: '待查', RETURNED: '网点已收回', PENDING_RETURN: '待网点收回' }
 
 const pending = computed(() => (view.value?.items ?? []).filter(item => item.status === 'PENDING_SEND'))
 const sent = computed(() => (view.value?.items ?? []).filter(item => item.status === 'SENT'))
 const returns = computed(() => (view.value?.differences ?? [])
-  .filter(row => row.returnStatus === (driver ? 'PENDING_CARRY' : 'CARRIED')))
+  .filter(row => row.returnStatus === 'PENDING_RETURN'))
 const active = computed(() => view.value?.batch.status === 'PUBLISHED')
 
 function clearForm() {
-  confirmation.value = ''
-  issued.value = ''
   marked.value = []
   scan.value = ''
   const blank: Line = { outcome: '', evidence: '', observedWaybillNo: '' }
@@ -56,9 +50,8 @@ function clearForm() {
 }
 
 async function loadDetail(id: string) {
-  view.value = await requestJson<Handover>(driver ? `${base}/${id}` : `${base}/${id}/handover`)
+  view.value = await requestJson<Handover>(`${base}/${id}/handover`)
   selected.value = id
-  mode.value = sent.value.length || !pending.value.length ? 'arrival' : 'load'
   clearForm()
 }
 
@@ -126,17 +119,10 @@ function submit() {
     }
     const path = `${base}/${current.batch.id}`
     const body = { expectedVersion: current.batch.version, items }
-    if (driver) {
-      const result = await write<{ confirmationId: string }>(`${path}/${phase.value}-confirmations`, body)
-      issued.value = result.confirmationId
-      status.value = '司机已确认，请将确认编号交给现场交接人。'
-    } else {
-      view.value = await write<Handover>(`${path}/${phase.value === 'load' ? 'loads' : 'receipts'}`,
-        { ...body, confirmationId: confirmation.value.trim() })
-      clearForm()
-      status.value = phase.value === 'load' ? '已登记装车实发。' : '已登记驿站验收。'
-      emit('changed')
-    }
+    view.value = await write<Handover>(`${path}/${phase.value === 'load' ? 'loads' : 'receipts'}`, body)
+    clearForm()
+    status.value = phase.value === 'load' ? '已登记装车实发。' : '已登记驿站验收。'
+    emit('changed')
   })
 }
 
@@ -144,14 +130,14 @@ function submitReturn() {
   return run(async () => {
     const current = view.value
     if (!current) return
-    view.value = await write<Handover>(`${base}/${current.batch.id}/${driver ? 'return-confirmations' : 'return-receipts'}`, {
+    view.value = await write<Handover>(`${base}/${current.batch.id}/return-receipts`, {
       expectedVersion: current.batch.version,
       differenceId: returnId.value,
       waybillNo: returnScan.value.trim(),
       evidence: returnEvidence.value.trim(),
     })
     clearForm()
-    status.value = driver ? '已确认实际带回。' : '已登记网点扫码收回。'
+    status.value = '已登记网点扫码收回。'
   })
 }
 
@@ -198,17 +184,9 @@ defineExpose({ loadBatch })
         </li>
       </ul>
 
-      <div v-if="driver && active" class="transfer-row">
-        <button v-if="pending.length" type="button" :aria-pressed="mode === 'load'" :disabled="busy"
-                @click="mode = 'load'; clearForm(); focusScan()">装车接手</button>
-        <button v-if="sent.length || view.items.some(item => item.sentEventId)" type="button"
-                :aria-pressed="mode === 'arrival'" :disabled="busy"
-                @click="mode = 'arrival'; clearForm()">到站核对</button>
-      </div>
-
       <form v-if="active && !readOnly && ((phase === 'load' && pending.length)
                || (phase === 'arrival' && view.items.some(item => item.sentEventId)))"
-            class="transfer-stack" @submit.prevent="submit" @input="issued = ''">
+            class="transfer-stack" @submit.prevent="submit">
         <h3>{{ phase === 'load' ? '装车交接' : '到站验收' }}</h3>
         <fieldset :disabled="busy">
           <template v-if="phase === 'load'">
@@ -230,7 +208,7 @@ defineExpose({ loadBatch })
               <label>错件凭证 <input v-model="wrongEvidence" maxlength="500" required></label>
             </template>
             <template v-else>
-              <button v-if="sent.length" type="button" @click="markNormal(); issued = ''">批量标记正常件</button>
+              <button v-if="sent.length" type="button" @click="markNormal">批量标记正常件</button>
               <div v-for="item in sent" :key="item.id" class="transfer-line">
                 <label>{{ item.waybillNo }} 验收结果
                   <select v-model="checks[item.id].outcome">
@@ -252,15 +230,12 @@ defineExpose({ loadBatch })
               </div>
             </template>
           </template>
-          <label v-if="!driver">司机确认编号 <input v-model="confirmation" inputmode="numeric" pattern="[0-9]+" required></label>
-          <button type="submit">{{ driver ? (phase === 'load' ? '确认装车接手' : '确认到站核对')
-            : (phase === 'load' ? '确认装车实发' : '提交驿站验收') }}</button>
-          <label v-if="issued">司机交接凭证 <input :value="issued" readonly @focus="($event.target as HTMLInputElement).select()"></label>
+          <button type="submit">{{ phase === 'load' ? '确认装车实发' : '提交驿站验收' }}</button>
         </fieldset>
       </form>
 
-      <form v-if="returns.length && (driver || role === 'operator')" class="transfer-stack" @submit.prevent="submitReturn">
-        <h3>{{ driver ? '拒收及错件带回' : '转运退件收回' }}</h3>
+      <form v-if="returns.length && role === 'operator'" class="transfer-stack" @submit.prevent="submitReturn">
+        <h3>转运退件收回</h3>
         <fieldset :disabled="busy">
           <label>待回交差异
             <select v-model="returnId" required>
@@ -272,7 +247,7 @@ defineExpose({ loadBatch })
           </label>
           <label>回交实扫运单 <input v-model="returnScan" maxlength="64" required></label>
           <label>回交凭证 <input v-model="returnEvidence" maxlength="500" required></label>
-          <button type="submit">{{ driver ? '确认实际带回' : '扫码确认收回' }}</button>
+          <button type="submit">扫码确认收回</button>
         </fieldset>
       </form>
     </template>
@@ -295,7 +270,6 @@ details summary { font-size: 14px; }
 details[open] { display: grid; gap: 10px; }
 .transfer-line { gap: 8px; }
 .transfer-line label { font-size: 13px; }
-input[readonly] { font-family: var(--font-mono); }
 legend { font-size: 13px; font-weight: 600; color: var(--c-muted); padding: 0; }
 h3 { font-size: 15px; }
 </style>

@@ -5,7 +5,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 
 import org.example.delivery.fulfillment.TransferCustody.Approval;
 import org.example.delivery.identity.EmployeePrincipal;
@@ -35,12 +34,6 @@ class TransferHandovers {
         this.json = json;
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Workbench workbench(EmployeePrincipal employee) {
-        requireDriver(employee);
-        return new Workbench(records.assigned(employee.networkId(), employee.workerId()));
-    }
-
     @Transactional(readOnly = true)
     public Workbench staffWorkbench(EmployeePrincipal employee) {
         boolean leader = "PICKUP_STATION_LEADER".equals(employee.role());
@@ -52,39 +45,14 @@ class TransferHandovers {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public View detail(EmployeePrincipal employee, long id, boolean driver) {
-        if (driver) {
-            requireDriver(employee);
-        } else if (!"PICKUP_STATION_LEADER".equals(employee.role())
+    public View detail(EmployeePrincipal employee, long id) {
+        if (!"PICKUP_STATION_LEADER".equals(employee.role())
                 && !"NETWORK_OPERATOR".equals(employee.role()) && !"NETWORK_DISPATCHER".equals(employee.role())) {
             throw forbidden();
         }
-        var scope = driver ? Scope.DRIVER : "PICKUP_STATION_LEADER".equals(employee.role()) ? Scope.LEADER : Scope.NETWORK;
+        var scope = "PICKUP_STATION_LEADER".equals(employee.role()) ? Scope.LEADER : Scope.NETWORK;
         var batch = scopedBatch(employee, id, scope);
-        if (driver) {
-            records.requireActiveDriver(batch);
-        }
         return records.view(batch);
-    }
-
-    @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Confirmation confirm(EmployeePrincipal employee, long id, Input input, String key, Phase phase) {
-        requireDriver(employee);
-        OperationReceipts.requireOperationKey(key);
-        var batch = scopedBatch(employee, id, Scope.DRIVER);
-        var request = parse(id, input, phase);
-        if (input.confirmationId() != null) throw invalid();
-        var operation = operations.reserveOperation(employee.accountId(), phase.confirmCommand, key, driverHash(batch, request));
-        if (operation.result() != null) {
-            roster.requireDriver(batch.network(), batch.driver());
-            checkScope(employee, records.lockBatch(batch), Scope.DRIVER);
-            return json.readValue(operation.result(), Confirmation.class);
-        }
-        prepare(batch, request, phase);
-        var now = BeijingTime.now();
-        var result = new Confirmation(Long.toString(operation.id()), BeijingTime.fromDatabase(now).toString());
-        operations.completeOperation(operation.id(), result, now);
-        return result;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -95,21 +63,17 @@ class TransferHandovers {
         OperationReceipts.requireOperationKey(key);
         var batch = scopedBatch(employee, id, scope);
         var request = parse(id, input, phase);
-        long confirmation = TransferRoster.number(input.confirmationId(), false);
-        var operation = operations.reserveOperation(employee.accountId(), phase.commitCommand, key,
-                hash(new CommitRequest(request, confirmation)));
+        var operation = operations.reserveOperation(employee.accountId(), phase.commitCommand, key, hash(request));
         if (operation.result() != null) {
             var current = records.lockBatch(batch);
             checkScope(employee, current, scope);
-            records.driverProof(current, confirmation, phase.confirmCommand, driverHash(current, request));
             return json.readValue(operation.result(), View.class);
         }
 
         var prepared = prepare(batch, request, phase);
-        var proof = records.driverProof(batch, confirmation, phase.confirmCommand, driverHash(batch, request));
         var now = BeijingTime.now();
         var action = new TransferHandoverRecords.Action(batch, employee.accountId(), employee.unitId(),
-                operation.id(), confirmation, proof, now);
+                operation.id(), now);
         for (var entry : prepared) {
             switch (entry.line().outcome()) {
                 case SEND -> records.send(action, entry);
@@ -158,11 +122,10 @@ class TransferHandovers {
             var approval = records.approval(batch, parcel);
             resolved.put(parcel, new Prepared(entry.line(), entry.item(), point, approval));
         }
-        roster.requireDriver(batch.network(), batch.driver());
-        // Take the batch lock after parcel, authorization and roster locks. This also serializes
+        // Take the batch lock after parcel and authorization locks. This also serializes
         // differences that have no corresponding parcel to lock.
         if (!batch.equals(records.lockBatch(batch))) {
-            throw conflict("批次或当前司机已变化，请重新核对。");
+            throw conflict("批次已变化，请重新核对。");
         }
         for (var entry : selected) {
             if (entry.line().outcome() == Outcome.WRONG) {
@@ -183,21 +146,10 @@ class TransferHandovers {
 
     private static void checkScope(EmployeePrincipal employee, TransferHandoverRecords.Batch batch, Scope scope) {
         boolean allowed = switch (scope) {
-            case DRIVER -> employee.unitId() == batch.network() && Objects.equals(employee.workerId(), batch.driver());
             case LEADER -> employee.unitId() == batch.target();
             case NETWORK -> employee.unitId() == batch.network();
         };
         if (!allowed) throw TransferRoster.notFound();
-    }
-
-    private static void requireDriver(EmployeePrincipal employee) {
-        if (!"NETWORK_TRANSFER_DRIVER".equals(employee.role()) || employee.workerId() == null) {
-            throw forbidden();
-        }
-    }
-
-    private byte[] driverHash(TransferHandoverRecords.Batch batch, Request request) {
-        return hash(new DriverRequest(batch.driver(), request));
     }
 
     private byte[] hash(Object value) {
@@ -263,16 +215,14 @@ class TransferHandovers {
         return new ApiProblems.Failure(HttpStatus.CONFLICT, "TRANSFER_HANDOVER_CONFLICT", detail);
     }
 
-    private enum Scope { DRIVER, LEADER, NETWORK }
+    private enum Scope { LEADER, NETWORK }
     enum Phase {
-        LOAD("STATION_TRANSFER_DRIVER_LOAD", "STATION_TRANSFER_SEND"),
-        ARRIVAL("STATION_TRANSFER_DRIVER_ARRIVAL", "STATION_TRANSFER_RECEIVE");
+        LOAD("STATION_TRANSFER_SEND"),
+        ARRIVAL("STATION_TRANSFER_RECEIVE");
 
-        final String confirmCommand;
         final String commitCommand;
 
-        Phase(String confirmCommand, String commitCommand) {
-            this.confirmCommand = confirmCommand;
+        Phase(String commitCommand) {
             this.commitCommand = commitCommand;
         }
     }
@@ -285,21 +235,18 @@ class TransferHandovers {
         }
     }
 
-    record Input(String expectedVersion, List<Selection> items, String confirmationId) {}
+    record Input(String expectedVersion, List<Selection> items) {}
     record Selection(Outcome outcome, JsonNode waybillNo, JsonNode observedWaybillNo, String evidence, String approvalId) {}
     record Line(Outcome outcome, String waybillNo, String observedWaybillNo, String evidence, Long approvalId) {}
     private record Request(long batch, long version, List<Line> items) {}
-    private record DriverRequest(long worker, Request request) {}
-    private record CommitRequest(Request request, long confirmation) {}
     record Prepared(Line line, TransferHandoverRecords.Item item, Long point, Approval approval) {}
-    record Confirmation(String confirmationId, String confirmedAt) {}
     record Workbench(List<Summary> items) {}
-    record Summary(String id, String batchNo, String targetUnitId, String targetName, String driverId,
+    record Summary(String id, String batchNo, String targetUnitId, String targetName,
                    String status, String version, String publishedAt) {}
     record View(Summary batch, List<ItemView> items, List<Difference> differences) {}
     record ItemView(String id, String waybillNo, String status, String sentEventId, String receivedEventId,
                     String returnedEventId, boolean inPersonInspection, String approvalId, String priorEvidence) {}
     record Difference(String id, String itemId, String waybillNo, String observedWaybillNo, String type,
-                      String exceptionId, String evidence, String checkedBy, String driverConfirmedAt, String checkedAt,
+                      String exceptionId, String evidence, String checkedBy, String checkedAt,
                       String returnStatus) {}
 }

@@ -46,13 +46,6 @@ class DemoEmployeeData implements ApplicationRunner {
         seed("station-leader-b", "PICKUP-DEMO-B", "PICKUP_STATION_LEADER", true);
         if (showcase) {
             seedWorkerAccount("courier-chen", "NETWORK_COURIER");
-            jdbc.sql("""
-                    INSERT INTO worker_profile (unit_id, worker_no, kind, display_name)
-                    SELECT id, 'demo-transfer-driver', 'TRANSFER_DRIVER', '演示转运司机'
-                    FROM org_unit WHERE code = 'JIANGAN-DEMO'
-                    ON DUPLICATE KEY UPDATE worker_no = worker_profile.worker_no
-                    """).update();
-            seedWorkerAccount("demo-transfer-driver", "NETWORK_TRANSFER_DRIVER");
         }
     }
 

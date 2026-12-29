@@ -55,16 +55,11 @@ public class ContractedStations {
                     OR EXISTS(SELECT 1 FROM parcel_exception WHERE parcel_id=:parcel AND status='OPEN'
                         AND kind IN ('INTERCEPT_REFUND','REROUTE_REQUEST'))
                 """).param("parcel", parcel).query(Boolean.class).single()) return;
-        var driver = jdbc.sql("""
-                SELECT id FROM worker_profile WHERE unit_id=:unit AND kind='TRANSFER_DRIVER' AND active
-                ORDER BY id LIMIT 1 FOR SHARE
-                """).param("unit", actor.unitId()).query(Long.class).optional();
-        if (driver.isEmpty()) return;
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
-                INSERT INTO transfer_batch(network_id,target_unit_id,driver_id,batch_no,status,published_by,published_at)
-                VALUES (:unit,:station,:driver,:number,'PUBLISHED',:actor,:now)
-                """).param("unit", actor.unitId()).param("station", target.get().station()).param("driver", driver.get())
+                INSERT INTO transfer_batch(network_id,target_unit_id,batch_no,status,published_by,published_at)
+                VALUES (:unit,:station,:number,'PUBLISHED',:actor,:now)
+                """).param("unit", actor.unitId()).param("station", target.get().station())
                 .param("number", "AUTO-" + operation + "-" + parcel).param("actor", actor.accountId()).param("now", now)
                 .update(key, "id");
         long batch = key.getKey().longValue();
@@ -74,19 +69,19 @@ public class ContractedStations {
         long item = itemKey.getKey().longValue();
         jdbc.sql("""
                 INSERT INTO parcel_authorization(parcel_id,kind,status,unit_id,authorized_worker_id,target_unit_id,transfer_item_id)
-                VALUES (:parcel,'STATION_TRANSFER','ACTIVE',:unit,:driver,:station,:item)
+                VALUES (:parcel,'STATION_TRANSFER','ACTIVE',:unit,NULL,:station,:item)
                 ON DUPLICATE KEY UPDATE kind='STATION_TRANSFER',status='ACTIVE',unit_id=:unit,
-                    authorized_worker_id=:driver,target_unit_id=:station,transfer_item_id=:item,
+                    authorized_worker_id=NULL,target_unit_id=:station,transfer_item_id=:item,
                     shift_id=NULL,release_id=NULL,auto_operation_id=NULL,valid_until=NULL,earliest_pickup_date=NULL,version=version+1
-                """).param("parcel", parcel).param("unit", actor.unitId()).param("driver", driver.get())
+                """).param("parcel", parcel).param("unit", actor.unitId())
                 .param("station", target.get().station()).param("item", item).update();
         jdbc.sql("""
                 INSERT INTO parcel_event(parcel_id,event_type,actor_employee_id,actor_unit_id,operation_receipt_id,occurred_at,details)
                 VALUES (:parcel,'STATION_TRANSFER_AUTHORIZED',:actor,:unit,:operation,:now,
-                        JSON_OBJECT('batchId',:batch,'transferItemId',:item,'driverId',:driver,'targetUnitId',:station))
+                        JSON_OBJECT('batchId',:batch,'transferItemId',:item,'targetUnitId',:station))
                 """).param("parcel", parcel).param("actor", actor.accountId()).param("unit", actor.unitId())
                 .param("operation", operation).param("now", now).param("batch", Long.toString(batch))
-                .param("item", Long.toString(item)).param("driver", Long.toString(driver.get()))
+                .param("item", Long.toString(item))
                 .param("station", Long.toString(target.get().station())).update();
         cache.invalidateAfterCommit("parcel:" + parcel);
     }

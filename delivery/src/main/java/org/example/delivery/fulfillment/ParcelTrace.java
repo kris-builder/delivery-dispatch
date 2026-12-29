@@ -60,7 +60,7 @@ class ParcelTrace {
                        a.earliest_pickup_date
                 FROM parcel_authorization a
                 JOIN parcel p ON p.id=a.parcel_id AND p.network_id=a.unit_id
-                JOIN worker_profile w ON w.id=a.authorized_worker_id AND w.unit_id=p.network_id
+                LEFT JOIN worker_profile w ON w.id=a.authorized_worker_id AND w.unit_id=p.network_id
                 LEFT JOIN org_unit station ON station.id=a.target_unit_id AND station.parent_id=p.network_id
                     AND station.kind='PICKUP_STATION'
                 LEFT JOIN pickup_point pt ON pt.id=p.holder_point_id AND pt.network_id=p.network_id
@@ -69,11 +69,11 @@ class ParcelTrace {
                     (a.kind='HOME_PICKUP' AND a.status='ACTIVE'
                         AND w.kind='NETWORK_COURIER' AND p.stage='IN_STATION'
                         AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id)
-                    OR (a.kind='STATION_TRANSFER' AND station.id IS NOT NULL AND w.kind='TRANSFER_DRIVER' AND (
+                    OR (a.kind='STATION_TRANSFER' AND station.id IS NOT NULL AND (
                         (a.status='ACTIVE' AND (a.valid_until IS NULL OR a.valid_until > :now)
                             AND p.stage='IN_STATION' AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id)
                         OR (a.status='USED' AND p.stage='IN_TRANSFER'
-                            AND p.holder_kind='WORKER' AND p.holder_worker_id=w.id)
+                            AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id)
                         OR (a.status='USED' AND p.stage='AT_PICKUP_STATION'
                             AND p.holder_kind='PICKUP_STATION' AND pt.id IS NOT NULL AND EXISTS (
                                 SELECT 1 FROM transfer_item i

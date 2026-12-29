@@ -72,11 +72,9 @@ const labels: Record<string, string> = {
   MISSING: '缺件',
   WRONG: '错件',
   DAMAGED: '外包装破损',
-  TRANSFER_RETURN_CARRIED: '司机确认携回',
   TRANSFER_RETURN_RECEIVED: '网点收回转运件',
   RECIPIENT_APPROVED_CONTINUE: '收件人同意继续履约',
   NETWORK_COURIER: '配送员',
-  TRANSFER_DRIVER: '转运司机',
 }
 
 function label(code: string) {
