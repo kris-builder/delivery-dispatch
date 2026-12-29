@@ -1,0 +1,22 @@
+-- 分配与去趟次（B2/B3）：包裹直接记现任负责人，本次领取/指派复用事件 ID，不再依赖趟次表。
+-- 先增列与回填、收缩非空约束；trip_parcel/delivery_trip 等运行时清退后于 B6 删表。
+
+ALTER TABLE parcel
+    ADD COLUMN assigned_worker_id BIGINT NULL,
+    ADD COLUMN assigned_event_id BIGINT NULL,
+    ADD CONSTRAINT fk_parcel_assigned_worker FOREIGN KEY (assigned_worker_id) REFERENCES worker_profile (id),
+    ADD KEY ix_parcel_assigned (network_id, assigned_worker_id, stage);
+
+-- 历史回填：旧上门领件授权 ACTIVE 的负责人 → 现任负责人（去日期锁，保留负责人）。
+UPDATE parcel p
+JOIN parcel_authorization a ON a.parcel_id = p.id AND a.kind = 'HOME_PICKUP' AND a.status = 'ACTIVE'
+SET p.assigned_worker_id = a.authorized_worker_id
+WHERE p.assigned_worker_id IS NULL AND a.authorized_worker_id IS NOT NULL;
+
+-- 历史回填：旧已实领手持件保留实际手持人为现任负责人。
+UPDATE parcel
+SET assigned_worker_id = holder_worker_id
+WHERE holder_kind = 'WORKER' AND holder_worker_id IS NOT NULL AND assigned_worker_id IS NULL;
+
+-- 派送尝试不再强依赖趟次明细；历史尝试按 event_id 保全，新尝试直接关联领取/派送事件。
+ALTER TABLE delivery_attempt MODIFY trip_parcel_id BIGINT NULL;
