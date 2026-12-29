@@ -131,11 +131,12 @@ public class CourierDelivery {
         }
 
         var parcel = jdbc.sql("""
-                SELECT waybill_no, stage, holder_kind, holder_worker_id
+                SELECT waybill_no, stage, holder_kind, holder_worker_id, pickup_event_id
                 FROM parcel WHERE id = :parcel AND network_id = :unit FOR UPDATE
                 """).param("parcel", parcelId).param("unit", unit)
                 .query((row, index) -> new LockedParcel(row.getString("waybill_no"), row.getString("stage"),
-                        row.getString("holder_kind"), row.getObject("holder_worker_id", Long.class)))
+                        row.getString("holder_kind"), row.getObject("holder_worker_id", Long.class),
+                        row.getObject("pickup_event_id", Long.class)))
                 .optional().orElseThrow(CourierDelivery::notFound);
         if (courier != null && !Objects.equals(courier, parcel.workerId())) {
             throw notFound();
@@ -155,16 +156,10 @@ public class CourierDelivery {
             jdbc.sql("SELECT id FROM worker_profile WHERE id = :worker FOR UPDATE")
                     .param("worker", worker).query(Long.class).single();
         }
-        long tripId = jdbc.sql("""
-                SELECT t.id FROM delivery_trip t JOIN trip_parcel tp ON tp.trip_id=t.id
-                WHERE tp.active_parcel_id=:parcel AND t.worker_id=:worker AND t.origin_unit_id=:unit
-                    AND t.status IN ('OPEN','ROLLED_OVER') FOR UPDATE OF t
-                """).param("worker", worker).param("unit", unit).param("parcel", parcelId)
-                .query(Long.class).optional().orElseThrow(CourierDelivery::stateConflict);
-        long tripParcelId = jdbc.sql("""
-                SELECT id FROM trip_parcel WHERE trip_id = :trip AND active_parcel_id = :parcel FOR UPDATE
-                """).param("trip", tripId).param("parcel", parcelId)
-                .query(Long.class).optional().orElseThrow(CourierDelivery::stateConflict);
+        // 本次领取事实（复用事件 ID）；无有效领取记录不允许派送/失败/返站。
+        if (parcel.pickupEventId() == null) {
+            throw stateConflict();
+        }
         var agreement = jdbc.sql("""
                 SELECT id, home_address FROM delivery_agreement WHERE active_parcel_id = :parcel AND method = 'HOME'
                 """).param("parcel", parcelId)
@@ -174,8 +169,8 @@ public class CourierDelivery {
         }
 
         LocalDateTime now = BeijingTime.now();
-        var details = json.createObjectNode().put("tripId", Long.toString(tripId))
-                .put("tripParcelId", Long.toString(tripParcelId));
+        var details = json.createObjectNode().put("workerId", Long.toString(worker))
+                .put("receivedEventId", Long.toString(parcel.pickupEventId()));
         if (action == Action.DELIVERED) {
             details.put("signType", reason);
         } else if (reason != null) {
@@ -203,8 +198,8 @@ public class CourierDelivery {
             jdbc.sql("""
                     INSERT INTO delivery_attempt (parcel_id, agreement_id, trip_parcel_id, attempt_key, attempt_no,
                                                   attempted_at, result_code, reason_code, counts_as_attempt, event_id)
-                    VALUES (:parcel, :agreement, :tripParcel, :key, :number, :now, 'FAILED', :reason, TRUE, :event)
-                    """).param("parcel", parcelId).param("agreement", agreementId).param("tripParcel", tripParcelId)
+                    VALUES (:parcel, :agreement, NULL, :key, :number, :now, 'FAILED', :reason, TRUE, :event)
+                    """).param("parcel", parcelId).param("agreement", agreementId)
                     .param("key", Long.toString(operation.id())).param("number", attempts + 1).param("now", now)
                     .param("reason", reason).param("event", eventId).update();
         } else {
@@ -221,11 +216,11 @@ public class CourierDelivery {
                     VALUES (:event, 'WORKER', :worker, :holder, :unit)
                     """).param("event", eventId).param("worker", worker)
                     .param("holder", action.holder).param("unit", holderUnit).update();
-            jdbc.sql("UPDATE trip_parcel SET closed_event_id = :event, outcome = :outcome WHERE id = :tripParcel")
-                    .param("event", eventId).param("outcome", action.eventType).param("tripParcel", tripParcelId).update();
-            pickups.closeIfSettled(tripId, now);
+            // 终态（签收/返站实收）结束本次领取。
+            jdbc.sql("UPDATE parcel SET pickup_event_id = NULL WHERE id = :parcel")
+                    .param("parcel", parcelId).update();
         }
-        var result = new Result(Long.toString(parcelId), parcel.waybillNo(), Long.toString(tripId),
+        var result = new Result(Long.toString(parcelId), parcel.waybillNo(),
                 Long.toString(unit), Long.toString(worker), action.eventType, nextStage, action.holder,
                 BeijingTime.fromDatabase(now), action == Action.DELIVERED ? null : reason,
                 action == Action.DELIVERED ? reason : null);
@@ -279,10 +274,10 @@ public class CourierDelivery {
 
     private record Fingerprint(long parcelId, String reasonCode,
                                @JsonInclude(JsonInclude.Include.NON_NULL) String proofUrl) {}
-    private record LockedParcel(String waybillNo, String stage, String holderKind, Long workerId) {}
+    private record LockedParcel(String waybillNo, String stage, String holderKind, Long workerId, Long pickupEventId) {}
     private record Agreement(long id, String homeAddress) {}
 
-    public record Result(String parcelId, String waybillNo, String tripId, String originUnitId, String workerId,
+    public record Result(String parcelId, String waybillNo, String originUnitId, String workerId,
                          String eventType, String parcelStage, String holderKind, OffsetDateTime occurredAt,
                          String reasonCode, String signType) {}
 }

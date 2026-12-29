@@ -1,22 +1,19 @@
 package org.example.delivery.fulfillment;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
 
-import org.example.delivery.fulfillment.CourierPickupQueries.LockedAuthorization;
 import org.example.delivery.fulfillment.CourierPickupQueries.LockedParcel;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.messaging.OutboxEventService;
 import org.example.delivery.operation.OperationReceipts;
+import org.example.delivery.station.CourierAttendance;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,52 +22,32 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Facade & pickup write coordinator for network courier operations; read queries live in {@link CourierPickupQueries}
- * and load-return flows live in {@link CourierTripLifecycle}.
+ * and load-return flows live in {@link CourierLoadReturns}.
+ * 精简后：候领按 parcel.assigned_worker_id（片区自动分配/人工改派），本人扫码领件，
+ * 本次领取用 pickup_event_id（复用事件 ID）标识，不再有草案授权、班次与趟次。
  */
 @Service
 public class CourierPickups {
     public static final String COMMAND = "COURIER_PICKUP";
     public static final String LOAD_RETURN_COMMAND = "COURIER_LOAD_RETURN";
 
-    static final String ELIGIBLE_PICKUPS = """
-            FROM parcel_authorization a
-            JOIN parcel p ON p.id = a.parcel_id
+    /** 可领取基础条件（不含具体配送员过滤），供批次详情等无 worker 上下文复用。 */
+    static final String ELIGIBLE_PICKUP_BASE = """
+            FROM parcel p
             JOIN delivery_area area ON area.id = p.address_area_id AND area.network_id = :unit AND area.active = TRUE
-            JOIN worker_profile w ON w.id=a.authorized_worker_id AND w.unit_id=:unit AND w.active=TRUE
-                                  AND w.kind='NETWORK_COURIER'
-            JOIN inbound_receipt r ON r.active_parcel_id = p.id
             JOIN delivery_agreement ag ON ag.active_parcel_id = p.id AND ag.method = 'HOME'
-            WHERE a.kind = 'HOME_PICKUP'
-              AND a.status = 'ACTIVE'
-              AND a.unit_id = :unit
-              AND (a.earliest_pickup_date IS NULL OR a.earliest_pickup_date <= :today)
-              AND EXISTS (
-                  SELECT 1
-                  FROM duty_shift ds
-                  JOIN shift_member dm ON dm.shift_id = ds.id
-                  WHERE ds.unit_id = :unit
-                    AND ds.service_date = :today
-                    AND dm.worker_id = a.authorized_worker_id
-                    AND dm.duty_status = 'ON_DUTY'
-              )
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM duty_shift ds2
-                  JOIN shift_member dm2 ON dm2.shift_id = ds2.id
-                  WHERE ds2.unit_id = :unit
-                    AND ds2.service_date = :today
-                    AND dm2.worker_id = a.authorized_worker_id
-                    AND dm2.duty_status = 'ON_LEAVE'
-              )
-              AND p.network_id = :unit
+            JOIN worker_profile w ON w.id = p.assigned_worker_id AND w.unit_id = :unit AND w.active = TRUE
+                                  AND w.kind = 'NETWORK_COURIER'
+            WHERE p.network_id = :unit
               AND p.stage = 'IN_STATION'
               AND p.holder_kind = 'NETWORK'
               AND p.holder_unit_id = :unit
               AND p.holder_worker_id IS NULL
               AND p.pending_area_reason IS NULL
               AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = p.id)
-              AND NOT EXISTS (SELECT 1 FROM trip_parcel tp WHERE tp.active_parcel_id = p.id)
             """;
+
+    static final String ELIGIBLE_PICKUPS = ELIGIBLE_PICKUP_BASE + " AND p.assigned_worker_id = :worker\n";
 
     private final OutboxEventService outbox;
     private final JdbcClient jdbc;
@@ -79,11 +56,12 @@ public class CourierPickups {
     private final ObjectMapper json;
     private final ExternalIntercepts intercepts;
     private final CourierPickupQueries queries;
-    private final CourierTripLifecycle lifecycle;
+    private final CourierLoadReturns loadReturns;
+    private final CourierAttendance attendance;
 
     CourierPickups(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events, ObjectMapper json,
                    OutboxEventService outbox, ExternalIntercepts intercepts, CourierPickupQueries queries,
-                   CourierTripLifecycle lifecycle) {
+                   CourierLoadReturns loadReturns, CourierAttendance attendance) {
         this.outbox = outbox;
         this.jdbc = jdbc;
         this.operations = operations;
@@ -91,15 +69,16 @@ public class CourierPickups {
         this.json = json;
         this.intercepts = intercepts;
         this.queries = queries;
-        this.lifecycle = lifecycle;
+        this.loadReturns = loadReturns;
+        this.attendance = attendance;
     }
 
     public PickupItemPage pickupItems(EmployeePrincipal employee, int page, int pageSize) {
         return queries.pickupItems(employee, page, pageSize);
     }
 
-    public CurrentTripResponse currentTrip(EmployeePrincipal employee) {
-        return queries.currentTrip(employee);
+    public CurrentWorkResponse currentWork(EmployeePrincipal employee) {
+        return queries.currentWork(employee);
     }
 
     public Operation operation(EmployeePrincipal employee, String key) {
@@ -112,19 +91,18 @@ public class CourierPickups {
                 op -> op.result().originUnitId(), op -> op.result().workerId());
     }
 
-    public LoadReturnOperation loadReturn(EmployeePrincipal employee, long tripId, JsonNode waybillNode, String key) {
-        return lifecycle.loadReturn(employee, tripId, waybillNode, null, null, null, key);
+    public LoadReturnOperation loadReturn(EmployeePrincipal employee, JsonNode waybillNode, String key) {
+        return loadReturns.loadReturn(employee, waybillNode, null, null, key);
     }
 
-    public LoadReturnOperation loadReturn(EmployeePrincipal employee, long tripId, JsonNode waybillNode,
+    public LoadReturnOperation loadReturn(EmployeePrincipal employee, JsonNode waybillNode,
                                           JsonNode reasonNode, String key) {
-        return lifecycle.loadReturn(employee, tripId, waybillNode, reasonNode, null, null, key);
+        return loadReturns.loadReturn(employee, waybillNode, reasonNode, null, key);
     }
 
-    public LoadReturnOperation loadReturn(EmployeePrincipal employee, long tripId, JsonNode waybillNode,
-                                          JsonNode reasonNode, JsonNode tripParcelIdNode,
-                                          JsonNode receivedEventIdNode, String key) {
-        return lifecycle.loadReturn(employee, tripId, waybillNode, reasonNode, tripParcelIdNode, receivedEventIdNode, key);
+    public LoadReturnOperation loadReturn(EmployeePrincipal employee, JsonNode waybillNode,
+                                          JsonNode reasonNode, JsonNode receivedEventIdNode, String key) {
+        return loadReturns.loadReturn(employee, waybillNode, reasonNode, receivedEventIdNode, key);
     }
 
     public long requireNetworkCourier(EmployeePrincipal employee) {
@@ -139,25 +117,17 @@ public class CourierPickups {
         queries.requireLockedActiveCourier(workerId, unitId);
     }
 
-    boolean closeIfSettled(long tripId, LocalDateTime now) {
-        return queries.closeIfSettled(tripId, now);
-    }
-
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Operation pickup(EmployeePrincipal employee, JsonNode waybillNode, JsonNode expectedAuthVersionNode,
-                            String key) {
-        return pickup(employee, waybillNode, expectedAuthVersionNode, key, null);
+    public Operation pickup(EmployeePrincipal employee, JsonNode waybillNode, String key) {
+        return pickup(employee, waybillNode, key, null);
     }
 
-    Operation pickup(EmployeePrincipal employee, JsonNode waybillNode, JsonNode expectedAuthVersionNode,
-                     String key, BatchScan scan) {
+    Operation pickup(EmployeePrincipal employee, JsonNode waybillNode, String key, BatchScan scan) {
         long workerId = CourierPickupQueries.requireNetworkCourierRole(employee);
         OperationReceipts.requireOperationKey(key);
         String waybillNo = InboundBatches.requiredText(waybillNode, 64, "运单号");
-        Long expectedAuthVersion = optionalNonNegativeDecimal(expectedAuthVersionNode, "授权版本");
 
-        byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(
-                new PickupFingerprint(waybillNo, expectedAuthVersion)));
+        byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new PickupFingerprint(waybillNo)));
         var operation = scan == null ? operations.reserveOperation(employee.accountId(), COMMAND, key, hash)
                 : scan.reserve(operations, json, employee.accountId());
         if (operation.result() != null) {
@@ -169,38 +139,22 @@ public class CourierPickups {
         }
 
         long unitId = employee.unitId();
-        // Lock parcel first (same order as HomePickupAuthorizations.requireAvailable).
+        // Lock parcel first; the only other blocking lock is the courier profile row.
         var parcel = queries.lockParcelForUpdate(unitId, waybillNo)
                 .orElseThrow(CourierPickups::notAuthorized);
 
-        // Lock parcel_authorization second (same order as HomePickupAuthorizations.requireAvailable).
-        var auth = queries.lockAuthorizationForUpdate(parcel.id())
-                .orElseThrow(CourierPickups::notAuthorized);
-
-        // Check authorization kind and ownership before revealing any version/state details.
-        if (!"HOME_PICKUP".equals(auth.kind()) || auth.unitId() != unitId || auth.authorizedWorkerId() != workerId) {
-            throw notAuthorized();
-        }
-
-        // Different-key re-scan of a parcel already picked up by this courier in their current open trip.
-        if ("USED".equals(auth.status())
-                && "OUT_FOR_DELIVERY".equals(parcel.stage())
+        // Different-key re-scan of a parcel already held by this courier.
+        if ("OUT_FOR_DELIVERY".equals(parcel.stage())
                 && "WORKER".equals(parcel.holderKind())
                 && Objects.equals(parcel.holderWorkerId(), workerId)) {
-            return recordDuplicatePickup(employee, workerId, parcel, auth, operation.id());
+            return recordDuplicatePickup(employee, workerId, parcel, operation.id());
         }
 
-        if (!"ACTIVE".equals(auth.status())) {
+        // 本人领件：只有现任负责人可领；待分配/他人件由调度先指派或改派。
+        if (!Objects.equals(parcel.assignedWorkerId(), workerId)) {
             throw notAuthorized();
         }
 
-        if (expectedAuthVersion != null && auth.version() != expectedAuthVersion) {
-            queries.requireNetworkCourier(employee);
-            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "AUTHORIZATION_VERSION_CONFLICT",
-                    "该运单的领件授权已更新，请刷新候领清单后再扫。");
-        }
-
-        // Verify in-station custody and lock receipt, area, agreement (matching HomeStagingCandidates order).
         String nextStage = ParcelStateMachine.advance(parcel.stage(), ParcelStateMachine.Action.PICK_UP);
         if (!"NETWORK".equals(parcel.holderKind())
                 || !Objects.equals(parcel.holderUnitId(), unitId)
@@ -217,7 +171,6 @@ public class CourierPickups {
                 JOIN delivery_agreement ag ON ag.active_parcel_id = r.parcel_id AND ag.method = 'HOME'
                 WHERE r.active_parcel_id = :parcel
                   AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = r.parcel_id)
-                  AND NOT EXISTS (SELECT 1 FROM trip_parcel tp WHERE tp.active_parcel_id = r.parcel_id)
                 FOR SHARE OF r, area, ag
                 """).param("areaId", parcel.addressAreaId()).param("unit", unitId).param("parcel", parcel.id())
                 .query((row, index) -> new StagingInfo(
@@ -230,36 +183,14 @@ public class CourierPickups {
             throw notAuthorized();
         }
 
-        // Lock worker (FOR UPDATE to serialize first-trip opening for this courier, matching StationScheduling),
-        // then duty_shift and shift_member (FOR SHARE, matching StationQueries.lockPickupShift).
         queries.requireLockedActiveCourier(workerId, unitId);
-        LocalDateTime preTripNow = BeijingTime.now();
-        LocalDate preTripDay = preTripNow.toLocalDate();
-        if (auth.earliestPickupDate() != null && preTripDay.isBefore(auth.earliestPickupDate())) {
-            throw deferredUntilNextDay(auth.earliestPickupDate());
-        }
-        long activeShiftId = queries.lockDailyOnDutyShiftForShare(unitId, workerId, preTripDay)
-                .orElseThrow(CourierPickups::expiredAuthorization);
-
-        // Open or lock the single OPEN trip for this courier (last potentially blocking lock).
-        TripAssignment trip = openOrLockTrip(unitId, workerId, activeShiftId, preTripNow);
-
-        // Re-read actual Beijing time after acquiring all blocking eligibility/trip locks and before
-        // writing any handover facts. If Beijing business day changed while waiting for a lock,
-        // reject so yesterday's attendance never opens today's trip.
         LocalDateTime now = BeijingTime.now();
-        if (!now.toLocalDate().equals(preTripDay)) {
-            throw expiredAuthorization();
-        }
-        if (auth.earliestPickupDate() != null && now.toLocalDate().isBefore(auth.earliestPickupDate())) {
-            throw deferredUntilNextDay(auth.earliestPickupDate());
-        }
-        if (trip.created()) {
-            jdbc.sql("UPDATE delivery_trip SET opened_at = :now WHERE id = :id")
-                    .param("now", now).param("id", trip.tripId()).update();
+        if (!attendance.isOnDuty(workerId, now.toLocalDate())) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "COURIER_NOT_ON_DUTY",
+                    "今日已请假或账号停用，无法领件；请先在出勤面板恢复在岗。");
         }
 
-        // Update parcel custody, consume authorization, write event, handover, and trip_parcel atomically.
+        // Update parcel custody, write pickup event + handover, and record 本次领取事件 atomically.
         jdbc.sql("""
                 UPDATE parcel
                 SET stage = :stage, holder_kind = 'WORKER', holder_unit_id = NULL,
@@ -267,20 +198,15 @@ public class CourierPickups {
                 WHERE id = :parcel
                 """).param("stage", nextStage).param("worker", workerId).param("now", now).param("parcel", parcel.id()).update();
 
-        long nextAuthVersion = auth.version() + 1;
+        // 历史遗留的上门领件授权随实领消费，避免台账残留 ACTIVE（新流程不再创建）。
         jdbc.sql("""
-                UPDATE parcel_authorization
-                SET status = 'USED', earliest_pickup_date = NULL, version = :nextVersion
-                WHERE parcel_id = :parcel
-                """).param("nextVersion", nextAuthVersion).param("parcel", parcel.id()).update();
+                UPDATE parcel_authorization SET status = 'USED', version = version + 1
+                WHERE parcel_id = :parcel AND kind = 'HOME_PICKUP' AND status = 'ACTIVE'
+                """).param("parcel", parcel.id()).update();
 
         var details = json.createObjectNode()
-                .put("tripId", Long.toString(trip.tripId()))
-                .put("shiftId", Long.toString(activeShiftId))
-                .put("authorizationVersion", Long.toString(auth.version()))
-                .put("workerId", Long.toString(workerId));
-        if (auth.source().releaseId() != null) details.put("releaseId", auth.source().releaseId());
-        else details.put("autoOperationId", auth.source().autoOperationId());
+                .put("workerId", Long.toString(workerId))
+                .put("assignedWorkerId", Long.toString(workerId));
         long eventId = events.writeEvent(employee, parcel.id(), operation.id(), now, "COURIER_PICKED_UP", details);
 
         jdbc.sql("""
@@ -288,26 +214,17 @@ public class CourierPickups {
                 VALUES (:event, 'NETWORK', :unit, 'WORKER', :worker)
                 """).param("event", eventId).param("unit", unitId).param("worker", workerId).update();
 
-        var tripParcelKey = new GeneratedKeyHolder();
-        jdbc.sql("""
-                INSERT INTO trip_parcel (trip_id, parcel_id, received_event_id)
-                VALUES (:trip, :parcel, :event)
-                """).param("trip", trip.tripId()).param("parcel", parcel.id()).param("event", eventId)
-                .update(tripParcelKey, "id");
-        long tripParcelId = Objects.requireNonNull(tripParcelKey.getKey()).longValue();
+        jdbc.sql("UPDATE parcel SET pickup_event_id = :event WHERE id = :parcel")
+                .param("event", eventId).param("parcel", parcel.id()).update();
 
         outbox.append(unitId, parcel.id(), parcel.waybillNo(), eventId, "PARCEL_PICKED_UP", 0);
         outbox.append(unitId, parcel.id(), parcel.waybillNo(), eventId, "RETENTION_CHECK_24H", 86400);
 
-        int pickedUpCount = queries.countActiveTripParcels(trip.tripId());
+        int pickedUpCount = queries.countHeldParcels(unitId, workerId);
         var result = new PickupResult(
                 "PICKED_UP",
-                trip.created(),
-                Long.toString(trip.tripId()),
                 Long.toString(unitId),
                 Long.toString(workerId),
-                Long.toString(activeShiftId),
-                Long.toString(tripParcelId),
                 Long.toString(parcel.id()),
                 parcel.waybillNo(),
                 staging.area(),
@@ -316,7 +233,6 @@ public class CourierPickups {
                 BeijingTime.fromDatabase(now),
                 Long.toString(employee.accountId()),
                 Long.toString(eventId),
-                Long.toString(nextAuthVersion),
                 pickedUpCount);
         Operation response = new Operation(201, result);
         operations.completeOperation(operation.id(), response, now);
@@ -324,45 +240,31 @@ public class CourierPickups {
     }
 
     private Operation recordDuplicatePickup(EmployeePrincipal employee, long workerId, LockedParcel parcel,
-                                            LockedAuthorization auth, long operationId) {
+                                            long operationId) {
         queries.requireLockedActiveCourier(workerId, employee.unitId());
+        if (parcel.pickupEventId() == null) {
+            throw stateConflict();
+        }
         var existing = jdbc.sql("""
-                SELECT tp.id AS trip_parcel_id, t.id AS trip_id, t.origin_unit_id, t.worker_id, t.shift_id,
-                       tp.received_event_id, e.occurred_at, e.actor_employee_id,
-                       ag.method AS delivery_method, ag.home_address
-                FROM trip_parcel tp
-                JOIN delivery_trip t ON t.id = tp.trip_id
-                JOIN parcel_event e ON e.id = tp.received_event_id
+                SELECT e.occurred_at, e.actor_employee_id, ag.method AS delivery_method, ag.home_address
+                FROM parcel_event e
                 LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = :parcel
-                WHERE tp.active_parcel_id = :parcel
-                  AND t.origin_unit_id = :unit
-                  AND t.worker_id = :worker
-                  AND t.status IN ('OPEN', 'ROLLED_OVER')
-                """).param("parcel", parcel.id()).param("unit", employee.unitId()).param("worker", workerId)
-                .query((row, index) -> new ExistingTripParcel(
-                        row.getLong("trip_parcel_id"),
-                        row.getLong("trip_id"),
-                        row.getString("origin_unit_id"),
-                        row.getString("worker_id"),
-                        row.getString("shift_id"),
-                        row.getString("received_event_id"),
+                WHERE e.id = :event
+                """).param("parcel", parcel.id()).param("event", parcel.pickupEventId())
+                .query((row, index) -> new ExistingPickup(
                         BeijingTime.fromDatabase(row.getObject("occurred_at", LocalDateTime.class)),
                         row.getString("actor_employee_id"),
                         row.getString("delivery_method"),
                         row.getString("home_address")))
                 .optional().orElseThrow(CourierPickups::stateConflict);
 
-        int pickedUpCount = queries.countActiveTripParcels(existing.tripId());
+        int pickedUpCount = queries.countHeldParcels(employee.unitId(), workerId);
         Area area = parcel.addressAreaId() == null ? null
                 : new Area(parcel.addressAreaId().toString(), parcel.addressAreaName());
         var result = new PickupResult(
                 "ALREADY_PICKED_UP",
-                false,
-                Long.toString(existing.tripId()),
-                existing.originUnitId(),
-                existing.workerId(),
-                existing.shiftId(),
-                Long.toString(existing.tripParcelId()),
+                Long.toString(employee.unitId()),
+                Long.toString(workerId),
                 Long.toString(parcel.id()),
                 parcel.waybillNo(),
                 area,
@@ -370,84 +272,16 @@ public class CourierPickups {
                 existing.homeAddress(),
                 existing.pickedUpAt(),
                 existing.pickedUpBy(),
-                existing.receivedEventId(),
-                Long.toString(auth.version()),
+                Long.toString(parcel.pickupEventId()),
                 pickedUpCount);
         Operation response = new Operation(200, result);
         operations.completeOperation(operationId, response, BeijingTime.now());
         return response;
     }
 
-    private TripAssignment openOrLockTrip(long unitId, long workerId, long shiftId, LocalDateTime now) {
-        // Caller holds worker_profile FOR UPDATE, serializing open-trip lookup and first-trip creation per worker.
-        var existing = lockActiveTrip(workerId);
-        if (existing.isPresent()) {
-            var trip = existing.get();
-            if (trip.originUnitId() != unitId) {
-                throw new ApiProblems.Failure(HttpStatus.CONFLICT, "TRIP_SHIFT_CONFLICT", "趟次所属网点不一致。");
-            }
-            if (trip.shiftId() == shiftId) return new TripAssignment(trip.id(), false);
-            jdbc.sql("""
-                    UPDATE delivery_trip SET
-                        status=CASE WHEN EXISTS (SELECT 1 FROM trip_parcel WHERE trip_id=:trip AND closed_event_id IS NULL)
-                            THEN 'ROLLED_OVER' ELSE 'CLOSED' END,
-                        closed_at=CASE WHEN EXISTS (SELECT 1 FROM trip_parcel WHERE trip_id=:trip AND closed_event_id IS NULL)
-                            THEN NULL ELSE :now END, version=version+1
-                    WHERE id=:trip AND status='OPEN'
-                    """).param("trip", trip.id()).param("now", now).update();
-        }
-        var tripKey = new GeneratedKeyHolder();
-        jdbc.sql("""
-                INSERT INTO delivery_trip (origin_unit_id, worker_id, shift_id, status, opened_at)
-                VALUES (:unit, :worker, :shift, 'OPEN', :now)
-                """).param("unit", unitId).param("worker", workerId).param("shift", shiftId).param("now", now)
-                .update(tripKey, "id");
-        long tripId = Objects.requireNonNull(tripKey.getKey()).longValue();
-        return new TripAssignment(tripId, true);
-    }
-
-    private Optional<LockedTrip> lockActiveTrip(long workerId) {
-        return jdbc.sql("""
-                SELECT id, origin_unit_id, shift_id FROM delivery_trip
-                WHERE active_worker_id = :worker
-                FOR UPDATE
-                """).param("worker", workerId)
-                .query((row, index) -> new LockedTrip(
-                        row.getLong("id"), row.getLong("origin_unit_id"), row.getLong("shift_id")))
-                .optional();
-    }
-
-    private static Long optionalNonNegativeDecimal(JsonNode node, String label) {
-        if (node == null || node.isNull()) {
-            return null;
-        }
-        if (!node.isTextual()) {
-            throw InboundBatches.invalid(label + "须为十进制字符串。");
-        }
-        String text = node.asText();
-        if (!text.matches("\\d{1,19}")) {
-            throw InboundBatches.invalid(label + "格式无效。");
-        }
-        try {
-            return Long.parseLong(text);
-        } catch (NumberFormatException failure) {
-            throw InboundBatches.invalid(label + "超出范围。");
-        }
-    }
-
     private static ApiProblems.Failure notAuthorized() {
         return new ApiProblems.Failure(HttpStatus.FORBIDDEN, "PICKUP_NOT_AUTHORIZED",
-                "当前无该运单的有效直派领件授权。");
-    }
-
-    private static ApiProblems.Failure expiredAuthorization() {
-        return new ApiProblems.Failure(HttpStatus.CONFLICT, "PICKUP_AUTHORIZATION_EXPIRED",
-                "当前班次或领件授权已失效，无法领件。");
-    }
-
-    private static ApiProblems.Failure deferredUntilNextDay(LocalDate earliestDate) {
-        return new ApiProblems.Failure(HttpStatus.CONFLICT, "PICKUP_DEFERRED_UNTIL_NEXT_DAY",
-                "该运单已留仓待次日派送，最早可领日期为 " + earliestDate + "。");
+                "该运单不是分配给你的待领件；待分配或他人负责件请先由调度指派/改派。");
     }
 
     private static ApiProblems.Failure stateConflict() {
@@ -455,42 +289,32 @@ public class CourierPickups {
                 "该运单当前状态不满足领件条件，请核对网点台账。");
     }
 
-    private record PickupFingerprint(String waybillNo, Long expectedAuthorizationVersion) {}
+    private record PickupFingerprint(String waybillNo) {}
     private record StagingInfo(Area area, String deliveryMethod, String homeAddress) {}
-    private record LockedTrip(long id, long originUnitId, long shiftId) {}
-    private record TripAssignment(long tripId, boolean created) {}
-    private record ExistingTripParcel(long tripParcelId, long tripId, String originUnitId, String workerId,
-                                      String shiftId, String receivedEventId, OffsetDateTime pickedUpAt,
-                                      String pickedUpBy, String deliveryMethod, String homeAddress) {}
+    private record ExistingPickup(OffsetDateTime pickedUpAt, String pickedUpBy,
+                                  String deliveryMethod, String homeAddress) {}
 
     public record Area(String id, String name) {}
-    public record PickupItem(String parcelId, String waybillNo, String authorizationVersion, String releaseId,
-                             String shiftId, String shiftCode, Area area, String deliveryMethod,
-                             String homeAddress, OffsetDateTime validUntil) {}
-    public record DeferredItem(String parcelId, String waybillNo, Area area, String homeAddress,
-                               String earliestPickupDate) {}
-    public record PickupItemPage(List<PickupItem> items, int page, int pageSize, long total,
-                                 long deferredTotal, List<DeferredItem> deferredItems) {}
-    public record TripParcelItem(String tripParcelId, String parcelId, String waybillNo, Area area,
+    public record PickupItem(String parcelId, String waybillNo, Area area, String deliveryMethod,
+                             String homeAddress, String parcelVersion) {}
+    public record PickupItemPage(List<PickupItem> items, int page, int pageSize, long total) {}
+    public record HeldParcelItem(String parcelId, String waybillNo, Area area,
                                  String deliveryMethod, String homeAddress, String stage,
                                  OffsetDateTime pickedUpAt, String receivedEventId, int attemptCount, String outcome,
-                                 String tripId, String signType, String recipientPhone) {}
-    public record TripDetail(String tripId, String originUnitId, String workerId, String shiftId,
-                             String shiftCode, String status, OffsetDateTime openedAt, String version,
-                             int pickedUpCount, List<TripParcelItem> items, List<TripParcelItem> processedItems) {}
-    public record CurrentTripResponse(TripDetail trip) {}
-    public record PickupResult(String status, boolean tripCreated, String tripId, String originUnitId,
-                               String workerId, String shiftId, String tripParcelId, String parcelId,
+                                 String signType, String recipientPhone) {}
+    public record CurrentWorkDetail(String originUnitId, String workerId,
+                                    int pickedUpCount, List<HeldParcelItem> items, List<HeldParcelItem> processedItems) {}
+    public record CurrentWorkResponse(CurrentWorkDetail work) {}
+    public record PickupResult(String status, String originUnitId, String workerId, String parcelId,
                                String waybillNo, Area area, String deliveryMethod, String homeAddress,
                                OffsetDateTime pickedUpAt, String pickedUpBy, String receivedEventId,
-                               String authorizationVersion, int pickedUpCount) {}
+                               int pickedUpCount) {}
     public record Operation(int status, PickupResult result) {}
-    public record LoadReturnResult(String status, String tripId, String originUnitId, String workerId,
-                                   String shiftId, String tripParcelId, String parcelId, String waybillNo,
-                                   Area area, String parcelStage, String holderKind, String holderUnitId,
-                                   String parcelVersion, String authorizationStatus, String authorizationVersion,
-                                   boolean authorizationRestored, OffsetDateTime returnedAt, String returnedBy,
+    public record LoadReturnResult(String status, String originUnitId, String workerId,
+                                   String parcelId, String waybillNo, Area area, String parcelStage,
+                                   String holderKind, String holderUnitId, String parcelVersion,
+                                   OffsetDateTime returnedAt, String returnedBy,
                                    String receivedEventId, String closedEventId, int pickedUpCount,
-                                   String reasonCode, String earliestPickupDate) {}
+                                   String reasonCode, boolean restorable, String assignedWorkerId) {}
     public record LoadReturnOperation(int status, LoadReturnResult result) {}
 }

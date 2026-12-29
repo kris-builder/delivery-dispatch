@@ -20,7 +20,7 @@ import tools.jackson.databind.JsonNode;
 @RestController
 @RequestMapping("/api/v1")
 class CourierController {
-    private static final URI CURRENT_TRIP = URI.create("/api/v1/staff/me/delivery-trips/current");
+    private static final URI CURRENT_WORK = URI.create("/api/v1/staff/me/current-work");
     private final CourierPickups pickups;
     private final CourierDelivery delivery;
 
@@ -36,28 +36,27 @@ class CourierController {
         return pickups.pickupItems(employee, page, pageSize);
     }
 
-    @GetMapping("/staff/me/delivery-trips/current")
-    CourierPickups.CurrentTripResponse currentTrip(@AuthenticationPrincipal EmployeePrincipal employee) {
-        return pickups.currentTrip(employee);
+    @GetMapping("/staff/me/current-work")
+    CourierPickups.CurrentWorkResponse currentWork(@AuthenticationPrincipal EmployeePrincipal employee) {
+        return pickups.currentWork(employee);
     }
 
     @PostMapping("/staff/me/pickups")
     ResponseEntity<CourierPickups.PickupResult> pickup(@AuthenticationPrincipal EmployeePrincipal employee,
                                                        @RequestBody PickupInput input,
                                                        @RequestHeader("Idempotency-Key") String key) {
-        var operation = pickups.pickup(employee, input.waybillNo(), input.expectedAuthorizationVersion(), key);
+        var operation = pickups.pickup(employee, input.waybillNo(), key);
         return operation.status() == 201
-                ? ResponseEntity.created(CURRENT_TRIP).body(operation.result())
+                ? ResponseEntity.created(CURRENT_WORK).body(operation.result())
                 : ResponseEntity.ok(operation.result());
     }
 
-    @PostMapping("/staff/delivery-trips/{tripId}/load-returns")
+    @PostMapping("/staff/me/load-returns")
     ResponseEntity<CourierPickups.LoadReturnResult> loadReturn(@AuthenticationPrincipal EmployeePrincipal employee,
-                                                               @PathVariable long tripId,
                                                                @RequestBody LoadReturnInput input,
                                                                @RequestHeader("Idempotency-Key") String key) {
-        var operation = pickups.loadReturn(employee, tripId, input.waybillNo(), input.reasonCode(),
-                input.tripParcelId(), input.receivedEventId(), key);
+        var operation = pickups.loadReturn(employee, input.waybillNo(), input.reasonCode(),
+                input.receivedEventId(), key);
         return ResponseEntity.status(operation.status()).body(operation.result());
     }
 
@@ -98,8 +97,8 @@ class CourierController {
         return pickups.loadReturnOperation(employee, key);
     }
 
-    record PickupInput(JsonNode waybillNo, JsonNode expectedAuthorizationVersion) {}
-    record LoadReturnInput(JsonNode waybillNo, JsonNode reasonCode, JsonNode tripParcelId, JsonNode receivedEventId) {}
+    record PickupInput(JsonNode waybillNo) {}
+    record LoadReturnInput(JsonNode waybillNo, JsonNode reasonCode, JsonNode receivedEventId) {}
     record WaybillInput(JsonNode waybillNo) {}
     record DeliveryAttemptInput(JsonNode reasonCode) {}
     record DeliveryResultInput(JsonNode signType, JsonNode proofUrl) {}
