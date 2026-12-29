@@ -15,9 +15,11 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(isolation = Isolation.READ_COMMITTED)
 public class StationScheduling {
     private final JdbcClient jdbc;
+    private final CourierAttendance attendance;
 
-    public StationScheduling(JdbcClient jdbc) {
+    public StationScheduling(JdbcClient jdbc, CourierAttendance attendance) {
         this.jdbc = jdbc;
+        this.attendance = attendance;
     }
 
     public long schedule(StaffContext staff, long actorId, long workerId, String code, Instant startsAt, Instant endsAt) {
@@ -86,11 +88,29 @@ public class StationScheduling {
         if (currentVersion != expectedVersion) {
             throw new ShiftVersionConflictException();
         }
+        // 请假单一真相源为 courier_leave（不双写 shift_member.duty_status）。旧入口委托到出勤模型。
+        var day = jdbc.sql("SELECT service_date FROM duty_shift WHERE id = :shiftId")
+                .param("shiftId", shiftId).query(java.time.LocalDate.class).single();
+        if (status == DutyStatus.ON_LEAVE) {
+            boolean already = jdbc.sql("""
+                    SELECT EXISTS(SELECT 1 FROM courier_leave
+                        WHERE worker_id = :workerId AND status = 'ACTIVE'
+                          AND start_date <= :day AND end_date >= :day)
+                    """).param("workerId", workerId).param("day", day).query(Boolean.class).single();
+            if (!already) {
+                attendance.registerLeave(staff, actorId, workerId, day, day, "班次入口登记请假");
+            }
+        } else {
+            jdbc.sql("""
+                    UPDATE courier_leave SET status = 'CANCELLED', version = version + 1
+                    WHERE worker_id = :workerId AND status = 'ACTIVE'
+                      AND start_date <= :day AND end_date >= :day
+                    """).param("workerId", workerId).param("day", day).update();
+        }
         jdbc.sql("""
-                UPDATE shift_member SET duty_status = :status, updated_by = :actorId, version = version + 1
+                UPDATE shift_member SET updated_by = :actorId, version = version + 1
                 WHERE shift_id = :shiftId AND worker_id = :workerId
-                """).param("status", status.name()).param("actorId", actorId)
-                .param("shiftId", shiftId).param("workerId", workerId).update();
+                """).param("actorId", actorId).param("shiftId", shiftId).param("workerId", workerId).update();
         return currentVersion + 1;
     }
 

@@ -29,10 +29,67 @@ import org.springframework.web.bind.annotation.RestController;
 class StationSchedulingController {
     private final StationQueries queries;
     private final StationScheduling scheduling;
+    private final CourierAttendance attendance;
 
-    StationSchedulingController(StationQueries queries, StationScheduling scheduling) {
+    StationSchedulingController(StationQueries queries, StationScheduling scheduling, CourierAttendance attendance) {
         this.queries = queries;
         this.scheduling = scheduling;
+        this.attendance = attendance;
+    }
+
+    @GetMapping("/courier-leaves")
+    java.util.List<StationQueries.Leave> leaves(@AuthenticationPrincipal EmployeePrincipal employee,
+                                                @RequestParam(required = false) Instant at,
+                                                @RequestParam(required = false) LocalDate date) {
+        return queries.leavesCovering(context(employee), StationQueryController.resolveInstant(at, date));
+    }
+
+    @PostMapping("/courier-leaves")
+    Scheduled registerLeave(@AuthenticationPrincipal EmployeePrincipal employee, @RequestBody LeaveInput input) {
+        try {
+            long id = attendance.registerLeave(context(employee), employee.accountId(), parseId(input.workerId()),
+                    input.startDate(), input.endDate(), input.reason());
+            return new Scheduled(Long.toString(id));
+        } catch (IllegalArgumentException invalid) {
+            throw invalidSchedulingRequest();
+        }
+    }
+
+    @PostMapping("/courier-leaves/{leaveId}/cancel")
+    Updated cancelLeave(@AuthenticationPrincipal EmployeePrincipal employee,
+                        @PathVariable long leaveId, @RequestBody StatusInput input) {
+        try {
+            long version = attendance.cancelLeave(context(employee), employee.accountId(), leaveId,
+                    parseUnsigned(input.expectedVersion()));
+            return new Updated(Long.toString(version));
+        } catch (CourierAttendance.LeaveVersionConflictException conflict) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "LEAVE_VERSION_CONFLICT", "请假记录已被修改，请核对最新名单后再提交。");
+        } catch (IllegalArgumentException invalid) {
+            throw invalidSchedulingRequest();
+        }
+    }
+
+    @GetMapping("/area-substitutes")
+    java.util.List<StationQueries.Substitute> substitutes(@AuthenticationPrincipal EmployeePrincipal employee,
+                                                          @RequestParam(required = false) Instant at,
+                                                          @RequestParam(required = false) LocalDate date) {
+        return queries.substitutesAt(context(employee), StationQueryController.resolveInstant(at, date));
+    }
+
+    @PostMapping("/area-substitutes")
+    void setSubstitute(@AuthenticationPrincipal EmployeePrincipal employee, @RequestBody SubstituteInput input) {
+        try {
+            attendance.setSubstitute(context(employee), employee.accountId(), parseId(input.areaId()),
+                    input.serviceDate(), parseId(input.workerId()));
+        } catch (IllegalArgumentException invalid) {
+            throw invalidSchedulingRequest();
+        }
+    }
+
+    @org.springframework.web.bind.annotation.DeleteMapping("/area-substitutes")
+    void clearSubstitute(@AuthenticationPrincipal EmployeePrincipal employee,
+                         @RequestParam long areaId, @RequestParam LocalDate date) {
+        attendance.clearSubstitute(context(employee), areaId, date);
     }
 
     @GetMapping("/shift-couriers")
@@ -111,6 +168,8 @@ class StationSchedulingController {
 
     record ScheduleInput(String workerId, String code, Instant startsAt, Instant endsAt, LocalDate serviceDate) {}
     record StatusInput(DutyStatus status, String expectedVersion) {}
+    record LeaveInput(String workerId, LocalDate startDate, LocalDate endDate, String reason) {}
+    record SubstituteInput(String areaId, LocalDate serviceDate, String workerId) {}
     record Scheduled(String shiftId) {}
     record Updated(String version) {}
 }

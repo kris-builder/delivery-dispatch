@@ -32,21 +32,13 @@ public class StationQueries {
 
     private static final String ON_DUTY_FILTER = """
             FROM worker_profile w
+            JOIN employee_account a ON a.worker_id = w.id AND a.status = 'ACTIVE'
             WHERE w.unit_id = :unitId AND w.kind = 'NETWORK_COURIER' AND w.active = TRUE
-              AND EXISTS (
-                  SELECT 1
-                  FROM shift_member m
-                  JOIN duty_shift s ON s.id = m.shift_id AND s.unit_id = w.unit_id
-                  WHERE m.worker_id = w.id AND m.duty_status = 'ON_DUTY'
-                    AND s.service_date = :day
-                    AND (:shiftId = 0 OR s.id = :shiftId)
-              )
               AND NOT EXISTS (
                   SELECT 1
-                  FROM shift_member m2
-                  JOIN duty_shift s2 ON s2.id = m2.shift_id AND s2.unit_id = w.unit_id
-                  WHERE m2.worker_id = w.id AND m2.duty_status = 'ON_LEAVE'
-                    AND s2.service_date = :day
+                  FROM courier_leave l
+                  WHERE l.worker_id = w.id AND l.status = 'ACTIVE'
+                    AND l.start_date <= :day AND l.end_date >= :day
               )
             """;
 
@@ -101,20 +93,52 @@ public class StationQueries {
     }
 
     public Page<Worker> onDutyWorkers(StaffContext staff, Instant at, int page, int pageSize) {
-        return queryOnDutyWorkers(staff, 0, at, page, pageSize);
+        return queryOnDutyWorkers(staff, at, page, pageSize);
     }
 
     public Page<Worker> onDutyWorkersForShift(StaffContext staff, long shiftId, Instant at, int page, int pageSize) {
-        if (shiftId <= 0) {
-            throw new IllegalArgumentException("A positive shift ID is required");
-        }
-        return queryOnDutyWorkers(staff, shiftId, at, page, pageSize);
+        // 出勤精简后不再按精确班次过滤；保留签名供草案链兼容（B2 移除草案运行时）。
+        return queryOnDutyWorkers(staff, at, page, pageSize);
     }
 
     public Page<Worker> couriersForScheduling(StaffContext staff, int page, int pageSize) {
         StationAccess.requireNetworkStaff(jdbc, staff, true);
         return queryPage("SELECT w.id, w.display_name ", COURIER_FILTER, Map.of("unitId", staff.unitId()),
                 page, pageSize, (row, rowNumber) -> new Worker(row.getString("id"), row.getString("display_name")));
+    }
+
+    /** 当日生效请假名册（覆盖所选业务日的 ACTIVE 请假），供出勤面板标记与取消。 */
+    public java.util.List<Leave> leavesCovering(StaffContext staff, Instant at) {
+        StationAccess.requireNetworkStaff(jdbc, staff, true);
+        LocalDate day = BeijingTime.forDatabase(at).toLocalDate();
+        return jdbc.sql("""
+                SELECT l.id, l.worker_id, w.display_name, l.start_date, l.end_date, l.reason, l.version
+                FROM courier_leave l
+                JOIN worker_profile w ON w.id = l.worker_id
+                WHERE l.unit_id = :unitId AND l.status = 'ACTIVE'
+                  AND l.start_date <= :day AND l.end_date >= :day
+                ORDER BY l.worker_id, l.id
+                """).param("unitId", staff.unitId()).param("day", day)
+                .query((row, i) -> new Leave(row.getString("id"), row.getString("worker_id"),
+                        row.getString("display_name"), row.getObject("start_date", LocalDate.class),
+                        row.getObject("end_date", LocalDate.class), row.getString("reason"),
+                        row.getString("version"))).list();
+    }
+
+    /** 当日片区替班列表。 */
+    public java.util.List<Substitute> substitutesAt(StaffContext staff, Instant at) {
+        StationAccess.requireNetworkStaff(jdbc, staff, true);
+        LocalDate day = BeijingTime.forDatabase(at).toLocalDate();
+        return jdbc.sql("""
+                SELECT s.area_id, a.name AS area_name, s.worker_id, w.display_name
+                FROM area_substitute s
+                JOIN delivery_area a ON a.id = s.area_id
+                JOIN worker_profile w ON w.id = s.worker_id
+                WHERE s.unit_id = :unitId AND s.service_date = :day
+                ORDER BY s.area_id
+                """).param("unitId", staff.unitId()).param("day", day)
+                .query((row, i) -> new Substitute(row.getString("area_id"), row.getString("area_name"),
+                        row.getString("worker_id"), row.getString("display_name"))).list();
     }
 
     public Page<ShiftMember> shiftMembersAt(StaffContext staff, Instant at, int page, int pageSize) {
@@ -178,11 +202,11 @@ public class StationQueries {
         return new PickupShift(shift, workers.stream().filter(worker -> onDuty.contains(worker.id())).toList());
     }
 
-    private Page<Worker> queryOnDutyWorkers(StaffContext staff, long shiftId, Instant at, int page, int pageSize) {
+    private Page<Worker> queryOnDutyWorkers(StaffContext staff, Instant at, int page, int pageSize) {
         StationAccess.requireNetworkStaff(jdbc, staff, true);
         LocalDate day = BeijingTime.forDatabase(at).toLocalDate();
         return queryPage("SELECT w.id, w.display_name ", ON_DUTY_FILTER,
-                Map.of("unitId", staff.unitId(), "day", day, "shiftId", shiftId), page, pageSize,
+                Map.of("unitId", staff.unitId(), "day", day), page, pageSize,
                 (row, rowNumber) -> new Worker(row.getString("id"), row.getString("display_name")));
     }
 
@@ -218,4 +242,9 @@ public class StationQueries {
 
     public record ShiftMember(String shiftId, String workerId, String displayName, String code,
                               OffsetDateTime startsAt, OffsetDateTime endsAt, String status, String version) {}
+
+    public record Leave(String id, String workerId, String displayName, LocalDate startDate,
+                        LocalDate endDate, String reason, String version) {}
+
+    public record Substitute(String areaId, String areaName, String workerId, String displayName) {}
 }

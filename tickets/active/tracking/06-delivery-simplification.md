@@ -22,8 +22,15 @@
 - 生效负责人：片区业务日 → 当天替班人(在岗)优先 → area_duty 固定负责人(在岗) → 待分配。
 - 历史转换：旧 ON_LEAVE 班次成员按业务日转单日请假（同人同日去重）。duty_shift/shift_member 暂保留，B6 删表。
 
-已做：V39__courier_leave_and_area_substitute.sql（增量，已验证 Flyway 到 v39、StationSchedulingTests 4/4）。
-待做：StationScheduling 改请假/替班登记 + Controller 端点；统一在岗判定替换上述 5 处 shift 校验；片区生效负责人解析。
+已做：V39__courier_leave_and_area_substitute.sql（增量，历史请假转换保全 shift_member.updated_by→created_by、同人同日去重）。
+已做（出勤核心，独立验证通过）：
+- CourierAttendance 服务：registerLeave/cancelLeave（乐观版本）、setSubstitute/clearSubstitute（片区业务日唯一）、effectiveWorkerId（替班→固定→待分配）、isOnDuty（本网点有效配送员+账号 ACTIVE+当日未请假）。
+- StationQueries.ON_DUTY_FILTER 改默认在岗+账号 ACTIVE+courier_leave；onDutyWorkersForShift 保留签名兼容草案链（B2 删）；新增 leavesCovering/substitutesAt 查询。
+- StationScheduling.setDutyStatus 委托到 courier_leave 单一真相源（不双写 shift_member.duty_status），旧入口请假一致性已处理。
+- 新端点：GET/POST /staff/courier-leaves、POST /staff/courier-leaves/{id}/cancel、GET/POST/DELETE /staff/area-substitutes。
+- 前端 StationSchedulingPanel.vue 重做为「默认在岗+请假/取消+片区替班」；api.ts 增 deleteJson。
+- 删旧 StationSchedulingTests（退役精确班次语义），新增 CourierAttendanceTests（8 用例）+ V38ToV39UpgradeTests（升级/空库 2 路径）。
+待做（B2/B3 联合）：入库自动分配挂 effectiveWorkerId；去趟次后移除草案/上门授权运行时与 shift 残留校验。
 
 ## B2–B6（待做，整体后端与 B1 一起验证）
 
@@ -35,7 +42,10 @@
 
 ## Tests / Test Results
 
-- V39 增量：Flyway 40 迁移到 v39 成功；StationSchedulingTests 4/4 BUILD SUCCESS（B1 运行时未改前）。
+- V39 增量：Flyway 40 迁移到 v39 成功。
+- B1 出勤核心（独立验证）：CourierAttendanceTests 8/8 + V38ToV39UpgradeTests 2/2，BUILD SUCCESS（Docker 29.8.2）。
+- 后端 test-compile BUILD SUCCESS；前端 npm ci + npm run build（vue-tsc+vite）✓ built。
+- 注：B1–B3 联合集成期间，依赖旧精确班次的领取/草案测试暂红，待 B2/B3 去趟次/停草案后整体转绿（用户已接受联合集成验证）。
 
 ## Unverified Items
 

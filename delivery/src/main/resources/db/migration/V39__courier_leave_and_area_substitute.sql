@@ -39,10 +39,12 @@ CREATE TABLE area_substitute (
     KEY ix_area_substitute_unit_day (unit_id, service_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 历史请假转换：旧 ON_LEAVE 班次成员按业务日转为单日请假（同人同日去重）。
+-- 历史请假转换：旧 ON_LEAVE 班次成员按业务日转为单日请假（同人同日去重），保全 updated_by 可追溯信息。
+-- 正式切换后请假只写 courier_leave（旧班次请假入口随 B1 运行时一并退役，不存在双写）。
 INSERT INTO courier_leave (unit_id, worker_id, start_date, end_date, reason, status, created_by, created_at)
-SELECT DISTINCT s.unit_id, m.worker_id, s.service_date, s.service_date,
-       '历史班次请假转换', 'ACTIVE', NULL, NOW(6)
+SELECT s.unit_id, m.worker_id, s.service_date, s.service_date,
+       '历史班次请假转换', 'ACTIVE', MAX(m.updated_by), NOW(6)
 FROM shift_member m
 JOIN duty_shift s ON s.id = m.shift_id
-WHERE m.duty_status = 'ON_LEAVE';
+WHERE m.duty_status = 'ON_LEAVE'
+GROUP BY s.unit_id, m.worker_id, s.service_date;
