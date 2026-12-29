@@ -57,6 +57,12 @@ class StationQueryTests {
         new ResourceDatabasePopulator(new ClassPathResource("station-query-seed.sql")).execute(dataSource);
         Flyway.configure().dataSource(dataSource).target("3").load().migrate();
         jdbc.sql("""
+                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, status, must_change_password)
+                VALUES (101, 301, 'courier-chen', 'unused-migration-fixture', 'NETWORK_COURIER', 'ACTIVE', FALSE),
+                       (101, 302, 'courier-liu', 'unused-migration-fixture', 'NETWORK_COURIER', 'ACTIVE', FALSE),
+                       (101, 307, 'courier-sun', 'unused-migration-fixture', 'NETWORK_COURIER', 'ACTIVE', FALSE)
+                """).update();
+        jdbc.sql("""
                 INSERT INTO employee_account (id, unit_id, login_name, password_hash, role_code)
                 VALUES (501, 102, 'legacy-dispatcher', 'unused-migration-fixture', 'NETWORK_DISPATCHER')
                 """).update();
@@ -149,7 +155,7 @@ class StationQueryTests {
     }
 
     @Test
-    void shiftMatchesEntireBeijingBusinessDayAndExcludesAdjacentDays() {
+    void defaultOnDutySpansWholeBusinessDayWithoutShiftHours() {
         var zone = ZoneId.of(example.path("timeZone").stringValue());
         assertEquals(8, start.atZone(zone).getHour());
         var prevDayEnd = start.atZone(zone).minusDays(1).withHour(23).withMinute(59).withSecond(59).toInstant();
@@ -157,11 +163,12 @@ class StationQueryTests {
         var lateSameDay = start.atZone(zone).withHour(18).withMinute(5).toInstant();
         var nextDayStart = start.atZone(zone).plusDays(1).withHour(0).withMinute(0).toInstant();
 
-        assertEquals(0, station.onDutyWorkers(DISPATCHER, prevDayEnd, 1, 20).total());
-        assertEquals(2, station.onDutyWorkers(DISPATCHER, earlySameDay, 1, 20).total());
-        assertEquals(2, station.onDutyWorkers(DISPATCHER, start, 1, 20).total());
-        assertEquals(2, station.onDutyWorkers(DISPATCHER, lateSameDay, 1, 20).total());
-        assertEquals(0, station.onDutyWorkers(DISPATCHER, nextDayStart, 1, 20).total());
+        // 默认在岗按业务日判定，无精确班次小时边界；未请假时整日（含相邻日）均可用。
+        assertEquals(3, station.onDutyWorkers(DISPATCHER, prevDayEnd, 1, 20).total());
+        assertEquals(3, station.onDutyWorkers(DISPATCHER, earlySameDay, 1, 20).total());
+        assertEquals(3, station.onDutyWorkers(DISPATCHER, start, 1, 20).total());
+        assertEquals(3, station.onDutyWorkers(DISPATCHER, lateSameDay, 1, 20).total());
+        assertEquals(3, station.onDutyWorkers(DISPATCHER, nextDayStart, 1, 20).total());
     }
 
     @Test
@@ -182,19 +189,23 @@ class StationQueryTests {
         assertEquals("202", areas.items().getFirst().id());
 
         var workers = station.onDutyWorkers(DISPATCHER, start, 2, 1);
-        assertEquals(2, workers.total());
+        assertEquals(3, workers.total());
         assertEquals("302", workers.items().getFirst().id());
-        var empty = station.onDutyWorkers(DISPATCHER, start, 3, 1);
-        assertEquals(2, empty.total());
+        var empty = station.onDutyWorkers(DISPATCHER, start, 4, 1);
+        assertEquals(3, empty.total());
         assertEquals(List.of(), empty.items());
         assertThrows(IllegalArgumentException.class, () -> station.areas(DISPATCHER, 0, 20));
         assertThrows(IllegalArgumentException.class, () -> station.onDutyWorkers(DISPATCHER, start, 1, 101));
     }
 
     private int changeChenDutyStatus(String status) {
-        return jdbc.sql("""
-                UPDATE shift_member SET duty_status = :status WHERE shift_id = 401 AND worker_id = 301
-                """).param("status", status).update();
+        if ("ON_LEAVE".equals(status)) {
+            return jdbc.sql("""
+                    INSERT INTO courier_leave (unit_id, worker_id, start_date, end_date, status, created_at)
+                    VALUES (101, 301, '2026-11-25', '2026-11-25', 'ACTIVE', NOW(6))
+                    """).update();
+        }
+        return jdbc.sql("DELETE FROM courier_leave WHERE worker_id = 301").update();
     }
 
     private JsonNode responseJson(Object response) {
