@@ -273,9 +273,11 @@ function isBatchEligible(item: TripParcelItem): boolean {
 const visibleEligibleItems = computed(() =>
   (visibleTripGroups.value.find(g => g.key === 'OUT_FOR_DELIVERY')?.items ?? []).filter(isBatchEligible),
 )
-const eligibleIdSet = computed(() => new Set(visibleEligibleItems.value.map(item => item.parcelId)))
+// 统一可选列表：排除留仓待确认锁定项。全选、取消全选、计数与禁用状态均以此为准，锁定项不参与。
+const selectableItems = computed(() => visibleEligibleItems.value.filter(item => !isDeferPending(item)))
+const eligibleIdSet = computed(() => new Set(selectableItems.value.map(item => item.parcelId)))
 const allVisibleSelected = computed(() => {
-  const cap = Math.min(visibleEligibleItems.value.length, BATCH_LIMIT)
+  const cap = Math.min(selectableItems.value.length, BATCH_LIMIT)
   return cap > 0 && selectedBatchIds.value.size >= cap
 })
 
@@ -380,26 +382,25 @@ function toggleSelectAllVisible() {
   batchLimitWarning.value = ''
   if (allVisibleSelected.value) {
     const next = new Set(selectedBatchIds.value)
-    for (const item of visibleEligibleItems.value) next.delete(item.parcelId)
+    for (const item of selectableItems.value) next.delete(item.parcelId)
     selectedBatchIds.value = next
     return
   }
   const next = new Set<string>()
-  for (const item of visibleEligibleItems.value) {
-    if (isDeferPending(item)) continue
+  for (const item of selectableItems.value) {
     if (next.size >= BATCH_LIMIT) break
     next.add(item.parcelId)
   }
   selectedBatchIds.value = next
-  if (visibleEligibleItems.value.length > BATCH_LIMIT) {
-    batchLimitWarning.value = `当前符合条件共 ${visibleEligibleItems.value.length} 件，单次批量接口上限 ${BATCH_LIMIT} 件，已选中前 ${BATCH_LIMIT} 件，其余请分批处理。`
+  if (selectableItems.value.length > BATCH_LIMIT) {
+    batchLimitWarning.value = `当前符合条件共 ${selectableItems.value.length} 件，单次批量接口上限 ${BATCH_LIMIT} 件，已选中前 ${BATCH_LIMIT} 件，其余请分批处理。`
   }
 }
 
 async function submitBatch(operation: BatchOperation) {
   if (batchBusy.value || loading.value) return
   if (!batchSubmission.value) {
-    const picked = visibleEligibleItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
+    const picked = selectableItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
     if (!picked.length) return
     if (picked.length > BATCH_LIMIT) {
       batchLimitWarning.value = `已选 ${picked.length} 件，超过单次批量上限 ${BATCH_LIMIT} 件，请缩减后分批提交。`
@@ -495,7 +496,7 @@ function cancelBatchDeferConfirm() {
 
 async function confirmBatchDefer() {
   if (batchBusy.value || loading.value) return
-  const picked = visibleEligibleItems.value.filter(item => selectedBatchIds.value.has(item.parcelId) && !isDeferPending(item))
+  const picked = selectableItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
   if (!picked.length) {
     batchDeferConfirming.value = false
     return
@@ -1541,10 +1542,10 @@ function goToPage(nextPage: number) {
             <input
               type="checkbox"
               :checked="allVisibleSelected"
-              :disabled="!visibleEligibleItems.length || batchBusy || !!batchSubmission"
+              :disabled="!selectableItems.length || batchBusy || !!batchSubmission"
               @change="toggleSelectAllVisible"
             >
-            全选当前可操作（{{ visibleEligibleItems.length }} 件）
+            全选当前可操作（{{ selectableItems.length }} 件）
           </label>
           <span class="meta" data-testid="batch-selection-summary">
             已选 {{ selectedBatchIds.size }} / 上限 {{ BATCH_LIMIT }} 件

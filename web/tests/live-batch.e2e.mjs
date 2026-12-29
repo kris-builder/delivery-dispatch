@@ -186,7 +186,7 @@ async function runBatch(recipient, login) {
   }
   assert.equal(ledger, '3\t3\t4.50')
   assert.deepEqual(pageErrors, [])
-  console.log(batch.sourceBatchNo, 'signed 3/3, closure 409 then 200, family handover visible, 3 credits, 3 fees')
+  console.log(batch.sourceBatchNo, 'signed 3/3, family handover visible, 3 credits, 3 fees')
   for (const tab of [dispatcher, operator, courier]) await tab.context().close()
   return batch.id
 }

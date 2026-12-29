@@ -268,14 +268,16 @@ export function formatLoadReturnOutcome(result: LoadReturnResult, verified = fal
   }
   const duplicate = result.status === 'ALREADY_LOAD_RETURNED'
   if (result.reasonCode === 'DEFER_NEXT_DAY') {
-    // 留仓的 authorizationRestored 恒为 false，须以有效授权（ACTIVE）且给出最早再领日为准，缺依据不承诺明日再派。
-    if (result.authorizationStatus === 'ACTIVE' && result.earliestPickupDate) {
-      return `${prefix}已交回，明日再派 · 最早 ${result.earliestPickupDate} 可领${duplicate ? '（重复提交未重复扣减）' : ''}`
+    // 留仓的 authorizationRestored 恒为 false，须以有效授权（ACTIVE）且给出最早再领日为准；
+    // 重复回执无法确认本人资格（ACTIVE 可能已改派他人），一律中性提示，不承诺明日再派。
+    if (!duplicate && result.authorizationStatus === 'ACTIVE' && result.earliestPickupDate) {
+      return `${prefix}已交回，明日再派 · 最早 ${result.earliestPickupDate} 可领`
     }
     return `${prefix}已交回网点 · 待网点处理${duplicate ? '（重复提交未重复扣减）' : ''}`
   }
   if (duplicate) {
-    return `${prefix}已回库（未出库 · 重复复扫未重复扣减）${result.authorizationStatus === 'ACTIVE' ? ' · 当天可再领' : ''}`
+    // 重复回库 restored 恒 false，ACTIVE 可能已改派他人，缺本人资格依据时不承诺当天可再领。
+    return `${prefix}已回库（未出库 · 重复复扫未重复扣减）`
   }
   // 普通回库仅在确认恢复本人资格（authorizationRestored）时承诺当天可再领，USED/未恢复一律待网点处理。
   if (result.authorizationRestored === true) {

@@ -60,6 +60,18 @@ B6-1 `0b1a446` → B6-2 `4fed3db` → B6-3 `574277e` → B6-4 `57a2aec` → 六�
 - 取件码自然过期（停留真实跨过 72h）以组件模拟定时器 + 后端过期判定覆盖，未做真实 72h 等待。
 - 无阻塞。
 
+## 最终收尾 R7（基线 3c94571，仅三项，禁止扩大重构）
+
+- **R7-1 重复回库/留仓缺本人资格依据用中性提示**：`formatLoadReturnOutcome` 重复回执（`ALREADY_LOAD_RETURNED`，`authorizationRestored` 恒 false）不再凭 `ACTIVE` 承诺本人当天可再领或明日再派——`ACTIVE` 可能已改派他人（见 `CourierLoadReturnHttpTests` 改派用例：授权转 Liu 置 ACTIVE，Chen 回库 restored=false、复领 403）。重复普通回库统一「已回库（未出库 · 重复复扫未重复扣减）」，重复留仓统一「已交回网点 · 待网点处理（重复提交未重复扣减）」；首次回库仍按 restored（普通）/ ACTIVE+最早再领日（留仓）判定。补改派后重复扫码组件回归（扫码历史不承诺当天可再领）与改派首次/重复回执 helper 断言。
+- **R7-2 待确认留仓锁定项不参与全选数量**：新增统一可选列表 `selectableItems = visibleEligibleItems.filter(!isDeferPending)`，`eligibleIdSet`、`allVisibleSelected` 上限、`toggleSelectAllVisible` 全选/取消、批量提交 picked、模板「全选当前可操作（N 件）」计数与全选禁用态全部以 `selectableItems` 为准。锁定项不再计入全选上限，存在锁定项时全选可达「已全选」并能再次取消。补连续两次全选（含锁定项）与全部锁定（无可选项、全选不选中）回归。
+- **R7-3 删除失效 closure 日志**：`live-batch.e2e.mjs` 成功日志去掉已不存在的「closure 409 then 200」（手动关趟已移除），保留 signed 3/3、家人代收可见、3 计件 3 派费。
+
+### R7 验证证据
+
+- **组件模拟**：`node --test tests/*.test.*` **82/82**（courierWorkbench 28：新增 R7-1 改派重复扫码 ×1、R7-2 连续两次全选 ×1、R7-2 全部锁定 ×1，R3 口径用例补改派首次/重复断言）；`npm run build` 通过；`git diff --check` 通过。
+- **浏览器实测（Edge）**：`live-batch.e2e.mjs`（Compose `delivery-interview-uxslim`:5519，`logs/run-sr.ps1` 起栈）**PASS**——两批 signed 3/3、家人代收可见、3 计件 3 派费 4.50，日志无 closure；`station-return.e2e.mjs` 同栈 **PASS**（起栈回归）。首次 live-batch 收件人登录响应偶发 15s 超时，重跑即 PASS（时序 flake，与 R7 改动无关）。
+- R7 仅前端文案/交互与日志改动，未触及后端，Java 定向与其余 E2E 沿用末轮证据；全量验证待合入后执行。
+
 ## Unverified Items / Blockers
 
 - 全量 `mvnw verify` 未跑（STATE 规则：合入 main 后由协调者跑一次）。

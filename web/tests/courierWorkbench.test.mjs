@@ -1460,12 +1460,22 @@ test('回库成功与能否再领分离：USED/未恢复不承诺当天可再领
   assert.ok(!formatLoadReturnOutcome(usedDefer).includes('明日再派'))
   const activeDeferNoDate = { status: 'LOAD_RETURNED', reasonCode: 'DEFER_NEXT_DAY', authorizationStatus: 'ACTIVE', authorizationRestored: false }
   assert.ok(!formatLoadReturnOutcome(activeDeferNoDate).includes('明日再派'))
-  // 重复回执：普通回库保留已回库口径，不虚假承诺；留仓重复仍按 ACTIVE+日期判定。
+  // R7-1：重复回执 restored 恒 false，ACTIVE 可能已改派他人，缺本人资格依据一律中性，不承诺再领。
   const dupNormal = { status: 'ALREADY_LOAD_RETURNED', reasonCode: 'LOAD_RETURN', authorizationStatus: 'USED', authorizationRestored: false }
   assert.match(formatLoadReturnOutcome(dupNormal), /已回库/)
   assert.ok(!formatLoadReturnOutcome(dupNormal).includes('当天可再领'))
+  // 改派后的重复扫码：授权 ACTIVE 但已属他人（restored=false），不得承诺本人当天可再领。
+  const reassignedDupNormal = { status: 'ALREADY_LOAD_RETURNED', reasonCode: 'LOAD_RETURN', authorizationStatus: 'ACTIVE', authorizationRestored: false }
+  assert.match(formatLoadReturnOutcome(reassignedDupNormal), /已回库/)
+  assert.ok(!formatLoadReturnOutcome(reassignedDupNormal).includes('当天可再领'))
+  // 改派后的首次回库同样 restored=false，不承诺当天可再领。
+  const reassignedNormal = { status: 'LOAD_RETURNED', reasonCode: 'LOAD_RETURN', authorizationStatus: 'ACTIVE', authorizationRestored: false }
+  assert.match(formatLoadReturnOutcome(reassignedNormal), /待网点处理/)
+  assert.ok(!formatLoadReturnOutcome(reassignedNormal).includes('当天可再领'))
+  // 重复留仓即使 ACTIVE+最早再领日，也无法确认本人资格，中性提示不承诺明日再派。
   const dupDefer = { status: 'ALREADY_LOAD_RETURNED', reasonCode: 'DEFER_NEXT_DAY', authorizationStatus: 'ACTIVE', authorizationRestored: false, earliestPickupDate: '2026-12-02' }
-  assert.match(formatLoadReturnOutcome(dupDefer), /明日再派/)
+  assert.match(formatLoadReturnOutcome(dupDefer), /待网点处理/)
+  assert.ok(!formatLoadReturnOutcome(dupDefer).includes('明日再派'))
 })
 
 test('批量留仓绿色徽标随资格区分，撤销/未恢复不再写明日再派', () => {
@@ -1476,6 +1486,81 @@ test('批量留仓绿色徽标随资格区分，撤销/未恢复不再写明日�
   assert.equal(panel.deferBadgeLabel({ status: 'succeeded', message: '装车回库成功 · 当天可再领' }), '已回库可再领')
   assert.equal(panel.deferBadgeLabel({ status: 'unconfirmed', message: 'x' }), '结果待确认')
   assert.equal(panel.deferBadgeLabel({ status: 'failed', message: 'x' }), '失败')
+})
+
+test('R7-1 改派后重复扫码回库：ACTIVE 但非本人，扫码历史不承诺当天可再领', async () => {
+  const tripState = deferTrip([deferItem('101', '000726070001', '201', '301')])
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      return { trip: tripState }
+    },
+    async postJson(path) {
+      if (path.endsWith('/load-returns')) {
+        return { status: 'ALREADY_LOAD_RETURNED', reasonCode: 'LOAD_RETURN', authorizationStatus: 'ACTIVE', authorizationRestored: false, tripId: '95', parcelId: '101', waybillNo: '000726070001', tripParcelId: '201', receivedEventId: '301', operationKey: 'k', closedEventId: '401', returnedAt: '2026-12-01T10:00:00+08:00' }
+      }
+      throw new Error('unexpected ' + path)
+    },
+  })
+  await panel.loadAll(1)
+  panel.scanInput.value = { focus() {} }
+  panel.startLoadReturnScanning()
+  await vue.nextTick()
+  panel.waybillInput.value = '000726070001'
+  panel.queueScan()
+  await flushAsync()
+  assert.equal(panel.scanHistory.value.length, 1)
+  assert.match(panel.scanHistory.value[0].message, /已回库/)
+  assert.ok(!panel.scanHistory.value[0].message.includes('当天可再领'), '改派后 ACTIVE 不得承诺本人当天可再领')
+})
+
+test('R7-2 存在锁定项时连续两次全选：先选未锁定再取消，计数不含锁定项', async () => {
+  const tripState = deferTrip([deferItem('101', '000726070001', '201', '301'), deferItem('102', '000726070002', '202', '302'), deferItem('103', '000726070003', '203', '303')])
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      return { trip: tripState }
+    },
+    async postJson() { throw new Error('The operation was aborted due to timeout') },
+  })
+  await panel.loadAll(1)
+  panel.toggleBatchMode()
+  // 仅选 A 后确认留仓超时 → A 锁定并退出勾选。
+  panel.toggleBatchItem(tripState.items[0])
+  await panel.confirmBatchDefer()
+  await flushAsync()
+  assert.ok(panel.isDeferPending(tripState.items[0]))
+  assert.equal(panel.selectableItems.value.length, 2, '可选列表排除锁定项 A')
+  // 第一次全选：只选 B、C，且达到「已全选」状态。
+  panel.toggleSelectAllVisible()
+  assert.equal(panel.selectedBatchIds.value.size, 2)
+  assert.ok(!panel.selectedBatchIds.value.has('101'))
+  assert.ok(panel.allVisibleSelected.value, '未锁定项全选后应为已全选状态')
+  // 第二次全选：取消全部，回到空选。
+  panel.toggleSelectAllVisible()
+  assert.equal(panel.selectedBatchIds.value.size, 0)
+  assert.ok(!panel.allVisibleSelected.value)
+})
+
+test('R7-2 全部锁定时全选禁用且不选中任何项', async () => {
+  const tripState = deferTrip([deferItem('101', '000726070001', '201', '301')])
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      return { trip: tripState }
+    },
+    async postJson() { throw new Error('The operation was aborted due to timeout') },
+  })
+  await panel.loadAll(1)
+  panel.toggleBatchMode()
+  panel.toggleBatchItem(tripState.items[0])
+  await panel.confirmBatchDefer()
+  await flushAsync()
+  assert.ok(panel.isDeferPending(tripState.items[0]))
+  assert.equal(panel.selectableItems.value.length, 0, '唯一项锁定后无可选项')
+  assert.ok(!panel.allVisibleSelected.value, '无可选项时不应处于已全选状态')
+  panel.toggleSelectAllVisible()
+  assert.equal(panel.selectedBatchIds.value.size, 0, '全部锁定时全选不选中任何项')
 })
 
 test('留仓超时项退出勾选并锁定，再勾他票确认只发新票，原票仍可原键查证', async () => {
