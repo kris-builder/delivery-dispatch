@@ -10,6 +10,17 @@ UPDATE parcel_authorization SET authorized_worker_id = NULL WHERE kind = 'STATIO
 UPDATE parcel_exception SET responsible_worker_id = NULL
     WHERE responsible_worker_id IN (SELECT id FROM worker_profile WHERE kind = 'TRANSFER_DRIVER');
 
+-- In-transit parcels formerly carried by a driver now stay with the network until the station
+-- signs for receipt. Only convert parcels confirmed sent-but-not-received through transfer
+-- history; ordinary courier-held parcels are never touched. Past events and driver audit stay.
+UPDATE parcel p
+    JOIN worker_profile w ON w.id = p.holder_worker_id AND w.kind = 'TRANSFER_DRIVER'
+    JOIN transfer_item i ON i.parcel_id = p.id
+        AND i.sent_event_id IS NOT NULL AND i.received_event_id IS NULL
+    SET p.holder_kind = 'NETWORK', p.holder_unit_id = p.network_id,
+        p.holder_worker_id = NULL, p.holder_point_id = NULL
+    WHERE p.stage = 'IN_TRANSFER' AND p.holder_kind = 'WORKER';
+
 -- Batches and checks no longer carry driver columns.
 ALTER TABLE transfer_batch DROP FOREIGN KEY fk_transfer_batch_driver;
 ALTER TABLE transfer_batch DROP COLUMN driver_id;

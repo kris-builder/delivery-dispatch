@@ -58,11 +58,8 @@ class PickupCodeTtlAndProofTests {
                     INSERT INTO pickup_point (network_id, site_unit_id, area_id, kind, name, address)
                     VALUES (:network, :station, :area, 'PICKUP_STATION', 'TTL测试驿站', 'TTL测试地址')
                     """).param("network", network).param("station", station).param("area", area));
-            String driver = expect(201, dispatcher.post("/staff/transfer-drivers", Map.of(
-                    "workerNo", "ttl-driver-" + UUID.randomUUID().toString().substring(0, 6),
-                    "displayName", "TTL司机"), dispatcher.csrf())).path("id").asText();
             String waybill = "TTL-" + UUID.randomUUID().toString().substring(0, 8);
-            long parcelId = atStation(waybill, point, station, driver, network);
+            long parcelId = atStation(waybill, point, station, network);
 
             String base = "/staff/pickup-stations/" + station;
             var shelved = expect(200, leader.post(base + "/shelvings",
@@ -93,7 +90,7 @@ class PickupCodeTtlAndProofTests {
 
             // Expired in-station code must still be excluded from reuse on shelving another parcel.
             String freshWaybill = "TTL2-" + UUID.randomUUID().toString().substring(0, 8);
-            atStation(freshWaybill, point, station, driver, network);
+            atStation(freshWaybill, point, station, network);
             var allocated = expect(200, leader.post(base + "/shelvings",
                     Map.of("waybillNo", freshWaybill, "shelf", "A-2"), leader.csrf(), "ttl-shelve-" + freshWaybill));
             assertFalse(allocated.path("pickupCode").asText().isBlank());
@@ -215,7 +212,7 @@ class PickupCodeTtlAndProofTests {
         return parcel;
     }
 
-    private long atStation(String waybill, long point, long station, String driver, long network) {
+    private long atStation(String waybill, long point, long station, long network) {
         LocalDateTime now = BeijingTime.now();
         long parcel = insert(jdbc.sql("""
                 INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_point_id, created_at, updated_at)
@@ -227,14 +224,14 @@ class PickupCodeTtlAndProofTests {
                 """).param("parcel", parcel).param("point", point).param("now", now).update();
         long receivedEvent = event(parcel, "STATION_TRANSFER_RECEIVED", "station-leader-a");
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind, to_point_id, condition_code)
-                VALUES (:event, 'WORKER', :driver, 'PICKUP_STATION', :point, 'NORMAL')
-                """).param("event", receivedEvent).param("driver", driver).param("point", point).update();
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_point_id, condition_code)
+                VALUES (:event, 'NETWORK', :network, 'PICKUP_STATION', :point, 'NORMAL')
+                """).param("event", receivedEvent).param("network", network).param("point", point).update();
         long transferBatch = insert(jdbc.sql("""
-                INSERT INTO transfer_batch (network_id, target_unit_id, driver_id, batch_no, status, published_by, published_at)
-                SELECT :network, :station, :driver, :no, 'CLOSED', id, :now
+                INSERT INTO transfer_batch (network_id, target_unit_id, batch_no, status, published_by, published_at)
+                SELECT :network, :station, :no, 'CLOSED', id, :now
                 FROM employee_account WHERE login_name='dispatcher-zhou'
-                """).param("network", network).param("station", station).param("driver", driver)
+                """).param("network", network).param("station", station)
                 .param("no", "TB-" + waybill).param("now", now));
         long item = insert(jdbc.sql("""
                 INSERT INTO transfer_item (batch_id, parcel_id, received_event_id)
@@ -243,8 +240,8 @@ class PickupCodeTtlAndProofTests {
         jdbc.sql("""
                 INSERT INTO parcel_authorization
                     (parcel_id, kind, status, unit_id, authorized_worker_id, target_unit_id, transfer_item_id)
-                VALUES (:parcel, 'STATION_TRANSFER', 'USED', :network, :driver, :station, :item)
-                """).param("parcel", parcel).param("network", network).param("driver", driver)
+                VALUES (:parcel, 'STATION_TRANSFER', 'USED', :network, NULL, :station, :item)
+                """).param("parcel", parcel).param("network", network)
                 .param("station", station).param("item", item).update();
         return parcel;
     }

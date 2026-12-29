@@ -32,7 +32,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         properties = {"delivery.demo.temporary-password=Demo-Temporary-001", "spring.application.name=transfer-test"})
 class TransferBatchHttpTests {
     private static final String STATIONS = "/staff/pickup-stations";
-    private static final String DRIVERS = "/staff/transfer-drivers";
     private static final String BATCHES = "/staff/transfer-batches";
 
     @LocalServerPort int port;
@@ -59,20 +58,8 @@ class TransferBatchHttpTests {
             var stationInput = Map.of("stationId", station, "areaId", area, "address", "演示驿站地址");
             expect(404, foreign.post(STATIONS, stationInput, foreign.csrf()));
             expect(403, leader.post(STATIONS, stationInput, leader.csrf()));
-            expect(403, courier.post(DRIVERS, Map.of("workerNo", "F", "displayName", "演示"), courier.csrf()));
             String point = expect(201, dispatcher.post(STATIONS, stationInput, dispatcher.csrf()))
                     .path("pickupPointId").asText();
-            String driver = registerDriver(dispatcher, "TEST-DRIVER");
-            String inactive = registerDriver(dispatcher, "TEST-INACTIVE");
-            String external = registerDriver(foreign, "TEST-EXTERNAL");
-            jdbc.sql("UPDATE worker_profile SET active = FALSE WHERE id = :id").param("id", inactive).update();
-            var available = expect(200, dispatcher.get(DRIVERS + "?pageSize=100"));
-            var ids = fieldValues(available, "id");
-            String courierId = id("SELECT worker_id FROM employee_account WHERE login_name = 'transfer-test-courier'");
-            assertTrue(ids.contains(driver));
-            assertFalse(ids.contains(inactive));
-            assertFalse(ids.contains(external));
-            assertFalse(ids.contains(courierId));
             assertEquals(List.of(station), fieldValues(expect(200, dispatcher.get(STATIONS)), "id"));
 
             String inbound = "/staff/inbound-batches";
@@ -97,18 +84,15 @@ class TransferBatchHttpTests {
                     inbound + "/" + manifestId + "/home-staging")), "waybillNo"));
             // Preserve the active quarantine while exercising the guard independently of the parcel stage.
             jdbc.sql("UPDATE parcel SET stage = 'IN_STATION' WHERE id = :id").param("id", damaged).update();
-            var mixed = request(station, driver, home, first, second);
-            var selected = request(station, driver, first, second);
+            var mixed = request(station,home, first, second);
+            var selected = request(station,first, second);
             expect(403, leader.post(BATCHES, selected, leader.csrf(), "leader"));
             expect(403, courier.post(BATCHES, selected, courier.csrf(), "courier"));
             expect(404, foreign.post(BATCHES, selected, foreign.csrf(), "foreign"));
-            expect(404, dispatcher.post(BATCHES, request(station, external, first), dispatcher.csrf(), "external"));
-            expect(404, dispatcher.post(BATCHES, request(station, inactive, first), dispatcher.csrf(), "inactive"));
-            expect(404, dispatcher.post(BATCHES, request(station, courierId, first), dispatcher.csrf(), "regular"));
             String otherStation = id("SELECT id FROM org_unit WHERE code = 'PICKUP-DEMO-B'");
-            expect(404, dispatcher.post(BATCHES, request(otherStation, driver, first), dispatcher.csrf(), "wrong-target"));
+            expect(404, dispatcher.post(BATCHES, request(otherStation, first), dispatcher.csrf(), "wrong-target"));
             expect(409, dispatcher.post(BATCHES, mixed, dispatcher.csrf(), "mixed"));
-            assertTrue(expect(409, dispatcher.post(BATCHES, request(station, driver, first, damaged),
+            assertTrue(expect(409, dispatcher.post(BATCHES, request(station,first, damaged),
                     dispatcher.csrf(), "quarantined")).path("detail").asText().contains("隔离待核"));
             assertEquals("0", id("SELECT COUNT(*) FROM transfer_batch"));
             String candidatePath = BATCHES + "/candidates?targetUnitId=" + station + "&waybillNo=V19-PICKUP1";
@@ -126,7 +110,7 @@ class TransferBatchHttpTests {
             var result = expect(201, dispatcher.post(BATCHES, selected, dispatcher.csrf(), "publish"));
             assertEquals(result, expect(201, dispatcher.post(BATCHES, selected, dispatcher.csrf(), "publish")));
             assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, dispatcher.post(BATCHES,
-                    request(station, driver, first), dispatcher.csrf(), "publish")).path("code").asText());
+                    request(station,first), dispatcher.csrf(), "publish")).path("code").asText());
             assertEquals(result, expect(200, dispatcher.get(BATCHES + "/" + result.path("id").asText())));
             expect(404, foreign.get(BATCHES + "/" + result.path("id").asText()));
             assertEquals(custody, jdbc.sql("SELECT * FROM parcel ORDER BY id").query().listOfRows());
@@ -152,8 +136,8 @@ class TransferBatchHttpTests {
                 var start = new CountDownLatch(1);
                 var csrf1 = dispatcher.csrf();
                 var csrf2 = anotherSession.csrf();
-                var input1 = request(station, driver, third, fourth);
-                var input2 = request(station, driver, fourth, third);
+                var input1 = request(station,third, fourth);
+                var input2 = request(station,fourth, third);
                 var left = pool.submit(() -> {
                     start.await();
                     return dispatcher.post(BATCHES, input1, csrf1, "race-a", Duration.ofSeconds(20));
@@ -179,7 +163,7 @@ class TransferBatchHttpTests {
 
             String fifth = parcel("V19-PICKUP5", homeNetwork, point);
             String sixth = parcel("V19-PICKUP6", homeNetwork, point);
-            var retry = request(station, driver, fifth, sixth);
+            var retry = request(station,fifth, sixth);
             jdbc.sql("""
                     ALTER TABLE parcel_event ADD CONSTRAINT fail_second_transfer_event
                     CHECK (event_type <> 'STATION_TRANSFER_AUTHORIZED' OR parcel_id <> %d)
@@ -204,7 +188,7 @@ class TransferBatchHttpTests {
             jdbc.sql("UPDATE parcel_authorization SET status = 'REVOKED', version = 1 WHERE parcel_id = :parcel")
                     .param("parcel", first).update();
             expect(200, dispatcher.get(BATCHES + "/candidates?waybillNo=V19-PICKUP1&targetUnitId=" + station));
-            expect(201, dispatcher.post(BATCHES, request(station, driver, first), dispatcher.csrf(), "republish-revoked"));
+            expect(201, dispatcher.post(BATCHES, request(station,first), dispatcher.csrf(), "republish-revoked"));
             assertEquals("2", jdbc.sql("SELECT version FROM parcel_authorization WHERE parcel_id = :parcel AND status = 'ACTIVE'")
                     .param("parcel", first).query(String.class).single());
         }
@@ -238,13 +222,8 @@ class TransferBatchHttpTests {
         assertEquals(items, id("SELECT COUNT(*) FROM parcel_event WHERE event_type = 'STATION_TRANSFER_AUTHORIZED'"));
     }
 
-    private String registerDriver(AuthHttpClient client, String workerNo) throws Exception {
-        return expect(201, client.post(DRIVERS, Map.of("workerNo", workerNo, "displayName", workerNo), client.csrf()))
-                .path("id").asText();
-    }
-
-    private Map<String, ?> request(String station, String driver, String... parcels) {
-        return Map.of("targetUnitId", station, "driverId", driver, "items",
+    private Map<String, ?> request(String station, String... parcels) {
+        return Map.of("targetUnitId", station, "items",
                 List.of(parcels).stream().map(id -> Map.of("parcelId", id, "expectedParcelVersion",
                         jdbc.sql("SELECT version FROM parcel WHERE id = :id")
                                 .param("id", id).query(String.class).single())).toList());

@@ -82,19 +82,12 @@ try {
   await field(dispatcher, '取件地址').fill(address)
   const site = await operation(dispatcher, '/staff/pickup-stations', () => button(dispatcher, '登记驿站').click(), 201)
   assert.equal(site.id, stationId)
-  await dispatcher.getByText(/^转运司机（/).click()
-  await field(dispatcher, '司机工号').fill('PS04-DRIVER')
-  await field(dispatcher, '司机姓名').fill('验收司机')
-  const profile = await operation(dispatcher, '/staff/transfer-drivers', () => button(dispatcher, '登记司机').click(), 201)
 
-  // V19 has roster registration, while binding employee accounts and creating
-  // pre-existing agreements are fixture setup for this acceptance scenario.
+  // Binding the sorter account and creating pre-existing agreements are fixture setup
+  // for this acceptance scenario.
   sql(`
     SET @network = (SELECT id FROM org_unit WHERE code='JIANGAN-DEMO');
     INSERT INTO employee_account (unit_id,login_name,password_hash,role_code,worker_id,must_change_password)
-    SELECT @network,'ps04-driver',password_hash,'NETWORK_TRANSFER_DRIVER',${profile.id},FALSE
-      FROM employee_account WHERE login_name='dispatcher-zhou'
-    UNION ALL
     SELECT ${stationId},'ps04-sorter',password_hash,'PICKUP_STATION_SORTER',NULL,FALSE
       FROM employee_account WHERE login_name='dispatcher-zhou';
     INSERT INTO parcel (network_id,waybill_no,recipient_phone,stage,holder_kind,holder_unit_id,created_at,updated_at)
@@ -104,7 +97,6 @@ try {
   `)
 
   await select(dispatcher, '目标驿站').selectOption(stationId)
-  await select(dispatcher, '指派司机').selectOption(profile.id)
   for (const way of ways) {
     await field(dispatcher, '分拨扫码').fill(way)
     const row = await operation(dispatcher, '/transfer-batches/candidates',
@@ -116,9 +108,8 @@ try {
   assert.equal(batch.items.length, 20)
   assert.equal(sql("SELECT COUNT(*) FROM parcel WHERE holder_kind='NETWORK' AND stage='IN_STATION';"), '20')
   const label = `${batch.batchNo} · ${site.name}`
-  console.log('调度登记甲驿站和司机，扫码发布 20 件，发布时 20 件仍由网点保管')
+  console.log('调度登记甲驿站，扫码发布 20 件，发布时 20 件仍由网点保管')
 
-  const driver = await staff('ps04-driver')
   const operator = await staff('operator-xu', true)
   const leader = await staff('station-leader-a', true)
   const otherLeader = await staff('station-leader-b', true)
@@ -128,7 +119,6 @@ try {
     await handover.getByRole('button', { name: '刷新批次' }).click()
     await handover.getByRole('button', { name: label }).click()
   }
-  await open(driver)
   await open(operator)
   await shown(otherLeader.getByText('当前没有待交接批次。'))
   assert.equal(await button(otherLeader, label).count(), 0)
@@ -136,45 +126,34 @@ try {
   assert.equal(await sorter.getByRole('region', { name: '驿站交接' }).count(), 0)
   assert.equal(await sorter.getByRole('tablist', { name: '驿站扫码操作' }).count(), 0)
 
-  for (const tab of [driver, operator]) {
-    for (const way of ways) {
-      await field(tab, '装车扫码').fill(way)
-      await field(tab, '装车扫码').press('Enter')
-    }
-    await shown(tab.getByText('已选 20 件。请核对实物后勾选或扫码。'))
+  for (const way of ways) {
+    await field(operator, '装车扫码').fill(way)
+    await field(operator, '装车扫码').press('Enter')
   }
-  const loading = await operation(driver, '/load-confirmations', () => button(driver, '确认装车接手').click())
-  assert.equal(await field(driver, '司机交接凭证').inputValue(), loading.confirmationId)
-  await field(operator, '司机确认编号').fill(loading.confirmationId)
+  await shown(operator.getByText('已选 20 件。请核对实物后勾选或扫码。'))
   const loaded = await operation(operator, '/loads', () => button(operator, '确认装车实发').click())
   assert.equal(loaded.items.filter(item => item.status === 'SENT').length, 20)
-  assert.equal(sql("SELECT COUNT(*) FROM parcel WHERE holder_kind='WORKER' AND stage='IN_TRANSFER';"), '20')
-  console.log('司机和网点操作员均按回车扫码核对 20 件，实发事件和司机保管已落库')
+  assert.equal(sql("SELECT COUNT(*) FROM parcel WHERE holder_kind='NETWORK' AND stage='IN_TRANSFER';"), '20')
+  console.log('网点操作员按回车扫码核对 20 件并一次确认实发，实发事件落库、在途保管仍归网点')
 
-  await open(driver)
   await open(leader)
-  for (const tab of [driver, leader]) {
-    await select(tab, `${damaged} 验收结果`).selectOption('DAMAGED')
-    await field(tab, `${damaged} 现场凭证`).fill('外箱破损，现场拒收')
-    await select(tab, `${missing} 验收结果`).selectOption('MISSING')
-    await field(tab, `${missing} 现场凭证`).fill('现场清点未到')
-    await button(tab, '批量标记正常件').click()
-  }
-  const arrival = await operation(driver, '/arrival-confirmations', () => button(driver, '确认到站核对').click())
-  assert.equal(await field(driver, '司机交接凭证').inputValue(), arrival.confirmationId)
-  await field(leader, '司机确认编号').fill(arrival.confirmationId)
+  await select(leader, `${damaged} 验收结果`).selectOption('DAMAGED')
+  await field(leader, `${damaged} 现场凭证`).fill('外箱破损，现场拒收')
+  await select(leader, `${missing} 验收结果`).selectOption('MISSING')
+  await field(leader, `${missing} 现场凭证`).fill('现场清点未到')
+  await button(leader, '批量标记正常件').click()
 
   // Use the sorter's actual browser session and CSRF token to check server enforcement too.
-  const forbidden = await sorter.evaluate(async ({ batch, confirmationId, missing }) => {
+  const forbidden = await sorter.evaluate(async ({ batch, missing }) => {
     const csrf = await fetch('/api/v1/auth/csrf').then(response => response.json())
     const response = await fetch(`/api/v1/staff/transfer-batches/${batch}/receipts`, {
       method: 'POST',
       headers: { [csrf.headerName]: csrf.token, 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
-      body: JSON.stringify({ expectedVersion: '1', confirmationId,
+      body: JSON.stringify({ expectedVersion: '1',
         items: [{ outcome: 'MISSING', waybillNo: missing, evidence: '现场清点未到' }] }),
     })
     return response.status
-  }, { batch: batch.id, confirmationId: arrival.confirmationId, missing })
+  }, { batch: batch.id, missing })
   assert.equal(forbidden, 403)
   assert.equal(sql('SELECT COUNT(*) FROM transfer_check;'), '0')
   const received = await operation(leader, '/receipts', () => button(leader, '提交驿站验收').click())
@@ -191,10 +170,8 @@ try {
     await field(tab, '回交凭证').fill('核对实退运单标签')
     return operation(tab, suffix, () => button(tab, name).click())
   }
-  const carried = await returnParcel(driver, '确认实际带回', '/return-confirmations')
-  assert.equal(carried.differences.find(row => row.id === damageId).returnStatus, 'CARRIED')
-  assert.equal(sql(`SELECT holder_kind FROM parcel WHERE waybill_no='${damaged}';`), 'WORKER')
   const returned = await returnParcel(operator, '扫码确认收回', '/return-receipts')
+  assert.equal(returned.differences.find(row => row.id === damageId).returnStatus, 'RETURNED')
   assert.equal(returned.batch.status, 'CLOSED')
   await shown(operator.getByText('已结清', { exact: true }))
   assert.equal(sql(`
@@ -207,8 +184,8 @@ try {
       JOIN parcel p ON p.id=i.parcel_id WHERE p.waybill_no='${missing}' AND c.difference_type='MISSING';
     SELECT COUNT(*) FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id
     WHERE p.waybill_no='${missing}' AND e.event_type LIKE 'TRANSFER_RETURN_%';
-  `), 'CLOSED\t20\t20\t18\t1\nNETWORK\tNETWORK\nOPEN\tWORKER\t1\t1\n0')
-  console.log('破损实物司机带回后才由网点收回，批次结清；缺件异常开放，仍为最后可信司机保管，回交流水 0')
+  `), 'CLOSED\t20\t20\t18\t1\nNETWORK\tNETWORK\nOPEN\tNETWORK\t1\t1\n0')
+  console.log('破损实物由网点操作员本人扫码一次收回，批次结清；缺件异常开放、在途保管归网点，回交流水 0')
 
   await field(sorter, '本站实物运单').fill(pickup)
   await field(sorter, '货架位置（选填）').fill('A-04')

@@ -33,7 +33,6 @@ class StationPickupClosureHttpTests {
     private static final String PHONE = "+8610000000101";
     private static final String OTHER_PHONE = "+8610000000102";
     private static final String BATCHES = "/staff/transfer-batches";
-    private static final String WORKBENCH = "/staff/transfer-driver/batches";
     private static final String STATIONS = "/staff/pickup-stations";
 
     @TempDir static Path inbox;
@@ -61,30 +60,24 @@ class StationPickupClosureHttpTests {
              var otherLeader = login(port, "station-leader-b")) {
             String point = expect(201, dispatcher.post(STATIONS, Map.of("stationId", station, "areaId", area,
                     "address", "驿站取件测试地址"), dispatcher.csrf())).path("pickupPointId").asText();
-            String driverId = driver(dispatcher, "closure-driver", network);
-            driver(dispatcher, "closure-other-driver", network);
             account("closure-sorter", "PICKUP_STATION_SORTER", station, null);
             account("closure-foreign-operator", "NETWORK_OPERATOR", foreignNetwork, null);
-            try (var driver = login(port, "closure-driver");
-                 var otherDriver = login(port, "closure-other-driver");
-                 var sorter = login(port, "closure-sorter");
+            try (var sorter = login(port, "closure-sorter");
                  var foreign = login(port, "closure-foreign-operator");
                  var recipient = new AuthHttpClient(port);
                  var outsider = new AuthHttpClient(port)) {
                 var items = List.of("000A", "000B", "000Damaged", "000Missing", "000Expected", "000WrongIn").stream()
                         .map(waybill -> parcel(network, point, waybill)).toList();
                 String batch = expect(201, dispatcher.post(BATCHES, Map.of(
-                        "targetUnitId", station, "driverId", driverId, "items", items),
+                        "targetUnitId", station, "items", items),
                         dispatcher.csrf(), "publish")).path("id").asText();
                 String staff = BATCHES + "/" + batch;
-                String mobile = WORKBENCH + "/" + batch;
                 String site = STATIONS + "/" + station;
                 String otherSite = STATIONS + "/" + otherStation;
                 var load = input(0, List.of(line("SEND", "000A"), line("SEND", "000B"),
                         line("SEND", "000Damaged"), line("SEND", "000Missing"),
                         line("SEND", "000Expected"), line("SEND", "000WrongIn")));
-                expect(200, operator.post(staff + "/loads", confirm(driver, mobile, "load", load),
-                        operator.csrf(), "load"));
+                expect(200, operator.post(staff + "/loads", load, operator.csrf(), "load"));
                 expect(404, leader.post(site + "/shelvings", Map.of("waybillNo", "000A"), leader.csrf(), "pre-arrival"));
                 var arrival = input(1, List.of(line("RECEIVE", "000A"), line("RECEIVE", "000B"),
                         Map.of("outcome", "DAMAGED", "waybillNo", "000Damaged", "evidence", "外箱破损"),
@@ -92,25 +85,18 @@ class StationPickupClosureHttpTests {
                         Map.of("outcome", "WRONG", "waybillNo", "000Expected",
                                 "observedWaybillNo", "000WrongIn", "evidence", "预期件未到，实物为另一条目"),
                         Map.of("outcome", "WRONG", "observedWaybillNo", "000Unlisted", "evidence", "错件标签")));
-                var confirmed = confirm(driver, mobile, "arrival", arrival);
-                expect(403, sorter.post(staff + "/receipts", confirmed, sorter.csrf(), "sorter-arrival"));
-                var view = expect(200, leader.post(staff + "/receipts", confirmed, leader.csrf(), "arrival"));
+                expect(403, sorter.post(staff + "/receipts", arrival, sorter.csrf(), "sorter-arrival"));
+                var view = expect(200, leader.post(staff + "/receipts", arrival, leader.csrf(), "arrival"));
 
                 var missing = difference(view, "MISSING");
                 var damaged = difference(view, "DAMAGED");
                 var wrong = observed(view, "000Unlisted");
                 var matchedWrong = observed(view, "000WrongIn");
-                var carry = returned(2, damaged, "000Damaged");
-                expect(404, otherDriver.post(mobile + "/return-confirmations", carry, otherDriver.csrf(), "other-driver"));
-                expect(404, foreign.post(staff + "/return-receipts", carry, foreign.csrf(), "foreign"));
-                expect(409, operator.post(staff + "/return-receipts", carry, operator.csrf(), "no-carry"));
+                // 司机已移除：网点操作员本人扫码一次即完成回交，无司机携带中间态。
+                var receive = returned(2, damaged, "000Damaged");
+                expect(404, foreign.post(staff + "/return-receipts", receive, foreign.csrf(), "foreign"));
                 var absent = returned(2, missing, "000Missing");
-                expect(409, driver.post(mobile + "/return-confirmations", absent, driver.csrf(), "missing"));
                 expect(409, operator.post(staff + "/return-receipts", absent, operator.csrf(), "missing"));
-                var carried = expect(200, driver.post(mobile + "/return-confirmations", carry, driver.csrf(), "carry"));
-                assertEquals("CARRIED", difference(carried, "DAMAGED").path("returnStatus").asText());
-                assertEquals("WORKER", value("SELECT holder_kind FROM parcel WHERE waybill_no='000Damaged'"));
-                var receive = returned(3, damaged, "000Damaged");
                 var received = expect(200, operator.post(staff + "/return-receipts", receive, operator.csrf(), "receive"));
                 assertEquals("RETURNED", difference(received, "DAMAGED").path("returnStatus").asText());
                 assertEquals("PUBLISHED", received.at("/batch/status").asText());
@@ -120,21 +106,17 @@ class StationPickupClosureHttpTests {
                         """));
                 assertEquals("NETWORK", value("SELECT holder_kind FROM parcel WHERE waybill_no='000Damaged'"));
 
-                expect(200, driver.post(mobile + "/return-confirmations", returned(4, matchedWrong, "000WrongIn"),
-                        driver.csrf(), "carry-matched-wrong"));
-                expect(200, operator.post(staff + "/return-receipts", returned(5, matchedWrong, "000WrongIn"),
+                expect(200, operator.post(staff + "/return-receipts", returned(3, matchedWrong, "000WrongIn"),
                         operator.csrf(), "receive-matched-wrong"));
                 assertEquals("NETWORK", value("SELECT holder_kind FROM parcel WHERE waybill_no='000WrongIn'"));
-                assertEquals("WORKER", value("SELECT holder_kind FROM parcel WHERE waybill_no='000Expected'"));
+                assertEquals("NETWORK", value("SELECT holder_kind FROM parcel WHERE waybill_no='000Expected'"));
                 assertEquals("1", value("""
                         SELECT COUNT(*) FROM transfer_item i JOIN parcel p ON p.id=i.parcel_id
                         WHERE p.waybill_no='000WrongIn' AND i.returned_event_id IS NOT NULL
                         """));
-                expect(409, driver.post(mobile + "/return-confirmations", returned(6, wrong, "000Missing"),
-                        driver.csrf(), "wrong-scan"));
-                expect(200, driver.post(mobile + "/return-confirmations", returned(6, wrong, "000Unlisted"),
-                        driver.csrf(), "carry-wrong"));
-                var done = expect(200, operator.post(staff + "/return-receipts", returned(7, wrong, "000Unlisted"),
+                expect(409, operator.post(staff + "/return-receipts", returned(4, wrong, "000Missing"),
+                        operator.csrf(), "wrong-scan"));
+                var done = expect(200, operator.post(staff + "/return-receipts", returned(4, wrong, "000Unlisted"),
                         operator.csrf(), "receive-wrong"));
                 assertEquals("CLOSED", done.at("/batch/status").asText());
                 assertEquals("RETURNED", observed(done, "000Unlisted").path("returnStatus").asText());
@@ -151,7 +133,7 @@ class StationPickupClosureHttpTests {
                 assertEquals("1", value("""
                         SELECT COUNT(*) FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id
                         WHERE p.waybill_no='000Missing' AND e.event_type IN
-                            ('STATION_TRANSFER_SENT','TRANSFER_RETURN_CARRIED','TRANSFER_RETURN_RECEIVED')
+                            ('STATION_TRANSFER_SENT','TRANSFER_RETURN_RECEIVED')
                         """));
 
                 assertEquals("0", value("SELECT COUNT(*) FROM exception_action WHERE action_type LIKE 'TRANSFER_RETURN_%'"
@@ -272,21 +254,6 @@ class StationPickupClosureHttpTests {
 
     private static Map<String, String> line(String outcome, String waybill) {
         return Map.of("outcome", outcome, "waybillNo", waybill);
-    }
-
-    private static Map<String, Object> confirm(AuthHttpClient driver, String path, String phase,
-                                               Map<String, Object> input) throws Exception {
-        var result = expect(200, driver.post(path + "/" + phase + "-confirmations", input, driver.csrf(), phase));
-        var body = new LinkedHashMap<>(input);
-        body.put("confirmationId", result.path("confirmationId").asText());
-        return body;
-    }
-
-    private String driver(AuthHttpClient dispatcher, String name, String network) throws Exception {
-        var id = expect(201, dispatcher.post("/staff/transfer-drivers", Map.of("workerNo", name, "displayName", name),
-                dispatcher.csrf())).path("id").asText();
-        account(name, "NETWORK_TRANSFER_DRIVER", network, id);
-        return id;
     }
 
     private void account(String name, String role, String unit, String worker) {
