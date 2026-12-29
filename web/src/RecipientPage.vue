@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import DeliveryOutcomePanel from './DeliveryOutcomePanel.vue'
 import { startOutcomeRefresh } from './deliveryOutcomeApi'
 import { ApiError, postJson, requestJson, showcaseAvailable } from './api'
@@ -35,9 +35,39 @@ const parcels = ref<RecipientParcelPage | null>(null)
 const detail = ref<RecipientParcelDetail | null>(null)
 const pickup = ref<RecipientPickupCode | null>(null)
 const pickupLoading = ref(false)
+// 取件码过期/失效后清除旧码与复制入口，页面停留跨过截止时间也能及时降级为人工核验。
+const pickupExpired = ref(false)
+let pickupExpiryTimer: ReturnType<typeof setTimeout> | undefined
+function clearPickupExpiryTimer() {
+  if (pickupExpiryTimer !== undefined) {
+    clearTimeout(pickupExpiryTimer)
+    pickupExpiryTimer = undefined
+  }
+}
+function expirePickup() {
+  pickupExpired.value = true
+  pickup.value = null
+}
+// 依据后端给出的真实截止时间排定清码，不在页面写死可配置的 TTL。
+function schedulePickupExpiry(expiresAt: string | null | undefined) {
+  clearPickupExpiryTimer()
+  if (!expiresAt) return
+  const delay = Date.parse(expiresAt) - Date.now()
+  if (!Number.isFinite(delay)) return
+  if (delay <= 0) {
+    expirePickup()
+    return
+  }
+  pickupExpiryTimer = setTimeout(expirePickup, Math.min(delay, 2_147_483_647))
+}
+onUnmounted(clearPickupExpiryTimer)
 
 // M10：业务联系方式随详情返回并刷新，保管方变化时同步更新（不再单独请求、不再仅监听 parcelId）。
-const contact = computed(() => detail.value?.businessContact ?? null)
+// 无可靠号码（businessPhone 为空）时不展示拨号链接。
+const contact = computed(() => {
+  const value = detail.value?.businessContact
+  return value && value.businessPhone && value.businessPhone.trim() ? value : null
+})
 
 // 倒序时间轴：最新节点置顶（对标商用查件页）
 const timelineDesc = computed(() => [...(detail.value?.timeline ?? [])].reverse())
@@ -48,24 +78,32 @@ const pickupFact = computed(() => {
 })
 const readyAt = computed(() => pickupFact.value?.eventType === 'STATION_PICKUP_READY' ? pickupFact.value.occurredAt : null)
 const visiblePickup = computed(() =>
-  readyAt.value && pickup.value?.parcelId === detail.value?.parcelId ? pickup.value : null,
+  readyAt.value && !pickupExpired.value && pickup.value?.parcelId === detail.value?.parcelId ? pickup.value : null,
 )
 const recipientSubtitle = computed(() => session.value?.type === 'RECIPIENT' ? '我的包裹' : '江岸末端配送 · 实时追踪')
 
 watch([() => detail.value?.parcelId, readyAt], async ([parcelId, ready], _, onCleanup) => {
   pickup.value = null
+  pickupExpired.value = false
+  clearPickupExpiryTimer()
   pickupLoading.value = false
   if (!parcelId || !ready) return
   const request = new AbortController()
-  onCleanup(() => request.abort())
+  onCleanup(() => {
+    request.abort()
+    clearPickupExpiryTimer()
+  })
   pickupLoading.value = true
   try {
     const result = await getRecipientPickupCode(parcelId, request.signal)
-    if (!request.signal.aborted) pickup.value = result
+    if (request.signal.aborted) return
+    pickup.value = result
+    schedulePickupExpiry(result.expiresAt)
   } catch (reason) {
     if (request.signal.aborted) return
     if (reason instanceof ApiError && reason.status === 401) showError(reason)
-    // 409 或其他暂不可用情况使用人工核验。
+    // 409（过期/核销/查证失效）或其他暂不可用情况清除旧码，使用人工核验。
+    pickup.value = null
   } finally {
     if (!request.signal.aborted) pickupLoading.value = false
   }

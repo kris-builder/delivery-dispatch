@@ -33,7 +33,9 @@ class RecipientBusinessContacts {
             }
         }
         if (contactPhone == null || contactPhone.isBlank()) {
-            contactPhone = properties.serviceHotline();
+            // 兜底仅使用明确配置的热线；未配置则保持空，前端据此不展示拨号链接。
+            String hotline = properties.serviceHotline();
+            contactPhone = hotline == null || hotline.isBlank() ? null : hotline;
         }
         return new BusinessContact(contactName, contactPhone);
     }

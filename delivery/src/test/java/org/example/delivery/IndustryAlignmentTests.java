@@ -212,9 +212,36 @@ class IndustryAlignmentTests {
             // 送货要求只读回显（主动修改表单已退役，必须上门约定由履约分拨规则强制）。
             assertTrue(detail.has("homeOnly"));
             // M10：业务联系方式随详情一起返回并刷新，无需独立请求。
-            var detailWithContact = expect(200, owner.get("/me/parcels/" + own));
-            assertFalse(detailWithContact.at("/businessContact/contactName").asText().isBlank());
-            assertFalse(detailWithContact.at("/businessContact/businessPhone").asText().isBlank());
+            long custodianUnit = jdbc.sql("SELECT COALESCE(holder_unit_id, network_id) FROM parcel WHERE id=:id")
+                    .param("id", own).query(Long.class).single();
+            String originalPhone = jdbc.sql("SELECT business_phone FROM org_unit WHERE id=:id")
+                    .param("id", custodianUnit).query(String.class).optional().orElse(null);
+            Object contacts = context.getBean("recipientBusinessContacts");
+            Object originalProps = ReflectionTestUtils.getField(contacts, "properties");
+            try {
+                // 有效保管方业务电话原样展示。
+                jdbc.sql("UPDATE org_unit SET business_phone=:phone WHERE id=:id")
+                        .param("phone", "027-88886666").param("id", custodianUnit).update();
+                var withPhone = expect(200, owner.get("/me/parcels/" + own));
+                assertFalse(withPhone.at("/businessContact/contactName").asText().isBlank());
+                assertEquals("027-88886666", withPhone.at("/businessContact/businessPhone").asText());
+                // 无可靠号码且未配置兜底热线（默认空）：不返回拨号号码，前端据此隐藏拨号链接。
+                jdbc.sql("UPDATE org_unit SET business_phone=NULL WHERE id=:id").param("id", custodianUnit).update();
+                var noPhone = expect(200, owner.get("/me/parcels/" + own)).at("/businessContact/businessPhone");
+                assertTrue(noPhone.isNull() || noPhone.asText("").isBlank(), "无号码且无兜底热线时不应返回拨号号码");
+                // 自定义热线透传：显式配置兜底热线后，无公开电话时使用该号码。
+                try {
+                    ReflectionTestUtils.setField(contacts, "properties",
+                            new org.example.delivery.tracking.RecipientContactProperties("400-123-4567"));
+                    var withHotline = expect(200, owner.get("/me/parcels/" + own));
+                    assertEquals("400-123-4567", withHotline.at("/businessContact/businessPhone").asText());
+                } finally {
+                    ReflectionTestUtils.setField(contacts, "properties", originalProps);
+                }
+            } finally {
+                jdbc.sql("UPDATE org_unit SET business_phone=:phone WHERE id=:id")
+                        .param("phone", originalPhone).param("id", custodianUnit).update();
+            }
         }
     }
 
@@ -283,6 +310,9 @@ class IndustryAlignmentTests {
             assertEquals(codeA, credential.path("pickupCode").asText());
             assertEquals("S9 驿站测试地址", credential.path("stationAddress").asText());
             assertTrue(credential.path("readyAt").asText().endsWith("+08:00"));
+            assertTrue(credential.path("expiresAt").asText().endsWith("+08:00"));
+            assertEquals(java.time.OffsetDateTime.parse(credential.path("readyAt").asText()).plusHours(72),
+                    java.time.OffsetDateTime.parse(credential.path("expiresAt").asText()));
             assertEquals(codeA, expect(200, leader.get(base + "/inventory?waybillNo=S9-CODE-A"))
                     .at("/items/0/pickupCode").asText());
             var found = expect(200, dispatcher.get(PARCELS + "?q=S9-CODE&status=AWAITING_PICKUP"));

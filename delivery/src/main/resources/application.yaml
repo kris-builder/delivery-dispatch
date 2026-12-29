@@ -61,7 +61,8 @@ logging:
 
 delivery:
   recipient-contact:
-    service-hotline: ${RECIPIENT_CONTACT_SERVICE_HOTLINE:400-800-0101}
+    # 兜底热线仅在显式配置时启用；留空则保管方无公开电话时不展示拨号链接。合成号码只用于演示环境。
+    service-hotline: ${RECIPIENT_CONTACT_SERVICE_HOTLINE:}
   sentinel:
     inbound-scan: &sentinel-defaults
       qps: 100

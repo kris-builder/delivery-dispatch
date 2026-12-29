@@ -98,12 +98,14 @@ public class StationPickupCodes {
                        COALESCE(r.destination_snapshot, pt.address) AS station_address, r.completed_at
                 """ + ACTIVE_CODES + " AND p.id = :parcel AND r.completed_at > :cutoff ORDER BY r.id DESC LIMIT 1")
                 .param("cutoff", BeijingTime.now().minusHours(ttlHours))
-                .param("parcel", parcelId).query((row, index) -> new Credential(row.getString("id"),
-                        row.getString("waybill_no"), row.getString("pickup_code"), row.getString("station_name"),
-                        row.getString("station_address"),
-                        BeijingTime.fromDatabase(row.getObject("completed_at", LocalDateTime.class)))).optional();
+                .param("parcel", parcelId).query((row, index) -> {
+                    OffsetDateTime readyAt = BeijingTime.fromDatabase(row.getObject("completed_at", LocalDateTime.class));
+                    return new Credential(row.getString("id"),
+                            row.getString("waybill_no"), row.getString("pickup_code"), row.getString("station_name"),
+                            row.getString("station_address"), readyAt, readyAt.plusHours(ttlHours));
+                }).optional();
     }
 
     public record Credential(String parcelId, String waybillNo, String pickupCode, String stationName,
-                             String stationAddress, OffsetDateTime readyAt) {}
+                             String stationAddress, OffsetDateTime readyAt, OffsetDateTime expiresAt) {}
 }

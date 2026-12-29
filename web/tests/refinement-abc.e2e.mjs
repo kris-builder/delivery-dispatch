@@ -116,7 +116,7 @@ async function createAndScanLiveBatch(dispatcher, operator) {
   const bills = batch.expected.map(line => line.waybillNo)
   assert.equal(bills.length, 3)
 
-  await button(operator, '刷新批次').click()
+  await operator.locator('#op-scan').getByRole('button', { name: '刷新批次', exact: true }).click()
   await operator.locator('.inbound > label select').selectOption({ label: batch.sourceBatchNo })
   const lines = operator.locator('.batch-lines li')
   await lines.filter({ hasText: bills[0] }).waitFor()
@@ -188,8 +188,9 @@ try {
   // Upload synthetic PNG proof on 3rd parcel & sign as FAMILY -> auto-closes, 0 remaining, processed still visible.
   const itemA3 = row(courier, batchA.bills[2])
   await itemA3.getByText('代收或加凭证').click()
+  const proofSample = await sampleReceipt(courier, batchA.bills[2])
   const uploadRes = await waitPost(courier, '/proof', async () => {
-    await itemA3.locator('input[type="file"]').setInputFiles(await sampleReceipt(courier, batchA.bills[2]))
+    await itemA3.locator('input[type="file"]').setInputFiles(proofSample)
   }, 200)
   assert.ok(uploadRes.objectKey)
   evidence.scenarioA.proofObjectKey = uploadRes.objectKey
@@ -218,11 +219,19 @@ try {
   assert.equal(await button(zhang, new RegExp(batchA.bills[1])).count(), 0)
   await button(zhang, new RegExp(batchA.bills[2])).click()
   await zhang.locator('.outcome-panel').getByText(/家人代收/).waitFor()
-  await zhang.locator('.outcome-panel').getByText('查看签收凭证').waitFor()
-  const zhangProofResp = await zhang.request.get(`/api/v1/me/parcels/${parcelA3Id}/proof`)
+  const proofLink = zhang.locator('.outcome-panel a', { hasText: '查看签收凭证' })
+  await proofLink.waitFor()
+  const proofLinkHref = await proofLink.getAttribute('href')
+  assert.ok(proofLinkHref, '凭证查看链接应存在')
+  // 跟随实际链接：本人获取到与上传一致的正确图片（不再依赖已移除的预览组件）。
+  const zhangProofResp = await zhang.request.get(proofLinkHref)
   assert.equal(zhangProofResp.status(), 200)
+  assert.match(zhangProofResp.headers()['content-type'] ?? '', /image\//)
+  const zhangProofBytes = await zhangProofResp.body()
+  assert.deepEqual(zhangProofBytes, proofSample.buffer, '本人通过链接获取的凭证应与上传样例完全一致')
   evidence.scenarioA.zhangProofHttp = zhangProofResp.status()
-  await zhang.getByAltText('签收凭证预览').evaluate(img => img.decode())
+  evidence.scenarioA.proofLinkHref = proofLinkHref
+  evidence.scenarioA.proofBytes = zhangProofBytes.length
   await zhang.locator('.toast').first().waitFor({ state: 'hidden' })
   assert.equal(await zhang.getByText(/100\*+0101/).count(), 1, '详情页仅展示一次收件人信息')
   await zhang.screenshot({ path: output + '/scenario-a-recipient-proof.png' })
@@ -232,7 +241,8 @@ try {
 
   await li.goto('/recipient.html')
   await waitPost(li, '/recipient-auth/login', () => button(li, '以李女士登录').click())
-  const liProofDenied = await li.request.get(`/api/v1/me/parcels/${parcelA3Id}/proof`)
+  // 他人跟随同一实际链接获取凭证被拒（404）。
+  const liProofDenied = await li.request.get(proofLinkHref)
   assert.equal(liProofDenied.status(), 404)
   evidence.scenarioA.liProofCrossDeniedHttp = liProofDenied.status()
 

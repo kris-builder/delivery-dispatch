@@ -231,22 +231,48 @@ try {
   await shown(pickupPanel.getByText(address, { exact: true }))
   await shown(recipient.getByRole('region', { name: '实际交付' }))
 
+  // 主场景：从收件人页面读取六位取件码，原样填入站长核销框提交，不勾人工核验（不输出真实取件码）。
+  await pickupPanel.locator('.credential-code').waitFor()
+  const codeText = (await pickupPanel.locator('.credential-code').textContent())?.trim() ?? ''
+  assert.match(codeText, /^[0-9]{6}$/, '收件人页面应展示六位取件码')
   await leader.getByRole('tab', { name: '核销自取' }).click()
   await field(leader, '本站实物运单').fill(pickup)
-  await leader.getByRole('checkbox', { name: '已当面核验运单和收件人手机号' }).check()
+  await field(leader, '取件码').fill(codeText)
   await operation(leader, '/pickup-confirmations', () => button(leader, '核销自取').click())
   await shown(leader.getByText('本站库存 17 件'))
+  // 刷新收件人页：核销后旧取件码与复制入口消失，转为已领取。
   await recipient.getByRole('region', { name: '实际交付' }).getByRole('button', { name: '刷新' }).click()
   await shown(pickupPanel.getByRole('heading', { name: '驿站已领取' }))
+  assert.equal(await pickupPanel.locator('.credential-code').count(), 0, '核销后旧取件码与复制入口应消失')
   await shown(pickupPanel.getByText(address, { exact: true }))
   await shown(recipient.getByRole('region', { name: '实际交付' }))
+  // 重复核销同一取件码不再产生新交接（包裹已离站，本站库存查无此件返回 404）。
+  await field(leader, '本站实物运单').fill(pickup)
+  await field(leader, '取件码').fill(codeText)
+  await operation(leader, '/pickup-confirmations', () => button(leader, '核销自取').click(), 404)
+  assert.equal(sql(`SELECT COUNT(*) FROM custody_handover ch JOIN delivery_result r ON r.event_id=ch.event_id
+    JOIN parcel p ON p.id=r.parcel_id WHERE p.waybill_no='${pickup}' AND r.kind='STATION_PICKED_UP';`), '1')
   assert.equal(sql(`
     SELECT p.holder_kind,ch.to_kind,COUNT(*) FROM parcel p JOIN delivery_result r ON r.parcel_id=p.id
     JOIN custody_handover ch ON ch.event_id=r.event_id AND ch.from_point_id=${site.pickupPointId}
     WHERE p.waybill_no='${pickup}' AND r.kind='STATION_PICKED_UP' GROUP BY p.holder_kind,ch.to_kind;
     SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON a.parcel_id=p.id WHERE p.waybill_no='${pickup}';
   `), 'RECIPIENT\tRECIPIENT\t1\n0')
-  console.log('分拣员扫码上架，收件人页面显示点位快照和备货状态；核销后页面已领取、库存减一、保管转收件人并释放授权')
+  console.log('分拣员扫码上架，收件人页面显示点位快照、备货状态与六位取件码；凭码核销后刷新页面旧码消失、库存减一、保管转收件人并释放授权，重复核销被拒且仅一条交接')
+
+  // 独立用例：人工核验核销（不依赖取件码），与凭码核销分开验证。
+  const manual = ways[2]
+  await field(sorter, '本站实物运单').fill(manual)
+  await operation(sorter, '/shelvings', () => field(sorter, '本站实物运单').press('Enter'))
+  await leader.getByRole('tab', { name: '核销自取' }).click()
+  await field(leader, '本站实物运单').fill(manual)
+  await leader.getByRole('checkbox', { name: '已当面核验运单和收件人手机号' }).check()
+  await operation(leader, '/pickup-confirmations', () => button(leader, '核销自取').click())
+  await shown(leader.getByText('本站库存 16 件'))
+  assert.equal(sql(`SELECT verificationMethod FROM (SELECT details->>'$.verificationMethod' AS verificationMethod
+    FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id WHERE p.waybill_no='${manual}' AND e.event_type='STATION_PICKED_UP'
+    ORDER BY e.id DESC LIMIT 1) t;`), 'MANUAL_WAYBILL_PHONE')
+  console.log('人工核验独立用例：不填取件码、勾选当面核验后核销成功，库存再减一，核验方式记为人工运单手机号')
 
   await leader.getByRole('tab', { name: '上架备货' }).click()
   await field(leader, '本站实物运单').fill(home)

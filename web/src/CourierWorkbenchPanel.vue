@@ -279,6 +279,36 @@ const allVisibleSelected = computed(() => {
   return cap > 0 && selectedBatchIds.value.size >= cap
 })
 
+// 留仓待确认锁定：按领件明细 tripParcelId 区分同一票的多次实领。待确认项退出普通勾选，
+// 阻止从全选、单票或再次批量发起新的留仓请求，只允许原键查证或重试。
+const deferPendingLocks = computed(() => {
+  const locks = new Set<string>()
+  for (const entry of batchDeferResults.value) {
+    if (entry.status === 'unconfirmed') locks.add(entry.tripParcelId || entry.parcelId)
+  }
+  if (pendingDefer.value) locks.add(pendingDefer.value.tripParcelId || pendingDefer.value.parcelId)
+  return locks
+})
+function isDeferPending(item: TripParcelItem): boolean {
+  return deferPendingLocks.value.has(item.tripParcelId || item.parcelId)
+}
+function refreshDeferSummary() {
+  const list = batchDeferResults.value
+  if (!list.length) return
+  const ok = list.filter(e => e.status === 'succeeded').length
+  const fail = list.filter(e => e.status === 'failed').length
+  const pending = list.filter(e => e.status === 'unconfirmed').length
+  batchStatus.value = `批量留仓已交回：成功 ${ok} 件${fail ? `，失败 ${fail} 件` : ''}${pending ? `，待确认 ${pending} 件` : ''}。`
+}
+// 绿色徽标只反映「已交回」事实，能否再领由逐票文案（formatLoadReturnOutcome）单独说明，避免撤销/未恢复时误承诺明日再派。
+function deferBadgeLabel(entry: BatchDeferResultEntry): string {
+  if (entry.status === 'failed') return '失败'
+  if (entry.status === 'unconfirmed') return '结果待确认'
+  if (entry.message.includes('明日再派')) return '已交回明日再派'
+  if (entry.message.includes('当天可再领')) return '已回库可再领'
+  return '已交回网点'
+}
+
 function pruneBatchSelection() {
   const valid = eligibleIdSet.value
   const next = new Set<string>()
@@ -330,7 +360,7 @@ function toggleBatchMode() {
 }
 
 function toggleBatchItem(item: TripParcelItem) {
-  if (batchBusy.value || batchSubmission.value || !eligibleIdSet.value.has(item.parcelId)) return
+  if (batchBusy.value || batchSubmission.value || !eligibleIdSet.value.has(item.parcelId) || isDeferPending(item)) return
   batchLimitWarning.value = ''
   const next = new Set(selectedBatchIds.value)
   if (next.has(item.parcelId)) {
@@ -356,6 +386,7 @@ function toggleSelectAllVisible() {
   }
   const next = new Set<string>()
   for (const item of visibleEligibleItems.value) {
+    if (isDeferPending(item)) continue
     if (next.size >= BATCH_LIMIT) break
     next.add(item.parcelId)
   }
@@ -464,7 +495,7 @@ function cancelBatchDeferConfirm() {
 
 async function confirmBatchDefer() {
   if (batchBusy.value || loading.value) return
-  const picked = visibleEligibleItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
+  const picked = visibleEligibleItems.value.filter(item => selectedBatchIds.value.has(item.parcelId) && !isDeferPending(item))
   if (!picked.length) {
     batchDeferConfirming.value = false
     return
@@ -520,6 +551,7 @@ async function confirmBatchDefer() {
           message: reason.message,
         })
       } else {
+        nextSelected.delete(item.parcelId)
         entries.push({
           tripId: targetTripId,
           parcelId: item.parcelId,
@@ -535,15 +567,15 @@ async function confirmBatchDefer() {
     }
   }
   selectedBatchIds.value = nextSelected
-  // 保留上一批仍未确认/失败的逐票记录，不被本批结果覆盖丢失。
+  // 保留上一批仍未确认/失败的逐票记录，按领件明细区分同一票多次实领，不被本批结果覆盖丢失。
+  const entryLockKey = (e: BatchDeferResultEntry) => e.tripParcelId || e.parcelId
   const priorUnsettled = batchDeferResults.value.filter(
-    e => e.status !== 'succeeded' && !entries.some(n => n.parcelId === e.parcelId),
+    e => e.status !== 'succeeded' && !entries.some(n => entryLockKey(n) === entryLockKey(e)),
   )
   batchDeferResults.value = [...priorUnsettled, ...entries]
-  const okCount = entries.filter(e => e.status === 'succeeded').length
+  refreshDeferSummary()
   const failCount = entries.filter(e => e.status === 'failed').length
   const pendingCount = entries.filter(e => e.status === 'unconfirmed').length
-  batchStatus.value = `已交回明日再派：成功 ${okCount} 件${failCount ? `，失败 ${failCount} 件` : ''}${pendingCount ? `，待确认 ${pendingCount} 件` : ''}。`
   emitToast(batchStatus.value, failCount || pendingCount ? 'warning' : 'info')
   batchBusy.value = false
   if (!disposed) await refreshQuietly('load_return')
@@ -567,6 +599,7 @@ async function verifyBatchDeferEntry(entry: BatchDeferResultEntry) {
     if (outcome.kind === 'committed') {
       entry.status = 'succeeded'
       entry.message = formatLoadReturnOutcome(outcome.operation.result, true)
+      refreshDeferSummary()
       const nextSelected = new Set(selectedBatchIds.value)
       nextSelected.delete(entry.parcelId)
       selectedBatchIds.value = nextSelected
@@ -595,6 +628,7 @@ async function retryBatchDeferEntry(entry: BatchDeferResultEntry) {
     )
     entry.status = 'succeeded'
     entry.message = formatLoadReturnOutcome(result)
+    refreshDeferSummary()
     const nextSelected = new Set(selectedBatchIds.value)
     nextSelected.delete(entry.parcelId)
     selectedBatchIds.value = nextSelected
@@ -607,6 +641,7 @@ async function retryBatchDeferEntry(entry: BatchDeferResultEntry) {
     if (isNonRetryableApiError(reason)) {
       entry.status = 'failed'
       entry.message = reason.message
+      refreshDeferSummary()
       if (reason.status === 409) await refreshQuietly('load_return')
     } else {
       entry.message = retryableFailureNote(reason)
@@ -782,7 +817,7 @@ async function submitDeferNextDay(
 
 function deferNextDay(item: TripParcelItem) {
   if (item.stage !== 'OUT_FOR_DELIVERY') return
-  if (deferringParcelId.value || pendingDefer.value || sendingDelivery.value || pendingDelivery.value) return
+  if (deferringParcelId.value || pendingDefer.value || sendingDelivery.value || pendingDelivery.value || isDeferPending(item)) return
   const targetTripId = item.tripId || trip.value?.tripId
   if (!targetTripId) return
   return submitDeferNextDay(
@@ -988,10 +1023,10 @@ function refreshQuietly(mode: 'pickup' | 'load_return' = 'pickup') {
 }
 
 async function processQueue() {
-  if (sending.value || pendingConfirmation.value || scanIntercept.value || !scanQueue.value.length) return
+  if (disposed || sending.value || pendingConfirmation.value || scanIntercept.value || !scanQueue.value.length) return
   sending.value = true
   try {
-    while (scanQueue.value.length && !pendingConfirmation.value && !scanIntercept.value) {
+    while (!disposed && scanQueue.value.length && !pendingConfirmation.value && !scanIntercept.value) {
       const scan = scanQueue.value[0]
       if (scan.mode === 'load_return') {
         const targetTripId = scan.tripId ?? trip.value?.tripId ?? null
@@ -1018,10 +1053,11 @@ async function processQueue() {
             loadReturnBody,
             {
               operationKey: scan.key,
-              signal: AbortSignal.timeout(8000),
+              signal: AbortSignal.any([AbortSignal.timeout(8000), operationController.signal]),
             },
           )
         } catch (reason) {
+          if (disposed) return
           if (reason instanceof ApiError && reason.status === 401) {
             emit('sessionExpired')
             return
@@ -1050,6 +1086,7 @@ async function processQueue() {
           continue
         }
 
+        if (disposed) return
         pushHistory({
           key: scan.key,
           mode: 'load_return',
@@ -1075,9 +1112,10 @@ async function processQueue() {
       try {
         result = await postJson<PickupResult>('/staff/me/pickups', payload, {
           operationKey: scan.key,
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.any([AbortSignal.timeout(8000), operationController.signal]),
         })
       } catch (reason) {
+        if (disposed) return
         if (reason instanceof ApiError && reason.status === 401) {
           emit('sessionExpired')
           return
@@ -1106,6 +1144,7 @@ async function processQueue() {
         continue
       }
 
+      if (disposed) return
       pushHistory({
         key: scan.key,
         mode: 'pickup',
@@ -1590,7 +1629,7 @@ function goToPage(nextPage: number) {
           <div class="row-top">
             <code class="waybill">{{ entry.waybillNo }}</code>
             <span class="badge" :class="entry.status === 'succeeded' ? 'badge--green' : entry.status === 'failed' ? 'badge--red' : 'badge--orange'">
-              {{ entry.status === 'succeeded' ? '已交回明日再派' : entry.status === 'failed' ? '失败' : '结果待确认' }}
+              {{ deferBadgeLabel(entry) }}
             </span>
           </div>
           <p class="meta">{{ entry.message }}</p>
@@ -1639,13 +1678,14 @@ function goToPage(nextPage: number) {
               <input
                 type="checkbox"
                 :checked="selectedBatchIds.has(item.parcelId)"
-                :disabled="!isBatchEligible(item) || batchBusy || !!batchSubmission"
+                :disabled="!isBatchEligible(item) || batchBusy || !!batchSubmission || isDeferPending(item)"
                 :aria-label="isBatchEligible(item) ? `选择 ${item.waybillNo}` : `${item.waybillNo} 不可批量操作`"
                 @change="toggleBatchItem(item)"
               >
             </label>
             <code class="waybill">{{ item.waybillNo }}</code>
             <span v-if="batchMode && !isBatchEligible(item)" class="tag">不可批量</span>
+            <span v-if="batchMode && isDeferPending(item)" class="tag" data-testid="defer-pending-tag">留仓待确认</span>
             <span v-if="item.area" class="tag">{{ item.area.name }}</span>
             <span
               v-if="group.key === 'OUT_FOR_DELIVERY' && overnightBadge(item)"

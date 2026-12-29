@@ -32,6 +32,34 @@ B6-1 `0b1a446` → B6-2 `4fed3db` → B6-3 `574277e` → B6-4 `57a2aec` → 六�
 - **D 异常链路**：`station-return.e2e.mjs` PASS（四角色 + 外网点操作员，390/1366/1440 三视口）——失败仍配送员持有、网点扫码收回、同键重放/改体 409/新键重复 409、跨网点 404；上门限制对手工与自动分拨生效（TransferBatch/TransferReceiving 测试）；普通回库当天复领（CourierLoadReturn）。
 - **E 回归**：Java 定向 14 类 **91/91**（JDK21 + 真实 MySQL Testcontainers，BUILD SUCCESS 04:24）；前端 **72/72** + vue-tsc/vite 构建通过；`sync-doc-toc.mjs --check` 通过；`git diff --check` 通过；两条浏览器 E2E 实跑 PASS。
 
+## 末轮返修 R1–R6（2026-12-29，审查 5252559 后）
+
+只改任务单 6 问，复用现有实现与仍适用证据，未动 main / 未跟踪 `logs/` / stash；不恢复 AI、ETA、偏好编辑、手动关趟，不做新功能。
+
+- **R1 留仓超时保住原请求**：待确认项按领件明细 `tripParcelId`（缺省 `parcelId`）锁定并退出普通勾选，全选/单票/再次批量均跳过，仅原键查证或重试；`priorUnsettled` 按同一键合并避免同票多次实领互相覆盖；查证/重试成功或失败后 `refreshDeferSummary()` 即时更新汇总；模板勾选禁用并加「留仓待确认」标识。回归直接操作 `toggleBatchItem`/`toggleSelectAllVisible` 勾选 handler，核对 A、B 各发一次、原 A 原键可查证、同键重试复用原键（服务端幂等保证最多一条交接）。
+- **R2 卸载停止连续扫码**：`processQueue` 起始与循环加 `disposed` 守卫，领件/回库请求信号并入 `operationController.signal`，成功 await 后与 catch 内均在 `disposed` 时返回，迟到响应不发下一票、不刷新新页面；已发出请求不假定已回滚。领件、回库两模式各补一回归（A 未返回再扫 B、卸载、放行 A 响应，断言 B 不发送且无卸载后刷新）。
+- **R3 回库成功与能否再领分离**：`formatLoadReturnOutcome` 普通回库仅在 `authorizationRestored===true` 时承诺当天可再领（USED/未恢复→「已交回网点 · 待网点处理」）；留仓 `authorizationRestored` 恒 false，改以 `authorizationStatus==='ACTIVE'` 且 `earliestPickupDate` 判定明日再派并展示最早再领日，缺依据只显示已交回待网点处理；REVOKED 统一交网点。批量绿色徽标 `deferBadgeLabel` 随文案区分（不再一律「已交回明日再派」），汇总前缀改中性「批量留仓已交回」。单票/批量/查证/重试同口径。测 ACTIVE/USED/REVOKED/重复回执（后端语义参照 `CourierLoadReturnHttpTests`：普通回库非排班日/请假返回 USED+restored=false 且复领 403）。
+- **R4 过期取件码从已开页面消失**：后端 `StationPickupCodes.Credential` 增加真实 `expiresAt = readyAt + 配置 TTL`（不写死 72h），随查码接口返回；前端 `RecipientPage` 以 `pickupExpired` 门控 `visiblePickup`，按 `expiresAt` 排定定时器到期清码，查码 409/失效清除旧码与复制入口降级人工核验（模板既有兜底），同票刷新不复活旧码，卸载清定时器。测前导零、停留跨截止自动清码、同票刷新不复活、409 降级与重新备货重查。
+- **R5 现场演示脚本补齐验收 B/C**：`live-batch.e2e.mjs` 删 LLM 配置与 `exec ai` 旧检查，保留项目/卷/实例/端口隔离检查，改 `compose config --services` 断言四服务（mysql/redis/backend/web）；时间轴陈旧断言「家人代收」改「已签收」（家人代收在 outcome-panel 校验）。`refinement-abc.e2e.mjs` 删「签收凭证预览」图片等待，改跟随实际「查看签收凭证」链接：本人 GET 200 且字节与上传样例完全一致、他人同链接 404，保留三票实收/家人代收/三笔派费合计 4.50；操作员「刷新批次」定位收敛到 `#op-scan` 入库区（消除与驿站交接区歧义）；完整跑通 A/B/C。`pickup-station.e2e.mjs` 主场景从收件人页读六位码原样填站长核销框提交、不勾人工核验，刷新确认旧码消失、重复核销被拒（包裹离站 404）且仅一条交接；人工核验保留独立用例（`MANUAL_WAYBILL_PHONE`）；不输出真实取件码。
+- **R6 联系电话兜底配置化**：`application.yaml` 与 `RecipientContactProperties` 默认改空（去固定 400-800-0101），兜底仅用明确配置号码，无可靠号码 `businessPhone` 为空→前端 `contact` 计算属性隐藏拨号链接；`compose.demo.yaml` 透传 `RECIPIENT_CONTACT_SERVICE_HOTLINE`；`scripts/demo.ps1` 演示配置显式写入合成热线（仅演示），`.env.example` 标注合成号码仅演示。验证有效保管方电话原样展示、无号码且无兜底不返回拨号号码、自定义热线透传三态。
+
+### 末轮验证证据（分类）
+
+- **组件模拟（前端单测）**：`node --test tests/*.test.*` **79/79**（courierWorkbench 24：R1×2、R2×2、R3 徽标×1 + R3 口径用例重写；batch3 7：R4×2）；`npm run build`（vue-tsc --noEmit + vite）通过。
+- **Java 定向**：`mvnw -B -ntp -Duser.timezone=Asia/Shanghai -Dtest=IndustryAlignmentTests,PickupCodeTtlAndProofTests -DfailIfNoTests=false test`（JDK21 + 真实 MySQL Testcontainers）**9/9 BUILD SUCCESS**——R4 `expiresAt=readyAt+72h`、过期 `forAuthorizedParcel` 空；R6 有效号码/无号码/自定义热线透传。
+- **浏览器实测（Microsoft Edge）**：
+  - `pickup-station.e2e.mjs`（`logs/run-ps04.ps1`，fresh MySQL 8.4 `dd-ps04-probe:33349` + 原生 Spring jar:8814 + Vite:5514）**PASS**——凭码核销、刷新旧码消失、重复核销 404 且仅一条交接、人工核验独立用例、改上门逐字段快照。
+  - `station-return.e2e.mjs`（`logs/run-sr.ps1`，Compose `delivery-interview-uxslim`:5519）**PASS**——四角色 + 外网点操作员、390/1366/1440 三视口、`tel:` 业务联系入口（演示合成热线）。
+  - `live-batch.e2e.mjs`（同一保留栈）**PASS**——四服务 `config --services` 校验、两批 signed 3/3、closure 409→200、家人代收可见、3 计件 3 派费 4.50。
+  - `refinement-abc.e2e.mjs`（同一保留栈）**A/B/C 全 PASS**——A 凭证链接本人 200 字节一致/他人 404 + 3 计件 3 派费 4.50；B 失败→返站 2 派费 3.00、重复返站 409 仅一条收回；C Outbox 暂停/恢复/重投幂等 `DONE`、派费 1.50 不重复。
+- **复用仍适用证据**：无 AI 冒烟、V35→V37 升级保全沿用最终验收 A–E（本批未触及其链路）；返站验证按 R6 影响范围复跑 PASS。
+
+### 末轮 Unverified Items
+
+- 全量 `mvnw verify` 未跑（合入 main 后由协调者跑一次）。
+- 取件码自然过期（停留真实跨过 72h）以组件模拟定时器 + 后端过期判定覆盖，未做真实 72h 等待。
+- 无阻塞。
+
 ## Unverified Items / Blockers
 
 - 全量 `mvnw verify` 未跑（STATE 规则：合入 main 后由协调者跑一次）。

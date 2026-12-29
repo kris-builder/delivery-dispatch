@@ -41,6 +41,7 @@ export type RecipientPickupCode = {
   stationName: string | null
   stationAddress: string | null
   readyAt: string
+  expiresAt: string
 }
 
 export type RecipientContact = {

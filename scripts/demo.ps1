@@ -40,6 +40,8 @@ MYSQL_ROOT_PASSWORD=$(New-DemoSecret)
 DELIVERY_DEMO_TEMPORARY_PASSWORD=$(New-DemoSecret)
 DELIVERY_API_DOCS_ENABLED=true
 WEB_HOST_PORT=$Port
+# 合成演示热线（仅演示用）：保管方无公开电话时展示拨号入口；生产默认留空，无可靠号码则不展示。
+RECIPIENT_CONTACT_SERVICE_HOTLINE=400-800-0101
 "@
     $options = [IO.FileStreamOptions]::new()
     $options.Mode = [IO.FileMode]::CreateNew
