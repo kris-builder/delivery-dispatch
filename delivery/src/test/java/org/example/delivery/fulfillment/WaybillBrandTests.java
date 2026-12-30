@@ -22,6 +22,14 @@ class WaybillBrandTests {
     }
 
     @Test
+    void waybillIdentityRejectsSurroundingWhitespaceRatherThanTrimming() {
+        assertEquals("SF0123", InboundBatches.requiredText(json.readTree("\"SF0123\""), 64, "waybill"));
+        assertThrows(ApiProblems.Failure.class,
+                () -> InboundBatches.requiredText(json.readTree("\" SF0123 \""), 64, "waybill"));
+        assertEquals("sf0123", InboundBatches.requiredText(json.readTree("\"sf0123\""), 64, "waybill"));
+    }
+
+    @Test
     void preservesRecordedBrandAndRejectsConflictingExplicitIdentity() {
         assertEquals("ZTO", WaybillBrand.merge("ZTO", null));
         assertEquals("ZTO", WaybillBrand.merge(null, "ZTO"));

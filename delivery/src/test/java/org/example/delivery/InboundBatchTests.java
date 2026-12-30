@@ -223,7 +223,13 @@ class InboundBatchTests {
                     """.strip();
             jdbc.sql("UPDATE inbound_batch SET source_fingerprint = UNHEX(SHA2(:old, 256)) WHERE id = :id")
                     .param("old", oldSource).param("id", batchId).update();
-            assertEquals(batch, expect(200, dispatcher.post(BATCHES, request, dispatcher.csrf())));
+            var padded = Map.of("waybillNo", " " + waybill + " ", "brandCode", "SF", "brandPayload", oldRouting);
+            assertEquals("INVALID_REQUEST", expect(400, dispatcher.post(BATCHES,
+                    manifest("S4-RETIRED-HASH", List.of(padded)), dispatcher.csrf())).path("code").asText());
+            // The historic API rejected surrounding whitespace rather than normalizing the waybill.
+            var replay = expect(200, dispatcher.post(BATCHES, request, dispatcher.csrf()));
+            assertEquals(batchId, replay.path("id").asText());
+            assertEquals(batch, replay);
             var changed = Map.of("waybillNo", waybill, "brandCode", "SF", "brandPayload", changedRouting);
             assertEquals("INBOUND_MANIFEST_CONFLICT", expect(409, dispatcher.post(BATCHES,
                     manifest("S4-RETIRED-HASH", List.of(changed)), dispatcher.csrf())).path("code").asText());

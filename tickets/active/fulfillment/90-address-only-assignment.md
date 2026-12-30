@@ -29,6 +29,12 @@
 - **Unverified Items / Blockers**：本机 Docker Linux 引擎不可用，未启动重容器。已编译但未运行真实 MySQL/Redis 的 \`AreaRuleHttpTests\`、\`InboundBatchTests\`、\`InboundReceiptTests\`、\`IndustryAlignmentTests\` 与已有数据库升级/浏览器扫码验证。不要把单元测试与构建当整批验收。
   - 联调须验证：录入同街不同期和楼栋后分别命中；旧库的品牌段码与精确地址指向不同区时只走精确地址；缺失/未知/冲突待补分与人工补分落库；已实收入库重放保留同一回执；旧段码预报按相同旧输入重放、改段码不能重放；停用规则/片区，以及跨网点隔离；演示后台实际启动与旧端点返回 404。
 
+## 审查发现与集中返修
+
+- **旧预报指纹与运单号格式**：审查指出旧指纹映射取 JSON 原文可能与规范化运单号不一致。核对 \`09a7745\` 的 \`InboundBatches.requiredText\` 与 \`BrandWaybillAdapterFactory.parse\`，发现此前明确拒绝首尾空白（\`!value.equals(value.strip())\`），并返回原字符串，不接受并修剪空白运单号。故保留原严格契约，历史兼容映射改为调用与预报验证相同的 helper，避免未来两条路径分歧。
+- 回归覆盖：有旧指纹的批次，带首尾空白重放须 400，合法完全相同运单及段码重放须 200 并返回原始批次 ID，改变段码须 409；HTTP 测试已编译，Docker 不可用未执行。另新增单测验证原值、大小写及首尾空白拒绝。
+- 同一离线 Maven clean test 命令返修后重新执行，退出码 0，7 通过、0 失败、0 跳过；108 个生产与 60 个测试源码编译通过。返修提交同时包含本记录。
+
 ## 文档同步清单（协调者集成时）
 
 - [ ] \`docs/specs/fulfillment/0001-inbound-scan-and-area-matching.md\`：改流程、待补分边界、接口；删除现行三段码路径。

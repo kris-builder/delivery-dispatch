@@ -240,7 +240,8 @@ class InboundBatches {
         var legacyPayloads = new HashMap<String, JsonNode>();
         for (var line : lines) {
             if (RetiredRoutingFingerprint.hasPayload(line.brandPayload())) {
-                legacyPayloads.put(line.waybillNo().asText(), line.brandPayload());
+                // Use the same exact input validation as validateParcels; never trim or change waybill identity.
+                legacyPayloads.put(requiredText(line.waybillNo(), 64, "运单号"), line.brandPayload());
             }
         }
         if (legacyPayloads.isEmpty()) return false;
