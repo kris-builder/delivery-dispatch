@@ -59,11 +59,6 @@ export function recordDelivery(
     { operationKey, signal: AbortSignal.timeout(8000) })
 }
 
-export function scanStationReturn(waybillNo: string, operationKey: string) {
-  return postJson<DeliveryResponse>('/staff/station-returns', { waybillNo },
-    { operationKey, signal: AbortSignal.timeout(8000) })
-}
-
 export function needsDeliveryRetry(error: unknown) {
   return !(error instanceof ApiError) || error.status >= 500 || error.code === 'CSRF_INVALID'
 }

@@ -43,8 +43,8 @@ try {
         return respond({ headerName: 'X-CSRF-TOKEN', token: 'synthetic' })
       case '/api/v1/staff/me/pickup-items':
         return respond({ items: [], page: 1, pageSize: 100, total: 0 })
-      case '/api/v1/staff/me/delivery-trips/current':
-        return respond({ trip: null })
+      case '/api/v1/staff/me/current-work':
+        return respond({ work: null })
       case '/api/v1/staff/scan-events/batch-sync': {
         const { events } = route.request().postDataJSON()
         if (++attempts === 1) {

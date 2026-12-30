@@ -117,12 +117,11 @@ class InboundBatches {
                          ELSE p.stage END AS progress
                 FROM inbound_expected e JOIN parcel p ON p.id = e.parcel_id
                 LEFT JOIN inbound_receipt r ON r.active_parcel_id=p.id AND r.batch_id=e.batch_id
-                LEFT JOIN (SELECT a.parcel_id
-                """ + CourierPickups.ELIGIBLE_PICKUPS + """
-                    AND r.batch_id=:batch
+                LEFT JOIN (SELECT p.id AS parcel_id
+                """ + CourierPickups.ELIGIBLE_PICKUP_BASE + """
                 ) eligible ON eligible.parcel_id=p.id
                 WHERE e.batch_id = :batch AND p.network_id=:unit ORDER BY p.waybill_no
-                """).param("batch", batchId).param("today", BeijingTime.today()).param("unit", employee.unitId())
+                """).param("batch", batchId).param("unit", employee.unitId())
                 .query((row, index) -> new ExpectedLine(row.getString("waybill_no"),
                 row.getString("street"), row.getString("community"), row.getString("progress"))).list();
         var counts = jdbc.sql("""

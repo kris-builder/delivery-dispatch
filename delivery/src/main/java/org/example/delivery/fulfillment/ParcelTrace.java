@@ -65,11 +65,8 @@ class ParcelTrace {
                     AND station.kind='PICKUP_STATION'
                 LEFT JOIN pickup_point pt ON pt.id=p.holder_point_id AND pt.network_id=p.network_id
                     AND pt.site_unit_id=station.id
-                WHERE a.parcel_id=:parcel AND a.unit_id=:unit AND (
-                    (a.kind='HOME_PICKUP' AND a.status='ACTIVE'
-                        AND w.kind='NETWORK_COURIER' AND p.stage='IN_STATION'
-                        AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id)
-                    OR (a.kind='STATION_TRANSFER' AND station.id IS NOT NULL AND (
+                WHERE a.parcel_id=:parcel AND a.unit_id=:unit
+                  AND a.kind='STATION_TRANSFER' AND station.id IS NOT NULL AND (
                         (a.status='ACTIVE' AND (a.valid_until IS NULL OR a.valid_until > :now)
                             AND p.stage='IN_STATION' AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id)
                         OR (a.status='USED' AND p.stage='IN_TRANSFER'
@@ -81,8 +78,7 @@ class ParcelTrace {
                                 WHERE i.id=a.transfer_item_id AND i.parcel_id=p.id
                                   AND h.to_kind='PICKUP_STATION' AND h.to_point_id=pt.id
                             ))
-                    ))
-                )
+                  )
                 """).params(scope).param("now", BeijingTime.now())
                 .query((row, index) -> {
                     String pointId = row.getString("point_id");

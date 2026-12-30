@@ -70,8 +70,7 @@ class ShowcaseAccessTests {
                 jdbc.sql("UPDATE delivery_area SET active=TRUE WHERE id=:area").param("area", area).update();
             }
             long worker = jdbc.sql("""
-                    SELECT authorized_worker_id FROM parcel_authorization a JOIN parcel p ON p.id=a.parcel_id
-                    WHERE p.waybill_no=:bill
+                    SELECT assigned_worker_id FROM parcel WHERE waybill_no=:bill
                     """).param("bill", lines.get(0).path("waybillNo").asText()).query(Long.class).single();
             try {
                 jdbc.sql("UPDATE worker_profile SET active=FALSE WHERE id=:worker").param("worker", worker).update();

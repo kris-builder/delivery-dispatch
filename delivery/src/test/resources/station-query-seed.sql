@@ -22,14 +22,3 @@ INSERT INTO area_duty (area_id, worker_id, updated_at) VALUES
     (201, 301, '2026-11-24 00:00:00'),
     (202, 302, '2026-11-24 00:00:00'),
     (204, 303, '2026-11-24 00:00:00');
-
-INSERT INTO duty_shift (id, unit_id, service_date, code, starts_at, ends_at) VALUES
-    (401, 101, '2026-11-25', 'MORNING', '2026-11-25 00:00:00', '2026-11-25 04:00:00'),
-    (402, 102, '2026-11-25', 'MORNING', '2026-11-25 00:00:00', '2026-11-25 04:00:00'),
-    (404, 101, '2026-11-25', 'OVERLAP', '2026-11-25 00:00:00', '2026-11-25 02:00:00');
-
-INSERT INTO shift_member (shift_id, worker_id, duty_status) VALUES
-    (401, 301, 'ON_DUTY'), (401, 302, 'ON_DUTY'),
-    (401, 305, 'ON_DUTY'), (401, 306, 'ON_DUTY'),
-    (402, 303, 'ON_DUTY'), (402, 307, 'ON_DUTY'),
-    (404, 302, 'ON_DUTY');

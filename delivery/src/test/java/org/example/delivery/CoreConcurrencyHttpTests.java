@@ -168,7 +168,7 @@ class CoreConcurrencyHttpTests {
         var authCourier = createCourier(network, "conc-pick-a-" + shortId());
         var rivalCourier = createCourier(network, "conc-pick-b-" + shortId());
         String waybill = "CPK-" + shortId();
-        long parcelId = inStationAuthorizedParcel(network, authCourier.workerId(), authCourier.shiftId(), waybill);
+        long parcelId = inStationAuthorizedParcel(network, authCourier.workerId(), waybill);
 
         var ready = new CountDownLatch(8);
         var start = new CountDownLatch(1);
@@ -186,7 +186,7 @@ class CoreConcurrencyHttpTests {
                         counted = true;
                         assertTrue(start.await(15, TimeUnit.SECONDS));
                         var resp = client.post("/staff/me/pickups",
-                                Map.of("waybillNo", waybill, "expectedAuthorizationVersion", "0"),
+                                Map.of("waybillNo", waybill),
                                 csrf, key);
                         if (resp.statusCode() == 201 || resp.statusCode() == 200) {
                             String bodyStatus = expect(resp.statusCode(), resp).path("status").asText();
@@ -215,10 +215,6 @@ class CoreConcurrencyHttpTests {
         assertEquals(4, duplicateInTrip, "Outcomes: " + outcomes);
         assertEquals(3, forbidden, "Outcomes: " + outcomes);
 
-        assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM delivery_trip WHERE worker_id=:w")
-                .param("w", authCourier.workerId()).query(Long.class).single());
-        assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM trip_parcel WHERE parcel_id=:p")
-                .param("p", parcelId).query(Long.class).single());
         assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM parcel_event WHERE parcel_id=:p AND event_type='COURIER_PICKED_UP'")
                 .param("p", parcelId).query(Long.class).single());
         var state = jdbc.sql("SELECT stage, holder_kind, holder_worker_id FROM parcel WHERE id=:p")
@@ -365,7 +361,7 @@ class CoreConcurrencyHttpTests {
         }
     }
 
-    private record CourierFixture(String loginName, long workerId, long shiftId) {}
+    private record CourierFixture(String loginName, long workerId) {}
 
     private AuthHttpClient loginCourier(String loginName) throws Exception {
         var client = new AuthHttpClient(port);
@@ -386,18 +382,10 @@ class CoreConcurrencyHttpTests {
                 VALUES (:u, :w, :login, :hash, 'NETWORK_COURIER', 'ACTIVE', FALSE)
                 """).param("u", network).param("w", worker).param("login", loginName)
                 .param("hash", passwords.encode("Conc-Pass-001")).update();
-        LocalDateTime start = now.minusHours(1);
-        long shift = insert(jdbc.sql("""
-                INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
-                VALUES (:u, :d, :code, :s, :e)
-                """).param("u", network).param("d", start.toLocalDate())
-                .param("code", "CS-" + shortId()).param("s", start).param("e", start.plusHours(8)));
-        jdbc.sql("INSERT INTO shift_member (shift_id, worker_id, duty_status) VALUES (:s, :w, 'ON_DUTY')")
-                .param("s", shift).param("w", worker).update();
-        return new CourierFixture(loginName, worker, shift);
+        return new CourierFixture(loginName, worker);
     }
 
-    private long inStationAuthorizedParcel(long network, long workerId, long shiftId, String waybill) {
+    private long inStationAuthorizedParcel(long network, long workerId, String waybill) {
         LocalDateTime now = BeijingTime.now();
         long area = insert(jdbc.sql("""
                 INSERT INTO delivery_area (network_id, code, name)
@@ -405,9 +393,9 @@ class CoreConcurrencyHttpTests {
                 """).param("n", network).param("c", "PKA-" + shortId()));
         long parcel = insert(jdbc.sql("""
                 INSERT INTO parcel (network_id, waybill_no, recipient_phone, address_area_id, stage,
-                    holder_kind, holder_unit_id, created_at, updated_at)
-                VALUES (:n, :w, '+8610000000101', :a, 'IN_STATION', 'NETWORK', :n, :now, :now)
-                """).param("n", network).param("w", waybill).param("a", area).param("now", now));
+                    holder_kind, holder_unit_id, assigned_worker_id, created_at, updated_at)
+                VALUES (:n, :w, '+8610000000101', :a, 'IN_STATION', 'NETWORK', :n, :worker, :now, :now)
+                """).param("n", network).param("w", waybill).param("a", area).param("worker", workerId).param("now", now));
         jdbc.sql("""
                 INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at)
                 VALUES (:p, 'HOME', '并发领件测试地址', 'SYNTHETIC', :now)
@@ -423,17 +411,6 @@ class CoreConcurrencyHttpTests {
                 SELECT :b, :p, :e, id, :now, :a
                 FROM employee_account WHERE login_name='dispatcher-zhou'
                 """).param("b", batch).param("p", parcel).param("e", scanEvent).param("now", now).param("a", area).update();
-        long autoOp = insert(jdbc.sql("""
-                INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash)
-                SELECT 'EMPLOYEE', id, 'AUTO_AUTH_TEST', :key, UNHEX(SHA2(:key, 256))
-                FROM employee_account WHERE login_name='dispatcher-zhou'
-                """).param("key", "auto-auth-" + waybill));
-        jdbc.sql("""
-                INSERT INTO parcel_authorization
-                    (parcel_id, kind, status, unit_id, authorized_worker_id, shift_id, auto_operation_id, valid_until, version)
-                VALUES (:p, 'HOME_PICKUP', 'ACTIVE', :n, :w, :shift, :op, :until, 0)
-                """).param("p", parcel).param("n", network).param("w", workerId)
-                .param("shift", shiftId).param("op", autoOp).param("until", now.plusHours(4)).update();
         return parcel;
     }
 
@@ -447,17 +424,13 @@ class CoreConcurrencyHttpTests {
                 INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at)
                 VALUES (:p, 'HOME', '并发签收测试地址', 'SYNTHETIC', :now)
                 """).param("p", parcel).param("now", now).update();
-        long shift = jdbc.sql("""
-                SELECT s.id FROM duty_shift s JOIN shift_member m ON m.shift_id=s.id
-                WHERE s.unit_id=:n AND m.worker_id=:w ORDER BY s.id DESC LIMIT 1
-                """).param("n", network).param("w", worker).query(Long.class).single();
-        long trip = insert(jdbc.sql("""
-                INSERT INTO delivery_trip (origin_unit_id, shift_id, worker_id, status, opened_at)
-                VALUES (:u, :s, :w, 'OPEN', :now)
-                """).param("u", network).param("s", shift).param("w", worker).param("now", now));
         long pickedEvent = event(parcel, "COURIER_PICKED_UP", "dispatcher-zhou");
-        jdbc.sql("INSERT INTO trip_parcel (trip_id, parcel_id, received_event_id) VALUES (:t, :p, :e)")
-                .param("t", trip).param("p", parcel).param("e", pickedEvent).update();
+        jdbc.sql("UPDATE parcel SET assigned_worker_id=:w, pickup_event_id=:e WHERE id=:p")
+                .param("w", worker).param("e", pickedEvent).param("p", parcel).update();
+        jdbc.sql("""
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_worker_id)
+                VALUES (:e, 'NETWORK', :n, 'WORKER', :w)
+                """).param("e", pickedEvent).param("n", network).param("w", worker).update();
         return parcel;
     }
 

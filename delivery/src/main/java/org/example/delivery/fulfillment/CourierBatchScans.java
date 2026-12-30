@@ -146,10 +146,8 @@ class CourierBatchScans {
         var payload = event.payload();
         return switch (action) {
             case "PICKUP" -> {
-                JsonNode version = payload == null ? null : payload.get("expectedAuthorizationVersion");
-                var scan = new BatchScan(event.clientEventId(), action, waybill, time,
-                        version == null || version.isNull() ? null : version.asText());
-                yield pickups.pickup(employee, event.waybillNo(), version, event.clientEventId(), scan);
+                var scan = new BatchScan(event.clientEventId(), action, waybill, time, null);
+                yield pickups.pickup(employee, event.waybillNo(), event.clientEventId(), scan);
             }
             case "SIGNOFF", "FAILURE" -> {
                 boolean failure = "FAILURE".equals(action);

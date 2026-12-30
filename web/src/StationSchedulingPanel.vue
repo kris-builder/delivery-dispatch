@@ -1,46 +1,32 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ApiError, postJson, requestJson } from './api'
-import { createStationTime, formatShiftCode } from './stationTime'
+import { ApiError, deleteJson, postJson, requestJson } from './api'
 
 interface Page<T> { items: T[]; page: number; pageSize: number; total: number }
 interface Courier { id: string; displayName: string }
-interface Member {
-  shiftId: string
-  workerId: string
-  displayName: string
-  code: string
-  startsAt: string
-  endsAt: string
-  status: 'ON_DUTY' | 'ON_LEAVE'
-  version: string
-}
+interface Area { id: string; code: string; name: string; active: boolean }
+interface Leave { id: string; workerId: string; displayName: string; startDate: string; endDate: string; reason: string | null; version: string }
+interface Substitute { areaId: string; areaName: string; workerId: string; displayName: string }
 
 const props = defineProps<{ date: string }>()
 const emit = defineEmits<{ updated: []; sessionExpired: [] }>()
-const stationTime = createStationTime()
 const lifetime = new AbortController()
-let memberRequest: AbortController | undefined
-const members = ref<Page<Member> | null>(null)
 const couriers = ref<Page<Courier> | null>(null)
-const memberLoading = ref(false)
-const courierLoading = ref(false)
+const leaves = ref<Leave[]>([])
+const areas = ref<Area[]>([])
+const substitutes = ref<Substitute[]>([])
+const loading = ref(false)
 const saving = ref(false)
-const memberError = ref('')
-const courierError = ref('')
+const loadError = ref('')
 const writeError = ref('')
 const confirmation = ref('')
-const workerId = ref('')
-const serviceDate = ref(props.date)
+const subAreaId = ref('')
+const subWorkerId = ref('')
 
-const conflictingWorkers = computed(() => {
-  const byWorker = new Map<string, { name: string; statuses: Set<string> }>()
-  for (const m of members.value?.items ?? []) {
-    const entry = byWorker.get(m.workerId) ?? { name: m.displayName, statuses: new Set<string>() }
-    entry.statuses.add(m.status)
-    byWorker.set(m.workerId, entry)
-  }
-  return [...byWorker.values()].filter((e) => e.statuses.has('ON_DUTY') && e.statuses.has('ON_LEAVE')).map((e) => e.name)
+const leaveByWorker = computed(() => {
+  const map = new Map<string, Leave>()
+  for (const leave of leaves.value) map.set(leave.workerId, leave)
+  return map
 })
 
 function errorMessage(reason: unknown) {
@@ -49,37 +35,36 @@ function errorMessage(reason: unknown) {
   return reason instanceof ApiError ? reason.message : '连接失败，请重试。'
 }
 
-async function loadMembers(page: number) {
-  memberRequest?.abort()
-  const request = new AbortController()
-  memberRequest = request
-  memberLoading.value = true
-  memberError.value = ''
+async function loadAll() {
+  loading.value = true
+  loadError.value = ''
   try {
-    const query = new URLSearchParams({ date: props.date, page: String(page) })
-    const result = await requestJson<Page<Member>>(`/staff/shifts?${query}`, { signal: request.signal })
-    if (!request.signal.aborted) members.value = result
+    const query = new URLSearchParams({ date: props.date })
+    const [courierPage, leaveList, subList] = await Promise.all([
+      requestJson<Page<Courier>>('/staff/shift-couriers?page=1&pageSize=100', { signal: lifetime.signal }),
+      requestJson<Leave[]>(`/staff/courier-leaves?${query}`, { signal: lifetime.signal }),
+      requestJson<Substitute[]>(`/staff/area-substitutes?${query}`, { signal: lifetime.signal }),
+    ])
+    if (!lifetime.signal.aborted) {
+      couriers.value = courierPage
+      leaves.value = leaveList
+      substitutes.value = subList
+    }
   } catch (reason) {
-    if (!request.signal.aborted) memberError.value = errorMessage(reason)
+    if (!lifetime.signal.aborted) loadError.value = errorMessage(reason)
   } finally {
-    if (!request.signal.aborted) memberLoading.value = false
+    if (!lifetime.signal.aborted) loading.value = false
   }
 }
 
-async function loadCouriers(page: number) {
-  courierLoading.value = true
-  courierError.value = ''
+async function loadAreas() {
   try {
-    couriers.value = await requestJson<Page<Courier>>(`/staff/shift-couriers?page=${page}`, { signal: lifetime.signal })
-    workerId.value = ''
-  } catch (reason) {
-    courierError.value = errorMessage(reason)
-  } finally {
-    courierLoading.value = false
-  }
+    const page = await requestJson<Page<Area>>('/staff/areas?page=1&pageSize=100', { signal: lifetime.signal })
+    if (!lifetime.signal.aborted) areas.value = page.items.filter((a) => a.active)
+  } catch { /* 片区列表失败不阻塞出勤主面板 */ }
 }
 
-async function save(action: () => Promise<unknown>, success: string, refreshOnConflict = false) {
+async function save(action: () => Promise<unknown>, success: string) {
   saving.value = true
   writeError.value = ''
   confirmation.value = ''
@@ -88,94 +73,90 @@ async function save(action: () => Promise<unknown>, success: string, refreshOnCo
     if (!lifetime.signal.aborted) {
       confirmation.value = success
       emit('updated')
-      await loadMembers(members.value?.page ?? 1)
+      await loadAll()
     }
   } catch (reason) {
     writeError.value = errorMessage(reason)
-    if (!lifetime.signal.aborted && refreshOnConflict && reason instanceof ApiError && reason.status === 409) {
-      emit('updated')
-      await loadMembers(members.value?.page ?? 1)
-    }
   } finally {
     saving.value = false
   }
 }
 
-async function schedule() {
-  const day = serviceDate.value.trim()
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !workerId.value) {
-    confirmation.value = ''
-    writeError.value = '请选择配送员和有效的北京时间日期。'
+function toggleLeave(courier: Courier) {
+  const leave = leaveByWorker.value.get(courier.id)
+  if (leave) {
+    return save(() => postJson(`/staff/courier-leaves/${leave.id}/cancel`, { expectedVersion: leave.version }),
+      `${courier.displayName}已恢复在岗。`)
+  }
+  return save(() => postJson('/staff/courier-leaves', {
+    workerId: courier.id, startDate: props.date, endDate: props.date,
+  }), `${courier.displayName}已登记当日请假。`)
+}
+
+function setSubstitute() {
+  if (!subAreaId.value || !subWorkerId.value) {
+    writeError.value = '请选择片区和代班配送员。'
     return
   }
-  await save(() => postJson('/staff/shifts', {
-    workerId: workerId.value, serviceDate: day, code: 'DAY',
-  }), '当日在岗已登记。')
+  return save(() => postJson('/staff/area-substitutes', {
+    areaId: subAreaId.value, serviceDate: props.date, workerId: subWorkerId.value,
+  }), '当日替班已登记，仅影响生效后新分配的件。')
 }
 
-function changeStatus(member: Member) {
-  const leave = member.status === 'ON_DUTY'
-  return save(() => postJson(`/staff/shifts/${member.shiftId}/members/${member.workerId}/duty-status`, {
-    status: leave ? 'ON_LEAVE' : 'ON_DUTY', expectedVersion: member.version,
-  }), leave ? `${member.displayName}已登记请假。` : `${member.displayName}已恢复在岗。`, true)
+function clearSubstitute(areaId: string) {
+  return save(() => deleteJson(`/staff/area-substitutes?areaId=${areaId}&date=${props.date}`), '已清除当日替班。')
 }
 
-watch(() => props.date, (nextDate) => {
-  serviceDate.value = nextDate
-  members.value = null
-  void loadMembers(1)
-}, { immediate: true })
-onMounted(() => void loadCouriers(1))
-onBeforeUnmount(() => {
-  memberRequest?.abort()
-  lifetime.abort()
-})
+watch(() => props.date, () => { void loadAll() }, { immediate: true })
+onMounted(() => void loadAreas())
+onBeforeUnmount(() => lifetime.abort())
 </script>
 
 <template>
   <section class="scheduling" aria-labelledby="scheduling-title">
-    <h3 id="scheduling-title">当日排班与请假</h3>
-    <p v-if="conflictingWorkers.length" class="error" role="alert">
-      检测到同日同时存在在岗与请假记录（{{ conflictingWorkers.join('、') }}），系统已保守限制领件，请核对并统一状态。
-    </p>
-    <p v-if="memberLoading" role="status">正在查询排班</p>
-    <p v-if="memberError" class="error" role="alert">{{ memberError }}</p>
-    <button v-if="memberError" type="button" :disabled="memberLoading" @click="loadMembers(members?.page ?? 1)">重新查询排班</button>
-    <ul v-if="members?.items.length" class="shift-members">
-      <li v-for="member in members.items" :key="`${member.shiftId}/${member.workerId}`">
+    <h3 id="scheduling-title">出勤与请假</h3>
+    <p class="hint">在职配送员默认当日在岗，无需排班；请假当天不参与新件自动分配。</p>
+    <p v-if="loading" role="status">正在查询出勤</p>
+    <p v-if="loadError" class="error" role="alert">{{ loadError }}</p>
+    <button v-if="loadError" type="button" :disabled="loading" @click="loadAll">重新查询</button>
+    <ul v-if="couriers?.items.length" class="roster">
+      <li v-for="courier in couriers.items" :key="courier.id">
         <div>
-          <strong>{{ member.displayName }}</strong> · {{ formatShiftCode(member.code) }} · {{ member.status === 'ON_LEAVE' ? '请假' : '在岗' }}
-          <div>{{ stationTime.formatRange(member.startsAt, member.endsAt) }}</div>
+          <strong>{{ courier.displayName }}</strong>
+          · {{ leaveByWorker.has(courier.id) ? '请假' : '在岗' }}
         </div>
         <button
-          type="button" :disabled="saving || memberLoading || !!memberError"
-          :aria-label="`${member.status === 'ON_DUTY' ? '登记请假' : '恢复在岗'} · ${member.displayName}`"
-          @click="changeStatus(member)"
-        >{{ member.status === 'ON_DUTY' ? '登记请假' : '恢复在岗' }}</button>
+          type="button" :disabled="saving || loading || !!loadError"
+          :aria-label="`${leaveByWorker.has(courier.id) ? '恢复在岗' : '登记请假'} · ${courier.displayName}`"
+          @click="toggleLeave(courier)"
+        >{{ leaveByWorker.has(courier.id) ? '恢复在岗' : '登记请假' }}</button>
       </li>
     </ul>
-    <p v-else-if="members && !memberLoading">所选日期没有已登记的出勤人员。</p>
-    <div v-if="members && members.total > members.pageSize" class="actions">
-      <button type="button" :disabled="memberLoading || saving || members.page <= 1" @click="loadMembers(members.page - 1)">排班上一页</button>
-      <button type="button" :disabled="memberLoading || saving || members.page * members.pageSize >= members.total" @click="loadMembers(members.page + 1)">排班下一页</button>
-    </div>
+    <p v-else-if="couriers && !loading">本网点没有有效配送员。</p>
+
     <details>
-      <summary>安排当日在岗</summary>
-      <form class="schedule-form" @submit.prevent="schedule">
-        <label>配送员
-          <select v-model="workerId" required :disabled="courierLoading || saving">
+      <summary>当日临时替班</summary>
+      <p class="hint">一天一片区一个生效代班人，仅影响生效后新分配的件；不重写存量。</p>
+      <ul v-if="substitutes.length" class="roster">
+        <li v-for="sub in substitutes" :key="sub.areaId">
+          <div><strong>{{ sub.areaName }}</strong> · 代班 {{ sub.displayName }}</div>
+          <button type="button" :disabled="saving" @click="clearSubstitute(sub.areaId)">清除替班</button>
+        </li>
+      </ul>
+      <form class="sub-form" @submit.prevent="setSubstitute">
+        <label>片区
+          <select v-model="subAreaId" required :disabled="saving">
+            <option disabled value="">请选择</option>
+            <option v-for="area in areas" :key="area.id" :value="area.id">{{ area.name }}</option>
+          </select>
+        </label>
+        <label>代班配送员
+          <select v-model="subWorkerId" required :disabled="saving">
             <option disabled value="">请选择</option>
             <option v-for="courier in couriers?.items" :key="courier.id" :value="courier.id">{{ courier.displayName }}</option>
           </select>
         </label>
-        <label>业务日期（北京时间） <input v-model="serviceDate" type="date" required></label>
-        <div v-if="couriers && couriers.total > couriers.pageSize" class="actions">
-          <button type="button" :disabled="courierLoading || saving || couriers.page <= 1" @click="loadCouriers(couriers.page - 1)">人员上一页</button>
-          <button type="button" :disabled="courierLoading || saving || couriers.page * couriers.pageSize >= couriers.total" @click="loadCouriers(couriers.page + 1)">人员下一页</button>
-        </div>
-        <p v-if="courierError" class="error" role="alert">{{ courierError }}</p>
-        <button v-if="courierError" type="button" @click="loadCouriers(couriers?.page ?? 1)">重新查询配送员</button>
-        <button :disabled="saving || courierLoading || !workerId">确认安排在岗</button>
+        <button :disabled="saving || !subAreaId || !subWorkerId">登记当日替班</button>
       </form>
     </details>
     <p v-if="writeError" class="error" role="alert">{{ writeError }}</p>
@@ -186,18 +167,16 @@ onBeforeUnmount(() => {
 <style scoped>
 .scheduling { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--c-border); }
 h3 { margin: 0; font-size: 15px; }
-.shift-members { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
-.shift-members li {
+.hint { margin: 0; font-size: 12px; color: var(--c-muted); }
+.roster { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.roster li {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   gap: 8px; padding: 8px 12px; border: 1px solid var(--c-border); border-radius: var(--radius-sm);
   background: var(--c-surface-2); font-size: 14px;
 }
-.shift-members li > div { display: grid; gap: 2px; }
-.shift-members li > div > div { font-size: 12px; color: var(--c-muted); font-family: var(--font-mono); }
-.schedule-form { display: grid; gap: 8px; max-width: 390px; margin-top: 8px; }
-.schedule-form label { display: grid; gap: 4px; font-size: 13px; font-weight: 500; }
-.schedule-form select { min-height: 40px; font: inherit; }
-.actions { display: flex; gap: 8px; }
+.sub-form { display: grid; gap: 8px; max-width: 390px; margin-top: 8px; }
+.sub-form label { display: grid; gap: 4px; font-size: 13px; font-weight: 500; }
+.sub-form select { min-height: 40px; font: inherit; }
 details { padding: 10px 12px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); background: var(--c-surface-2); }
 summary { cursor: pointer; font-size: 14px; }
 </style>

@@ -139,11 +139,11 @@ class RecipientAuthTests {
             var hidden = recipient.get(detailPath);
             expect(404, hidden);
 
-            expect(200, CourierPickupHttpTests.sendIntercept(port, webhook,
+            expect(200, WebhookFixtures.sendIntercept(port, webhook,
                     """
                     {"waybillNo":"IDENTITY02-EXPECTED","kind":"INTERCEPT_REFUND"}
                     """, "recipient-expected-refund", true));
-            expect(200, CourierPickupHttpTests.sendIntercept(port, webhook,
+            expect(200, WebhookFixtures.sendIntercept(port, webhook,
                     """
                     {"waybillNo":"IDENTITY02-EXPECTED","kind":"REROUTE_REQUEST","newAddress":"合成改址"}
                     """, "recipient-expected-reroute", true));

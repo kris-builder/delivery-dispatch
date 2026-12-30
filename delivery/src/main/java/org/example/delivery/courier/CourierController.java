@@ -20,13 +20,29 @@ import tools.jackson.databind.JsonNode;
 @RestController
 @RequestMapping("/api/v1")
 class CourierController {
-    private static final URI CURRENT_TRIP = URI.create("/api/v1/staff/me/delivery-trips/current");
+    private static final URI CURRENT_WORK = URI.create("/api/v1/staff/me/current-work");
     private final CourierPickups pickups;
     private final CourierDelivery delivery;
+    private final org.example.delivery.fulfillment.DeliveryProblems problems;
 
-    CourierController(CourierPickups pickups, CourierDelivery delivery) {
+    CourierController(CourierPickups pickups, CourierDelivery delivery,
+                      org.example.delivery.fulfillment.DeliveryProblems problems) {
         this.pickups = pickups;
         this.delivery = delivery;
+        this.problems = problems;
+    }
+
+    @GetMapping("/staff/delivery-problems")
+    java.util.List<org.example.delivery.fulfillment.DeliveryProblems.ProblemItem> problems(
+            @AuthenticationPrincipal EmployeePrincipal employee) {
+        return problems.list(employee);
+    }
+
+    @PostMapping("/staff/delivery-problems/{exceptionId}/resolve")
+    org.example.delivery.fulfillment.DeliveryProblems.ResolveResult resolveProblem(
+            @AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long exceptionId,
+            @RequestBody ProblemResolveInput input, @RequestHeader("Idempotency-Key") String key) {
+        return problems.resolve(employee, exceptionId, input.resultNote() == null ? null : input.resultNote().asText(), key);
     }
 
     @GetMapping("/staff/me/pickup-items")
@@ -36,28 +52,27 @@ class CourierController {
         return pickups.pickupItems(employee, page, pageSize);
     }
 
-    @GetMapping("/staff/me/delivery-trips/current")
-    CourierPickups.CurrentTripResponse currentTrip(@AuthenticationPrincipal EmployeePrincipal employee) {
-        return pickups.currentTrip(employee);
+    @GetMapping("/staff/me/current-work")
+    CourierPickups.CurrentWorkResponse currentWork(@AuthenticationPrincipal EmployeePrincipal employee) {
+        return pickups.currentWork(employee);
     }
 
     @PostMapping("/staff/me/pickups")
     ResponseEntity<CourierPickups.PickupResult> pickup(@AuthenticationPrincipal EmployeePrincipal employee,
                                                        @RequestBody PickupInput input,
                                                        @RequestHeader("Idempotency-Key") String key) {
-        var operation = pickups.pickup(employee, input.waybillNo(), input.expectedAuthorizationVersion(), key);
+        var operation = pickups.pickup(employee, input.waybillNo(), key);
         return operation.status() == 201
-                ? ResponseEntity.created(CURRENT_TRIP).body(operation.result())
+                ? ResponseEntity.created(CURRENT_WORK).body(operation.result())
                 : ResponseEntity.ok(operation.result());
     }
 
-    @PostMapping("/staff/delivery-trips/{tripId}/load-returns")
+    @PostMapping("/staff/me/load-returns")
     ResponseEntity<CourierPickups.LoadReturnResult> loadReturn(@AuthenticationPrincipal EmployeePrincipal employee,
-                                                               @PathVariable long tripId,
                                                                @RequestBody LoadReturnInput input,
                                                                @RequestHeader("Idempotency-Key") String key) {
-        var operation = pickups.loadReturn(employee, tripId, input.waybillNo(), input.reasonCode(),
-                input.tripParcelId(), input.receivedEventId(), key);
+        var operation = pickups.loadReturn(employee, input.waybillNo(), input.reasonCode(),
+                input.receivedEventId(), key);
         return ResponseEntity.status(operation.status()).body(operation.result());
     }
 
@@ -75,18 +90,6 @@ class CourierController {
         return delivery.fail(employee, parcelId, input.reasonCode(), key);
     }
 
-    @PostMapping("/staff/parcels/{parcelId}/station-returns")
-    CourierDelivery.Result receive(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long parcelId,
-                                   @RequestHeader("Idempotency-Key") String key) {
-        return delivery.receive(employee, parcelId, key);
-    }
-
-    @PostMapping("/staff/station-returns")
-    CourierDelivery.Result scanReturn(@AuthenticationPrincipal EmployeePrincipal employee, @RequestBody WaybillInput input,
-                                      @RequestHeader("Idempotency-Key") String key) {
-        return delivery.scanReturn(employee, input.waybillNo(), key);
-    }
-
     @GetMapping("/operations/COURIER_PICKUP/{key}")
     CourierPickups.Operation operation(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable String key) {
         return pickups.operation(employee, key);
@@ -98,9 +101,9 @@ class CourierController {
         return pickups.loadReturnOperation(employee, key);
     }
 
-    record PickupInput(JsonNode waybillNo, JsonNode expectedAuthorizationVersion) {}
-    record LoadReturnInput(JsonNode waybillNo, JsonNode reasonCode, JsonNode tripParcelId, JsonNode receivedEventId) {}
-    record WaybillInput(JsonNode waybillNo) {}
+    record PickupInput(JsonNode waybillNo) {}
+    record LoadReturnInput(JsonNode waybillNo, JsonNode reasonCode, JsonNode receivedEventId) {}
+    record ProblemResolveInput(JsonNode resultNote) {}
     record DeliveryAttemptInput(JsonNode reasonCode) {}
     record DeliveryResultInput(JsonNode signType, JsonNode proofUrl) {}
 }

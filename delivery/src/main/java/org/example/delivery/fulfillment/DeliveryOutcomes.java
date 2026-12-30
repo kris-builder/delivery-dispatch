@@ -28,11 +28,8 @@ public class DeliveryOutcomes {
     private static final String AUTHORIZED = """
             SELECT p.id, p.stage FROM parcel p
             WHERE p.id IN (:parcels) AND p.network_id = :unit
-              AND (:worker IS NULL OR (p.holder_kind = 'WORKER' AND p.holder_worker_id = :worker AND EXISTS (
-                SELECT 1 FROM trip_parcel tp JOIN delivery_trip t ON t.id = tp.trip_id
-                WHERE tp.active_parcel_id = p.id AND t.status = 'OPEN'
-                  AND t.worker_id = :worker AND t.origin_unit_id = :unit
-              )))
+              AND (:worker IS NULL OR (p.holder_kind = 'WORKER' AND p.holder_worker_id = :worker
+                AND p.pickup_event_id IS NOT NULL))
             """;
     private static final String COMPLETED = """
             SELECT r.parcel_id, r.kind, r.completed_at, r.proof_url,

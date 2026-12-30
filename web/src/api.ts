@@ -138,6 +138,10 @@ export async function putJson<T>(path: string, data: unknown): Promise<T> {
   return writeJson<T>('PUT', path, data, {})
 }
 
+export async function deleteJson<T>(path: string): Promise<T> {
+  return writeJson<T>('DELETE', path, undefined, {})
+}
+
 export async function postMultipart<T>(
   path: string,
   formData: FormData,
@@ -160,7 +164,7 @@ export async function postMultipart<T>(
   }
 }
 
-async function writeJson<T>(method: 'POST' | 'PATCH' | 'PUT', path: string, data: unknown, options: WriteOptions): Promise<T> {
+async function writeJson<T>(method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, data: unknown, options: WriteOptions): Promise<T> {
   const csrf = await getCsrfToken(options.signal)
   if (options.beforeSend) await options.beforeSend()
   const headers = new Headers({ [csrf.headerName]: csrf.token })

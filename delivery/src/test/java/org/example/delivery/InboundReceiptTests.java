@@ -43,6 +43,7 @@ import static org.example.delivery.InboundBatchTests.manifest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -163,29 +164,12 @@ class InboundReceiptTests {
                     .param("parcel", parcelId(eligible)).query(String.class).single(),
                     candidate.path("agreement").path("id").asText());
 
-            // Automatic pickup requires a real on-duty member at the time of assignment.
-            var day = BeijingTime.now().toLocalDate();
-            jdbc.sql("""
-                    INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
-                    SELECT network_id, :day, 'ASSIGN-WEST', :start, :end FROM delivery_area WHERE id=:area
-                    """).param("day", day).param("start", day.atStartOfDay()).param("end", day.plusDays(1).atStartOfDay())
-                    .param("area", west).update();
-            jdbc.sql("""
-                    INSERT INTO shift_member (shift_id, worker_id, duty_status)
-                    SELECT s.id, d.worker_id, 'ON_DUTY' FROM duty_shift s JOIN delivery_area a ON s.unit_id=a.network_id
-                    JOIN area_duty d ON d.area_id=a.id WHERE a.id=:area AND s.code='ASSIGN-WEST'
-                    """).param("area", west).update();
+            // 新模型：人工片区指派后成为已确认上门候选，不再创建草案授权/班次。
             expect(200, operator.post(assignment(parcelId(pending)), Map.of("areaId", west),
                     csrf, "home-manual-" + pending));
             var after = expect(200, operator.get(path)).path("candidates");
-            assertEquals(List.of(eligible),
+            assertEquals(List.of(eligible, pending),
                     after.findValues("waybillNo").stream().map(value -> value.asText()).toList());
-            assertEquals(1, jdbc.sql("""
-                    SELECT COUNT(*) FROM parcel p JOIN parcel_authorization a ON a.parcel_id=p.id
-                    JOIN area_duty d ON d.area_id=p.address_area_id AND d.worker_id=a.authorized_worker_id
-                    WHERE p.id=:parcel AND p.address_area_id=:area AND a.kind='HOME_PICKUP'
-                      AND a.status='ACTIVE' AND a.auto_operation_id IS NOT NULL
-                    """).param("parcel", parcelId(pending)).param("area", west).query(Integer.class).single());
             assertEquals("INBOUND_BATCH_NOT_FOUND", expect(404, foreign.get(path)).path("code").asText());
             expect(403, sorter.get(path));
         }
@@ -256,13 +240,6 @@ class InboundReceiptTests {
                     areaId("JIANGAN-DEMO", "WEST")), csrf, "quarantine-assign"));
             assertTrue(expect(200, operator.get("/staff/parcels/pending-area")).findValues("waybillNo").stream()
                     .noneMatch(node -> "000726030002".equals(node.asText())));
-            String at = "2026-11-25T08:00:00+08:00";
-            String shift = expect(200, dispatcher.get("/staff/shifts?at=2026-11-25T08:00:00%2B08:00"))
-                    .path("items").get(0).path("shiftId").asText();
-            var plan = expect(201, dispatcher.post("/staff/delivery-plans",
-                    Map.of("batchId", batch, "shiftId", shift, "at", at), dispatcher.csrf()));
-            assertEquals(1, plan.path("total").asInt());
-            assertEquals(List.of("000726030001"), plan.findValues("waybillNo").stream().map(v -> v.asText()).toList());
             var time = OffsetDateTime.parse(registered.path("reportedAt").asText());
             assertEquals(ZoneOffset.ofHours(8), time.getOffset());
             assertEquals(time.toLocalDateTime(), jdbc.sql("SELECT reported_at FROM inbound_quarantine WHERE id = :id")

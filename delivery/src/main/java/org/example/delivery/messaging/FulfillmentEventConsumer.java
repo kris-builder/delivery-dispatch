@@ -26,7 +26,7 @@ class FulfillmentEventConsumer {
             case "PARCEL_INBOUND_RECEIVED" -> "IN_STATION";
             case "PARCEL_PICKED_UP" -> "OUT_FOR_DELIVERY";
             case "PARCEL_DELIVERED" -> "DELIVERED";
-            case "PARCEL_DELIVERY_FAILED" -> "PENDING_STATION_RETURN";
+            case "PARCEL_DELIVERY_FAILED" -> "OUT_FOR_DELIVERY";
             case "PARCEL_RETURNED_TO_STATION" -> "STATION_RETURNED";
             default -> throw new IllegalArgumentException("Unknown fulfillment event");
         };

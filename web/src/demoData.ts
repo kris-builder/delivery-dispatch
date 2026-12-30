@@ -63,7 +63,10 @@ export function classifyFromEventType(eventType: string | null | undefined): Sta
     case 'DELIVERED_TO_RECIPIENT':
       return { stage: 'DELIVERED', label: '已签收', tone: 'green' }
     case 'DELIVERY_FAILED':
-      return { stage: 'PENDING_STATION_RETURN', label: '派送异常', tone: 'red' }
+      // 受阻仍由配送员持有（任务书 15C/104），不显示已返站。
+      return { stage: 'OUT_FOR_DELIVERY', label: '派送异常', tone: 'red' }
+    case 'COURIER_LOAD_RETURNED':
+      return { stage: 'IN_STATION', label: '已回库', tone: 'blue' }
     case 'STATION_RETURN_RECEIVED':
       return { stage: 'STATION_RETURNED', label: '网点已收回', tone: 'blue' }
     case 'COURIER_PICKED_UP':

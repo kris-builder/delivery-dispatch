@@ -61,9 +61,14 @@ class TransferBatches {
         var parcels = new LinkedHashMap<Long, String>();
         request.items().forEach((id, version) -> parcels.put(id, lockParcel(unit, id, version)));
         for (long parcel : parcels.keySet()) {
-            if (jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :id FOR UPDATE")
+            // 上门链已退出 parcel_authorization：已分配配送员上门的件拦截分拨；驿站分拨授权仅防重复分拨。
+            if (jdbc.sql("SELECT EXISTS(SELECT 1 FROM parcel WHERE id = :id AND assigned_worker_id IS NOT NULL)")
+                    .param("id", parcel).query(Boolean.class).single()) {
+                throw conflict(parcels.get(parcel), "已分配配送员上门，请先核对原安排。");
+            }
+            if (jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :id AND kind = 'STATION_TRANSFER' FOR UPDATE")
                     .param("id", parcel).query(String.class).optional().filter(status -> !"REVOKED".equals(status)).isPresent()) {
-                throw conflict(parcels.get(parcel), "已有履约授权，请先核对原安排。");
+                throw conflict(parcels.get(parcel), "已有驿站分拨授权，请先核对原安排。");
             }
         }
 
@@ -128,7 +133,8 @@ class TransferBatches {
                   AND p.holder_kind='NETWORK' AND p.holder_unit_id=:unit
                   AND p.holder_worker_id IS NULL AND p.holder_point_id IS NULL
                   AND pt.network_id=:unit AND pt.kind='PICKUP_STATION' AND pt.active
-                  AND NOT EXISTS (SELECT 1 FROM parcel_authorization pa WHERE pa.parcel_id=p.id AND pa.status <> 'REVOKED')
+                  AND p.assigned_worker_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM parcel_authorization pa WHERE pa.parcel_id=p.id AND pa.kind='STATION_TRANSFER' AND pa.status <> 'REVOKED')
                   AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id=p.id)
                 """).param("unit", employee.unitId()).param("station", station)
                 .param("waybill", waybill)

@@ -106,9 +106,9 @@ test('2.2 单一趟次数据源：单票领件后切批量、部分失败回单�
       if (path.startsWith('/staff/me/pickup-items')) {
         return { items: [], page: 1, pageSize: 100, total: 0 }
       }
-      if (path === '/staff/me/delivery-trips/current') {
+      if (path === '/staff/me/current-work') {
         tripRequests++
-        return { trip: structuredClone(tripState) }
+        return { work: structuredClone(tripState) }
       }
       throw new Error('unexpected GET ' + path)
     },
@@ -162,18 +162,17 @@ test('2.2 单一趟次数据源：单票领件后切批量、部分失败回单�
   // Return to single mode -> state matches refreshed server trip
   panel.toggleBatchMode()
   assert.equal(panel.batchMode.value, false)
-  assert.equal(panel.tripGroups.value[0].items.map(i => i.parcelId).join(','), '2')
-  assert.equal(panel.tripGroups.value[2].items.map(i => i.parcelId).join(','), '1')
+  assert.equal(panel.workGroups.value[0].items.map(i => i.parcelId).join(','), '2')
+  assert.equal(panel.workGroups.value[2].items.map(i => i.parcelId).join(','), '1')
 
-  // Re-enter batch mode, select 2, then trip switches to a new trip -> old selection cleared
+  // Re-enter batch mode, select 2, then work refreshes to new items -> old selection pruned
   panel.toggleBatchMode()
   panel.toggleBatchItem(tripState.items[0])
   assert.equal(panel.selectedBatchIds.value.size, 1)
-  tripState = { ...tripState, tripId: '89', items: [makeTripItem(9, '0008009', { tripId: '89' })], processedItems: [] }
+  tripState = { ...tripState, items: [makeTripItem(9, '0008009')], processedItems: [] }
   await panel.loadAll(1)
   await flush()
-  assert.equal(panel.selectedBatchIds.value.size, 0, '切换趟次后必须清空旧选择')
-  assert.equal(panel.batchMode.value, false)
+  assert.equal(panel.selectedBatchIds.value.size, 0, '手持清单刷新后必须裁剪失效的旧选择')
 })
 
 test('切换筛选后，批量签收和登记失败都只提交可见的选中件，清空筛选不恢复隐藏选择', async () => {
@@ -182,7 +181,7 @@ test('切换筛选后，批量签收和登记失败都只提交可见的选中�
   const panel = loadCourierPanel({
     async requestJson(path) {
       if (path.startsWith('/staff/me/pickup-items')) return { items: [], total: 0 }
-      return { trip: { tripId: '88', items, processedItems: [] } }
+      return { work: { originUnitId: '1', workerId: '3', pickedUpCount: items.length, items, processedItems: [] } }
     },
     async postJson(path, body) {
       posts.push([path, body.items.map(item => item.parcelId)])
@@ -225,7 +224,7 @@ test('2.3 批量上限 100 条可见且超限时明确提示不静默截断，4x
   const panel = loadCourierPanel({
     async requestJson(path) {
       if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
-      if (path === '/staff/me/delivery-trips/current') return { trip: tripState }
+      if (path === '/staff/me/current-work') return { work: tripState }
       throw new Error('unexpected GET ' + path)
     },
     async postJson() {

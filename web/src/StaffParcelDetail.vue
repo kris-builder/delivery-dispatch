@@ -53,9 +53,9 @@ const nextActionHint = computed(() => {
   if (props.parcel.status === 'PENDING_AREA') return '待操作员在「补分与返站」人工补分片区'
   switch (props.parcel.displayState) {
     case 'EXPECTED': return '等待操作员入站扫码实收'
-    case 'IN_STATION': return '在站待安排，核对在岗运力或进入人工调度'
-    case 'OUT_FOR_DELIVERY': return '配送员派送中，等待签收或登记失败'
-    case 'PENDING_STATION_RETURN': return '待配送员带回网点并由操作员扫码收回'
+    case 'IN_STATION': return '在站待领，由负责人扫码领件；问题件先由网点两岗处理'
+    case 'OUT_FOR_DELIVERY': return '配送员派送中，等待签收、登记受阻或本人扫码交回'
+    case 'PENDING_STATION_RETURN': return '历史待返站：由配送员本人扫码交回，网点按问题件跟进'
     case 'STATION_RETURNED': return '网点已收回，请核对后续安排或重新调度（不会自动重新授权）'
     case 'IN_TRANSFER': return '网点交接中，等待驿站验收'
     case 'AT_PICKUP_STATION': return '驿站已接收，等待备货上架'

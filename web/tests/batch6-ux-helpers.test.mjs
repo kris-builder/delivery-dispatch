@@ -76,7 +76,7 @@ test('CourierWorkbenchHelpers 正确计算 6h/18h/24h 签收时效预警与分�
   assert.equal(grouped.length, 1)
   assert.equal(grouped[0].items.length, 2)
 
-  const filtered = helpers.filterVisibleTripGroups([
+  const filtered = helpers.filterVisibleWorkGroups([
     {
       key: 'OUT_FOR_DELIVERY',
       label: '派送中',

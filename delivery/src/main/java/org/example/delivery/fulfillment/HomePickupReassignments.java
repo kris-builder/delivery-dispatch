@@ -1,6 +1,5 @@
 package org.example.delivery.fulfillment;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -11,8 +10,8 @@ import java.util.TreeMap;
 
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
+import org.example.delivery.station.CourierAttendance;
 import org.example.delivery.time.BeijingTime;
-import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -20,9 +19,12 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import org.example.delivery.web.ApiProblems;
 
 /**
- * Dispatcher single- and batch-parcel reassignment for uncollected home-pickup parcels.
+ * 调度对上门件的集中分配/改派（任务书 03B/04A/07A/08A）：
+ * 待分配件首次指派、已分配未领走件改派，直接写 parcel.assigned_worker_id；
+ * 已实领件必须先由本人扫码交回，不允许直接转人。与领件竞争只有一方成功（同一包裹行锁）。
  */
 @Service
 class HomePickupReassignments {
@@ -33,14 +35,16 @@ class HomePickupReassignments {
     private final OperationReceipts operations;
     private final InboundReceipts events;
     private final ExternalIntercepts intercepts;
+    private final CourierAttendance attendance;
     private final ObjectMapper json;
 
     HomePickupReassignments(JdbcClient jdbc, OperationReceipts operations, InboundReceipts events,
-                            ExternalIntercepts intercepts, ObjectMapper json) {
+                            ExternalIntercepts intercepts, CourierAttendance attendance, ObjectMapper json) {
         this.jdbc = jdbc;
         this.operations = operations;
         this.events = events;
         this.intercepts = intercepts;
+        this.attendance = attendance;
         this.json = json;
     }
 
@@ -67,13 +71,12 @@ class HomePickupReassignments {
             return replayed;
         }
 
-        // Strict repository lock order:
-        // operation_receipt -> parcel (ascending id) -> parcel_authorization -> parcel_exception -> worker_profile (FOR SHARE).
+        // 锁序与领件一致：operation_receipt -> parcel（升序 id）-> worker_profile (FOR SHARE)。
         var lockedParcels = new TreeMap<Long, LockedParcel>();
-        var lockedAuths = new TreeMap<Long, LockedAuth>();
         for (long parcelId : selected.keySet()) {
             jdbc.sql("""
-                    SELECT id, waybill_no, stage, holder_kind, holder_unit_id, holder_worker_id, version
+                    SELECT id, waybill_no, stage, holder_kind, holder_unit_id, holder_worker_id,
+                           assigned_worker_id, pickup_event_id, version
                     FROM parcel
                     WHERE id = :parcel AND network_id = :unit
                     FOR UPDATE
@@ -85,25 +88,10 @@ class HomePickupReassignments {
                             row.getString("holder_kind"),
                             row.getObject("holder_unit_id", Long.class),
                             row.getObject("holder_worker_id", Long.class),
+                            row.getObject("assigned_worker_id", Long.class),
+                            row.getObject("pickup_event_id", Long.class),
                             row.getLong("version")))
                     .optional().ifPresent(p -> lockedParcels.put(parcelId, p));
-
-            if (lockedParcels.containsKey(parcelId)) {
-                jdbc.sql("""
-                        SELECT kind, status, unit_id, authorized_worker_id, earliest_pickup_date, version
-                        FROM parcel_authorization
-                        WHERE parcel_id = :parcel
-                        FOR UPDATE
-                        """).param("parcel", parcelId)
-                        .query((row, idx) -> new LockedAuth(
-                                row.getString("kind"),
-                                row.getString("status"),
-                                row.getLong("unit_id"),
-                                row.getLong("authorized_worker_id"),
-                                row.getObject("earliest_pickup_date", LocalDate.class),
-                                row.getLong("version")))
-                        .optional().ifPresent(a -> lockedAuths.put(parcelId, a));
-            }
         }
 
         String targetWorkerName = jdbc.sql("""
@@ -112,10 +100,12 @@ class HomePickupReassignments {
                 FOR SHARE
                 """).param("worker", targetWorkerId).param("unit", unitId)
                 .query(String.class).optional()
-                .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.CONFLICT, "TARGET_WORKER_UNAVAILABLE",
-                        "目标配送员不存在、已停用或不属于当前网点。"));
-
+                .orElseThrow(() -> targetUnavailable());
         LocalDateTime now = BeijingTime.now();
+        if (!attendance.isOnDuty(targetWorkerId, now.toLocalDate())) {
+            throw targetUnavailable();
+        }
+
         var reassigned = new ArrayList<ReassignedItem>();
         var failed = new ArrayList<FailedItem>();
 
@@ -132,21 +122,20 @@ class HomePickupReassignments {
                         "运单版本已变化，请刷新后重试。"));
                 continue;
             }
-            var auth = lockedAuths.get(parcelId);
-            if (auth != null && "STATION_TRANSFER".equals(auth.kind())) {
+            boolean stationTransfer = jdbc.sql("""
+                    SELECT EXISTS (SELECT 1 FROM parcel_authorization
+                                   WHERE parcel_id = :parcel AND kind = 'STATION_TRANSFER' AND status <> 'REVOKED')
+                    """).param("parcel", parcelId).query(Boolean.class).single();
+            if (stationTransfer) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_IN_STATION_TRANSFER",
                         "该运单已安排驿站分拨，不可改派上门配送员。"));
                 continue;
             }
-            boolean hasActiveTripParcel = jdbc.sql("""
-                    SELECT EXISTS (SELECT 1 FROM trip_parcel WHERE active_parcel_id = :parcel)
-                    """).param("parcel", parcelId).query(Boolean.class).single();
-            if (hasActiveTripParcel
+            if (parcel.pickupEventId() != null
                     || "OUT_FOR_DELIVERY".equals(parcel.stage())
-                    || "WORKER".equals(parcel.holderKind())
-                    || (auth != null && "USED".equals(auth.status()))) {
+                    || "WORKER".equals(parcel.holderKind())) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_ALREADY_PICKED_UP",
-                        "该运单已被配送员实领，请先走交接或回库流程。"));
+                        "该运单已被配送员实领，请先由本人扫码交回后再改派。"));
                 continue;
             }
             if (!"IN_STATION".equals(parcel.stage())
@@ -155,6 +144,14 @@ class HomePickupReassignments {
                     || parcel.holderWorkerId() != null) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_STATE_CONFLICT",
                         "该运单当前状态或实际保管方不支持改派。"));
+                continue;
+            }
+            boolean homeAgreement = jdbc.sql("""
+                    SELECT EXISTS (SELECT 1 FROM delivery_agreement WHERE active_parcel_id = :parcel AND method = 'HOME')
+                    """).param("parcel", parcelId).query(Boolean.class).single();
+            if (!homeAgreement) {
+                failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "NOT_HOME_DELIVERY",
+                        "该运单不是上门配送件，无需指派上门负责人。"));
                 continue;
             }
             boolean quarantined = jdbc.sql("""
@@ -170,57 +167,38 @@ class HomePickupReassignments {
                         "该运单有未处理拦截，不可改派。"));
                 continue;
             }
-            if (auth == null || !"HOME_PICKUP".equals(auth.kind()) || !"ACTIVE".equals(auth.status())
-                    || auth.unitId() != unitId) {
-                failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "AUTHORIZATION_NOT_REASSIGNABLE",
-                        "该运单暂无可改派的有效上门分配。"));
-                continue;
-            }
-            if (expectation.expectedAuthorizationVersion() != null
-                    && auth.version() != expectation.expectedAuthorizationVersion()) {
-                failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "AUTHORIZATION_VERSION_CONFLICT",
-                        "该运单的分配版本已变化，请刷新后重试。"));
-                continue;
-            }
-            if (auth.authorizedWorkerId() == targetWorkerId) {
+            if (Objects.equals(parcel.assignedWorkerId(), targetWorkerId)) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "ALREADY_ASSIGNED_TO_TARGET",
                         "该运单已分配给目标配送员，无需重复改派。"));
                 continue;
             }
 
-            long nextAuthVersion = auth.version() + 1;
             long nextParcelVersion = parcel.version() + 1;
             jdbc.sql("""
-                    UPDATE parcel_authorization
-                    SET authorized_worker_id = :target, version = :nextVersion
-                    WHERE parcel_id = :parcel AND kind = 'HOME_PICKUP' AND status = 'ACTIVE'
-                    """).param("target", targetWorkerId).param("nextVersion", nextAuthVersion)
-                    .param("parcel", parcelId).update();
-            jdbc.sql("""
                     UPDATE parcel
-                    SET version = :nextVersion, updated_at = :now
+                    SET assigned_worker_id = :target, assigned_event_id = :operation,
+                        version = :nextVersion, updated_at = :now
                     WHERE id = :parcel
-                    """).param("nextVersion", nextParcelVersion).param("now", now).param("parcel", parcelId).update();
+                    """).param("target", targetWorkerId).param("operation", operation.id())
+                    .param("nextVersion", nextParcelVersion).param("now", now).param("parcel", parcelId).update();
 
             var details = json.createObjectNode()
-                    .put("previousWorkerId", Long.toString(auth.authorizedWorkerId()))
                     .put("newWorkerId", Long.toString(targetWorkerId))
                     .put("targetWorkerName", targetWorkerName)
-                    .put("reason", reason)
-                    .put("authorizationVersion", Long.toString(nextAuthVersion));
-            if (auth.earliestPickupDate() != null) {
-                details.put("earliestPickupDate", auth.earliestPickupDate().toString());
+                    .put("reason", reason);
+            if (parcel.assignedWorkerId() == null) {
+                details.putNull("previousWorkerId");
+            } else {
+                details.put("previousWorkerId", Long.toString(parcel.assignedWorkerId()));
             }
             long eventId = events.writeEvent(employee, parcelId, operation.id(), now, "HOME_PICKUP_REASSIGNED", details);
             reassigned.add(new ReassignedItem(
                     Long.toString(parcelId),
                     parcel.waybillNo(),
-                    Long.toString(auth.authorizedWorkerId()),
+                    parcel.assignedWorkerId() == null ? null : Long.toString(parcel.assignedWorkerId()),
                     Long.toString(targetWorkerId),
                     targetWorkerName,
                     Long.toString(nextParcelVersion),
-                    Long.toString(nextAuthVersion),
-                    auth.earliestPickupDate() == null ? null : auth.earliestPickupDate().toString(),
                     Long.toString(eventId)));
         }
 
@@ -239,6 +217,11 @@ class HomePickupReassignments {
         return result;
     }
 
+    private static ApiProblems.Failure targetUnavailable() {
+        return new ApiProblems.Failure(HttpStatus.CONFLICT, "TARGET_WORKER_UNAVAILABLE",
+                "目标配送员不存在、已停用、当日请假或不属于当前网点。");
+    }
+
     private static TreeMap<Long, SelectionExpectation> parseSelection(List<ItemInput> items) {
         if (items == null || items.isEmpty() || items.size() > MAX_ITEMS) {
             throw InboundBatches.invalid("每次请选择 1 至 100 票需要改派的运单。");
@@ -250,8 +233,9 @@ class HomePickupReassignments {
             }
             long parcelId = requiredPositiveId(item.parcelId(), "包裹标识");
             Long expectedParcelVersion = optionalNonNegativeId(item.expectedParcelVersion(), "包裹版本");
-            Long expectedAuthVersion = optionalNonNegativeId(item.expectedAuthorizationVersion(), "授权版本");
-            if (selected.putIfAbsent(parcelId, new SelectionExpectation(expectedParcelVersion, expectedAuthVersion)) != null) {
+            // 授权版本已退役：旧客户端仍可携带，服务端以包裹版本为准。
+            optionalNonNegativeId(item.expectedAuthorizationVersion(), "授权版本");
+            if (selected.putIfAbsent(parcelId, new SelectionExpectation(expectedParcelVersion)) != null) {
                 throw InboundBatches.invalid("同一运单不能重复提交。");
             }
         }
@@ -292,16 +276,14 @@ class HomePickupReassignments {
 
     record Input(JsonNode targetWorkerId, JsonNode reason, List<ItemInput> items) {}
     record ItemInput(JsonNode parcelId, JsonNode expectedParcelVersion, JsonNode expectedAuthorizationVersion) {}
-    private record SelectionExpectation(Long expectedParcelVersion, Long expectedAuthorizationVersion) {}
+    private record SelectionExpectation(Long expectedParcelVersion) {}
     private record Fingerprint(long unitId, long targetWorkerId, String reason,
                                Map<Long, SelectionExpectation> items) {}
     private record LockedParcel(long id, String waybillNo, String stage, String holderKind,
-                                Long holderUnitId, Long holderWorkerId, long version) {}
-    private record LockedAuth(String kind, String status, long unitId, long authorizedWorkerId,
-                              LocalDate earliestPickupDate, long version) {}
+                                Long holderUnitId, Long holderWorkerId, Long assignedWorkerId,
+                                Long pickupEventId, long version) {}
     record ReassignedItem(String parcelId, String waybillNo, String previousWorkerId, String newWorkerId,
-                          String newWorkerName, String parcelVersion, String authorizationVersion,
-                          String earliestPickupDate, String eventId) {}
+                          String newWorkerName, String parcelVersion, String eventId) {}
     record FailedItem(String parcelId, String waybillNo, String code, String message) {}
     record Result(String unitId, String targetWorkerId, String targetWorkerName, String reason,
                   String reassignedBy, OffsetDateTime reassignedAt, int reassignedCount, int failedCount,

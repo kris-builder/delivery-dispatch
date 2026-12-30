@@ -59,11 +59,11 @@ test('3.1 调度导航去除重复规划/分拨入口，按核心履约、更多
   assert.match(sideNav, /入站批次/)
   assert.match(sideNav, /运单/)
   assert.match(sideNav, /更多业务/)
-  assert.match(sideNav, /人工调度（配送草案）/)
+  assert.doesNotMatch(sideNav, /人工调度（配送草案）/, '配送草案已退役')
   assert.match(sideNav, /驿站交接/)
   assert.match(sideNav, /派费结算/)
   assert.match(sideNav, /基础管理/)
-  assert.match(sideNav, /员工班次与片区/)
+  assert.match(sideNav, /片区负责人与请假/)
 })
 
 test('3.2 三个员工入口统一复用 StaffParcelDetail，默认折叠原始事件并按权限展示派费', async () => {

@@ -22,7 +22,6 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
-import org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -367,32 +366,6 @@ class IndustryAlignmentTests {
     }
 
     @Test
-    void showcasePreparesSuccessiveBeijingDaysAndKeepsExistingDutyStatus() {
-        var showcase = context.getBean("demoShowcaseData");
-        assertTrue(context.getBean(ScheduledAnnotationBeanPostProcessor.class).getScheduledTasks().stream()
-                .anyMatch(task -> task.toString().endsWith(".prepareTodayShift")));
-        LocalDate day = LocalDate.of(2030, 12, 31);
-        ReflectionTestUtils.invokeMethod(showcase, "prepareShift", day);
-        jdbc.sql("""
-                UPDATE shift_member m JOIN duty_shift s ON s.id = m.shift_id
-                SET m.duty_status = 'ON_LEAVE'
-                WHERE s.code = 'SHOWCASE' AND s.service_date = :day
-                """).param("day", day).update();
-        ReflectionTestUtils.invokeMethod(showcase, "prepareShift", day);
-        ReflectionTestUtils.invokeMethod(showcase, "prepareShift", day.plusDays(1));
-        assertEquals(2, jdbc.sql("""
-                SELECT COUNT(*) FROM shift_member m JOIN duty_shift s ON s.id = m.shift_id
-                WHERE s.code = 'SHOWCASE' AND s.service_date = :day AND m.duty_status = 'ON_LEAVE'
-                """).param("day", day).query(Integer.class).single());
-        assertEquals(List.of(day.atStartOfDay(), day.plusDays(1).atStartOfDay()), jdbc.sql("""
-                SELECT starts_at FROM duty_shift WHERE code = 'SHOWCASE' AND service_date IN (:day, :next) ORDER BY starts_at
-                """).param("day", day).param("next", day.plusDays(1)).query(LocalDateTime.class).list());
-        assertEquals(day.plusDays(1).atStartOfDay(), jdbc.sql("""
-                SELECT ends_at FROM duty_shift WHERE code = 'SHOWCASE' AND service_date = :day
-                """).param("day", day).query(LocalDateTime.class).single());
-    }
-
-    @Test
     void showcaseBackfillsOnlyDemoParcelsAndKeepsExistingValues() {
         String mine = parcel("S9-DEMO-PROOF", PHONE, "DELIVERED", "JIANGAN-DEMO");
         String foreign = parcel("S9-DEMO-FOREIGN", PHONE, "DELIVERED", "OTHER-DEMO");
@@ -481,18 +454,15 @@ class IndustryAlignmentTests {
         jdbc.sql("""
                 UPDATE parcel p JOIN worker_profile w ON w.unit_id=p.network_id AND w.worker_no='courier-chen'
                 SET p.stage='OUT_FOR_DELIVERY', p.holder_kind='WORKER', p.holder_worker_id=w.id,
-                    p.address_area_id=:area, p.address_area_name='S9 测试片区', p.updated_at=NOW(6)
+                    p.assigned_worker_id=w.id, p.address_area_id=:area, p.address_area_name='S9 测试片区', p.updated_at=NOW(6)
                 WHERE p.id=:id
                 """).param("id", parcel).param("area", area()).update();
         long event = event(parcel, "COURIER_PICKED_UP", "courier-chen");
-        long trip = insert(jdbc.sql("""
-                INSERT INTO delivery_trip (origin_unit_id, worker_id, shift_id, opened_at)
-                SELECT p.network_id, p.holder_worker_id, s.id, NOW(6) FROM parcel p
-                JOIN duty_shift s ON s.unit_id=p.network_id AND s.service_date=CURDATE() AND s.code='SHOWCASE'
-                WHERE p.id=:id
-                """).param("id", parcel));
-        jdbc.sql("INSERT INTO trip_parcel (trip_id, parcel_id, received_event_id) VALUES (:trip, :id, :event)")
-                .param("trip", trip).param("id", parcel).param("event", event).update();
+        jdbc.sql("UPDATE parcel SET pickup_event_id=:e WHERE id=:id").param("e", event).param("id", parcel).update();
+        jdbc.sql("""
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_worker_id)
+                SELECT :e, 'NETWORK', network_id, 'WORKER', holder_worker_id FROM parcel WHERE id=:id
+                """).param("e", event).param("id", parcel).update();
     }
 
     private String atStation(String waybill, String point, String station) {

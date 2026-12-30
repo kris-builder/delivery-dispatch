@@ -1,26 +1,20 @@
 package org.example.delivery.demo;
 
-import java.time.LocalDate;
-
 import org.example.delivery.fulfillment.StationPickupCodes;
 import org.example.delivery.redis.ReadCache;
-import org.example.delivery.time.BeijingTime;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.annotation.Profile;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.scheduling.annotation.EnableScheduling;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 演示环境的班次与合成包裹初始化。
+ * 演示环境的合成包裹与规则初始化（默认在岗，不再预生成班次）。
  */
 @Profile("demo-showcase & identity-demo & recipient-demo & !prod")
 @Component
-@EnableScheduling
 class DemoShowcaseData {
     private static final String DEMO_PARCELS = """
             JOIN org_unit u ON u.id = p.network_id AND u.code = 'JIANGAN-DEMO'
@@ -41,7 +35,6 @@ class DemoShowcaseData {
     @EventListener(ApplicationReadyEvent.class)
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void prepareShowcase() {
-        prepareShift(BeijingTime.now().toLocalDate());
         jdbc.sql("""
                 INSERT INTO area_rule(network_id,street,community,area_id,updated_by)
                 SELECT a.network_id,'演示东路','江岸示范小区',a.id,e.id FROM delivery_area a
@@ -53,38 +46,6 @@ class DemoShowcaseData {
         seedGridRules();
         seedContractedArea();
         backfillParcels();
-    }
-
-    @Scheduled(cron = "0 0 0 * * *", zone = "Asia/Shanghai")
-    @Transactional(isolation = Isolation.READ_COMMITTED)
-    public void prepareTodayShift() {
-        prepareShift(BeijingTime.now().toLocalDate());
-    }
-
-    void prepareShift(LocalDate day) {
-        jdbc.sql("""
-                INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
-                SELECT id, :serviceDate, 'SHOWCASE', :startsAt, :endsAt
-                FROM org_unit
-                WHERE code = 'JIANGAN-DEMO'
-                ON DUPLICATE KEY UPDATE code = duty_shift.code
-                """)
-                .param("serviceDate", day)
-                .param("startsAt", day.atStartOfDay())
-                .param("endsAt", day.plusDays(1).atStartOfDay())
-                .update();
-
-        jdbc.sql("""
-                INSERT INTO shift_member (shift_id, worker_id, duty_status)
-                SELECT s.id, w.id, 'ON_DUTY'
-                FROM duty_shift s
-                JOIN org_unit u ON u.id = s.unit_id AND u.code = 'JIANGAN-DEMO'
-                JOIN worker_profile w ON w.unit_id = u.id AND w.worker_no IN ('courier-chen', 'courier-liu')
-                WHERE s.service_date = :serviceDate AND s.code = 'SHOWCASE'
-                ON DUPLICATE KEY UPDATE duty_status = shift_member.duty_status
-                """)
-                .param("serviceDate", day)
-                .update();
     }
 
     private void seedContractedArea() {

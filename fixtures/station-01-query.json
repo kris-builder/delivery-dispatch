@@ -27,19 +27,21 @@
     "onDuty": {
       "items": [
         { "id": "301", "displayName": "陈立" },
-        { "id": "302", "displayName": "刘洋" }
+        { "id": "302", "displayName": "刘洋" },
+        { "id": "307", "displayName": "孙兰" }
+      ],
+      "page": 1,
+      "pageSize": 20,
+      "total": 3
+    },
+    "onLeave": {
+      "items": [
+        { "id": "302", "displayName": "刘洋" },
+        { "id": "307", "displayName": "孙兰" }
       ],
       "page": 1,
       "pageSize": 20,
       "total": 2
-    },
-    "onLeave": {
-      "items": [
-        { "id": "302", "displayName": "刘洋" }
-      ],
-      "page": 1,
-      "pageSize": 20,
-      "total": 1
     }
   }
 }

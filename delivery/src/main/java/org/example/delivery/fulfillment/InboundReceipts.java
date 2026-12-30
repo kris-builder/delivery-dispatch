@@ -63,15 +63,15 @@ class InboundReceipts {
     private final InboundBatches batches;
     private final BrandWaybillAdapterFactory waybills;
     private final Optional<InboundAreaMatcher> matcher;
-    private final HomePickupAuthorizations homePickups;
+    private final HomeAssignments homeAssignments;
     private final ContractedStations contractedStations;
     private final BusinessMetrics metrics;
 
     InboundReceipts(JdbcClient jdbc, ObjectMapper json, InboundBatches batches,
                     Optional<InboundAreaMatcher> matcher, OperationReceipts operations,
                     BrandWaybillAdapterFactory waybills, ReadCache cache, OutboxEventService outbox,
-                    @Lazy HomePickupAuthorizations homePickups, ContractedStations contractedStations,
-                    BusinessMetrics metrics) {
+                    @Lazy HomeAssignments homeAssignments,
+                    ContractedStations contractedStations, BusinessMetrics metrics) {
         this.outbox = outbox;
         this.cache = cache;
         this.jdbc = jdbc;
@@ -80,7 +80,7 @@ class InboundReceipts {
         this.batches = batches;
         this.matcher = matcher;
         this.waybills = waybills;
-        this.homePickups = homePickups;
+        this.homeAssignments = homeAssignments;
         this.contractedStations = contractedStations;
         this.metrics = metrics;
     }
@@ -183,7 +183,7 @@ class InboundReceipts {
 
     void authorizeRegularCourier(EmployeePrincipal employee, long batch, long parcel, long operation, LocalDateTime now) {
         contractedStations.route(employee, parcel, operation, now);
-        homePickups.authorizeRegularCourier(employee, batch, parcel, operation, now);
+        homeAssignments.assignOnInbound(employee, batch, parcel, operation, now);
     }
 
     void lockAuthorization(long parcel) {

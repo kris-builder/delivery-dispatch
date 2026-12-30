@@ -55,7 +55,14 @@ class StationQueryTests {
 
         Flyway.configure().dataSource(dataSource).target("2").load().migrate();
         new ResourceDatabasePopulator(new ClassPathResource("station-query-seed.sql")).execute(dataSource);
+        new ResourceDatabasePopulator(new ClassPathResource("station-query-shift-seed.sql")).execute(dataSource);
         Flyway.configure().dataSource(dataSource).target("3").load().migrate();
+        jdbc.sql("""
+                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, status, must_change_password)
+                VALUES (101, 301, 'courier-chen', 'unused-migration-fixture', 'NETWORK_COURIER', 'ACTIVE', FALSE),
+                       (101, 302, 'courier-liu', 'unused-migration-fixture', 'NETWORK_COURIER', 'ACTIVE', FALSE),
+                       (101, 307, 'courier-sun', 'unused-migration-fixture', 'NETWORK_COURIER', 'ACTIVE', FALSE)
+                """).update();
         jdbc.sql("""
                 INSERT INTO employee_account (id, unit_id, login_name, password_hash, role_code)
                 VALUES (501, 102, 'legacy-dispatcher', 'unused-migration-fixture', 'NETWORK_DISPATCHER')
@@ -71,35 +78,42 @@ class StationQueryTests {
     }
 
     @Test
-    void upgradesV4WithExistingAreasAndAuditedShiftMembers() {
+    void upgradesV4AndConvertsLegacyLeavePreservingArea() {
         assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM flyway_schema_history WHERE version = '5' AND success = 1
                 """).query(Integer.class).single());
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM area_rule").query(Integer.class).single());
-        assertEquals(1, jdbc.sql("""
-                SELECT COUNT(*) FROM shift_member WHERE shift_id = 401 AND worker_id = 301
-                AND version = 2 AND updated_by = 502
-                """).query(Integer.class).single());
         assertEquals("EAST", jdbc.sql("SELECT code FROM delivery_area WHERE id = 201").query(String.class).single());
+        // V39 将旧 ON_LEAVE 班次成员（王平 303 / 其他网点 102）按业务日转为请假记录。
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM courier_leave WHERE unit_id = 102 AND worker_id = 303
+                  AND start_date = '2026-11-25' AND end_date = '2026-11-25' AND status = 'ACTIVE'
+                """).query(Integer.class).single());
+        // V41 删表后精确班次结构不再存在。
+        assertEquals(0, jdbc.sql("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema = DATABASE() AND table_name = 'shift_member'
+                """).query(Integer.class).single());
     }
 
     @Test
-    void upgradesExistingShiftMembersWithoutInventingAnOperator() {
+    void convertsLegacyLeaveWithoutInventingAnOperator() {
         assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM flyway_schema_history WHERE version = '4' AND success = 1
                 """).query(Integer.class).single(), "Expected V4 to migrate the existing shift members");
+        // 转换保全可追溯信息：原 updated_by 为空时不臆造操作人。
         assertEquals(1, jdbc.sql("""
-                SELECT COUNT(*) FROM shift_member WHERE shift_id = 402 AND worker_id = 303
-                AND duty_status = 'ON_LEAVE' AND version = 0 AND updated_by IS NULL
+                SELECT COUNT(*) FROM courier_leave WHERE worker_id = 303 AND status = 'ACTIVE'
+                  AND reason = '历史班次请假转换' AND created_by IS NULL
                 """).query(Integer.class).single());
         assertEquals("legacy-dispatcher", jdbc.sql("SELECT login_name FROM employee_account WHERE id = 501")
                 .query(String.class).single());
         assertEquals(1, jdbc.sql("""
-                SELECT COUNT(*) FROM duty_shift WHERE id = 402 AND service_date = '2026-11-25'
-                AND starts_at = '2026-11-25 08:00:00' AND ends_at = '2026-11-25 12:00:00'
-                """).query(Integer.class).single());
-        assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM area_duty WHERE area_id = 201 AND updated_at = '2026-11-24 08:00:00'
+                """).query(Integer.class).single());
+        assertEquals(0, jdbc.sql("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema = DATABASE() AND table_name = 'duty_shift'
                 """).query(Integer.class).single());
     }
 
@@ -149,7 +163,7 @@ class StationQueryTests {
     }
 
     @Test
-    void shiftMatchesEntireBeijingBusinessDayAndExcludesAdjacentDays() {
+    void defaultOnDutySpansWholeBusinessDayWithoutShiftHours() {
         var zone = ZoneId.of(example.path("timeZone").stringValue());
         assertEquals(8, start.atZone(zone).getHour());
         var prevDayEnd = start.atZone(zone).minusDays(1).withHour(23).withMinute(59).withSecond(59).toInstant();
@@ -157,11 +171,12 @@ class StationQueryTests {
         var lateSameDay = start.atZone(zone).withHour(18).withMinute(5).toInstant();
         var nextDayStart = start.atZone(zone).plusDays(1).withHour(0).withMinute(0).toInstant();
 
-        assertEquals(0, station.onDutyWorkers(DISPATCHER, prevDayEnd, 1, 20).total());
-        assertEquals(2, station.onDutyWorkers(DISPATCHER, earlySameDay, 1, 20).total());
-        assertEquals(2, station.onDutyWorkers(DISPATCHER, start, 1, 20).total());
-        assertEquals(2, station.onDutyWorkers(DISPATCHER, lateSameDay, 1, 20).total());
-        assertEquals(0, station.onDutyWorkers(DISPATCHER, nextDayStart, 1, 20).total());
+        // 默认在岗按业务日判定，无精确班次小时边界；未请假时整日（含相邻日）均可用。
+        assertEquals(3, station.onDutyWorkers(DISPATCHER, prevDayEnd, 1, 20).total());
+        assertEquals(3, station.onDutyWorkers(DISPATCHER, earlySameDay, 1, 20).total());
+        assertEquals(3, station.onDutyWorkers(DISPATCHER, start, 1, 20).total());
+        assertEquals(3, station.onDutyWorkers(DISPATCHER, lateSameDay, 1, 20).total());
+        assertEquals(3, station.onDutyWorkers(DISPATCHER, nextDayStart, 1, 20).total());
     }
 
     @Test
@@ -182,19 +197,23 @@ class StationQueryTests {
         assertEquals("202", areas.items().getFirst().id());
 
         var workers = station.onDutyWorkers(DISPATCHER, start, 2, 1);
-        assertEquals(2, workers.total());
+        assertEquals(3, workers.total());
         assertEquals("302", workers.items().getFirst().id());
-        var empty = station.onDutyWorkers(DISPATCHER, start, 3, 1);
-        assertEquals(2, empty.total());
+        var empty = station.onDutyWorkers(DISPATCHER, start, 4, 1);
+        assertEquals(3, empty.total());
         assertEquals(List.of(), empty.items());
         assertThrows(IllegalArgumentException.class, () -> station.areas(DISPATCHER, 0, 20));
         assertThrows(IllegalArgumentException.class, () -> station.onDutyWorkers(DISPATCHER, start, 1, 101));
     }
 
     private int changeChenDutyStatus(String status) {
-        return jdbc.sql("""
-                UPDATE shift_member SET duty_status = :status WHERE shift_id = 401 AND worker_id = 301
-                """).param("status", status).update();
+        if ("ON_LEAVE".equals(status)) {
+            return jdbc.sql("""
+                    INSERT INTO courier_leave (unit_id, worker_id, start_date, end_date, status, created_at)
+                    VALUES (101, 301, '2026-11-25', '2026-11-25', 'ACTIVE', NOW(6))
+                    """).update();
+        }
+        return jdbc.sql("DELETE FROM courier_leave WHERE worker_id = 301").update();
     }
 
     private JsonNode responseJson(Object response) {

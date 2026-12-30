@@ -57,7 +57,7 @@ class TransferReceivingHttpTests {
             String inbound = expect(201, dispatcher.post("/staff/inbound-batches", manifest("CONTRACT-HOME",
                     List.of(Map.of("waybillNo", waybill, "street", "江岸配送街", "community", "西区直派小区"))),
                     dispatcher.csrf())).path("id").asText();
-            DraftPlanHttpTests.confirmHome(jdbc, waybill);
+            InboundBatchTests.confirmHome(jdbc, waybill);
             String receipts = "/staff/inbound-batches/" + inbound + "/receipts";
             var scan = Map.of("waybillNo", waybill);
             var received = concurrentReplay(operator, receipts, scan, "contract-scan", 201);
@@ -94,7 +94,7 @@ class TransferReceivingHttpTests {
             String inbound2 = expect(201, dispatcher.post("/staff/inbound-batches", manifest("CONTRACT-HOME2",
                     List.of(Map.of("waybillNo", homeOnlyWaybill, "street", "江岸配送街", "community", "西区直派小区"))),
                     dispatcher.csrf())).path("id").asText();
-            DraftPlanHttpTests.confirmHome(jdbc, homeOnlyWaybill);
+            InboundBatchTests.confirmHome(jdbc, homeOnlyWaybill);
             jdbc.sql("UPDATE parcel SET preference_home_only=TRUE WHERE waybill_no=:w")
                     .param("w", homeOnlyWaybill).update();
             expect(201, operator.post("/staff/inbound-batches/" + inbound2 + "/receipts",
@@ -156,7 +156,7 @@ class TransferReceivingHttpTests {
                 assertEquals("20", value("SELECT COUNT(*) FROM custody_handover WHERE from_kind='NETWORK' AND to_kind='NETWORK'"));
                 assertEquals("NETWORK", value("SELECT holder_kind FROM parcel WHERE waybill_no='" + waybill(21) + "'"));
                 assertEquals("NETWORK", value("SELECT holder_kind FROM parcel WHERE id=" + direct));
-                assertEquals("ACTIVE", value("SELECT status FROM parcel_authorization WHERE parcel_id=" + direct));
+                assertEquals("1", value("SELECT COUNT(*) FROM parcel WHERE id=" + direct + " AND assigned_worker_id IS NOT NULL"));
 
                 var lines = new ArrayList<Map<String, String>>();
                 IntStream.rangeClosed(1, 18).forEach(i -> lines.add(line("RECEIVE", waybill(i))));
@@ -293,30 +293,13 @@ class TransferReceivingHttpTests {
     }
 
     private void authorizeDirectPickup(String network, String inbound, String parcel) {
+        // 新模型：上门件直接记现任负责人（assigned_worker_id），不再走草案/班次/上门授权链。
         jdbc.sql("""
-                INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
-                VALUES (:network, CURRENT_DATE(), 'PS02-SEED', NOW(6)-INTERVAL 1 HOUR, NOW(6)+INTERVAL 1 HOUR)
-                """).param("network", network).update();
-        jdbc.sql("""
-                INSERT INTO delivery_plan (network_id, shift_id, inbound_batch_id, created_by, created_at,
-                                           evaluated_at, status)
-                SELECT a.unit_id, s.id, :inbound, a.id, NOW(6), NOW(6), 'PUBLISHED'
-                FROM employee_account a JOIN duty_shift s ON s.unit_id=a.unit_id AND s.code='PS02-SEED'
-                WHERE a.login_name='dispatcher-zhou'
-                """).param("inbound", inbound).update();
-        jdbc.sql("""
-                INSERT INTO plan_release (plan_id, release_no, plan_version, published_by, published_at)
-                SELECT id, 1, 0, created_by, NOW(6) FROM delivery_plan WHERE inbound_batch_id=:inbound
-                """).param("inbound", inbound).update();
-        jdbc.sql("""
-                INSERT INTO parcel_authorization (parcel_id, kind, status, unit_id, authorized_worker_id,
-                                                  shift_id, release_id, valid_until)
-                SELECT :parcel, 'HOME_PICKUP', 'ACTIVE', p.network_id, w.id, p.shift_id, r.id, NOW(6)+INTERVAL 1 HOUR
-                FROM plan_release r JOIN delivery_plan p ON p.id=r.plan_id
-                JOIN worker_profile w ON w.unit_id=p.network_id AND w.worker_no='courier-chen'
-                WHERE p.inbound_batch_id=:inbound
-                """).param("inbound", inbound).param("parcel", parcel).update();
-        assertEquals("ACTIVE", value("SELECT status FROM parcel_authorization WHERE parcel_id=" + parcel));
+                UPDATE parcel p JOIN worker_profile w ON w.unit_id = p.network_id AND w.worker_no = 'courier-chen'
+                SET p.assigned_worker_id = w.id
+                WHERE p.id = :parcel
+                """).param("parcel", parcel).update();
+        assertEquals("1", value("SELECT COUNT(*) FROM parcel WHERE id=" + parcel + " AND assigned_worker_id IS NOT NULL"));
     }
 
     private String approval(String network, String parcel) {

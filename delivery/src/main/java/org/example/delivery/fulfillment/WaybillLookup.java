@@ -33,8 +33,7 @@ class WaybillLookup {
             FROM parcel p
             LEFT JOIN inbound_receipt r ON r.active_parcel_id = p.id
             LEFT JOIN inbound_batch b ON b.id = r.batch_id AND b.network_id = p.network_id
-            LEFT JOIN parcel_authorization pa ON pa.parcel_id = p.id AND pa.kind = 'HOME_PICKUP' AND pa.status <> 'REVOKED'
-            LEFT JOIN worker_profile aw ON aw.id = pa.authorized_worker_id AND aw.unit_id = p.network_id
+            LEFT JOIN worker_profile aw ON aw.id = p.assigned_worker_id AND aw.unit_id = p.network_id
             """ + HOLDER_JOINS + " WHERE p.network_id = :unit ";
     private static final String READY = """
             p.stage = 'AT_PICKUP_STATION' AND EXISTS (
@@ -70,9 +69,12 @@ class WaybillLookup {
             SELECT p.id, p.waybill_no, p.version AS parcel_version, p.address_area_id, p.address_area_name,
                    p.pending_area_reason, p.stage, r.received_at, b.id AS batch_id, b.source_batch_no,
                    p.recipient_name, p.recipient_phone,
-                   pa.authorized_worker_id AS assignee_worker_id, aw.display_name AS assignee_worker_name,
-                   pa.status AS assignee_auth_status, pa.version AS assignee_auth_version,
-                   pa.earliest_pickup_date,
+                   p.assigned_worker_id AS assignee_worker_id, aw.display_name AS assignee_worker_name,
+                   EXISTS (
+                       SELECT 1 FROM courier_leave l
+                       WHERE l.worker_id = p.assigned_worker_id AND l.status = 'ACTIVE'
+                         AND l.start_date <= CURDATE() AND l.end_date >= CURDATE()
+                   ) AS assignee_on_leave,
             """ + DISPLAY_STATE + " AS display_state, " + HOLDER + ", " + ParcelReadFields.ADDRESS;
     private static final String EVENT_SCOPE = """
             (e.actor_unit_id = p.network_id OR EXISTS (
@@ -181,16 +183,16 @@ class WaybillLookup {
             params.put("area", area);
         }
         if (assigneeWorkerId != null) {
-            filter.append(" AND pa.authorized_worker_id = :assigneeWorkerId");
+            filter.append(" AND p.assigned_worker_id = :assigneeWorkerId");
             params.put("assigneeWorkerId", assigneeWorkerId);
         }
         if (onLeaveUncollected) {
             filter.append("""
-                     AND pa.status = 'ACTIVE' AND p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK'
+                     AND p.assigned_worker_id IS NOT NULL AND p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK'
                      AND EXISTS (
-                         SELECT 1 FROM shift_member sm JOIN duty_shift ds ON ds.id = sm.shift_id
-                         WHERE ds.unit_id = p.network_id AND ds.service_date = :leaveDay
-                           AND sm.worker_id = pa.authorized_worker_id AND sm.duty_status = 'ON_LEAVE'
+                         SELECT 1 FROM courier_leave l
+                         WHERE l.worker_id = p.assigned_worker_id AND l.status = 'ACTIVE'
+                           AND l.start_date <= :leaveDay AND l.end_date >= :leaveDay
                      )
                     """);
             params.put("leaveDay", BeijingTime.today());
@@ -244,14 +246,13 @@ class WaybillLookup {
                         timestamp(row, "occurred_at"))).list();
         long onLeaveUncollected = jdbc.sql("""
                 SELECT COUNT(*)
-                FROM parcel_authorization pa
-                JOIN parcel p ON p.id = pa.parcel_id AND p.network_id = pa.unit_id
-                WHERE pa.unit_id = :unit AND pa.kind = 'HOME_PICKUP' AND pa.status = 'ACTIVE'
+                FROM parcel p
+                WHERE p.network_id = :unit AND p.assigned_worker_id IS NOT NULL
                   AND p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK' AND p.holder_unit_id = :unit
                   AND EXISTS (
-                      SELECT 1 FROM shift_member sm JOIN duty_shift ds ON ds.id = sm.shift_id
-                      WHERE ds.unit_id = :unit AND ds.service_date = :day
-                        AND sm.worker_id = pa.authorized_worker_id AND sm.duty_status = 'ON_LEAVE'
+                      SELECT 1 FROM courier_leave l
+                      WHERE l.worker_id = p.assigned_worker_id AND l.status = 'ACTIVE'
+                        AND l.start_date <= :day AND l.end_date >= :day
                   )
                 """).param("unit", employee.unitId()).param("day", date).query(Long.class).single();
         return new Overview(BeijingTime.fromDatabase(asOf), date, current, today, queue, onLeaveUncollected);
@@ -301,11 +302,8 @@ class WaybillLookup {
         String area = row.getString("address_area_id");
         String reason = row.getString("pending_area_reason");
         String assigneeId = row.getString("assignee_worker_id");
-        LocalDate earliest = row.getObject("earliest_pickup_date", LocalDate.class);
         Assignee assignee = assigneeId == null ? null : new Assignee(
-                assigneeId, row.getString("assignee_worker_name"),
-                row.getString("assignee_auth_status"), row.getString("assignee_auth_version"),
-                earliest == null ? null : earliest.toString());
+                assigneeId, row.getString("assignee_worker_name"), row.getBoolean("assignee_on_leave"));
         return new Parcel(row.getLong("id"), row.getString("waybill_no"), row.getLong("parcel_version"),
                 row.getString("stage"),
                 received == null ? null : BeijingTime.fromDatabase(received),
@@ -348,8 +346,7 @@ class WaybillLookup {
     record WorkItem(String waybillNo, DisplayState displayState, Holder holder, String lastEventType,
                     OffsetDateTime lastEventAt) {}
     record Holder(String kind, String name) {}
-    record Assignee(String workerId, String workerName, String authorizationStatus, String authorizationVersion,
-                    String earliestPickupDate) {}
+    record Assignee(String workerId, String workerName, boolean onLeave) {}
     enum Status { EXPECTED, PENDING_AREA, RECEIVED, QUARANTINED, RETURNED_UPSTREAM, DAMAGED_CLOSED }
     private record Parcel(long id, String waybillNo, long parcelVersion, String stage, OffsetDateTime firstReceivedAt,
                           Batch receivedBatch, ReceiptArea area, PendingReason pendingAreaReason, String recipientName,
