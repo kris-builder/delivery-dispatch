@@ -163,6 +163,7 @@ B4 后端（受阻仍手持/回库分流/两岗问题处理）：
 - `node scripts/sync-doc-toc.mjs --check`：All doc TOC line numbers are in sync。
 - `git diff --check`／`git diff --cached --check`：通过（仅 LF→CRLF 警告，无空白错误）。
 - **CI 第三 job 本地预演 `demo.ps1 -Action Smoke`：exit 0**（隔离项目构建四服务演示栈＋新模型 showcase 种子＋收件人 OTP/登录/查件/本人签收/业务联系方式，冒烟通过后自动清理容器/网络/卷/镜像标签，日志 `logs-smoke-b6.log`）。
+- **PR #57 CI 首轮 Backend 抖动修复**：`GovernanceTests.boundedExecutorsApplyTheirOwnRejectionPolicyAndRestoreMdc` 在 CI（Linux 较慢调度）因前序测试异步任务未排空、池非空闲致 `limit=max+capacity` 超计触发 RejectedExecution（本地 Windows 绿）。与 B6 业务无关的测试隔离缺陷。修复：每个池计算上限前先轮询等待 activeCount=0 且队列空（10s 超时）。本地定向连跑 3 次 3/3 绿。
 - E2E 浏览器回归（station-return/refinement-abc/pickup-station/live-batch/offlineQueue）：见下「E2E 实跑证据」。
 
 ## E2E 实跑证据

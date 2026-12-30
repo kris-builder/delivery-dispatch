@@ -169,6 +169,14 @@ class GovernanceTests {
     void boundedExecutorsApplyTheirOwnRejectionPolicyAndRestoreMdc() throws Exception {
         for (String name : List.of("batchInboundExecutor", "externalWebhookExecutor", "crossLanguageExecutor")) {
             var pool = pools.get(name);
+            // 等待前序测试的异步任务排空，确保池空闲后再按 max+capacity 计算可提交上限。
+            // CI 调度较慢时残留任务会占用线程/队列，使 limit 超计触发 RejectedExecution（测试隔离）。
+            long idleDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while ((pool.getActiveCount() > 0 || !pool.getQueue().isEmpty()) && System.nanoTime() < idleDeadline) {
+                Thread.sleep(20);
+            }
+            assertEquals(0, pool.getActiveCount(), name + " 应在空闲状态开始");
+            assertTrue(pool.getQueue().isEmpty(), name + " 队列应已排空");
             int capacity = pool.getQueue().remainingCapacity();
             int limit = pool.getMaximumPoolSize() + capacity;
             var release = new CountDownLatch(1);
