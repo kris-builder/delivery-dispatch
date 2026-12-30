@@ -33,3 +33,8 @@
 
 - 更新 PROJECT、ROADMAP、MODULES、README、STATE 与相关 station/pickup-station/fulfillment Spec：确认可取替代上架备货产品名，改上门顾客诉求退役但历史记录保留，删除 GEO 查询/围栏现行契约，V24 历史坐标保留；不得触发新增寻址/ETA。
 - ENGINEERING/ARCHITECTURE/DATABASE 同步接口权限、轻协作/保管不变量和历史字段边界；维护顶部行号目录。GEO 仅作为历史能力、地址规则保持。
+
+## C2 独立 Review 补充回归
+
+- 对历史 HOME 诉求不再阻碍分配的回归，补充反向用例：同一真实库测试夹具中，既存 `HOME_DELIVERY_REQUESTED` 仍为 OPEN 时可见于待分配；增加真实类型 `INTERCEPT_REFUND` 的 OPEN 异常后，列表不再包含该票，列表总数及概览待分配数各减一；仅测试夹具模拟解决拦截后，原票和原统计恢复。生产过滤/状态逻辑未改。
+- 重新编译全部 61 测试源，原定向非 Docker Java 测试 10/10 通过，Maven 退出 0。新增 MySQL 断言编译通过但未实际执行，待批次真实库验收。
