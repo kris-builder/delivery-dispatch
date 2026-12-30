@@ -8,14 +8,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [vue()],
-    build: {
-      rolldownOptions: {
-        input: {
-          main: fileURLToPath(new URL('./index.html', import.meta.url)),
-          recipient: fileURLToPath(new URL('./recipient.html', import.meta.url)),
-        },
-      },
-    },
+    appType: 'mpa',
     server: {
       host: '127.0.0.1',
       port: 5173,

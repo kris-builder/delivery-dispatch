@@ -20,12 +20,13 @@
 | --- | --- | --- |
 | 网点与运力 `station` | [0001 片区责任与出勤管理](station/0001-station-areas-and-capacity.md) | V39 请假与当日替班模型（替代旧班次表），基线 V42。 |
 | 包裹履约 `fulfillment` | [0001 扫码入站、自动分区与查件](fulfillment/0001-inbound-scan-and-area-matching.md) · [0002 异常跟进与返站核实](fulfillment/0002-exception-ownership-and-recovery.md) · [0003 显式状态机、多品牌与在途拦截](fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md) | 现行入站/隔离/作废/自动分配、异常问题件、FSM 与拦截 Webhook 均已落地。 |
-| 账号与身份 `identity` | [0001 网点与驿站员工权限](identity/0001-station-accounts-and-access.md) · [0002 收件人账号与登录](identity/0002-recipient-accounts-and-access.md) | 验网点岗位、站长与收件人各自的单位或运单权限。 |
-| 下属驿站 `pickup-station` | [0001 分拨交接、对账与自取](pickup-station/0001-transfer-and-receiving.md) | 网点直送驿站单交接（ADR-050），验实际发出、批签、拒收回交、备货与取件码核销。 |
+| 账号与身份 `identity` | [0001 网点与驿站员工权限](identity/0001-station-accounts-and-access.md) | 验网点岗位和合作驿站各自的单位与资源权限。 |
+| 下属驿站 `pickup-station` | [0001 分拨交接、对账与自取](pickup-station/0001-transfer-and-receiving.md) | 网点直送驿站单交接（ADR-050），验实际发出、批签、拒收回交、确认可取与取件码/人工核验核销。 |
 | 配送员工作台 `courier` | [0001 配送员领件、派送与扫码回库](courier/0001-trip-delivery-workbench.md) | 由在岗负责人扫码领取，按实际交接处理签收、受阻与本人扫码一次回库。 |
-| 收件人服务 `tracking` | [0001 收件人查件与通知演示](tracking/0001-recipient-parcel-tracking.md) | 保留收件人查件、取件码、当前保管方业务联系与签收凭证。 |
 
 ## 已归档与已移除 Spec
+
+- **独立收件人端与身份（ADR-051 已移除）**：历史原文标记退役，见 [identity/0002](identity/0002-recipient-accounts-and-access.md) 与 [tracking/0001](tracking/0001-recipient-parcel-tracking.md)。现行员工运单追溯、凭证和核销仍按 `fulfillment`、`pickup-station` 契约。
 
 - **配送计划 `planning`（V41 已移除）**：历史 Spec 已归档至 [.archive/specs/planning/0001-area-pickup-plan.md](../../.archive/specs/planning/0001-area-pickup-plan.md) 与 [.archive/specs/planning/0002-release-home-pickup-authorizations.md](../../.archive/specs/planning/0002-release-home-pickup-authorizations.md)。现行上门件按片区负责人、请假和替班分配，调度可逐票改派。
 - **收件人 AI 客服 `tracking/0002`（ADR-049 已移除）**：已归档至 [.archive/specs/tracking/0002-recipient-ai-support.md](../../.archive/specs/tracking/0002-recipient-ai-support.md)。

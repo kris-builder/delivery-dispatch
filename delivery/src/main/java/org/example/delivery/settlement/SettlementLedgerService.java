@@ -55,31 +55,6 @@ public class SettlementLedgerService {
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
-    public Entry accrueDeliveryFee(EmployeePrincipal employee, String waybill, BigDecimal amount, String key) {
-        long network = dispatcher(employee);
-        BigDecimal fee = amount == null ? defaultFee : positive(amount);
-        return locked(waybill, () -> {
-            var receipt = reserve(employee, "SETTLEMENT_ACCRUE", key, new AccrualRequest(waybill, amount));
-            long parcel = lockParcel(network, waybill);
-            var fact = jdbc.sql(DELIVERY_SOURCE + " AND p.id = :parcel AND p.stage = 'DELIVERED'")
-                    .param("network", network).param("parcel", parcel).query(Fact.class).optional()
-                    .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT",
-                            "包裹没有可结算的配送员妥投记录。"));
-            return complete(receipt, () -> paid(network, fact).orElseGet(() -> {
-                var day = fact.completedAt().toLocalDate();
-                var entry = append(network, parcel, waybill, fact.fromWorkerId(), "DELIVERY_FEE", fee, day,
-                        null, fact.eventId(), employee.accountId(), null);
-                jdbc.sql("""
-                        UPDATE settlement_reconcile_diff SET status = 'IGNORED', resolved_at = :now
-                        WHERE network_id = :network AND business_date = :day AND waybill_no = :waybill
-                          AND diff_type = 'MISSING_DELIVERY_FEE' AND status = 'OPEN'
-                        """).param("network", network).param("day", day).param("waybill", waybill)
-                        .param("now", BeijingTime.now()).update();
-                return entry;
-            }));
-        });
-    }
-
     public void accrueDeliveredParcel(long network, long parcelId, String waybill) {
         locked(waybill, () -> {
             var found = jdbc.sql("SELECT id FROM parcel WHERE network_id=:network AND waybill_no=:waybill FOR UPDATE")
@@ -103,22 +78,7 @@ public class SettlementLedgerService {
         });
     }
 
-    public Entry recordPenalty(EmployeePrincipal employee, String waybill, long worker, BigDecimal amount,
-            String remark, String key) {
-        long network = dispatcher(employee);
-        BigDecimal deduction = positive(amount).negate();
-        if (remark != null && remark.codePointCount(0, remark.length()) > 255) {
-            throw invalid();
-        }
-        return locked(waybill, () -> {
-            var receipt = reserve(employee, "SETTLEMENT_PENALTY", key, new PenaltyRequest(waybill, worker, deduction, remark));
-            long parcel = lockParcel(network, waybill);
-            requireWorker(network, worker);
-            return complete(receipt, () -> append(network, parcel, waybill, worker, "PENALTY_DEDUCTION", deduction,
-                    BeijingTime.now().toLocalDate(), null, null, employee.accountId(), remark));
-        });
-    }
-
+    // Legacy correction only: new discretionary penalty debits are not accepted.
     public Entry approveAppealReversal(EmployeePrincipal employee, long penaltyLedgerId, String key) {
         long network = dispatcher(employee);
         var penalty = jdbc.sql("""
@@ -149,9 +109,6 @@ public class SettlementLedgerService {
         operations.completeOperation(receipt.id(), entry, BeijingTime.now());
         return entry;
     }
-
-    private record AccrualRequest(String waybillNo, BigDecimal amount) {}
-    private record PenaltyRequest(String waybillNo, long workerId, BigDecimal amount, String remark) {}
 
     <T> T locked(String waybill, Supplier<T> operation) {
         if (waybill == null || waybill.isBlank() || waybill.codePointCount(0, waybill.length()) > 64) {

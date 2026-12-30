@@ -33,23 +33,30 @@ function Submit-Api($Session, [string]$Path, [hashtable]$Body, [string]$Operatio
         -Body ([Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress)))
 }
 
-# 先通过 demo.ps1 装载合成运单。
+# 只读查看 demo.ps1 合成运单已有派费；旧演示卷可能存在历史人工入账或对账补记，不验证当前默认费率。
 $dispatcher = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-$courier = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
 $dispatcherInfo = Submit-Api $dispatcher '/employee-auth/login' @{ loginName = 'dispatcher-zhou'; password = $DemoPassword }
-$courierInfo = Submit-Api $courier '/employee-auth/login' @{ loginName = 'courier-chen'; password = $DemoPassword }
-if ($dispatcherInfo.mustChangePassword -or $courierInfo.mustChangePassword -or !$courierInfo.workerId -or
-    $dispatcherInfo.unitId -ne $courierInfo.unitId) {
-    throw '请先启动演示配置并装载演示运单，确认调度员与配送员属于同一网点。'
+if ($dispatcherInfo.mustChangePassword -or !$dispatcherInfo.unitId) {
+    throw '请先启动演示配置并装载演示运单。'
 }
 
-$fee = Submit-Api $dispatcher '/staff/settlement/accrue' @{ waybillNo = '000726080001'; amount = '2.40' } 'showcase-ledger-fee-001'
-$penalty = Submit-Api $dispatcher '/staff/settlement/penalties' @{
-    waybillNo = '000726080007'
-    workerId = $courierInfo.workerId
-    amount = '3.00'
-    remark = '合成扣减与申诉冲正样例'
-} 'showcase-ledger-penalty-007'
-$reversal = Submit-Api $dispatcher "/staff/settlement/appeals/$($penalty.id)/approve" @{} 'showcase-ledger-reversal-007'
-
-@($fee, $penalty, $reversal) | Select-Object waybillNo, bizType, businessDate, amount, currency, id, refLedgerId
+$waybill = '000726080001'
+$fees = @()
+for ($attempt = 0; $attempt -lt 10; $attempt++) {
+    $ledger = Invoke-RestMethod "$api/staff/settlement/ledger?waybillNo=$waybill" -WebSession $dispatcher -NoProxy -TimeoutSec 15
+    $fees = @($ledger.items | Where-Object bizType -in 'DELIVERY_FEE', 'RECONCILE_COMPENSATION')
+    if ($fees.Count -gt 0) { break }
+    Start-Sleep -Seconds 1
+}
+if ($fees.Count -ne 1) {
+    throw "未查到唯一派费流水（运单 $waybill）。请检查实际妥投事件与 Outbox；若是已结束业务日的漏账，在工作台执行对账补记。"
+}
+$fees | Select-Object waybillNo, bizType, businessDate, amount, currency, id, sourceEventId, operatorAccountId, @{
+    Name = 'recordType'
+    Expression = {
+        if ($_.bizType -eq 'RECONCILE_COMPENSATION') { '既有对账补记（历史费用）' }
+        elseif ($_.operatorAccountId) { '历史人工入账（既有金额）' }
+        elseif ($_.sourceEventId) { '事件关联派费（未核验是否为当前默认费率）' }
+        else { '既有派费（未核验来源或默认费率）' }
+    }
+}

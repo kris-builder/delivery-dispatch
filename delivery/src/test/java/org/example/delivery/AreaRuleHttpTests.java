@@ -58,11 +58,13 @@ class AreaRuleHttpTests {
         properties.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
     }
 
+    @Autowired
+    @org.springframework.beans.factory.annotation.Qualifier("requestMappingHandlerMapping")
+    org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping mappings;
     @Autowired ReadCache cache;
     @Autowired StringRedisTemplate redis;
     @Autowired DistributedLockService locks;
     private static final String RULES = "/staff/area-rules";
-    private static final String GRID_RULES = "/staff/area-grid-rules";
 
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
@@ -81,37 +83,18 @@ class AreaRuleHttpTests {
     }
 
     @Test
-    void nearestAndFenceUseNetworkScopedPickupPoints() throws Exception {
-        try (var dispatcher = new AuthHttpClient(port); var foreign = new AuthHttpClient(port)) {
-            long unit = expect(200, dispatcher.login("dispatcher-zhou", UPDATED)).path("unitId").asLong();
-            expect(200, foreign.login("dispatcher-other", UPDATED));
-            String area = areaId(dispatcher, 0);
-            long near = insertLocatedStation(unit, area, "GEO-NEAR", 114.3005);
-            long far = insertLocatedStation(unit, area, "GEO-FAR", 114.305);
-            String coordinates = "longitude=114.3&latitude=30.6";
-            String path = "/staff/pickup-points";
-            var nearest = expect(200, dispatcher.get(path + "/nearest?" + coordinates + "&radiusMeters=1000")).path("items");
-            assertEquals(Long.toString(near), nearest.get(0).path("pickupPointId").asText());
-            assertEquals(Long.toString(far), nearest.get(1).path("pickupPointId").asText());
-            assertTrue(nearest.get(0).path("distanceMeters").asDouble() < nearest.get(1).path("distanceMeters").asDouble());
-            assertTrue(expect(200, dispatcher.get(path + "/" + near + "/fence-check?" + coordinates)).path("inside").asBoolean());
-            assertEquals(false, expect(200, dispatcher.get(path + "/" + far + "/fence-check?" + coordinates)).path("inside").asBoolean());
-            expect(404, foreign.get(path + "/" + near + "/fence-check?" + coordinates));
-            String commandStats = REDIS.execInContainer("redis-cli", "INFO", "commandstats").getStdout();
-            assertTrue(commandStats.contains("cmdstat_geosearch:calls=1,"), commandStats);
-            assertTrue(commandStats.contains("cmdstat_geodist:calls=2,"), commandStats);
-            String nearestPath = path + "/nearest?" + coordinates + "&radiusMeters=1000";
-            var docker = org.testcontainers.DockerClientFactory.instance().client();
-            docker.pauseContainerCmd(REDIS.getContainerId()).exec();
-            try {
-                var degraded = expect(200, dispatcher.get(nearestPath)).path("items");
-                assertEquals(Long.toString(near), degraded.get(0).path("pickupPointId").asText());
-                assertEquals(nearest.get(0).path("distanceMeters").asDouble(),
-                        degraded.get(0).path("distanceMeters").asDouble(), 2);
-                expect(200, dispatcher.get(RULES));
-            } finally {
-                docker.unpauseContainerCmd(REDIS.getContainerId()).exec();
-            }
+    void obsoleteRoutingRoutesAreUnmappedAndGridRouteIsDenied() throws Exception {
+        var paths = mappings.getHandlerMethods().keySet().stream()
+                .flatMap(info -> info.getPatternValues().stream()).toList();
+        assertTrue(paths.contains("/api/v1" + RULES), "The MVC mapping must include the current area-rule controller");
+        assertTrue(paths.stream().noneMatch(path -> path.startsWith("/api/v1/staff/pickup-points")));
+        assertTrue(paths.stream().noneMatch(path -> path.startsWith("/api/v1/staff/area-grid-rules")));
+        try (var dispatcher = new AuthHttpClient(port)) {
+            expect(200, dispatcher.login("dispatcher-zhou", UPDATED));
+            // An unmapped staff route reaches the default error redispatch, which security denies.
+            assertEquals("FORBIDDEN", expect(403, dispatcher.get("/staff/area-grid-rules")).path("code").asText());
+            assertNotEquals(200, dispatcher.get("/staff/pickup-points/nearest?longitude=114.3&latitude=30.6&radiusMeters=1000").statusCode());
+            assertNotEquals(200, dispatcher.get("/staff/pickup-points/1/fence-check?longitude=114.3&latitude=30.6").statusCode());
         }
     }
 
@@ -127,21 +110,6 @@ class AreaRuleHttpTests {
             assertTrue(ttl != null && ttl > 0 && ttl <= 12);
             assertTrue(redis.getExpire(key, TimeUnit.SECONDS) <= ttl);
         }
-    }
-
-    private long insertLocatedStation(long unit, String area, String code, double longitude) {
-        jdbc.sql("""
-                INSERT INTO org_unit (kind, code, name, timezone, parent_id)
-                VALUES ('PICKUP_STATION', :code, :code, 'Asia/Shanghai', :unit)
-                """).param("code", code).param("unit", unit).update();
-        var key = new org.springframework.jdbc.support.GeneratedKeyHolder();
-        jdbc.sql("""
-                INSERT INTO pickup_point (network_id, site_unit_id, area_id, kind, name, address, longitude, latitude)
-                VALUES (:unit, (SELECT id FROM org_unit WHERE code = :code), :area, 'PICKUP_STATION', :code, '合成地址',
-                        :longitude, 30.6)
-                """).param("unit", unit).param("area", area).param("code", code).param("longitude", longitude)
-                .update(key, "id");
-        return key.getKey().longValue();
     }
 
     @Test
@@ -238,101 +206,81 @@ class AreaRuleHttpTests {
     }
 
     @Test
-    void normalizesAddressesAndOnlyUsesUnambiguousStreetFallback() throws Exception {
+    void normalizesOnlyWhitespaceAndPreservesPhasesBuildingsAndConflicts() throws Exception {
         try (var dispatcher = InboundBatchTests.login(port, "dispatcher-zhou")) {
             long network = expect(200, dispatcher.get("/auth/session")).path("unitId").asLong();
             String east = areaId(dispatcher, 0);
             String west = areaId(dispatcher, 1);
             String street = "自动 分堆路";
-            String first = expect(201, dispatcher.post(RULES,
-                    Map.of("street", street, "community", "海棠小区三期", "areaId", east),
-                    dispatcher.csrf())).path("id").asText();
+            expect(201, dispatcher.post(RULES,
+                    Map.of("street", street, "community", "海棠小区三期", "areaId", east), dispatcher.csrf()));
             var eastMatch = new Match(new Area(Long.parseLong(east), "东片区"), null);
             var westMatch = new Match(new Area(Long.parseLong(west), "西片区"), null);
-            assertEquals(eastMatch, matcher.match(network, "自动分堆路", "未登记小区"));
-            expect(201, dispatcher.post(RULES,
-                    Map.of("street", street, "community", "梧桐", "areaId", west), dispatcher.csrf()));
-            assertEquals(eastMatch, matcher.match(network, "自动　分堆路", "海 棠2期小区"));
             assertEquals(PendingReason.NO_EFFECTIVE_RULE, matcher.match(network, "自动分堆路", "未登记小区").pendingReason());
-            expect(200, dispatcher.patch(RULES + "/" + first, Map.of("areaId", east, "active", false), dispatcher.csrf()));
-            assertEquals(westMatch, matcher.match(network, "自动分堆路", "未登记小区"));
+            assertEquals(eastMatch, matcher.match(network, "自动　分堆路", "海 棠小区三期"));
+            assertEquals(PendingReason.NO_EFFECTIVE_RULE, matcher.match(network, "自动分堆路", "海棠小区二期").pendingReason());
+            assertEquals(PendingReason.NO_EFFECTIVE_RULE, matcher.match(network, "分堆路", "海棠小区三期").pendingReason());
+            expect(201, dispatcher.post(RULES,
+                    Map.of("street", street, "community", "海棠小区二期", "areaId", west), dispatcher.csrf()));
+            assertEquals(westMatch, matcher.match(network, "自动分堆路", "海棠小区二期"));
+            expect(201, dispatcher.post(RULES,
+                    Map.of("street", street, "community", "龙华大厦2栋", "areaId", west), dispatcher.csrf()));
+            assertEquals(westMatch, matcher.match(network, "自动分堆路", "龙华大厦2栋"));
+            assertEquals(PendingReason.NO_EFFECTIVE_RULE, matcher.match(network, "自动分堆路", "龙华大厦1栋").pendingReason());
+            expect(201, dispatcher.post(RULES,
+                    Map.of("street", "自动分堆路", "community", "海 棠小区三期", "areaId", west), dispatcher.csrf()));
+            assertEquals(new Match(null, PendingReason.MATCH_UNCONFIRMED),
+                    matcher.match(network, "自动分堆路", "海棠小区三期"));
         }
     }
 
     @Test
-    void gridRulesUseFullCodeBeforeTailAndBrandSpecificBeforeGeneric() throws Exception {
+    void scansByExactAddressAndLeavesMissingOrUnknownAddressesForManualAssignment() throws Exception {
         try (var dispatcher = InboundBatchTests.login(port, "dispatcher-zhou");
-             var operator = InboundBatchTests.login(port, "operator-xu");
-             var foreign = InboundBatchTests.login(port, "dispatcher-other")) {
+             var operator = InboundBatchTests.login(port, "operator-xu")) {
+            var session = expect(200, dispatcher.get("/auth/session"));
             String east = areaId(dispatcher, 0);
             String west = areaId(dispatcher, 1);
-            String foreignArea = areaId(foreign, 0);
-            Map<String, String> genericTail = Map.of("gridCode", "03", "areaId", west);
-            expect(403, operator.get(GRID_RULES));
-            expect(403, dispatcher.post(GRID_RULES, genericTail, null));
-            expect(400, dispatcher.post(GRID_RULES, Map.of("gridCode", "03", "areaId", foreignArea), dispatcher.csrf()));
-            expect(201, dispatcher.post(GRID_RULES, genericTail, dispatcher.csrf()));
-            expect(409, dispatcher.post(GRID_RULES, genericTail, dispatcher.csrf()));
-            expect(201, dispatcher.post(GRID_RULES, Map.of("brandCode", "sf", "gridCode", "03", "areaId", east), dispatcher.csrf()));
-            var full = expect(201, dispatcher.post(GRID_RULES,
-                    Map.of("gridCode", "755A-012-03", "areaId", west), dispatcher.csrf()));
-            String fullPath = GRID_RULES + "/" + full.path("id").asText();
-            assertEquals(3, expect(200, dispatcher.get(GRID_RULES)).path("total").asInt());
-            assertEquals(0, expect(200, foreign.get(GRID_RULES)).path("total").asInt());
-            expect(404, foreign.get(fullPath));
-            expect(404, foreign.patch(fullPath, Map.of("active", false), foreign.csrf()));
-            assertEquals(west, expect(200, dispatcher.get(fullPath)).path("areaId").asText());
-            expect(201, dispatcher.post(RULES,
-                    Map.of("street", "地址兜底路", "community", "海棠", "areaId", east), dispatcher.csrf()));
-
-            var manifest = InboundBatchTests.manifest("GRID-MATCH", List.of(
-                    Map.of("waybillNo", "GRID-EXACT", "brandCode", "SF", "street", "地址兜底路", "community", "海棠",
-                            "brandPayload", Map.of("routing", Map.of("threeSegmentCode", "755A-012-03"))),
-                    Map.of("waybillNo", "GRID-TAIL", "brandCode", "SF",
-                            "brandPayload", Map.of("routing", Map.of("threeSegmentCode", "027B-012-03"))),
-                    Map.of("waybillNo", "GRID-MISS", "brandCode", "SF", "street", "无匹配街", "community", "无匹配小区",
-                            "brandPayload", Map.of("routing", Map.of("threeSegmentCode", "755A-012-99"))),
-                    Map.of("waybillNo", "GRID-GENERIC", "brandCode", "ZTO",
-                            "brandPayload", Map.of("routingSegments", List.of("027B", "012", "03"))),
-                    Map.of("waybillNo", "GRID-ADDRESS", "brandCode", "SF", "street", "地址兜底路", "community", "海 棠2期",
-                            "brandPayload", Map.of("routing", Map.of("threeSegmentCode", "755A-012-99"))),
-                    Map.of("waybillNo", "GRID-DISABLED", "brandCode", "SF",
-                            "brandPayload", Map.of("routing", Map.of("threeSegmentCode", "755A-012-03")))));
+            expect(201, dispatcher.post(RULES, Map.of("street", "门牌规则路", "community", "海棠小区2期",
+                    "areaId", east), dispatcher.csrf()));
+            jdbc.sql("""
+                    INSERT INTO area_grid_rule (network_id, brand_code, grid_code, area_id, updated_by)
+                    VALUES (:unit, 'SF', '755A-012-03', :area, :actor)
+                    """).param("unit", session.path("unitId").asLong()).param("area", west)
+                    .param("actor", session.path("employeeId").asLong()).update();
+            var legacyPayload = Map.of("routing", Map.of("threeSegmentCode", "755A-012-03"));
+            var manifest = InboundBatchTests.manifest("ADDRESS-ONLY", List.of(
+                    Map.of("waybillNo", "ADDR-EXACT", "brandCode", "SF", "street", "门牌规则路",
+                            "community", "海棠小区2期", "brandPayload", legacyPayload),
+                    Map.of("waybillNo", "ADDR-MISSING", "brandCode", "SF", "brandPayload", legacyPayload),
+                    Map.of("waybillNo", "ADDR-UNKNOWN", "street", "门牌规则路", "community", "海棠小区3期")));
             String batch = expect(201, dispatcher.post(InboundBatchTests.BATCHES, manifest, dispatcher.csrf())).path("id").asText();
+            jdbc.sql("UPDATE parcel SET grid_code = '755A-012-03' WHERE waybill_no IN ('ADDR-EXACT', 'ADDR-MISSING')").update();
             String scans = InboundBatchTests.BATCHES + "/" + batch + "/receipts";
             var csrf = operator.csrf();
-            for (var expected : Map.of("GRID-EXACT", west, "GRID-TAIL", east, "GRID-GENERIC", west,
-                    "GRID-ADDRESS", east).entrySet()) {
-                var receipt = expect(201, operator.post(scans, Map.of("waybillNo", expected.getKey()), csrf, expected.getKey()));
-                assertEquals("RECEIVED", receipt.path("status").asText());
-                assertEquals(expected.getValue(), receipt.at("/area/id").asText());
-                assertEquals(expected.getValue(), jdbc.sql("SELECT address_area_id FROM parcel WHERE waybill_no = :waybill")
-                        .param("waybill", expected.getKey()).query(String.class).single());
-            }
-            var pending = expect(201, operator.post(scans, Map.of("waybillNo", "GRID-MISS"), csrf, "GRID-MISS"));
-            assertEquals("PENDING_AREA", pending.path("status").asText());
-            assertEquals("NO_EFFECTIVE_RULE", pending.path("pendingAreaReason").asText());
-            assertEquals(1, jdbc.sql("""
-                    SELECT COUNT(*) FROM parcel WHERE waybill_no = 'GRID-MISS' AND address_area_id IS NULL
-                      AND stage = 'IN_STATION' AND pending_area_reason = 'NO_EFFECTIVE_RULE'
-                    """).query(Integer.class).single());
+            var received = expect(201, operator.post(scans, Map.of("waybillNo", "ADDR-EXACT", "brandCode", "SF",
+                    "brandPayload", legacyPayload), csrf, "address-only-exact"));
+            assertEquals("RECEIVED", received.path("status").asText());
+            assertEquals(east, received.at("/area/id").asText());
+            assertEquals(east, jdbc.sql("SELECT address_area_id FROM parcel WHERE waybill_no = 'ADDR-EXACT'")
+                    .query(String.class).single());
 
-            long unit = expect(200, dispatcher.get("/auth/session")).path("unitId").asLong();
-            String oldScope = cache.scope("areas:" + unit);
-            assertTrue(REDIS.execInContainer("redis-cli", "--scan", "--pattern", oldScope + "grid-match:*")
-                    .getStdout().contains(oldScope + "grid-match:"));
-            assertEquals(false, expect(200, dispatcher.patch(fullPath, Map.of("active", false), dispatcher.csrf()))
-                    .path("active").asBoolean());
-            assertNotEquals(oldScope, cache.scope("areas:" + unit));
-            var changed = expect(201, operator.post(scans, Map.of("waybillNo", "GRID-DISABLED"), csrf, "GRID-DISABLED"));
-            assertEquals(east, changed.at("/area/id").asText());
-            expect(200, dispatcher.patch(fullPath, Map.of("active", true), dispatcher.csrf()));
-            expect(201, dispatcher.post(GRID_RULES, Map.of("brandCode", "SF", "gridCode", "755A-012-03", "areaId", east),
-                    dispatcher.csrf()));
-            assertEquals(new Match(new Area(Long.parseLong(east), "东片区"), null),
-                    matcher.match(unit, "SF", "755A-012-03", null, null));
-            assertEquals(new Match(new Area(Long.parseLong(west), "西片区"), null),
-                    matcher.match(unit, "ZTO", "755A-012-03", null, null));
+            for (var expected : Map.of("ADDR-MISSING", "MISSING_ADDRESS", "ADDR-UNKNOWN", "NO_EFFECTIVE_RULE").entrySet()) {
+                var pending = expect(201, operator.post(scans, Map.of("waybillNo", expected.getKey()), csrf, expected.getKey()));
+                assertEquals("PENDING_AREA", pending.path("status").asText());
+                assertEquals(expected.getValue(), pending.path("pendingAreaReason").asText());
+                assertEquals(1, jdbc.sql("""
+                        SELECT COUNT(*) FROM parcel WHERE waybill_no = :waybill AND address_area_id IS NULL
+                          AND stage = 'IN_STATION' AND pending_area_reason = :reason
+                        """).param("waybill", expected.getKey()).param("reason", expected.getValue()).query(Integer.class).single());
+            }
+            assertEquals("755A-012-03", jdbc.sql("SELECT grid_code FROM parcel WHERE waybill_no = 'ADDR-MISSING'")
+                    .query(String.class).single());
+            String parcelId = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = 'ADDR-UNKNOWN'").query(String.class).single();
+            expect(200, operator.post("/staff/parcels/" + parcelId + "/area-assignments",
+                    Map.of("areaId", Long.parseLong(west)), operator.csrf(), "address-only-manual"));
+            assertEquals(west, jdbc.sql("SELECT address_area_id FROM parcel WHERE id = :parcel")
+                    .param("parcel", parcelId).query(String.class).single());
         }
     }
 

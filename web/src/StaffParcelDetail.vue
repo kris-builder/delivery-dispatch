@@ -58,7 +58,7 @@ const nextActionHint = computed(() => {
     case 'PENDING_STATION_RETURN': return '历史待返站：由配送员本人扫码交回，网点按问题件跟进'
     case 'STATION_RETURNED': return '网点已收回，请核对后续安排或重新调度（不会自动重新授权）'
     case 'IN_TRANSFER': return '网点交接中，等待驿站验收'
-    case 'AT_PICKUP_STATION': return '驿站已接收，等待备货上架'
+    case 'AT_PICKUP_STATION': return '驿站已实收，等待确认可取'
     case 'AWAITING_PICKUP': return '驿站已备好，等待收件人取件核销'
     case 'QUARANTINED': return '异常隔离待核，请调度核对放行、退回或报损'
     case 'DELIVERED': return '已签收完结，可核对签收凭证与每票派费流水'

@@ -3,13 +3,13 @@ package org.example.delivery.fulfillment;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
-import org.example.delivery.fulfillment.BrandWaybillAdapter.Metadata;
-import org.example.delivery.fulfillment.BrandWaybillAdapter.Waybill;
 import org.example.delivery.fulfillment.ParcelStateMachine.Action;
 import org.example.delivery.fulfillment.InboundAreaMatcher.Match;
 import org.example.delivery.fulfillment.InboundAreaMatcher.PendingReason;
@@ -61,7 +61,6 @@ class InboundReceipts {
     private final ObjectMapper json;
     private final ReadCache cache;
     private final InboundBatches batches;
-    private final BrandWaybillAdapterFactory waybills;
     private final Optional<InboundAreaMatcher> matcher;
     private final HomeAssignments homeAssignments;
     private final ContractedStations contractedStations;
@@ -69,7 +68,7 @@ class InboundReceipts {
 
     InboundReceipts(JdbcClient jdbc, ObjectMapper json, InboundBatches batches,
                     Optional<InboundAreaMatcher> matcher, OperationReceipts operations,
-                    BrandWaybillAdapterFactory waybills, ReadCache cache, OutboxEventService outbox,
+                    ReadCache cache, OutboxEventService outbox,
                     @Lazy HomeAssignments homeAssignments,
                     ContractedStations contractedStations, BusinessMetrics metrics) {
         this.outbox = outbox;
@@ -79,7 +78,6 @@ class InboundReceipts {
         this.json = json;
         this.batches = batches;
         this.matcher = matcher;
-        this.waybills = waybills;
         this.homeAssignments = homeAssignments;
         this.contractedStations = contractedStations;
         this.metrics = metrics;
@@ -87,19 +85,18 @@ class InboundReceipts {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Operation scan(EmployeePrincipal employee, long batchId, JsonNode waybillNo, JsonNode brandCode,
-                          JsonNode brandPayload, boolean quarantineIfUnlisted, String key,
+                          JsonNode legacyPayload, boolean quarantineIfUnlisted, String key,
                           UnlistedRegistration registerUnlisted) {
         requireOperator(employee);
         OperationReceipts.requireOperationKey(key);
         batches.requireBatch(employee.unitId(), batchId);
         String waybill = InboundBatches.requiredText(waybillNo, 64, "运单号");
-        boolean hasBrandData = BrandWaybillAdapterFactory.hasBrandCode(brandCode)
-                || (brandPayload != null && !brandPayload.isNull());
         // Keep existing strict scan hashes. Confirmation is a different request with its own idempotency key.
         byte[] hash = OperationReceipts.hash(quarantineIfUnlisted
-                ? json.writeValueAsBytes(new ConfirmedScan(batchId, waybill, brandCode, brandPayload))
+                ? json.writeValueAsBytes(new ConfirmedScan(batchId, waybill, brandCode, legacyPayload))
                 : (batchId + "\n" + waybill).getBytes(StandardCharsets.UTF_8));
-        boolean deferredHash = hasBrandData && !quarantineIfUnlisted;
+        boolean hasLegacyPayload = RetiredRoutingFingerprint.hasPayload(legacyPayload);
+        boolean deferredHash = !quarantineIfUnlisted && (WaybillBrand.isSupplied(brandCode) || hasLegacyPayload);
         var operation = deferredHash
                 ? operations.reserveOperationForDeferredHash(employee.accountId(), COMMAND, key)
                 : operations.reserveOperation(employee.accountId(), COMMAND, key, hash);
@@ -111,11 +108,14 @@ class InboundReceipts {
             if (parcel == null && !quarantineIfUnlisted) {
                 throw unlisted();
             }
-            Waybill input = hasBrandData ? waybills.parse(waybill, brandCode, brandPayload,
-                    parcel == null ? null : parcel.metadata().brandCode()) : null;
+            String inputBrand = WaybillBrand.explicit(brandCode);
             if (deferredHash) {
-                operations.bindOrVerifyHash(operation, input.brandCode() == null ? hash
-                        : OperationReceipts.hash(json.writeValueAsBytes(new BrandedScan(batchId, input))));
+                byte[] currentHash = inputBrand == null ? hash : strictBrandHash(batchId, waybill, inputBrand, null);
+                if (operation.result() != null && hasLegacyPayload && !Arrays.equals(currentHash, operation.hash())
+                        && matchesRetiredScan(operation.hash(), batchId, waybill, parcel, inputBrand, legacyPayload)) {
+                    return json.readValue(operation.result(), Operation.class);
+                }
+                operations.bindOrVerifyHash(operation, currentHash);
                 if (operation.result() != null) {
                     return json.readValue(operation.result(), Operation.class);
                 }
@@ -124,13 +124,11 @@ class InboundReceipts {
             LocalDateTime now = BeijingTime.now();
             Operation response;
             if (active.isPresent()) {
-                if (input != null) {
-                    parcel.metadata().merge(input);
-                }
+                WaybillBrand.merge(parcel.brandCode(), inputBrand);
                 response = new Operation(200, active.get().asDuplicate());
                 metrics.recordInboundDuplicate(employee.unitId());
             } else if (quarantineIfUnlisted && (parcel == null || !isExpected(parcel.id()))) {
-                var quarantine = registerUnlisted.register(employee, batchId, waybill, parcel, input, operation.id(), now);
+                var quarantine = registerUnlisted.register(employee, batchId, waybill, parcel, inputBrand, operation.id(), now);
                 response = new Operation(200, new Receipt("QUARANTINED", null, Long.toString(batchId), waybill,
                         null, null, null, null, false, null, quarantine));
                 metrics.recordInboundSuccess(employee.unitId());
@@ -139,7 +137,7 @@ class InboundReceipts {
                     throw new ApiProblems.Failure(HttpStatus.CONFLICT, "WAYBILL_QUARANTINED", "此件已暂存，等待上游核对。");
                 }
                 response = new Operation(201, createReceipt(employee, batchId, parcel, waybill, operation.id(), now,
-                        Action.RECEIVE, employee.accountId(), input));
+                        Action.RECEIVE, employee.accountId(), inputBrand));
                 metrics.recordInboundSuccess(employee.unitId());
             }
             operations.completeOperation(operation.id(), response, now);
@@ -148,6 +146,24 @@ class InboundReceipts {
             metrics.recordInboundError(employee.unitId());
             throw ex;
         }
+    }
+
+    private boolean matchesRetiredScan(byte[] storedHash, long batch, String waybill, LockedParcel parcel,
+                                       String inputBrand, JsonNode legacyPayload) {
+        String previousBrand = inputBrand != null ? inputBrand
+                : parcel.brandCode() != null ? parcel.brandCode() : WaybillBrand.infer(waybill);
+        if (previousBrand == null) return false;
+        try {
+            String oldGrid = RetiredRoutingFingerprint.formerGridValue(legacyPayload, previousBrand);
+            return Arrays.equals(storedHash, strictBrandHash(batch, waybill, previousBrand, oldGrid));
+        } catch (ApiProblems.Failure invalidLegacyPayload) {
+            return false;
+        }
+    }
+
+    private byte[] strictBrandHash(long batch, String waybill, String brand, String legacyGridForReplay) {
+        return OperationReceipts.hash(json.writeValueAsBytes(
+                new BrandedScan(batch, new ScanIdentity(waybill, brand, legacyGridForReplay))));
     }
 
     @Transactional(readOnly = true)
@@ -175,10 +191,10 @@ class InboundReceipts {
     }
 
     Optional<LockedParcel> lockParcel(long unit, String waybill) {
-        return jdbc.sql("SELECT id, stage, brand_code, grid_code, version FROM parcel WHERE network_id = :network AND waybill_no = :waybill FOR UPDATE")
+        return jdbc.sql("SELECT id, stage, brand_code, version FROM parcel WHERE network_id = :network AND waybill_no = :waybill FOR UPDATE")
                 .param("network", unit).param("waybill", waybill)
                 .query((row, index) -> new LockedParcel(row.getLong("id"), row.getString("stage"),
-                        new Metadata(row.getString("brand_code"), row.getString("grid_code")), row.getLong("version"))).optional();
+                        row.getString("brand_code"), row.getLong("version"))).optional();
     }
 
     void authorizeRegularCourier(EmployeePrincipal employee, long batch, long parcel, long operation, LocalDateTime now) {
@@ -202,7 +218,7 @@ class InboundReceipts {
     }
 
     private Receipt createReceipt(EmployeePrincipal employee, long batch, LockedParcel locked, String waybill,
-                                  long operation, LocalDateTime now, Action action, long creditedEmployee, Waybill input) {
+                                  long operation, LocalDateTime now, Action action, long creditedEmployee, String inputBrand) {
         long parcel = locked.id();
         if (action != Action.QUARANTINE) lockAuthorization(parcel);
         ExpectedAddress expected = jdbc.sql("""
@@ -212,21 +228,21 @@ class InboundReceipts {
                         row.getString("recipient_phone"), row.getString("recipient_name"), row.getString("street"), row.getString("community"),
                         row.getString("address"))).optional().orElseThrow(() -> wrongBatch(parcel));
         String nextStage = ParcelStateMachine.advance(locked.stage(), action);
-        var metadata = input == null ? locked.metadata() : locked.metadata().merge(input);
+        String brand = WaybillBrand.merge(locked.brandCode(), inputBrand);
         boolean damaged = action == Action.QUARANTINE;
-        Match match = damaged ? null : matchArea(employee.unitId(), metadata, expected);
+        Match match = damaged ? null : matchArea(employee.unitId(), expected);
         Long areaId = match == null || match.area() == null ? null : match.area().id();
         String name = areaId == null ? null : match.area().name();
         PendingReason pending = match == null ? null : match.pendingReason();
         jdbc.sql("""
                 UPDATE parcel SET stage = :stage, holder_kind = 'NETWORK', holder_unit_id = :unit,
-                    brand_code = :brand, grid_code = :grid,
+                    brand_code = :brand,
                     recipient_phone = :phone, recipient_name = COALESCE(:recipientName, recipient_name),
                     street = :street, community = :community, address = :address,
                     address_area_id = :area, address_area_name = :areaName, pending_area_reason = :pending,
                     version = version + 1, updated_at = :now
                 WHERE id = :parcel
-                """).param("stage", nextStage).param("brand", metadata.brandCode()).param("grid", metadata.gridCode())
+                """).param("stage", nextStage).param("brand", brand)
                 .param("unit", employee.unitId()).param("phone", expected.phone()).param("recipientName", expected.name())
                 .param("street", expected.street())
                 .param("community", expected.community()).param("address", expected.address()).param("area", areaId)
@@ -300,10 +316,10 @@ class InboundReceipts {
                 .param("event", event).param("now", now).update();
     }
 
-    private Match matchArea(long network, Metadata metadata, ExpectedAddress address) {
+    private Match matchArea(long network, ExpectedAddress address) {
         return matcher.orElseThrow(() -> new ApiProblems.Failure(HttpStatus.SERVICE_UNAVAILABLE,
                         "DEPENDENCY_UNAVAILABLE", "片区匹配服务尚未就绪，请稍后用原操作重试。"))
-                .match(network, metadata.brandCode(), metadata.gridCode(), address.street(), address.community());
+                .match(network, address.street(), address.community());
     }
 
     boolean isExpected(long parcel) {
@@ -333,13 +349,18 @@ class InboundReceipts {
     }
 
     private record ExpectedAddress(String phone, String name, String street, String community, String address) {}
-    private record BrandedScan(long batchId, Waybill waybill) {}
-    private record ConfirmedScan(long batchId, String waybillNo, JsonNode brandCode, JsonNode brandPayload) {}
+    private record BrandedScan(long batchId, ScanIdentity waybill) {}
+    // Preserve the persisted fingerprint shape of older brand-only scans.
+    private record ScanIdentity(String waybillNo, String brandCode,
+                                @JsonInclude(JsonInclude.Include.ALWAYS) String gridCode) {}
+    // The opaque legacy field remains only in confirmed-scan fingerprints for replay compatibility.
+    private record ConfirmedScan(long batchId, String waybillNo, JsonNode brandCode,
+                                 @JsonProperty("brandPayload") JsonNode legacyPayload) {}
     interface UnlistedRegistration {
         InboundQuarantines.Quarantine register(EmployeePrincipal employee, long batch, String waybill,
-                                               LockedParcel parcel, Waybill input, long operation, LocalDateTime now);
+                                               LockedParcel parcel, String inputBrand, long operation, LocalDateTime now);
     }
-    record LockedParcel(long id, String stage, Metadata metadata, long version) {}
+    record LockedParcel(long id, String stage, String brandCode, long version) {}
     record Operation(int status, Receipt result) {}
     record ReceiptArea(String id, String name) {}
     record Receipt(String status, String receiptId, String batchId, String waybillNo, OffsetDateTime receivedAt,

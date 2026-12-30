@@ -149,7 +149,7 @@ class EmployeeSessionTests {
     }
 
     @Test
-    void recipientSessionWithValidCsrfCannotUseEmployeeWriteEndpoint() throws Exception {
+    void legacyNonEmployeeSessionWithValidCsrfCannotUseEmployeeWriteEndpoint() throws Exception {
         var mvc = MockMvcBuilders.webAppContextSetup(web).addFilters(security).build();
         var recipient = UsernamePasswordAuthenticationToken.authenticated("recipient-demo", null,
                 List.of(new SimpleGrantedAuthority("RECIPIENT")));

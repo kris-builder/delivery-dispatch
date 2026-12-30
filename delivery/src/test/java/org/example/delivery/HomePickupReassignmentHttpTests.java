@@ -112,7 +112,43 @@ class HomePickupReassignmentHttpTests {
             String unassigned = receiveHome("000RA00005", "RA-UNASSIGNED");
             assertTrue(jdbc.sql("SELECT assigned_worker_id IS NULL FROM parcel WHERE waybill_no=:wb")
                     .param("wb", unassigned).query(Boolean.class).single());
-            assertTrue(expect(200, dispatcher.get("/staff/parcels?status=UNASSIGNED")).toString().contains(unassigned));
+            // Historic station home request is audit-only; it must not hide an otherwise unassigned parcel.
+            jdbc.sql("""
+                    INSERT INTO parcel_exception (network_id,parcel_id,kind,discovered_phase,discovered_unit_id,
+                        handling_unit_id,status,discovered_at)
+                    SELECT network_id,id,'HOME_DELIVERY_REQUESTED','STATION_PICKUP',network_id,network_id,'OPEN',NOW(6)
+                    FROM parcel WHERE waybill_no=:waybill
+                    """).param("waybill", unassigned).update();
+            String unassignedPath = "/staff/parcels?status=UNASSIGNED";
+            var historicOnly = expect(200, dispatcher.get(unassignedPath));
+            assertTrue(historicOnly.path("items").valueStream()
+                    .anyMatch(row -> unassigned.equals(row.path("waybillNo").asText())));
+            long beforeIntercept = expect(200, dispatcher.get("/staff/dashboard/overview"))
+                    .path("unassignedCount").asLong();
+
+            // A real OPEN upstream intercept must still block eligibility despite the coexisting legacy request.
+            jdbc.sql("""
+                    INSERT INTO parcel_exception (network_id,parcel_id,kind,discovered_phase,discovered_unit_id,
+                        handling_unit_id,status,discovered_at)
+                    SELECT network_id,id,'INTERCEPT_REFUND','IN_STATION',network_id,network_id,'OPEN',NOW(6)
+                    FROM parcel WHERE waybill_no=:waybill
+                    """).param("waybill", unassigned).update();
+            var withIntercept = expect(200, dispatcher.get(unassignedPath));
+            assertTrue(withIntercept.path("items").valueStream()
+                    .noneMatch(row -> unassigned.equals(row.path("waybillNo").asText())));
+            assertEquals(historicOnly.path("total").asLong() - 1, withIntercept.path("total").asLong());
+            assertEquals(beforeIntercept - 1, expect(200, dispatcher.get("/staff/dashboard/overview"))
+                    .path("unassignedCount").asLong());
+
+            // Simulate resolution in this test fixture only; the real signed-intercept lifecycle is unchanged.
+            assertEquals(1, jdbc.sql("""
+                    UPDATE parcel_exception x JOIN parcel p ON p.id=x.parcel_id
+                    SET x.status='RESOLVED' WHERE p.waybill_no=:waybill AND x.kind='INTERCEPT_REFUND' AND x.status='OPEN'
+                    """).param("waybill", unassigned).update());
+            assertTrue(expect(200, dispatcher.get(unassignedPath)).path("items").valueStream()
+                    .anyMatch(row -> unassigned.equals(row.path("waybillNo").asText())));
+            assertEquals(beforeIntercept, expect(200, dispatcher.get("/staff/dashboard/overview"))
+                    .path("unassignedCount").asLong());
             expect(200, dispatcher.post("/staff/area-substitutes", Map.of("areaId", Long.toString(area),
                     "workerId", Long.toString(liu), "serviceDate", day), dispatcher.csrf()));
             String substitute = receiveHome("000RA00006", "RA-SUBSTITUTE");

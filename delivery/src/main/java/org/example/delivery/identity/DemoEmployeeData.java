@@ -29,7 +29,7 @@ class DemoEmployeeData implements ApplicationRunner {
         this.jdbc = jdbc;
         this.passwords = passwords;
         this.temporaryPassword = temporaryPassword;
-        this.showcase = environment.matchesProfiles("demo-showcase & recipient-demo");
+        this.showcase = environment.matchesProfiles("demo-showcase");
     }
 
     @Override

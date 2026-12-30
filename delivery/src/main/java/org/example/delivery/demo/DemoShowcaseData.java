@@ -13,7 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 演示环境的合成包裹与规则初始化（默认在岗，不再预生成班次）。
  */
-@Profile("demo-showcase & identity-demo & recipient-demo & !prod")
+@Profile("demo-showcase & identity-demo & !prod")
 @Component
 class DemoShowcaseData {
     private static final String DEMO_PARCELS = """
@@ -43,7 +43,8 @@ class DemoShowcaseData {
                 WHERE a.code='EAST' AND a.active
                 ON DUPLICATE KEY UPDATE id=area_rule.id
                 """).update();
-        seedGridRules();
+        jdbc.sql("SELECT id FROM org_unit WHERE code = 'JIANGAN-DEMO' AND kind = 'NETWORK' AND active = TRUE")
+                .query(Long.class).optional().ifPresent(network -> cache.invalidateAfterCommit("areas:" + network));
         seedContractedArea();
         backfillParcels();
     }
@@ -68,25 +69,6 @@ class DemoShowcaseData {
                     JOIN org_unit s ON s.id=p.site_unit_id AND s.code='PICKUP-DEMO-A' AND s.active
                     WHERE p.network_id=a.network_id AND p.area_id=a.id AND p.active AND p.kind='PICKUP_STATION')
                 """).update();
-    }
-
-    private void seedGridRules() {
-        jdbc.sql("SELECT id FROM org_unit WHERE code = 'JIANGAN-DEMO' AND kind = 'NETWORK' AND active = TRUE")
-                .query(Long.class).optional().ifPresent(network -> {
-                    jdbc.sql("""
-                            INSERT INTO area_grid_rule (network_id, brand_code, grid_code, area_id, updated_by)
-                            SELECT a.network_id, sample.brand, sample.grid, a.id, e.id
-                            FROM delivery_area a
-                            JOIN employee_account e ON e.unit_id = a.network_id AND e.login_name = 'dispatcher-zhou'
-                            JOIN (
-                                SELECT 'SF' AS brand, '03' AS grid, 'EAST' AS area_code
-                                UNION ALL SELECT 'ZTO', '05', 'WEST'
-                            ) sample ON a.code = sample.area_code
-                            WHERE a.network_id = :network AND a.active = TRUE
-                            ON DUPLICATE KEY UPDATE id = area_grid_rule.id
-                            """).param("network", network).update();
-                    cache.invalidateAfterCommit("areas:" + network);
-                });
     }
 
     private void backfillParcels() {

@@ -27,8 +27,7 @@ if (!$PSBoundParameters.ContainsKey('RampUp')) { $RampUp = if ($RateLimit) { 0 }
 
 $required = @('STAFF_USER', 'STAFF_PASSWORD')
 if (!$RateLimit) {
-    $required += 'OPERATOR_USER', 'RECIPIENT_PHONE'
-    if (!$env:RECIPIENT_OTP_FILE) { $required += 'RECIPIENT_OTP' }
+    $required += 'OPERATOR_USER'
 }
 foreach ($name in $required) {
     if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
@@ -119,7 +118,7 @@ try {
 if ($exitCode -ne 0) { throw "JMeter exited with code $exitCode. See $runDir." }
 
 $rows = @(Import-Csv -LiteralPath $jtl -Delimiter ',')
-$labels = @(if ($RateLimit) { 'settlement' } else { 'inbound', 'tracking', 'settlement' })
+$labels = @(if ($RateLimit) { 'settlement' } else { 'inbound', 'staff-parcels', 'settlement' })
 $work = @($rows | Where-Object { $_.label -in $labels })
 $expected = [long]$Threads * $Loops
 $summary = foreach ($label in $labels) {

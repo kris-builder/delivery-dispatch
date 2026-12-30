@@ -1,6 +1,5 @@
 package org.example.delivery.station;
 
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -26,7 +25,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(readOnly = true)
 public class AreaRules implements InboundAreaMatcher {
     private static final Pattern ADDRESS_WHITESPACE = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
-    private static final Pattern COMMUNITY_SUFFIX = Pattern.compile("(?:小区|第?[0-9０-９零〇一二三四五六七八九十百]+期)+$");
     private static final String RULES = """
             SELECT r.id, r.street, r.community, r.area_id, a.name AS area_name, a.active AS area_active, r.active
             FROM area_rule r
@@ -44,12 +42,10 @@ public class AreaRules implements InboundAreaMatcher {
     private final JdbcClient jdbc;
 
     private final ReadCache cache;
-    private final AreaGridRules grids;
 
-    AreaRules(JdbcClient jdbc, ReadCache cache, AreaGridRules grids) {
+    AreaRules(JdbcClient jdbc, ReadCache cache) {
         this.cache = cache;
         this.jdbc = jdbc;
-        this.grids = grids;
     }
 
     public Page<Rule> list(StaffContext staff, int page, int pageSize) {
@@ -91,7 +87,7 @@ public class AreaRules implements InboundAreaMatcher {
                     .param("community", communityKey).param("area", areaId).param("actor", actorId)
                     .update(key, "id");
         } catch (DuplicateKeyException duplicate) {
-            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "AREA_RULE_CONFLICT", "该街道和小区已有规则，请在原规则上修改。");
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "AREA_RULE_CONFLICT", "该街道和小区/楼栋已有规则，请在原规则上修改。");
         }
         cache.invalidateAfterCommit("areas:" + staff.unitId());
         return readRule(staff.unitId(), Objects.requireNonNull(key.getKey()).longValue());
@@ -123,25 +119,15 @@ public class AreaRules implements InboundAreaMatcher {
     }
 
     @Override
-    public Match match(long networkId, String brandCode, String gridCode, String street, String community) {
-        String grid = gridCode == null ? "" : gridCode.strip();
-        String scope = cache.scope("areas:" + networkId);
-        if (!grid.isEmpty()) {
-            var mapped = grids.match(networkId, scope, brandCode, grid);
-            if (mapped.isPresent()) {
-                var live = findActiveArea(networkId, mapped.get().id())
-                        .or(() -> grids.loadMatch(networkId, brandCode, grid));
-                if (live.isPresent()) {
-                    return new Match(live.get(), null);
-                }
-            }
-        }
+    public Match match(long networkId, String street, String community) {
         String streetKey = removeAddressWhitespace(street);
-        String communityKey = normalizeCommunity(community);
+        String communityKey = removeAddressWhitespace(community);
         if (streetKey.isEmpty() || communityKey.isEmpty()) {
             return new Match(null, PendingReason.MISSING_ADDRESS);
         }
-        String key = "address-match:" + streetKey.length() + ":" + streetKey + communityKey;
+        String scope = cache.scope("areas:" + networkId);
+        // Do not reuse cached results from the former suffix-stripping/street-fallback matcher.
+        String key = "exact-address-match:" + streetKey.length() + ":" + streetKey + communityKey;
         var matched = cache.read(scope, key, new TypeReference<Match>() {},
                 () -> Optional.of(matchAddress(networkId, streetKey, communityKey)),
                 candidate -> candidate.area() == null).orElseThrow();
@@ -154,42 +140,31 @@ public class AreaRules implements InboundAreaMatcher {
     }
 
     private Match matchAddress(long network, String street, String community) {
-        var rules = jdbc.sql("""
-                SELECT r.community, a.id, a.name, a.active AS area_active
+        var candidates = jdbc.sql("""
+                SELECT a.id, a.name, a.active
                 FROM area_rule r JOIN delivery_area a ON a.id = r.area_id AND a.network_id = r.network_id
                 WHERE r.network_id = :network AND r.active = TRUE
                   AND REGEXP_REPLACE(r.street, '[[:space:]]+', '') COLLATE utf8mb4_0900_bin = :street
-                """).param("network", network).param("street", street)
-                .query((row, index) -> new AddressCandidate(row.getString("community"), row.getBoolean("area_active")
-                        ? new Area(row.getLong("id"), row.getString("name")) : null)).list();
-        var communityAreas = new HashSet<Area>();
-        var streetAreas = new HashSet<Area>();
-        boolean knownCommunity = false;
-        for (var rule : rules) {
-            boolean sameCommunity = community.equals(normalizeCommunity(rule.community()));
-            knownCommunity |= sameCommunity;
-            if (rule.area() != null) {
-                streetAreas.add(rule.area());
-                if (sameCommunity) {
-                    communityAreas.add(rule.area());
-                }
-            }
-        }
-        if (communityAreas.size() == 1) {
-            return new Match(communityAreas.iterator().next(), null);
-        }
-        if (streetAreas.size() == 1) {
-            return new Match(streetAreas.iterator().next(), null);
-        }
-        return new Match(null, knownCommunity ? PendingReason.MATCH_UNCONFIRMED : PendingReason.NO_EFFECTIVE_RULE);
+                  AND REGEXP_REPLACE(r.community, '[[:space:]]+', '') COLLATE utf8mb4_0900_bin = :community
+                """).param("network", network).param("street", street).param("community", community)
+                .query((row, index) -> new AddressCandidate(new Area(row.getLong("id"), row.getString("name")),
+                        row.getBoolean("active"))).list();
+        return selectAddressCandidate(candidates);
     }
 
-    private static String removeAddressWhitespace(String value) {
+    static Match selectAddressCandidate(List<AddressCandidate> candidates) {
+        if (candidates.isEmpty()) {
+            return new Match(null, PendingReason.NO_EFFECTIVE_RULE);
+        }
+        var first = candidates.getFirst();
+        if (!first.active() || candidates.stream().anyMatch(candidate -> candidate.area().id() != first.area().id())) {
+            return new Match(null, PendingReason.MATCH_UNCONFIRMED);
+        }
+        return new Match(first.area(), null);
+    }
+
+    static String removeAddressWhitespace(String value) {
         return value == null ? "" : ADDRESS_WHITESPACE.matcher(value).replaceAll("");
-    }
-
-    private static String normalizeCommunity(String value) {
-        return COMMUNITY_SUFFIX.matcher(removeAddressWhitespace(value)).replaceFirst("");
     }
 
     private Rule readRule(long network, long id) {
@@ -203,7 +178,7 @@ public class AreaRules implements InboundAreaMatcher {
 
     private static String addressPart(String value) {
         if (value == null || value.isBlank() || value.strip().length() > 128) {
-            throw new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "街道和小区均须填写，最多 128 个字符。");
+            throw new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "街道和小区/楼栋均须填写，最多 128 个字符。");
         }
         return value.strip();
     }
@@ -214,5 +189,5 @@ public class AreaRules implements InboundAreaMatcher {
 
     public record Rule(String id, String street, String community, String areaId, String areaName,
                        boolean areaActive, boolean active) {}
-    private record AddressCandidate(String community, Area area) {}
+    record AddressCandidate(Area area, boolean active) {}
 }

@@ -60,9 +60,6 @@ logging:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS,Asia/Shanghai} %-5level [%thread] %logger{36} [traceId=%X{traceId:-}] - %msg%n"
 
 delivery:
-  recipient-contact:
-    # 兜底热线仅在显式配置时启用；留空则保管方无公开电话时不展示拨号链接。合成号码只用于演示环境。
-    service-hotline: ${RECIPIENT_CONTACT_SERVICE_HOTLINE:}
   sentinel:
     inbound-scan: &sentinel-defaults
       qps: 100
@@ -70,9 +67,6 @@ delivery:
       min-requests: 10
       stat-interval-ms: 10000
       time-window-seconds: 10
-    tracking-recipient:
-      <<: *sentinel-defaults
-      qps: 200
     webhook-intercept:
       <<: *sentinel-defaults
     settlement-query:

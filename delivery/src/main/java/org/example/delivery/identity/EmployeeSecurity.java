@@ -19,6 +19,7 @@ import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -39,7 +40,6 @@ import tools.jackson.databind.ObjectMapper;
 @Configuration(proxyBeanMethods = false)
 class EmployeeSecurity {
     private static final String EMPLOYEE_AUTHORITY = "EMPLOYEE";
-    static final String RECIPIENT_AUTHORITY = "RECIPIENT";
 
     @Bean
     PasswordEncoder passwordEncoder() {
@@ -91,8 +91,7 @@ class EmployeeSecurity {
                                     "/api/v1/openapi", "/api/v1/openapi/**", "/api/v1/openapi.yaml").permitAll()
                                 .requestMatchers(HttpMethod.GET, "/api/v1/demo/availability").permitAll()
                                 .requestMatchers(HttpMethod.GET, "/demo-proof/signoff-sample")
-                                .hasAnyAuthority(EMPLOYEE_AUTHORITY, RECIPIENT_AUTHORITY)
-                                .requestMatchers(HttpMethod.POST, "/api/v1/recipient-auth/demo-inbox").anonymous();
+                                .hasAuthority(EMPLOYEE_AUTHORITY);
                         }
                         auth.requestMatchers(HttpMethod.GET, "/api/v1/system/info", "/api/v1/system/metrics",
                                 "/api/v1/system/metrics/**", "/api/v1/system/prometheus")
@@ -101,15 +100,10 @@ class EmployeeSecurity {
                                         && "NETWORK_DISPATCHER".equals(employee.role())))
                         .requestMatchers(HttpMethod.POST, "/api/v1/employee-auth/login")
                         .access((authentication, request) -> new AuthorizationDecision(
-                                !(authentication.get().getPrincipal() instanceof RecipientPrincipal)))
-                        .requestMatchers(HttpMethod.POST, "/api/v1/recipient-auth/otp-challenges", "/api/v1/recipient-auth/login")
-                        .anonymous()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/auth/session")
-                        .hasAnyAuthority(EMPLOYEE_AUTHORITY, RECIPIENT_AUTHORITY)
-                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/logout")
-                        .hasAnyAuthority(EMPLOYEE_AUTHORITY, RECIPIENT_AUTHORITY)
-                        .requestMatchers(HttpMethod.GET, "/api/v1/recipient-auth/session").hasAuthority(RECIPIENT_AUTHORITY)
-                        .requestMatchers(HttpMethod.GET, "/api/v1/me/**").hasAuthority(RECIPIENT_AUTHORITY)
+                                authentication.get() instanceof AnonymousAuthenticationToken
+                                        || authentication.get().getPrincipal() instanceof EmployeePrincipal))
+                        .requestMatchers(HttpMethod.GET, "/api/v1/auth/session").hasAuthority(EMPLOYEE_AUTHORITY)
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/logout").hasAuthority(EMPLOYEE_AUTHORITY)
                         .requestMatchers(HttpMethod.POST, "/api/v1/employee-auth/password-changes")
                         .hasAuthority(EMPLOYEE_AUTHORITY)
                         .requestMatchers("/api/v1/staff/**", "/api/v1/operations/INBOUND_RECEIPT/**",

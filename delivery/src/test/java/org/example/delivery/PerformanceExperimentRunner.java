@@ -24,7 +24,6 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
-import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -53,7 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   .\perf\run-experiments.ps1
  */
 @Import(TestcontainersConfiguration.class)
-@ActiveProfiles({"identity-demo", "recipient-demo"})
+@ActiveProfiles({"identity-demo"})
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "delivery.demo.temporary-password=Demo-Temporary-001",
@@ -62,16 +61,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         "delivery.redis.distributed-lock.enabled=false",
         "delivery.rocketmq.enabled=false",
         "delivery.sentinel.inbound-scan.qps=2000",
-        "delivery.sentinel.tracking-recipient.qps=5000",
         "delivery.sentinel.pickup-verify.qps=2000",
         "delivery.sentinel.settlement-query.qps=2000"
 })
 class PerformanceExperimentRunner {
     static final GenericContainer<?> REDIS = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
             .withExposedPorts(6379);
-
-    @TempDir
-    static Path otpInbox;
 
     private static final Map<String, Object> REPORT = new LinkedHashMap<>();
 
@@ -82,7 +77,6 @@ class PerformanceExperimentRunner {
         }
         properties.add("spring.data.redis.host", REDIS::getHost);
         properties.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
-        properties.add("delivery.recipient.demo-inbox", () -> otpInbox.toAbsolutePath().toString());
     }
 
     @Autowired JdbcClient jdbc;
@@ -690,22 +684,19 @@ class PerformanceExperimentRunner {
     @Order(5)
     void scenario4a_redisCacheOnAndScenario4c_redisOutageFallback() throws Exception {
         activateOnce("dispatcher-zhou");
-        long network = jdbc.sql("SELECT id FROM org_unit WHERE code='JIANGAN-DEMO'").query(Long.class).single();
-        long trackedParcelId = insertTrackedParcelWithTimeline(network, "+8610000000101", "PERF-S4-" + shortId());
-
         Map<String, Object> onMetrics = runReadCacheWorkload(
-                port, jdbc, readCache, otpInbox, trackedParcelId, 16, 25);
+                port, jdbc, readCache, 16, 25);
         REPORT.put("scenario4a_redisCacheOn", onMetrics);
 
         // Scenario 4c: Stop live Redis container and verify 0% error rate graceful fallback to MySQL.
         REDIS.stop();
-        try (var recipient = loginRecipient(port, jdbc, otpInbox, "+8610000000101")) {
+        try (var dispatcher = login(port, "dispatcher-zhou")) {
             int probeCount = 50;
             int ok = 0;
             List<Double> outageLatencies = new ArrayList<>(probeCount);
             for (int i = 0; i < probeCount; i++) {
                 long t0 = System.nanoTime();
-                var resp = recipient.get("/me/parcels/" + trackedParcelId);
+                var resp = dispatcher.get("/staff/areas?page=1&pageSize=20");
                 outageLatencies.add((System.nanoTime() - t0) / 1_000_000.0);
                 if (resp.statusCode() == 200) {
                     ok++;
@@ -724,32 +715,10 @@ class PerformanceExperimentRunner {
     }
 
     static Map<String, Object> runReadCacheWorkload(
-            int port, JdbcClient jdbc, ReadCache readCache, Path otpInbox,
-            long trackedParcelId, int concurrency, int loopsPerThread) throws Exception {
+            int port, JdbcClient jdbc, ReadCache readCache, int concurrency, int loopsPerThread) throws Exception {
         int total = concurrency * loopsPerThread;
 
-        // Workload A: GET /api/v1/me/parcels/{id} (Recipient tracking detail).
-        List<AuthHttpClient> recipientClients = new ArrayList<>(concurrency);
-        Map<String, Object> trackingResult;
-        try {
-            try (var seedRecipient = loginRecipient(port, jdbc, otpInbox, "+8610000000101")) {
-                expect(200, seedRecipient.get("/me/parcels/" + trackedParcelId));
-                String sessionId = seedRecipient.sessionId();
-                for (int i = 0; i < concurrency; i++) {
-                    recipientClients.add(AuthHttpClient.withSession(port, sessionId));
-                }
-            }
-            // Symmetric unmeasured concurrent warm-up (16 x 3 = 48 requests) before capturing metrics.
-            executeConcurrentGets(recipientClients, "/me/parcels/" + trackedParcelId, 3, jdbc, readCache);
-            trackingResult = executeConcurrentGets(
-                    recipientClients, "/me/parcels/" + trackedParcelId, loopsPerThread, jdbc, readCache);
-        } finally {
-            for (var c : recipientClients) {
-                c.close();
-            }
-        }
-
-        // Workload B: GET /api/v1/staff/areas?page=1&pageSize=20 (Station areas list).
+        // Staff areas list retains the cached read-through path.
         List<AuthHttpClient> staffClients = new ArrayList<>(concurrency);
         Map<String, Object> areasResult;
         try {
@@ -773,7 +742,6 @@ class PerformanceExperimentRunner {
         result.put("cacheEnabled", readCache.isEnabled());
         result.put("totalRequestsPerEndpoint", total);
         result.put("concurrency", concurrency);
-        result.put("recipientTrackingDetail", trackingResult);
         result.put("staffStationAreas", areasResult);
         return result;
     }
@@ -856,51 +824,6 @@ class PerformanceExperimentRunner {
         } finally {
             pool.shutdownNow();
         }
-    }
-
-    static long insertTrackedParcelWithTimeline(JdbcClient jdbc, long network, String phone, String waybill) {
-        LocalDateTime now = BeijingTime.now();
-        long parcel = insert(jdbc, jdbc.sql("""
-                INSERT INTO parcel (network_id, waybill_no, recipient_phone, recipient_name, stage, holder_kind,
-                    created_at, updated_at)
-                VALUES (:n, :w, :p, '压测收件人', 'DELIVERED', 'RECIPIENT', :now, :now)
-                """).param("n", network).param("w", waybill).param("p", phone).param("now", now));
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at)
-                VALUES (:p, 'HOME', '兴业路 88号 1栋 101', 'SYNTHETIC', :now)
-                """).param("p", parcel).param("now", now).update();
-        for (String type : List.of("INBOUND_RECEIVED", "COURIER_PICKED_UP", "DELIVERED_TO_RECIPIENT")) {
-            long op = insert(jdbc, jdbc.sql("""
-                    INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash)
-                    SELECT 'EMPLOYEE', id, 'PERF-SEED', :key, UNHEX(SHA2(:key, 256))
-                    FROM employee_account WHERE login_name='dispatcher-zhou'
-                    """).param("key", parcel + "-" + type + "-" + UUID.randomUUID()));
-            jdbc.sql("""
-                    INSERT INTO parcel_event (parcel_id, event_type, actor_employee_id, actor_unit_id,
-                        operation_receipt_id, occurred_at, details)
-                    SELECT :p, :t, id, unit_id, :op, :now, JSON_OBJECT()
-                    FROM employee_account WHERE login_name='dispatcher-zhou'
-                    """).param("p", parcel).param("t", type).param("op", op).param("now", now).update();
-        }
-        return parcel;
-    }
-
-    private long insertTrackedParcelWithTimeline(long network, String phone, String waybill) {
-        return insertTrackedParcelWithTimeline(jdbc, network, phone, waybill);
-    }
-
-    static AuthHttpClient loginRecipient(int port, JdbcClient jdbc, Path otpInbox, String phone) throws Exception {
-        jdbc.sql("DELETE FROM recipient_login_challenge").update();
-        var client = new AuthHttpClient(port);
-        var challenge = expect(202, client.post("/recipient-auth/otp-challenges",
-                Map.of("phone", phone), client.csrf()));
-        String challengeId = challenge.path("challengeId").asText();
-        long recipientId = jdbc.sql("SELECT id FROM recipient_account WHERE normalized_phone = :p")
-                .param("p", phone).query(Long.class).single();
-        String code = Files.readString(otpInbox.resolve(recipientId + ".txt")).trim();
-        expect(200, client.post("/recipient-auth/login",
-                Map.of("phone", phone, "challengeId", challengeId, "code", code), client.csrf()));
-        return client;
     }
 
     private long insertReadyForHomePickupParcel(long network, long workerId, long shiftId, String waybill) {

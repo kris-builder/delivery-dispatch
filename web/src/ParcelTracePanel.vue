@@ -60,7 +60,7 @@ const labels: Record<string, string> = {
   RECIPIENT_REQUESTED_STATION: '收件人要求驿站自取',
   INTERCEPT_REFUND: '退款拦截',
   REROUTE_REQUEST: '改址请求',
-  HOME_DELIVERY_REQUESTED: '改上门请求',
+  HOME_DELIVERY_REQUESTED: '历史改上门请求',
   RETENTION_ALERT: '滞留预警',
   RETENTION_6H_UNASSIGNED: '到站滞留',
   RETENTION_24H_UNDELIVERED: '领件后滞留',
@@ -181,7 +181,7 @@ watch([() => props.parcelId, retry], async ([parcelId], _, onCleanup) => {
       <p v-if="!trace.exceptions.length">暂无异常记录</p>
       <ol v-else>
         <li v-for="item in trace.exceptions" :key="item.id">
-          <strong>{{ label(item.kind) }} · {{ label(item.status) }}</strong>
+          <strong>{{ label(item.kind) }} · {{ item.kind === 'HOME_DELIVERY_REQUESTED' ? '原状态：' + label(item.status) + '（已停止新增）' : label(item.status) }}</strong>
           <time :datetime="item.discoveredAt">{{ displayTime(item.discoveredAt) }}</time>
           <dl>
             <dt>记录责任方</dt>

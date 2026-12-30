@@ -21,7 +21,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** Synthetic upstream. No receipt, authorization, delivery result or fee is seeded here. */
 @RestController
-@Profile("demo-showcase & identity-demo & recipient-demo & !prod")
+@Profile("demo-showcase & identity-demo & !prod")
 class LiveBatchController {
     private final InboundBatches batches;
     private final JdbcClient jdbc;

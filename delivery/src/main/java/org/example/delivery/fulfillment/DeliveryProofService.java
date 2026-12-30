@@ -223,11 +223,6 @@ public class DeliveryProofService {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public ProofDownload resolveForRecipient(long parcelId, String objectKey) {
-        return resolve(parcelId, objectKey);
-    }
-
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ProofDownload downloadForStaff(EmployeePrincipal employee, long parcelId) {
         if (parcelId <= 0) {
             throw notFound();

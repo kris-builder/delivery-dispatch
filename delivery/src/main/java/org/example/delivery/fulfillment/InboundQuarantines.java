@@ -3,7 +3,6 @@ package org.example.delivery.fulfillment;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 
-import org.example.delivery.fulfillment.BrandWaybillAdapter.Waybill;
 import org.example.delivery.fulfillment.InboundReceipts.LockedParcel;
 import org.example.delivery.fulfillment.ParcelStateMachine.Action;
 import org.example.delivery.identity.EmployeePrincipal;
@@ -33,16 +32,14 @@ class InboundQuarantines {
     private final InboundBatches batches;
     private final InboundReceipts receipts;
     private final OperationReceipts operations;
-    private final BrandWaybillAdapterFactory waybills;
 
     InboundQuarantines(JdbcClient jdbc, ObjectMapper json, InboundBatches batches, InboundReceipts receipts,
-                       OperationReceipts operations, BrandWaybillAdapterFactory waybills) {
+                       OperationReceipts operations) {
         this.jdbc = jdbc;
         this.json = json;
         this.batches = batches;
         this.receipts = receipts;
         this.operations = operations;
-        this.waybills = waybills;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -65,12 +62,12 @@ class InboundQuarantines {
     }
 
     Quarantine registerFromScan(EmployeePrincipal employee, long batch, String waybill, LockedParcel parcel,
-                                Waybill input, long operation, LocalDateTime now) {
-        return registerKnown(employee, batch, new Report(Kind.UNLISTED, waybill, "", null), parcel, input, operation, now);
+                                String inputBrand, long operation, LocalDateTime now) {
+        return registerKnown(employee, batch, new Report(Kind.UNLISTED, waybill, "", null), parcel, inputBrand, operation, now);
     }
 
     private Quarantine registerKnown(EmployeePrincipal employee, long batch, Report report, LockedParcel locked,
-                                    Waybill input, long operation, LocalDateTime now) {
+                                    String inputBrand, long operation, LocalDateTime now) {
         long unit = employee.unitId();
         if (locked == null && report.kind() == Kind.UNLISTED) {
             // Use the same network/waybill row as import and receipt so the three writers serialize.
@@ -79,12 +76,11 @@ class InboundQuarantines {
                     VALUES (:unit, :waybill, :brand, :now, :now)
                     ON DUPLICATE KEY UPDATE id = parcel.id
                     """).param("unit", unit).param("waybill", report.waybill())
-                    .param("brand", input != null && input.brandCode() != null ? input.brandCode()
-                            : waybills.inferAdapter(report.waybill()).brandCode()).param("now", now).update();
+                    .param("brand", inputBrand != null ? inputBrand : WaybillBrand.infer(report.waybill())).param("now", now).update();
         }
         var parcel = locked != null ? locked : receipts.lockParcel(unit, report.waybill()).orElseThrow(() ->
                 new ApiProblems.Failure(HttpStatus.CONFLICT, "WAYBILL_NOT_EXPECTED", "请先核对该运单的应到批次。"));
-        var metadata = input == null ? parcel.metadata() : parcel.metadata().merge(input);
+        String brand = WaybillBrand.merge(parcel.brandCode(), inputBrand);
         var existing = jdbc.sql("SELECT * FROM inbound_quarantine WHERE active_parcel_id = :parcel")
                 .param("parcel", parcel.id()).query(MAPPER).optional();
         if (existing.isPresent()) {
@@ -120,11 +116,11 @@ class InboundQuarantines {
         String nextStage = ParcelStateMachine.advance(parcel.stage(), Action.QUARANTINE);
         jdbc.sql("""
                 UPDATE parcel SET stage = :stage, holder_kind = 'NETWORK', holder_unit_id = :unit,
-                                  brand_code = :brand, grid_code = :grid,
+                                  brand_code = :brand,
                                   version = version + 1, updated_at = :now
                 WHERE id = :parcel
-                """).param("stage", nextStage).param("unit", unit).param("brand", metadata.brandCode())
-                .param("grid", metadata.gridCode()).param("now", now).param("parcel", parcel.id()).update();
+                """).param("stage", nextStage).param("unit", unit).param("brand", brand)
+                .param("now", now).param("parcel", parcel.id()).update();
         return insert(employee, batch, report, parcel.id(), null, null, operation, now);
     }
 

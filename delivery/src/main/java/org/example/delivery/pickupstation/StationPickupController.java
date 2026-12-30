@@ -45,14 +45,6 @@ class StationPickupController {
                 StationPickups.Action.PICKUP, input.pickupCode(), Boolean.TRUE.equals(input.manualVerified()));
     }
 
-    @PostMapping("/home-delivery-requests")
-    StationPickups.Result requestHome(@AuthenticationPrincipal EmployeePrincipal actor, @PathVariable String stationId,
-            @RequestBody HomeRequest input, @RequestHeader(name = "Idempotency-Key", required = false) String key) {
-        return pickups.record(actor, TransferRoster.number(stationId, false), input.waybillNo(), input.reason(), key,
-                StationPickups.Action.REQUEST_HOME);
-    }
-
     record Shelving(JsonNode waybillNo, String shelf) {}
     record Pickup(JsonNode waybillNo, String pickupCode, Boolean manualVerified) {}
-    record HomeRequest(JsonNode waybillNo, String reason) {}
 }
