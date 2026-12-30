@@ -172,7 +172,7 @@ test('1.2 离线签收保留代收类型，旧缺类型记录不静默按本人�
         },
       },
       './batchScanApi': batchScanApi,
-    }, { accountScope }, event => { if (event === 'synced') syncedEmits++ })
+    }, { accountScope, heldItems: [{waybillNo:'000FAMILY01', receivedEventId:'531'}] }, event => { if (event === 'synced') syncedEmits++ })
     onMountedCb()
     return panel
   }
@@ -202,6 +202,7 @@ test('1.2 离线签收保留代收类型，旧缺类型记录不静默按本人�
   // Simulate reload: remount from localStorage
   const reloaded = mountOffline('1:7:3')
   assert.equal(reloaded.queue.value.length, 2)
+  assert.equal(reloaded.syncablePending.value[0].event.payload.receivedEventId, '531')
   assert.equal(reloaded.legacyPending.value.length, 1)
   assert.equal(reloaded.syncablePending.value.length, 1)
   assert.equal(reloaded.syncablePending.value[0].event.payload.signType, 'FAMILY')
@@ -346,6 +347,14 @@ test('1.3 批次统计：2 签收 1 网点已收回展示正确，STATION_RETURN
   assert.match(html, /待返站 0/)
   assert.match(html, /网点已收回 1/)
   assert.doesNotMatch(html, /<progress\b/, '应删除重复的 progress 元素')
+
+  panel.detail.value.pendingAreaCount = 2
+  panel.detail.value.expected[0].progress = 'PENDING_AREA'
+  panel.detail.value.expected[1].progress = 'PENDING_AREA'
+  panel.jumpToAnomaly('pendingArea')
+  assert.deepEqual(emitted.pop(), { event: 'openParcels', payload: {
+    batchId: '10', status: 'PENDING_AREA', scopeLabel: 'LIVE-2026122501 · 待补分',
+  } })
 
   // Verify PENDING_STATION_RETURN and QUARANTINED are strictly separate & clickable
   panel.detail.value.expected[2].progress = 'PENDING_STATION_RETURN'

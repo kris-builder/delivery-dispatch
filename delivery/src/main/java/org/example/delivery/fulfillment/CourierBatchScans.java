@@ -113,7 +113,8 @@ class CourierBatchScans {
                 String reason = failure ? InboundBatches.requiredText(item.reasonCode(), 32, "失败原因") : null;
                 String signType = failure ? null : CourierDelivery.normalizeSignType(item.signType());
                 var scan = new BatchScan(key, failure ? "FAILURE" : "SIGNOFF", Long.toString(id), null,
-                        failure ? reason : "SELF".equals(signType) ? null : signType);
+                        failure ? reason : "SELF".equals(signType) ? null : signType,
+                        CourierLoadReturns.optionalPositiveId(item.receivedEventId(), "领件事件标识"));
                 return failure ? delivery.fail(employee, id, item.reasonCode(), key, scan)
                         : delivery.deliver(employee, id, item.signType(), key, scan);
             });
@@ -146,7 +147,7 @@ class CourierBatchScans {
         var payload = event.payload();
         return switch (action) {
             case "PICKUP" -> {
-                var scan = new BatchScan(event.clientEventId(), action, waybill, time, null);
+                var scan = new BatchScan(event.clientEventId(), action, waybill, time, null, null);
                 yield pickups.pickup(employee, event.waybillNo(), event.clientEventId(), scan);
             }
             case "SIGNOFF", "FAILURE" -> {
@@ -160,7 +161,8 @@ class CourierBatchScans {
                 JsonNode signTypeNode = payload == null ? null : payload.get("signType");
                 String signType = failure ? null : CourierDelivery.normalizeSignType(signTypeNode);
                 var scan = new BatchScan(event.clientEventId(), action, waybill, time,
-                        failure ? reason : "SELF".equals(signType) ? null : signType);
+                        failure ? reason : "SELF".equals(signType) ? null : signType,
+                        CourierLoadReturns.optionalPositiveId(payload == null ? null : payload.get("receivedEventId"), "领件事件标识"));
                 yield failure ? delivery.fail(employee, id, reasonNode, event.clientEventId(), scan)
                         : delivery.deliver(employee, id, signTypeNode, event.clientEventId(), scan);
             }
@@ -200,7 +202,7 @@ class CourierBatchScans {
     }
 
     record OfflineEvent(String clientEventId, JsonNode waybillNo, String action, String occurredAt, JsonNode payload) {}
-    record DeliveryItem(String clientEventId, String parcelId, JsonNode reasonCode, JsonNode signType) {}
+    record DeliveryItem(String clientEventId, String parcelId, JsonNode reasonCode, JsonNode signType, JsonNode receivedEventId) {}
     record Rejection(String clientEventId, String code, String message) {}
     record SyncResult(List<String> accepted, List<Rejection> rejected) {}
     record BatchResult(List<String> succeeded, List<Rejection> failed) {}

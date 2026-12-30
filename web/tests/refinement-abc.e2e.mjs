@@ -379,7 +379,7 @@ try {
   await courierPickupAll(courier, [billC1])
 
   // Navigate dispatcher to Tech Observability & Drill and pause instance Outbox relay
-  await button(dispatcher, '技术监控与演练').click()
+  await dispatcher.goto('/?view=observability')
   try {
     const pauseBtn = button(dispatcher, '暂停本实例 Outbox 投递')
     await pauseBtn.waitFor()

@@ -73,7 +73,7 @@ class WaybillLookup {
                    EXISTS (
                        SELECT 1 FROM courier_leave l
                        WHERE l.worker_id = p.assigned_worker_id AND l.status = 'ACTIVE'
-                         AND l.start_date <= CURDATE() AND l.end_date >= CURDATE()
+                         AND l.start_date <= :businessDay AND l.end_date >= :businessDay
                    ) AS assignee_on_leave,
             """ + DISPLAY_STATE + " AS display_state, " + HOLDER + ", " + ParcelReadFields.ADDRESS;
     private static final String EVENT_SCOPE = """
@@ -116,7 +116,42 @@ class WaybillLookup {
     private static final List<DisplayState> CURRENT = List.of(DisplayState.IN_STATION, DisplayState.OUT_FOR_DELIVERY,
             DisplayState.PENDING_STATION_RETURN, DisplayState.STATION_RETURNED, DisplayState.IN_TRANSFER,
             DisplayState.AT_PICKUP_STATION, DisplayState.AWAITING_PICKUP, DisplayState.QUARANTINED);
+    private static final String ON_LEAVE = """
+            p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK' AND p.holder_unit_id = :unit
+            AND EXISTS (SELECT 1 FROM courier_leave l WHERE l.worker_id = p.assigned_worker_id
+                        AND l.status = 'ACTIVE' AND :businessDay BETWEEN l.start_date AND l.end_date)
+            """;
+    private static final String UNASSIGNED = """
+            p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK' AND p.holder_unit_id = :unit
+            AND p.address_area_id IS NOT NULL AND p.assigned_worker_id IS NULL
+            AND EXISTS (SELECT 1 FROM delivery_agreement ag WHERE ag.active_parcel_id=p.id AND ag.method='HOME')
+            AND NOT EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id=p.id AND x.status='OPEN')
+            """;
+    private static final String HELD = """
+            FROM parcel p WHERE p.network_id=:unit AND p.stage='OUT_FOR_DELIVERY' AND p.holder_kind='WORKER'
+            """;
+
+    // 统计和明细复用同一查询。签收归属看实际交接，不按现任负责人推算。
+    enum Workload {
+        READY("SELECT p.id, p.assigned_worker_id AS worker_id " + CourierPickups.ELIGIBLE_PICKUP_BASE),
+        CARRYING("SELECT p.id, p.holder_worker_id AS worker_id " + HELD),
+        BLOCKED("SELECT p.id, p.holder_worker_id AS worker_id " + HELD + """
+                AND EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id=p.id
+                            AND x.kind='DELIVERY_PROBLEM' AND x.status='OPEN')
+                """),
+        SIGNED("""
+                SELECT p.id, h.from_worker_id AS worker_id FROM parcel p
+                JOIN delivery_result d ON d.parcel_id=p.id AND d.kind='DELIVERED_TO_RECIPIENT'
+                JOIN custody_handover h ON h.event_id=d.event_id
+                WHERE p.network_id=:unit AND d.completed_at>=:signedStart AND d.completed_at<:signedEnd
+                  AND NOT EXISTS (SELECT 1 FROM delivery_result newer WHERE newer.supersedes_result_id=d.id)
+                """);
+        final String sql;
+        Workload(String sql) { this.sql = sql; }
+    }
+
     private static final Map<String, String> STATUS_FILTERS = Map.ofEntries(
+            Map.entry("UNASSIGNED", UNASSIGNED),
             Map.entry("EXPECTED", "r.received_at IS NULL AND p.stage NOT IN ('QUARANTINED','RETURNED_UPSTREAM','DAMAGED_CLOSED')"),
             Map.entry("PENDING_AREA", "r.received_at IS NOT NULL AND p.address_area_id IS NULL AND p.stage NOT IN ('QUARANTINED','RETURNED_UPSTREAM','DAMAGED_CLOSED')"),
             Map.entry("RECEIVED", "r.received_at IS NOT NULL AND p.address_area_id IS NOT NULL AND p.stage NOT IN ('QUARANTINED','RETURNED_UPSTREAM','DAMAGED_CLOSED')"),
@@ -141,7 +176,7 @@ class WaybillLookup {
     public Result find(EmployeePrincipal employee, String waybill) {
         InboundBatches.requireNetworkStaff(employee, false);
         var parcel = jdbc.sql(SELECT + PARCELS + " AND p.waybill_no = :waybill")
-                .param("unit", employee.unitId()).param("waybill", waybill)
+                .param("unit", employee.unitId()).param("businessDay", BeijingTime.today()).param("waybill", waybill)
                 .query(WaybillLookup::parcel).optional().orElseThrow(() -> new ApiProblems.Failure(
                         HttpStatus.NOT_FOUND, "WAYBILL_NOT_FOUND", "本网点查不到该运单，请核对完整单号。"));
         return results(employee.unitId(), List.of(parcel)).getFirst();
@@ -150,12 +185,13 @@ class WaybillLookup {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page search(EmployeePrincipal employee, String waybill, String status, String area, String q, Filter facts,
                        int page, int pageSize) {
-        return search(employee, waybill, status, area, q, facts, null, false, page, pageSize);
+        return search(employee, waybill, status, area, q, facts, null, false, null, null, null, page, pageSize);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page search(EmployeePrincipal employee, String waybill, String status, String area, String q, Filter facts,
-                       Long assigneeWorkerId, boolean onLeaveUncollected, int page, int pageSize) {
+                       Long assigneeWorkerId, boolean onLeaveUncollected, Long batchId,
+                       Workload workload, Long workerId, int page, int pageSize) {
         InboundBatches.requireNetworkStaff(employee, false);
         var params = new HashMap<String, Object>();
         params.put("unit", employee.unitId());
@@ -186,16 +222,22 @@ class WaybillLookup {
             filter.append(" AND p.assigned_worker_id = :assigneeWorkerId");
             params.put("assigneeWorkerId", assigneeWorkerId);
         }
-        if (onLeaveUncollected) {
-            filter.append("""
-                     AND p.assigned_worker_id IS NOT NULL AND p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK'
-                     AND EXISTS (
-                         SELECT 1 FROM courier_leave l
-                         WHERE l.worker_id = p.assigned_worker_id AND l.status = 'ACTIVE'
-                           AND l.start_date <= :leaveDay AND l.end_date >= :leaveDay
-                     )
-                    """);
-            params.put("leaveDay", BeijingTime.today());
+        var today = BeijingTime.today();
+        params.put("businessDay", today);
+        if (onLeaveUncollected) filter.append(" AND ").append(ON_LEAVE);
+        if (batchId != null) {
+            filter.append(" AND b.id = :batchId");
+            params.put("batchId", batchId);
+        }
+        if ((workload == null) != (workerId == null)) {
+            throw new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "请选择配送员及工作项。");
+        }
+        if (workload != null) {
+            filter.append(" AND p.id IN (SELECT job.id FROM (").append(workload.sql)
+                    .append(") job WHERE job.worker_id=:workerId)");
+            params.put("workerId", workerId);
+            params.put("signedStart", today.atStartOfDay());
+            params.put("signedEnd", today.plusDays(1).atStartOfDay());
         }
         if (q != null) {
             filter.append("""
@@ -244,18 +286,49 @@ class WaybillLookup {
                 .query((row, index) -> new WorkItem(row.getString("waybill_no"),
                         DisplayState.valueOf(row.getString("display_state")), holder(row), row.getString("event_type"),
                         timestamp(row, "occurred_at"))).list();
-        long onLeaveUncollected = jdbc.sql("""
-                SELECT COUNT(*)
-                FROM parcel p
-                WHERE p.network_id = :unit AND p.assigned_worker_id IS NOT NULL
-                  AND p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK' AND p.holder_unit_id = :unit
-                  AND EXISTS (
-                      SELECT 1 FROM courier_leave l
-                      WHERE l.worker_id = p.assigned_worker_id AND l.status = 'ACTIVE'
-                        AND l.start_date <= :day AND l.end_date >= :day
-                  )
-                """).param("unit", employee.unitId()).param("day", date).query(Long.class).single();
-        return new Overview(BeijingTime.fromDatabase(asOf), date, current, today, queue, onLeaveUncollected);
+        params.put("businessDay", date);
+        var tasks = jdbc.sql("""
+                SELECT COUNT(CASE WHEN %s THEN 1 END) AS pending,
+                       COUNT(CASE WHEN %s THEN 1 END) AS unassigned,
+                       COUNT(CASE WHEN %s THEN 1 END) AS on_leave
+                %s
+                """.formatted(STATUS_FILTERS.get("PENDING_AREA"), UNASSIGNED, ON_LEAVE, PARCELS))
+                .params(params).query((row, i) -> new Tasks(row.getLong("pending"), row.getLong("unassigned"),
+                        row.getLong("on_leave"))).single();
+        params.put("signedStart", date.atStartOfDay());
+        params.put("signedEnd", date.plusDays(1).atStartOfDay());
+        var loads = "NETWORK_DISPATCHER".equals(employee.role()) ? jdbc.sql("""
+                SELECT w.id, w.display_name,
+                       EXISTS (SELECT 1 FROM courier_leave l WHERE l.worker_id=w.id AND l.status='ACTIVE'
+                               AND :businessDay BETWEEN l.start_date AND l.end_date) AS on_leave,
+                       (SELECT GROUP_CONCAT(a.name ORDER BY a.name SEPARATOR '、') FROM delivery_area a
+                        LEFT JOIN area_duty d ON d.area_id=a.id
+                        LEFT JOIN area_substitute s ON s.area_id=a.id AND s.service_date=:businessDay
+                            AND NOT EXISTS (SELECT 1 FROM courier_leave l WHERE l.worker_id=s.worker_id
+                                AND l.status='ACTIVE' AND :businessDay BETWEEN l.start_date AND l.end_date)
+                        WHERE a.network_id=:unit AND a.active AND COALESCE(s.worker_id,d.worker_id)=w.id) AS areas,
+                       COALESCE(r.n,0) AS ready, COALESCE(c.n,0) AS carrying,
+                       COALESCE(b.n,0) AS blocked, COALESCE(t.n,0) AS signed_count
+                FROM worker_profile w
+                LEFT JOIN (%s) r ON r.worker_id=w.id
+                LEFT JOIN (%s) c ON c.worker_id=w.id
+                LEFT JOIN (%s) b ON b.worker_id=w.id
+                LEFT JOIN (%s) t ON t.worker_id=w.id
+                WHERE w.unit_id=:unit AND w.kind='NETWORK_COURIER' AND w.active
+                  AND EXISTS (SELECT 1 FROM employee_account a WHERE a.worker_id=w.id AND a.unit_id=:unit
+                              AND a.status='ACTIVE' AND a.role_code='NETWORK_COURIER')
+                ORDER BY w.display_name, w.id
+                """.formatted(countByWorker(Workload.READY), countByWorker(Workload.CARRYING),
+                        countByWorker(Workload.BLOCKED), countByWorker(Workload.SIGNED)))
+                .params(params).query((row, i) -> new WorkerLoad(row.getString("id"), row.getString("display_name"),
+                        row.getBoolean("on_leave"), row.getString("areas"), row.getLong("ready"),
+                        row.getLong("carrying"), row.getLong("blocked"), row.getLong("signed_count"))).list() : List.<WorkerLoad>of();
+        return new Overview(BeijingTime.fromDatabase(asOf), date, current, today, queue, tasks.onLeave(),
+                tasks.pending(), tasks.unassigned(), loads);
+    }
+
+    private static String countByWorker(Workload workload) {
+        return "SELECT worker_id, COUNT(DISTINCT id) n FROM (" + workload.sql + ") jobs GROUP BY worker_id";
     }
 
     private static void addDay(Map<String, Object> params, LocalDate date) {
@@ -342,7 +415,11 @@ class WaybillLookup {
     private record CountGroup(DisplayState state, long quantity, long received, long delivered) {}
     record Metric(long count, Filter filter) {}
     record Overview(OffsetDateTime asOf, LocalDate businessDate, List<Metric> current, List<Metric> today,
-                    List<WorkItem> workQueue, long onLeaveUncollectedCount) {}
+                    List<WorkItem> workQueue, long onLeaveUncollectedCount, long pendingAreaCount,
+                    long unassignedCount, List<WorkerLoad> workers) {}
+    private record Tasks(long pending, long unassigned, long onLeave) {}
+    record WorkerLoad(String workerId, String name, boolean onLeave, String areas,
+                      long ready, long carrying, long blocked, long signed) {}
     record WorkItem(String waybillNo, DisplayState displayState, Holder holder, String lastEventType,
                     OffsetDateTime lastEventAt) {}
     record Holder(String kind, String name) {}

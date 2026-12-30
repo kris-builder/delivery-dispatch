@@ -67,14 +67,14 @@ class Wave1CrossTrackIntegrationTests {
             String parcelB = pickupB.path("parcelId").asText();
 
             var delivered = expect(200, courier.post("/staff/parcels/" + parcelA + "/delivery-results",
-                    Map.of(), courier.csrf(), "wave1-deliver"));
+                    Map.of("receivedEventId", pickupA.path("receivedEventId").asText()), courier.csrf(), "wave1-deliver"));
             assertEquals("DELIVERED", delivered.path("parcelStage").asText());
             signInRecipient(recipient);
             assertEquals("SELF", delivered.path("signType").asText());
             assertTracked(recipient, delivered, "DELIVERED_TO_RECIPIENT", "本人签收");
 
             var failed = expect(200, courier.post("/staff/parcels/" + parcelB + "/delivery-attempts",
-                    Map.of("reasonCode", "RECIPIENT_UNREACHABLE"), courier.csrf(), "wave1-fail"));
+                    Map.of("receivedEventId", pickupB.path("receivedEventId").asText(), "reasonCode", "RECIPIENT_UNREACHABLE"), courier.csrf(), "wave1-fail"));
             assertEquals("OUT_FOR_DELIVERY", failed.path("parcelStage").asText(), "受阻仍手持");
             assertTracked(recipient, failed, "DELIVERY_FAILED", "未妥投/返站中");
 

@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ApiError, postJson, requestJson } from './api'
 import { beijingScanTime, failureReasons, type ScanRejection } from './batchScanApi'
 
-const props = withDefaults(defineProps<{ accountScope: string; collapsible?: boolean }>(), { collapsible: false })
+const props = withDefaults(defineProps<{ accountScope: string; heldItems?: { waybillNo: string; receivedEventId: string }[]; collapsible?: boolean }>(), { collapsible: false })
 const emit = defineEmits<{ synced: []; sessionExpired: [] }>()
 
 type Action = 'PICKUP' | 'SIGNOFF' | 'FAILURE'
@@ -14,7 +14,7 @@ interface ScanEvent {
   waybillNo: string
   action: Action
   occurredAt: string
-  payload: { reasonCode?: string; signType?: SignType }
+  payload: { receivedEventId?: string; reasonCode?: string; signType?: SignType }
 }
 interface QueueItem {
   event: ScanEvent
@@ -120,6 +120,15 @@ async function enqueue() {
       : action.value === 'SIGNOFF'
         ? { signType: signType.value }
         : {}
+    // 保存扫码当时的领件标识，恢复网络后不能用最新一次领取替换。
+    if (action.value !== 'PICKUP') {
+      const held = props.heldItems?.find(item => item.waybillNo === no)
+      if (!held?.receivedEventId) {
+        error.value = '未找到本次领件记录，请联网刷新手持清单后重扫。'
+        return
+      }
+      payload.receivedEventId = held.receivedEventId
+    }
     const event: ScanEvent = {
       clientEventId: crypto.randomUUID(),
       waybillNo: no,

@@ -141,21 +141,22 @@ class PickupCodeTtlAndProofTests {
         String invalidWaybill = "PRF2-" + UUID.randomUUID().toString().substring(0, 8);
         long parcelId = outForDelivery(network, worker, waybill);
         long invalidParcelId = outForDelivery(network, worker, invalidWaybill);
+        long eventId = AuthHttpClient.pickupEvent(jdbc, parcelId);
 
         try (var courier = new AuthHttpClient(port)) {
             expect(200, courier.post("/employee-auth/login",
                     Map.of("loginName", loginName, "password", password), courier.csrf()));
             expect(400, courier.post("/staff/parcels/" + invalidParcelId + "/delivery-results",
-                    Map.of("signType", "SELF", "proofUrl", "bad key with spaces!"), courier.csrf(), "proof-bad-" + waybill));
+                    Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, invalidParcelId), "signType", "SELF", "proofUrl", "bad key with spaces!"), courier.csrf(), "proof-bad-" + waybill));
             for (String path : new String[]{"/absolute", "proof/../other", "proof//bad", "./key"}) {
                 expect(400, courier.post("/staff/parcels/" + invalidParcelId + "/delivery-results",
-                        Map.of("signType", "SELF", "proofUrl", path), courier.csrf(), "proof-path-" + waybill));
+                        Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, invalidParcelId), "signType", "SELF", "proofUrl", path), courier.csrf(), "proof-path-" + waybill));
             }
             assertNull(jdbc.sql("SELECT proof_url FROM delivery_result WHERE parcel_id=:p")
                     .param("p", invalidParcelId).query(String.class).optional().orElse(null));
 
             var delivered = expect(200, courier.post("/staff/parcels/" + parcelId + "/delivery-results",
-                    Map.of("signType", "FAMILY", "proofUrl", "proof/2026/12/sign-001.jpg"),
+                    Map.of("receivedEventId", eventId, "signType", "FAMILY", "proofUrl", "proof/2026/12/sign-001.jpg"),
                     courier.csrf(), "proof-ok-" + waybill));
             assertEquals("FAMILY", delivered.path("signType").asText());
             assertEquals("proof/2026/12/sign-001.jpg",
@@ -163,7 +164,7 @@ class PickupCodeTtlAndProofTests {
                             .param("p", parcelId).query(String.class).single());
             assertEquals("IDEMPOTENCY_KEY_REUSED",
                     expect(409, courier.post("/staff/parcels/" + parcelId + "/delivery-results",
-                            Map.of("signType", "FAMILY", "proofUrl", "proof/2026/12/other.jpg"),
+                            Map.of("receivedEventId", eventId, "signType", "FAMILY", "proofUrl", "proof/2026/12/other.jpg"),
                             courier.csrf(), "proof-ok-" + waybill)).path("code").asText());
         }
     }

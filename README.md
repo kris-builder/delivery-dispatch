@@ -1,10 +1,10 @@
 # 快递末端派件网点运营管理系统
 
-面向快递末端网点的**调度员、操作员、配送员**与**收件人**，围绕一批现场到达网点的新运单完整呈现**到站扫码分拣 → 授权领件 → 上门/代收/失败返站 → 签收凭证与每票派费 → 收件人查件与凭证核验**的闭环。所有履约事实以 MySQL 已提交记录为准，任意一票均可查清**当前由谁保管、下一步由谁处理、有没有计费**。
+面向快递末端网点的**调度员、操作员、配送员**与**收件人**，围绕一批现场到达网点的新运单完整呈现**到站扫码分拣 → 负责人领件 → 上门签收、代收或扫码回库 → 签收凭证与每票派费 → 收件人查件与凭证核验**的闭环。所有履约事实以 MySQL 已提交记录为准，任意一票均可查清**当前由谁保管、下一步由谁处理、有没有计费**。
 
 ## 1. 现场启动与一批新货演示顺序
 
-前置条件：PowerShell 7.4+、Docker Compose（支持 `up --wait`）。以下命令使用独立 Compose 项目与空业务数据启动**现场模式（`-SetupOnly`）**，仅初始化合成账号、网点、片区、当天班次运力与地址规则，**不预置历史履约结果**。
+前置条件：PowerShell 7.4+、Docker Compose（支持 `up --wait`）。以下命令使用独立 Compose 项目与空业务数据启动**现场模式（`-SetupOnly`）**，仅初始化合成账号、网点、片区负责人与地址规则，**不预置历史履约结果**。
 
 ```powershell
 pwsh -File scripts/demo.ps1 -SetupOnly -ProjectName delivery-interview-live -EnvFile .env.demo-live -WebPort 5579
@@ -12,10 +12,17 @@ pwsh -File scripts/demo.ps1 -SetupOnly -ProjectName delivery-interview-live -Env
 
 打开 [员工端](http://127.0.0.1:5579) 与 [收件人端](http://127.0.0.1:5579/recipient.html)。不同角色请使用独立浏览器会话（或退出后切换），员工密码取自本机 `.env.demo-live` 的 `DELIVERY_DEMO_TEMPORARY_PASSWORD`。
 
-1. **调度员（`dispatcher-zhou`）**：进入「入站批次」点击「接收新预报（3 票）」，记下新批号与 3 张新运单（实收 0、签收 0）。
-2. **操作员（`operator-xu`）**：选中该批点击「开始扫码」，按第 1、2、1、3 票顺序扫码（重扫自动识别且不重复计件）；退出扫码后在默认展开的「补分与返站」中将第 3 票补分到东片区，确认今日有效分拣件数为 3 件、当天在岗固定配送员获得领件授权。
-3. **配送员（`courier-chen`）**：在统一的「我的派件」工作台扫码领件 3 票；先签收 2 票后直接看到仅剩 1 票未处理；第 3 票可选上传合成签收图并选择「家人代收」确认签收，无需人工关趟即自动完成收尾并可继续领下一批。
-4. **调度员与收件人核验**：调度员刷新批次核对「已签收 3 / 3」并「逐票追溯」（或进入「派费结算」按本批运单号查询每票派费流水，合计 4.50 元）；收件人以张先生登录收件人端核对第 3 票的家人代收记录、签收凭证与当前保管方业务联系，且看不到他人运单。
+1. 用调度员 `dispatcher-zhou` 打开「入站批次」，点击「接收新预报（3 票）」，记下批号和三张运单。
+2. 用操作员 `operator-xu` 点击「开始扫码」，按第 1、2、1、3 票顺序扫入，再把待补分的第 3 票补到东片区。应只产生 3 笔有效分拣计件。调度从「调度概览」查看待补分、待分配和个人待领明细。
+3. 用配送员 `courier-chen` 在「我的派件」逐票扫码。前两票本人签收，第 3 票上传合成凭证并选择家人代收。核对手持清零。
+4. 调度刷新批次，核对已签收 3 票。进入「派费结算」按单号核对三笔流水，按演示费率合计 4.50 元。收件人登录后核对本人运单、签收凭证和业务联系。
+
+用新批次分开演示以下场景，避免影响三票签收统计。
+
+- **替班和改派**　在「片区负责人与请假」登记请假，查看「请假未领」。给当天片区设置替班后，只有新入库件自动交给替班人。勾选旧票，填写真实原因再改派。已领件需本人先扫码交回。
+- **暂时受阻**　登记联系不上，核对手持和派费不变。联系恢复后签收，受阻提示清除。
+- **下班回库**　扫码交回两件当日未派完件，其余三件分别按联系不上、地址错误、拒收交回。核对手持减少五票，普通件可复领，三件进入问题处理。操作员或调度核实后填写处理结果，核对记录和再次领取条件。
+- **技术演练**　调度登录后在员工端访问 `/?view=observability`，演练功能仍受服务端权限及演示配置限制。
 
 > 异常返站与历史回放（含预置扣减/申诉冲正）请使用独立 Compose 项目与卷运行 `pwsh -File scripts/demo.ps1`（默认端口 `5517`），与现场新预报互不串单。详见 [容器化演示与环境边界](#5-现场新预报历史样例与外部依赖边界)。
 
@@ -26,11 +33,14 @@ pwsh -File scripts/demo.ps1 -SetupOnly -ProjectName delivery-interview-live -Env
 ```mermaid
 flowchart LR
   A["上游预报 EXPECTED"] -->|"操作员入站扫码（幂等计件）"| B["在站/待补分 IN_STATION / PENDING_AREA"]
-  B -->|"自动匹配或人工补分 + 当班在岗授权"| C["待领件 READY"]
-  C -->|"配送员扫码领件（首票建趟）"| D["配送中 OUT_FOR_DELIVERY"]
-  D -->|"本人/家人/门卫签收（可选上传凭证）"| E["已签收 DELIVERED"]
-  D -->|"登记失败（仍由配送员保管）"| F["待返站 PENDING_STATION_RETURN"]
-  F -->|"操作员扫码实物收回（不自动重授）"| G["网点已收回 STATION_RETURNED"]
+  B -->|"片区匹配且有人在岗，或调度手动分配"| C["已分配待领"]
+  C -->|"负责人扫码领取"| D["配送中 OUT_FOR_DELIVERY"]
+  D -->|"本人或代收签收"| E["已签收 DELIVERED"]
+  D -->|"登记受阻，实物仍在手中"| F["受阻 OUT_FOR_DELIVERY"]
+  F -->|"临时障碍解除后签收"| E
+  D -->|"本人扫码普通回库，保留负责人"| C
+  F -->|"本人扫码问题回库"| G["网点保管 IN_STATION，待核实"]
+  G -->|"核实可重派且无拦截"| C
   E -->|"同事务写入 outbox_event"| H["Outbox 异步投递 → 消费去重 → 每票派费流水"]
 ```
 
@@ -38,7 +48,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-  Browser["Vue 3 前端（Nginx 反向代理 /api/v1）"] --> Java["Spring Boot 4 / Java 21 单体核心（JdbcClient + Flyway V1-V37）"]
+  Browser["Vue 3 前端（Nginx 反向代理 /api/v1）"] --> Java["Spring Boot 4 / Java 21 单体核心（JdbcClient + Flyway V1-V42）"]
   Java --> MySQL["MySQL 8.4（履约状态 / operation_receipt / outbox_event / settlement_ledger）"]
   Java --> Redis["Redis 7（只读缓存 / 取件码 Lua 防爆破 / GEO / Redisson 锁）"]
   Java --> ProofFS["服务端本地私有目录 DELIVERY_PROOF_ROOT（Docker 卷 proof-demo-data，非对象存储）"]
@@ -48,16 +58,18 @@ flowchart TD
 
 ### 真实页面实测截图（合成数据）
 
-| 调度批次追溯与统一详情 | 失败返站与网点扫码收回 | 收件人查件与代收凭证 |
-| --- | --- | --- |
-| [跨角色逐票追溯](docs/screenshots/21-live-cross-role-trace.png) · [调度概览](docs/screenshots/02-dispatcher-overview.png) | [待返站与网点收回](docs/screenshots/22-return-station-received.png) · [操作员扫码收回](docs/screenshots/13-return-received.png) | [收件人查件与代收凭证](docs/screenshots/23-recipient-family-proof.png) |
+| 调度批次追溯与统一详情 | 收件人查件与代收凭证 |
+| --- | --- |
+| [跨角色逐票追溯](docs/screenshots/21-live-cross-role-trace.png) · [调度概览](docs/screenshots/02-dispatcher-overview.png) | [收件人查件与代收凭证](docs/screenshots/23-recipient-family-proof.png) |
 
 ## 3. 两个核心技术问题与机制
 
-1. **强一致写入与并发防重（MySQL 行锁 + 幂等回执，而非仅靠 Redis 锁）**：写事务统一 `READ_COMMITTED` 与固定加锁顺序（`operation_receipt -> delivery_plan -> parcel -> parcel_authorization -> ... -> worker_profile -> delivery_trip -> trip_parcel`），以 `operation_receipt` 的 `ON DUPLICATE KEY UPDATE` + `FOR UPDATE` + SHA-256 载荷校验保护重复扫码、离线同步与批量签收，100 并发抢领同一运单实测仅 1 次成功、0 死锁、0 次 5xx。
+1. **并发改派、领取与重复提交**。上门件写事务使用 `READ_COMMITTED`。先用操作回执的唯一键和请求指纹识别重试，再按 ID 锁定包裹并核对当前归属、保管人和状态。签收、受阻和回库还须匹配本次领件事件，防止上一次领取时的延迟请求影响重领后的同一票。业务写入失败时回执一同回滚。
 2. **异步派费可靠投递与只追加账本（Transactional Outbox + 消费去重 + 红冲对账）**：履约签收与 `outbox_event` 同事务提交，`OutboxRelay` 支持故障演练暂停/恢复与受控重复投递；消费端经 `mq_consume_dedup` 去重，`settlement_ledger` 严格只追加（每票派费、扣减、申诉冲正、对账补记均留痕），人工对账区分只读查差异与二次确认补差。
 
-## 4. 实测数据摘要（可一键复验）
+## 4. 历史性能实验
+
+以下数字来自实验记录对应版本，本次精简后的性能还需在相同条件下复测。
 
 - **真实 MySQL 8.4 + Redis 7 并发与故障实验**（完整数据与边界分析见 [docs/PERFORMANCE_EXPERIMENTS.md](docs/PERFORMANCE_EXPERIMENTS.md)，复现命令 `powershell -ExecutionPolicy Bypass -File .\perf\run-experiments.ps1`）：
   - 批量入站扫码（200 票 / 16 并发）：**188.00 QPS**，P95 **131.22 ms**，错误率 **0.0%**，实落库 200/200。
@@ -70,7 +82,7 @@ flowchart TD
 
 | 分类 | 启动/运行方式 | 包含的数据与能力边界 |
 | --- | --- | --- |
-| **现场新预报（面试主演示）** | `pwsh -File scripts/demo.ps1 -SetupOnly -ProjectName <独立项目名> -EnvFile <独立env> -WebPort <空闲端口>` | 仅初始化账号、网点、片区、当天班次运力和规则；业务运单全部现场创建，不含预置履约结果。故障演练开关仅在 `demo-showcase` profile 开启，`prod` profile 启动即拒绝开启且直接调用演练接口返回 `403 FAULT_DEMO_DISABLED`。 |
+| **现场新预报（面试主演示）** | `pwsh -File scripts/demo.ps1 -SetupOnly -ProjectName <独立项目名> -EnvFile <独立env> -WebPort <空闲端口>` | 仅初始化账号、网点、片区负责人和规则；业务运单全部现场创建，不含预置履约结果。故障演练开关仅在 `demo-showcase` profile 开启，`prod` profile 启动即拒绝开启且直接调用演练接口返回 `403 FAULT_DEMO_DISABLED`。 |
 | **历史样例与冲正回放** | `pwsh -File scripts/demo.ps1`（可选叠加 `scripts/seed-settlement-demo.ps1`） | 独立 Compose 项目（默认 `delivery-interview-a`、端口 `5517`）与独立卷；预置 `000726080001`–`000726080008` 返站/在途/草案及 `000726080007` 扣减冲正样例，用于单独回放。 |
 | **签收凭证存储与访问权限** | `compose.demo.yaml` 挂载本地卷 `proof-demo-data -> /data/delivery-proofs`（`DELIVERY_PROOF_ROOT`） | **本地文件系统存储，未接入 OSS/S3 对象存储**。配送员可在「我的派件」对 `OUT_FOR_DELIVERY` 上门件上传 JPEG/PNG/WebP（≤6MB，经 `POST /api/v1/staff/parcels/{id}/proof`），签收时关联 `objectKey`。本网点员工与归属收件人经服务端实时权限校验可查看/下载原件，跨收件人/跨网点返回同构 `404`。原件缺失、作废或过期时仅提示「签收凭证已登记，请联系网点核验原件。」，日常调度 UI 不提供物理删凭证按钮。 |
 | **外部模拟与未接入项** | 离线与演示默认启用进程内替身 | 消息投递默认 `LocalRocketMqTransport`（未连外部 RocketMQ Broker）；定时对账当前为 Spring `@Scheduled`（默认关闭，未接外部 XXL-JOB 管理端）；验证码使用演示收件箱。真实硬件扫码枪、承运商签名密钥与外部 RocketMQ/XXL-JOB 保留为外部联调项。 |

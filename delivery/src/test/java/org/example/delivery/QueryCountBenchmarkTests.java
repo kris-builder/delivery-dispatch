@@ -107,16 +107,18 @@ class QueryCountBenchmarkTests {
             var singleCsrf = chen.csrf();
             COUNTER.reset();
             expect(200, chen.post("/staff/parcels/" + singleParcelId + "/delivery-results",
-                    Map.of("signType", "SELF"), singleCsrf, "bench-sign-single"));
+                    Map.of("receivedEventId", pickedSingle.path("receivedEventId").asText(), "signType", "SELF"), singleCsrf, "bench-sign-single"));
             var s2 = COUNTER.snapshot("2_single_signoff", 1);
 
             // 3. 连续 100 次扫码领件 (100 POSTs with reused CSRF token)
             var pickupCsrf = chen.csrf();
             var pickedIds = new ArrayList<String>();
+            var events = new ArrayList<String>();
             COUNTER.reset();
             for (int i = 0; i < 100; i++) {
                 var p = expect(201, chen.post(PICKUPS, Map.of("waybillNo", waybills.get(i)),
                         pickupCsrf, "bench-pick-" + i));
+                events.add(p.path("receivedEventId").asText());
                 pickedIds.add(p.path("parcelId").asText());
             }
             var s3 = COUNTER.snapshot("3_100_pickup_scans", 100);
@@ -124,7 +126,7 @@ class QueryCountBenchmarkTests {
             // 4. 100 票批量签收 (1 POST)
             var batchItems = new ArrayList<Map<String, String>>();
             for (int i = 0; i < 100; i++) {
-                batchItems.add(Map.of("clientEventId", "bench-bsign-" + i, "parcelId", pickedIds.get(i), "signType", "SELF"));
+                batchItems.add(Map.of("clientEventId", "bench-bsign-" + i, "parcelId", pickedIds.get(i), "receivedEventId", events.get(i), "signType", "SELF"));
             }
             var batchCsrf = chen.csrf();
             COUNTER.reset();

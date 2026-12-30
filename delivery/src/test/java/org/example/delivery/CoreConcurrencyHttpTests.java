@@ -230,6 +230,7 @@ class CoreConcurrencyHttpTests {
         var courier = createCourier(network, "conc-del-" + shortId());
         String waybill = "CDL-" + shortId();
         long parcelId = outForDelivery(network, courier.workerId(), waybill);
+        long eventId = AuthHttpClient.pickupEvent(jdbc, parcelId);
 
         var ready = new CountDownLatch(8);
         var start = new CountDownLatch(1);
@@ -246,7 +247,7 @@ class CoreConcurrencyHttpTests {
                         counted = true;
                         assertTrue(start.await(15, TimeUnit.SECONDS));
                         var resp = client.post("/staff/parcels/" + parcelId + "/delivery-results",
-                                Map.of("signType", "SELF"), csrf, key);
+                                Map.of("receivedEventId", eventId, "signType", "SELF"), csrf, key);
                         statuses.add(resp.statusCode());
                     } catch (Throwable failure) {
                         if (!counted) ready.countDown();

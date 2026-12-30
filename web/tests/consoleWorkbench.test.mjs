@@ -221,6 +221,14 @@ test('员工分页、精确查件及批量实际交付使用不同的请求契�
     }
     assert.equal(url.pathname, '/api/v1/staff/parcels')
     const params = Object.fromEntries(url.searchParams)
+    if (params.batchId) {
+      assert.deepEqual(params, { page: '1', pageSize: '20', status: 'PENDING_AREA', batchId: '71' })
+      return json(page)
+    }
+    if (params.workerId) {
+      assert.deepEqual(params, { page: '1', pageSize: '20', workload: 'BLOCKED', workerId: '9' })
+      return json(page)
+    }
     if (params.waybillNo) {
       assert.deepEqual(params, { waybillNo: '000007' })
       return json(parcel)
@@ -235,9 +243,11 @@ test('员工分页、精确查件及批量实际交付使用不同的请求契�
     status: 'AWAITING_PICKUP', area: ' 东片区 ', q: ' 测试路 +0037 ', page: 2,
   }, signal), page)
   assert.equal(fetch.mock.calls[0].arguments[1].signal, signal)
+  assert.deepEqual(await listStaffParcels({ status: 'PENDING_AREA', batchId: '71' }), page)
+  assert.deepEqual(await listStaffParcels({ workload: 'BLOCKED', workerId: '9' }), page)
   assert.deepEqual(await getStaffParcel('000007'), parcel)
   assert.deepEqual(await batchStaffOutcomes(['7']), batch)
-  assert.equal(fetch.mock.callCount(), 4)
+  assert.equal(fetch.mock.callCount(), 6)
 })
 
 test('收件人取件码保留前导零，409 经现有 HTTP/CSRF 契约处理', async t => {
@@ -549,7 +559,12 @@ test('指标下钻沿用服务器返回的业务日，查询失败不渲染空�
     './stationTime': loadModule('stationTime'), './parcelBoard': loadModule('parcelBoard', { './api': api }),
   }, { initialFilter: { activity: 'DELIVERED', businessDate: '2026-12-11' } })
   const fetch = t.mock.method(globalThis, 'fetch', async () => json({ detail: '运单查询超时' }, 503))
-  await panel.load()
+  assert.equal(panel.reassignReason.value, '')
+  panel.selectedIds.value = new Set(['previous-page'])
+  const loading = panel.load()
+  assert.equal(panel.selectedIds.value.size, 0, '切换筛选时立即清空旧票')
+  await loading
+  await panel.submitReassign()
   assert.equal(fetch.mock.callCount(), 1)
   const url = new URL(fetch.mock.calls[0].arguments[0], 'http://test.local')
   assert.deepEqual(Object.fromEntries(url.searchParams), {
@@ -574,7 +589,8 @@ test('调度概览透传服务器下钻筛选，演示入口仍受可用性控�
   assert.doesNotMatch(source, /loadOverview|\.slice\(0, 30\)|signRate|stale24/)
   const side = template.split('<nav class="side-nav"')[1]?.split('</nav>')[0]
   assert.match(side ?? '', /<button type="button"[^>]*>运单<\/button>/)
-  assert.doesNotMatch(side ?? '', /客服工单/)
+  assert.doesNotMatch(side ?? '', /客服工单|技术监控|故障演练/)
+  assert.match(source, /get\('view'\) === 'observability'/)
   assert.match(template, /<SettlementLedgerPanel[^>]+@session-expired="sessionExpired"/)
   assert.doesNotMatch(side ?? '', /<a href="#console-/)
 })

@@ -2,6 +2,9 @@ package org.example.delivery;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -102,9 +105,47 @@ class CourierLoadReturnHttpTests {
             assertEquals("PARCEL_STATE_CONFLICT", expect(409, courier.post(LOAD_RETURNS,
                     Map.of("waybillNo", wb, "reasonCode", "LOAD_RETURN", "receivedEventId", first),
                     courier.csrf(), "lr-ret-stale")).path("code").asText());
+            String path = "/staff/parcels/" + parcelId(wb);
+            expect(409, courier.post(path + "/delivery-results", Map.of("receivedEventId", first), courier.csrf(), "lr-stale-sign"));
+            expect(409, courier.post(path + "/delivery-attempts", Map.of("receivedEventId", first,
+                    "reasonCode", "RECIPIENT_REFUSED"), courier.csrf(), "lr-stale-fail"));
+            var batch = expect(200, courier.post("/staff/delivery-signoffs/batch", Map.of("items", List.of(
+                    Map.of("parcelId", Long.toString(parcelId(wb)), "receivedEventId", first, "clientEventId", "lr-stale-b"))),
+                    courier.csrf()));
+            assertEquals("PARCEL_STATE_CONFLICT", batch.at("/failed/0/code").asText());
+            var sync = expect(200, courier.post("/staff/scan-events/batch-sync", Map.of("events", List.of(
+                    Map.of("waybillNo", wb, "clientEventId", "lr-stale-off", "action", "FAILURE",
+                            "occurredAt", "2026-12-01T09:15:00+08:00",
+                            "payload", Map.of("receivedEventId", first, "reasonCode", "WRONG_ADDRESS")))), courier.csrf()));
+            assertEquals("PARCEL_STATE_CONFLICT", sync.at("/rejected/0/code").asText());
+            expect(409, courier.post(LOAD_RETURNS, Map.of("waybillNo", wb), courier.csrf(), "lr-missing-id"));
+            expect(409, courier.post(path + "/delivery-results", Map.of(), courier.csrf(), "lr-legacy"));
             assertEquals("OUT_FOR_DELIVERY", stage(wb));
             assertEquals(second, jdbc.sql("SELECT pickup_event_id FROM parcel WHERE waybill_no=:w")
                     .param("w", wb).query(Long.class).single());
+        }
+    }
+
+    @Test
+    void refusalRequiresReviewEvenIfAnotherAttemptIsReported() throws Exception {
+        String wb = receiveHome("000LR00005", "LR-REFUSE");
+        long received = pickup(wb, "lr-refused");
+        String path = "/staff/parcels/" + parcelId(wb);
+        try (var courier = login(port, "courier-chen-acc")) {
+            expect(200, courier.post(path + "/delivery-attempts", Map.of("receivedEventId", received,
+                    "reasonCode", "RECIPIENT_REFUSED"), courier.csrf(), "lr-refuse"));
+            expect(409, courier.post(path + "/delivery-results", Map.of("receivedEventId", received),
+                    courier.csrf(), "lr-no-sign"));
+            assertEquals("OUT_FOR_DELIVERY", stage(wb));
+            try (var operator = login(port, "operator-xu")) {
+                long problem = jdbc.sql("SELECT id FROM parcel_exception WHERE parcel_id=:id AND kind='DELIVERY_PROBLEM'")
+                        .param("id", parcelId(wb)).query(Long.class).single();
+                assertFalse(expect(200, operator.get("/staff/delivery-problems")).toString().contains(wb));
+                expect(404, operator.post("/staff/delivery-problems/" + problem + "/resolve",
+                        Map.of("resultNote", "尚未交回"), operator.csrf(), "lr-early-review"));
+            }
+            expect(200, courier.post(LOAD_RETURNS, Map.of("waybillNo", wb, "receivedEventId", received,
+                    "reasonCode", "RECIPIENT_REFUSED"), courier.csrf(), "lr-refused-ret"));
         }
     }
 
@@ -116,7 +157,7 @@ class CourierLoadReturnHttpTests {
         try (var courier = login(port, "courier-chen-acc")) {
             // 登记受阻：仍由本人持有，不产生返站实收（任务书 15C）。
             var fail = expect(200, courier.post("/staff/parcels/" + parcelId + "/delivery-attempts",
-                    Map.of("reasonCode", "RECIPIENT_UNREACHABLE"), courier.csrf(), "lr-fail-1"));
+                    Map.of("receivedEventId", received, "reasonCode", "RECIPIENT_UNREACHABLE"), courier.csrf(), "lr-fail-1"));
             assertEquals("OUT_FOR_DELIVERY", fail.path("parcelStage").asText());
             assertEquals("WORKER", fail.path("holderKind").asText());
             // 普通回库不能覆盖未解决问题。
@@ -135,6 +176,89 @@ class CourierLoadReturnHttpTests {
             // 问题未解决前不可再领。
             assertEquals("PARCEL_HAS_OPEN_PROBLEM", expect(409, courier.post(PICKUPS,
                     Map.of("waybillNo", wb), courier.csrf(), "lr-pk-9")).path("code").asText());
+        }
+    }
+
+    @Test
+    void endOfDayReturnsSeparateOrdinaryAndProblemItemsWithoutSignoff() throws Exception {
+        var reasons = List.of("UNDELIVERED_TODAY", "UNDELIVERED_TODAY", "RECIPIENT_UNREACHABLE",
+                "WRONG_ADDRESS", "RECIPIENT_REFUSED");
+        try (var courier = login(port, "courier-chen-acc")) {
+            var receipts = new long[reasons.size()];
+            for (int i = 0; i < reasons.size(); i++) {
+                String wb = receiveHome("000LR0001" + i, "LR-FIVE-" + i);
+                receipts[i] = pickup(wb, "lr-five-pick-" + i);
+            }
+            for (int i = 0; i < reasons.size(); i++) {
+                String wb = "000LR0001" + i;
+                long received = receipts[i];
+                var body = Map.of("waybillNo", wb, "receivedEventId", received, "reasonCode", reasons.get(i));
+                var result = expect(200, courier.post(LOAD_RETURNS, body, courier.csrf(), "lr-five-" + i));
+                assertEquals(i < 2, result.path("restorable").asBoolean());
+                assertEquals("IN_STATION", stage(wb));
+                assertEquals(i < 2 ? 0 : 1, count("""
+                        SELECT COUNT(*) FROM parcel_exception x JOIN parcel p ON p.id=x.parcel_id
+                        WHERE p.waybill_no=:w AND x.kind='DELIVERY_PROBLEM' AND x.status='OPEN'
+                        """, wb));
+                assertEquals(0, count("SELECT COUNT(*) FROM delivery_result d JOIN parcel p ON p.id=d.parcel_id WHERE p.waybill_no=:w", wb));
+            }
+        }
+    }
+
+    @Test
+    void signingAndReturningHaveOneCommittedOutcome() throws Exception {
+        String wb = receiveHome("000LR00006", "LR-RACE");
+        long received = pickup(wb, "lr-race-pick");
+        String path = "/staff/parcels/" + parcelId(wb) + "/delivery-results";
+        try (var a = login(port, "courier-chen-acc"); var b = login(port, "courier-chen-acc");
+             var pool = Executors.newFixedThreadPool(2)) {
+            var start = new CyclicBarrier(2);
+            var sign = pool.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return a.post(path, Map.of("receivedEventId", received), a.csrf(), "lr-race-sign").statusCode();
+            });
+            var back = pool.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return b.post(LOAD_RETURNS, Map.of("waybillNo", wb, "receivedEventId", received),
+                        b.csrf(), "lr-race-back").statusCode();
+            });
+            int signed = sign.get(30, TimeUnit.SECONDS), returned = back.get(30, TimeUnit.SECONDS);
+            assertTrue(signed == 200 && (returned == 403 || returned == 409 || returned == 404)
+                    || returned == 200 && signed == 404, signed + "/" + returned);
+            assertEquals(signed == 200 ? "DELIVERED" : "IN_STATION", stage(wb));
+            assertEquals(1, count("""
+                    SELECT COUNT(*) FROM parcel_event e JOIN parcel p ON e.parcel_id=p.id
+                    WHERE p.waybill_no=:w AND e.event_type IN ('DELIVERED_TO_RECIPIENT','COURIER_LOAD_RETURNED')
+                    """, wb));
+        }
+    }
+
+    @Test
+    void twoStaffResolvingTheSameProblemRecordOnlyTheWinner() throws Exception {
+        String wb = receiveHome("000LR00007", "LR-RESOLVE");
+        long received = pickup(wb, "lr-race-problem");
+        try (var courier = login(port, "courier-chen-acc"); var dispatcher = login(port, "dispatcher-zhou");
+             var operator = login(port, "operator-xu"); var pool = Executors.newFixedThreadPool(2)) {
+            expect(200, courier.post(LOAD_RETURNS, Map.of("waybillNo", wb, "receivedEventId", received,
+                    "reasonCode", "WRONG_PHONE"), courier.csrf(), "lr-race-issue"));
+            long id = jdbc.sql("SELECT id FROM parcel_exception WHERE parcel_id=:p AND kind='DELIVERY_PROBLEM'")
+                    .param("p", parcelId(wb)).query(Long.class).single();
+            String path = "/staff/delivery-problems/" + id + "/resolve";
+            var start = new CyclicBarrier(2);
+            var first = pool.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return dispatcher.post(path, Map.of("resultNote", "调度核实"), dispatcher.csrf(), "lr-first").statusCode();
+            });
+            var second = pool.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return operator.post(path, Map.of("resultNote", "操作员核实"), operator.csrf(), "lr-second").statusCode();
+            });
+            var outcomes = List.of(first.get(30, TimeUnit.SECONDS), second.get(30, TimeUnit.SECONDS));
+            assertTrue(outcomes.containsAll(List.of(200, 409)), outcomes.toString());
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM exception_action a JOIN parcel_event e ON e.id=a.event_id
+                    WHERE a.exception_id=:id AND a.action_type='RESOLVED' AND a.actor_id=e.actor_employee_id
+                    """).param("id", id).query(Integer.class).single());
         }
     }
 

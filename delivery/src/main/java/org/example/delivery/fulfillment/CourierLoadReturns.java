@@ -102,8 +102,8 @@ class CourierLoadReturns {
                 || parcel.pickupEventId() == null) {
             throw loadReturnNotAuthorized();
         }
-        // 旧请求保护：显式携带的领件事件必须仍是当前本次领取，避免延迟到达的旧请求误退新领件。
-        if (expectedReceivedEventId != null && !expectedReceivedEventId.equals(parcel.pickupEventId())) {
+        // 旧请求保护：变更保管前必须匹配本次领取，旧键重放和已回库查询不写实物，避免延迟到达的旧请求误退新领件。
+        if (!Objects.equals(expectedReceivedEventId, parcel.pickupEventId())) {
             throw loadReturnStateConflict();
         }
 
@@ -161,7 +161,7 @@ class CourierLoadReturns {
         long closedEventId = events.writeEvent(employee, parcel.id(), operation.id(), now,
                 EVENT_LOAD_RETURNED, details);
         if (isProblem) {
-            problems.open(employee, parcel.id(), unitId, reasonCode, nextStage, operation.id(), now);
+            problems.open(employee, parcel.id(), unitId, reasonCode, nextStage, closedEventId, now);
         }
 
         jdbc.sql("""
@@ -250,7 +250,7 @@ class CourierLoadReturns {
         return response;
     }
 
-    private static Long optionalPositiveId(JsonNode node, String label) {
+    static Long optionalPositiveId(JsonNode node, String label) {
         if (node == null || node.isNull()) {
             return null;
         }

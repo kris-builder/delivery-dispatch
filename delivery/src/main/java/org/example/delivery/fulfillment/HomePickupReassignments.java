@@ -71,7 +71,7 @@ class HomePickupReassignments {
             return replayed;
         }
 
-        // 锁序与领件一致：operation_receipt -> parcel（升序 id）-> worker_profile (FOR SHARE)。
+        // 按升序锁包裹。出勤按分配时读取，随后登记的请假由调度处理存量。
         var lockedParcels = new TreeMap<Long, LockedParcel>();
         for (long parcelId : selected.keySet()) {
             jdbc.sql("""
@@ -97,7 +97,6 @@ class HomePickupReassignments {
         String targetWorkerName = jdbc.sql("""
                 SELECT display_name FROM worker_profile
                 WHERE id = :worker AND unit_id = :unit AND kind = 'NETWORK_COURIER' AND active = TRUE
-                FOR SHARE
                 """).param("worker", targetWorkerId).param("unit", unitId)
                 .query(String.class).optional()
                 .orElseThrow(() -> targetUnavailable());
@@ -162,6 +161,14 @@ class HomePickupReassignments {
                         "该运单处于异常隔离中，不可改派。"));
                 continue;
             }
+            if (jdbc.sql("""
+                    SELECT EXISTS (SELECT 1 FROM parcel_exception WHERE parcel_id=:id
+                                    AND kind='DELIVERY_PROBLEM' AND status='OPEN')
+                    """).param("id", parcelId).query(Boolean.class).single()) {
+                failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_HAS_OPEN_PROBLEM",
+                        "该件有未处理配送问题，请先核实。"));
+                continue;
+            }
             if (intercepts.hasOpenIntercept(parcelId)) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_INTERCEPTED",
                         "该运单有未处理拦截，不可改派。"));
@@ -174,14 +181,6 @@ class HomePickupReassignments {
             }
 
             long nextParcelVersion = parcel.version() + 1;
-            jdbc.sql("""
-                    UPDATE parcel
-                    SET assigned_worker_id = :target, assigned_event_id = :operation,
-                        version = :nextVersion, updated_at = :now
-                    WHERE id = :parcel
-                    """).param("target", targetWorkerId).param("operation", operation.id())
-                    .param("nextVersion", nextParcelVersion).param("now", now).param("parcel", parcelId).update();
-
             var details = json.createObjectNode()
                     .put("newWorkerId", Long.toString(targetWorkerId))
                     .put("targetWorkerName", targetWorkerName)
@@ -192,6 +191,14 @@ class HomePickupReassignments {
                 details.put("previousWorkerId", Long.toString(parcel.assignedWorkerId()));
             }
             long eventId = events.writeEvent(employee, parcelId, operation.id(), now, "HOME_PICKUP_REASSIGNED", details);
+            jdbc.sql("""
+                    UPDATE parcel
+                    SET assigned_worker_id = :target, assigned_event_id = :event,
+                        version = :nextVersion, updated_at = :now
+                    WHERE id = :parcel
+                    """).param("target", targetWorkerId).param("event", eventId)
+                    .param("nextVersion", nextParcelVersion).param("now", now).param("parcel", parcelId).update();
+
             reassigned.add(new ReassignedItem(
                     Long.toString(parcelId),
                     parcel.waybillNo(),

@@ -23,6 +23,8 @@ import static org.example.delivery.InboundBatchTests.login;
 import static org.example.delivery.InboundBatchTests.manifest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /** 新模型领取契约：默认在岗 + 片区自动分配 + 本人扫码（无草案/授权/趟次）。 */
 @Import(TestcontainersConfiguration.class)
@@ -99,7 +101,9 @@ class CourierPickupHttpTests {
     void ecommerceInterceptBlocksPickup() throws Exception {
         String wb = receiveHome("000PK00004", "PK-INT");
         try (var webhook = HttpClient.newHttpClient(); var courier = login(port, "courier-chen-acc")) {
+            assertTrue(expect(200, courier.get("/staff/me/pickup-items")).toString().contains(wb));
             expect(200, WebhookFixtures.sendIntercept(port, webhook, WebhookFixtures.interceptBody(wb, "INTERCEPT_REFUND"), "int-1", true));
+            assertFalse(expect(200, courier.get("/staff/me/pickup-items")).toString().contains(wb));
             assertEquals("PICKUP_NOT_AUTHORIZED", expect(403,
                     courier.post(PICKUPS, Map.of("waybillNo", wb), courier.csrf(), "pk-int")).path("code").asText());
         }

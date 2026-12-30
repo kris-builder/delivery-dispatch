@@ -105,7 +105,7 @@ class ObservabilityMetricsHttpTests {
             String failedWaybill = "OBSF-" + shortId();
             long failedParcel = outForDelivery(network, courier.workerId(), failedWaybill);
             expect(200, courierClient.post("/staff/parcels/" + failedParcel + "/delivery-attempts",
-                    Map.of("reasonCode", "RECIPIENT_UNREACHABLE"), courierClient.csrf(), "obs-fail-" + failedParcel));
+                    Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, failedParcel), "reasonCode", "RECIPIENT_UNREACHABLE"), courierClient.csrf(), "obs-fail-" + failedParcel));
             // A separate problem load-return creates a pending station return (pendingReturnCount).
             String returnWaybill = "OBSR-" + shortId();
             long returnParcel = outForDelivery(network, courier.workerId(), returnWaybill);
@@ -120,7 +120,7 @@ class ObservabilityMetricsHttpTests {
             expect(200, dispatcher.post("/staff/mq/relay/pause", Map.of(), dispatcher.csrf()));
             long deliveredParcel = outForDelivery(network, courier.workerId(), "OBSD-" + shortId());
             expect(200, courierClient.post("/staff/parcels/" + deliveredParcel + "/delivery-results",
-                    Map.of("signType", "SELF"), courierClient.csrf(), "obs-del-" + deliveredParcel));
+                    Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, deliveredParcel), "signType", "SELF"), courierClient.csrf(), "obs-del-" + deliveredParcel));
 
             var duringFault = expect(200, dispatcher.get("/staff/governance/observability"));
             var biz = duringFault.path("business");

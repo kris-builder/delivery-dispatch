@@ -153,7 +153,7 @@ onBeforeUnmount(() => lifetime.abort())
         <label>代班配送员
           <select v-model="subWorkerId" required :disabled="saving">
             <option disabled value="">请选择</option>
-            <option v-for="courier in couriers?.items" :key="courier.id" :value="courier.id">{{ courier.displayName }}</option>
+            <option v-for="courier in couriers?.items" :key="courier.id" :value="courier.id" :disabled="leaveByWorker.has(courier.id)">{{ courier.displayName }}</option>
           </select>
         </label>
         <button :disabled="saving || !subAreaId || !subWorkerId">登记当日替班</button>

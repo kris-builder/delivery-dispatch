@@ -41,6 +41,7 @@ export function recordDelivery(
   parcelId: string,
   reason: FailureReason | null,
   operationKey: string,
+  receivedEventId: string,
   signType: SignType = 'SELF',
   proofUrl?: string | null,
 ) {
@@ -55,7 +56,7 @@ export function recordDelivery(
     payload = Object.keys(body).length > 0 ? body : undefined
   }
   return postJson<DeliveryResponse>(`/staff/parcels/${encodeURIComponent(parcelId)}/${action}`,
-    payload,
+    { ...payload, receivedEventId },
     { operationKey, signal: AbortSignal.timeout(8000) })
 }
 

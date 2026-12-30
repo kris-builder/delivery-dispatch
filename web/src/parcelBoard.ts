@@ -54,24 +54,37 @@ export function actorLabel(actorName?: string | null, actorRole?: string | null)
 }
 
 export type ParcelActivity = 'RECEIVED' | 'DELIVERED'
-export type ParcelFilter = { displayState?: DisplayState | null; q?: string | null } & (
+export type Workload = 'READY' | 'CARRYING' | 'BLOCKED' | 'SIGNED'
+export type ParcelFilter = {
+  displayState?: DisplayState | null
+  q?: string | null
+  status?: BucketKey
+  batchId?: string
+  workload?: Workload
+  workerId?: string
+  scopeLabel?: string
+  onLeaveUncollected?: boolean
+} & (
   { activity: ParcelActivity; businessDate: string } | { activity?: null; businessDate?: null }
 )
 
 export function listStaffParcels(
-  { status = 'all', area = '', q = '', page = 1, pageSize = 20, displayState, activity, businessDate, assigneeWorkerId, onLeaveUncollected }:
+  { status = 'all', area = '', q = '', page = 1, pageSize = 20, displayState, activity, businessDate, assigneeWorkerId, onLeaveUncollected, batchId, workload, workerId }:
     Omit<ParcelFilter, 'q'> & {
-      status?: BucketKey
       area?: string
       q?: string | null
       page?: number
       pageSize?: number
       assigneeWorkerId?: string | null
-      onLeaveUncollected?: boolean
     } = {},
   signal?: AbortSignal,
 ) {
   const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+  if (batchId) query.set('batchId', batchId)
+  if (workload && workerId) {
+    query.set('workload', workload)
+    query.set('workerId', workerId)
+  }
   if (status !== 'all') query.set('status', status)
   if (displayState) query.set('displayState', displayState)
   if (activity && businessDate) {
@@ -115,7 +128,7 @@ export function getStaffParcel(waybillNo: string, signal?: AbortSignal) {
   const query = new URLSearchParams({ waybillNo })
   return requestJson<StaffParcel>(`/staff/parcels?${query}`, { signal })
 }
-export type BucketKey = 'all' | 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'AWAITING_PICKUP' | 'PENDING_STATION_RETURN' | 'DELIVERED' | 'EXCEPTION'
+export type BucketKey = 'all' | 'PENDING_AREA' | 'UNASSIGNED' | 'IN_STATION' | 'OUT_FOR_DELIVERY' | 'AWAITING_PICKUP' | 'PENDING_STATION_RETURN' | 'DELIVERED' | 'EXCEPTION'
 
 const STATES = {
   EXPECTED: { label: '待入站', tone: 'blue' },
