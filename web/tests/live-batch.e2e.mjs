@@ -81,11 +81,11 @@ async function staff(account, viewport) {
   return tab
 }
 
-async function runBatch() {
+async function runBatch(simulateLostResponse) {
   const dispatcher = await staff('dispatcher-zhou', desktop)
   await button(dispatcher, '入站批次').click()
   let committedId
-  if (login) {
+  if (simulateLostResponse) {
     await dispatcher.route('**/staff/inbound-batches/live', async route => {
       const original = await route.fetch()
       assert.equal(original.status(), 201)
@@ -98,8 +98,8 @@ async function runBatch() {
     await button(dispatcher, '入站批次').click()
   }
   const batch = await post(dispatcher, '/inbound-batches/live',
-    () => button(dispatcher, login ? '重试本次预报' : '接收新预报（3 票）').click(), login ? 200 : 201)
-  if (login) assert.equal(batch.id, committedId)
+    () => button(dispatcher, simulateLostResponse ? '重试本次预报' : '接收新预报（3 票）').click(), simulateLostResponse ? 200 : 201)
+  if (simulateLostResponse) assert.equal(batch.id, committedId)
   assert.equal(batch.receivedCount, 0)
   const bills = batch.expected.map(line => line.waybillNo)
   assert.equal(bills.length, 3)
@@ -185,7 +185,7 @@ async function runBatch() {
 }
 
 try {
-  assert.notEqual(await runBatch(), await runBatch())
+  assert.notEqual(await runBatch(true), await runBatch(false))
 } finally {
   await browser.close()
 }

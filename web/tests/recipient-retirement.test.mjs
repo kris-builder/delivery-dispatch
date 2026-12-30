@@ -21,3 +21,14 @@ test('已退役 URL 不重定向到员工页面，员工运单详情保留追溯
   assert.match(read('../src/DeliveryOutcomePanel.vue'), /查看签收凭证/)
   assert.match(read('../src/deliveryOutcomeApi.ts'), /\/api\/v1\/staff\/parcels\/\$\{parcelId\}\/proof/)
 })
+
+test('现场批次分别覆盖丢响重放和普通发布，不依赖收件人登录变量', () => {
+  const flow = read('./live-batch.e2e.mjs')
+  assert.match(flow, /async function runBatch\(simulateLostResponse\)/)
+  assert.match(flow, /if \(simulateLostResponse\) \{[\s\S]*committedId = \(await original\.json\(\)\)\.id[\s\S]*route\.abort\('failed'\)/)
+  assert.match(flow, /simulateLostResponse \? '重试本次预报' : '接收新预报（3 票）'/)
+  assert.match(flow, /simulateLostResponse \? 200 : 201/)
+  assert.match(flow, /if \(simulateLostResponse\) assert\.equal\(batch\.id, committedId\)/)
+  assert.match(flow, /assert\.notEqual\(await runBatch\(true\), await runBatch\(false\)\)/)
+  assert.doesNotMatch(flow, /if \(login\)|login \?/)
+})
