@@ -83,7 +83,7 @@ flowchart TD
 | 分类 | 启动/运行方式 | 包含的数据与能力边界 |
 | --- | --- | --- |
 | **现场新预报（面试主演示）** | `pwsh -File scripts/demo.ps1 -SetupOnly -ProjectName <独立项目名> -EnvFile <独立env> -WebPort <空闲端口>` | 仅初始化账号、网点、片区负责人和规则；业务运单全部现场创建，不含预置履约结果。故障演练开关仅在 `demo-showcase` profile 开启，`prod` profile 启动即拒绝开启且直接调用演练接口返回 `403 FAULT_DEMO_DISABLED`。 |
-| **历史样例与冲正回放** | `pwsh -File scripts/demo.ps1`（可选叠加 `scripts/seed-settlement-demo.ps1`） | 独立 Compose 项目（默认 `delivery-interview-a`、端口 `5517`）与独立卷；预置 `000726080001`–`000726080008` 返站/在途/草案及 `000726080007` 扣减冲正样例，用于单独回放。 |
+| **历史样例与冲正回放** | `pwsh -File scripts/demo.ps1`（可选叠加 `scripts/seed-settlement-demo.ps1`） | 独立 Compose 项目（默认 `delivery-interview-a`、端口 `5517`）与独立卷；预置 `000726080001`–`000726080008` 已签收/派送中/受阻/在站/驿站待分拨及 `000726080007` 扣减冲正样例，用于单独回放。 |
 | **签收凭证存储与访问权限** | `compose.demo.yaml` 挂载本地卷 `proof-demo-data -> /data/delivery-proofs`（`DELIVERY_PROOF_ROOT`） | **本地文件系统存储，未接入 OSS/S3 对象存储**。配送员可在「我的派件」对 `OUT_FOR_DELIVERY` 上门件上传 JPEG/PNG/WebP（≤6MB，经 `POST /api/v1/staff/parcels/{id}/proof`），签收时关联 `objectKey`。本网点员工与归属收件人经服务端实时权限校验可查看/下载原件，跨收件人/跨网点返回同构 `404`。原件缺失、作废或过期时仅提示「签收凭证已登记，请联系网点核验原件。」，日常调度 UI 不提供物理删凭证按钮。 |
 | **外部模拟与未接入项** | 离线与演示默认启用进程内替身 | 消息投递默认 `LocalRocketMqTransport`（未连外部 RocketMQ Broker）；定时对账当前为 Spring `@Scheduled`（默认关闭，未接外部 XXL-JOB 管理端）；验证码使用演示收件箱。真实硬件扫码枪、承运商签名密钥与外部 RocketMQ/XXL-JOB 保留为外部联调项。 |
 

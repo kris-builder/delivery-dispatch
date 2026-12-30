@@ -11,9 +11,9 @@ Status: delivered（Stage 4 #01–#04 已合入主干，基线 V22。真实承�
 1. **显式有限状态机（FSM）**：在 `fulfillment` 抽出统一、显式的状态转移矩阵（如 `EnumMap` / 状态机组件），集中声明 `parcel.stage`（及关键履约动作）的合法前置状态与目标状态；所有写入口流转前先过状态机校验，非法跃迁（如已签收件回退为派送中、未收回件直接强行再领）统一拒绝并留审计痕迹。
 2. **多品牌共配适配（策略 + 工厂）**：`parcel` 增量补充 `brand_code`（默认兼容存量）与 `grid_code`（三段码）；定义 `BrandWaybillAdapter` 接口及按 `brand_code` 路由的工厂，在入站导入与扫码解析多品牌异构报文（不同面单前缀/三段码结构），新增品牌无需修改核心入站或分拣 Service。
 3. **外部拦截 Webhook**：新增电商拦截/改址 Webhook 入口，验证共享签名/令牌并经 `operation_receipt` 做幂等占位；在 `READ_COMMITTED` 事务内校验当前状态机位置与实物保管，未终态包裹创建或更新 `parcel_exception` / `exception_action` 并发出跟进待办（同步失效未领出的 `parcel_authorization`），已交付或已退回终态则返回明确业务状态冲突且不产生伪拦截。
-4. **入站作废与计划撤销收口**：补齐 `POST /api/v1/staff/inbound-receipts/{receiptId}/voids` 与 `POST /api/v1/staff/delivery-plans/{planId}/revocations`，复用生成列 `active_parcel_id` 与 `sort_credit.void_event_id` 闭环原路回滚与审计留痕。
+4. **入站作废收口**：交付 `POST /api/v1/staff/inbound-receipts/{receiptId}/voids`，复用生成列 `active_parcel_id` 与 `sort_credit.void_event_id` 闭环原路回滚与审计留痕。（原 `POST /api/v1/staff/delivery-plans/{planId}/revocations` 已随 V41 取消草案机制移除。）
 
-5. **逐票收货偏好**：`PUT /api/v1/recipient/preferences` 用收件人会话和 CSRF 接收 `{parcelId, homeOnly}`，成功 `200` 返回同形对象。查件详情回传 `homeOnly`，越权与不存在均返回同构 `404 RESOURCE_NOT_FOUND`。为真时，`GET /api/v1/staff/transfer-batches/candidates` 驿站候选扫码和 `POST /api/v1/staff/transfer-batches` 发布均返回 `409 PREFERENCE_HOME_ONLY`。发布在运单行锁下复核偏好。改回允许自取后按现行约定与授权规则校验。
+5. **逐票收货偏好（只读拦截保留，编辑接口已退役）**：`homeOnly` 随收件人详情只读回显，越权与不存在均返回同构 `404 RESOURCE_NOT_FOUND`。为真时，`GET /api/v1/staff/transfer-batches/candidates` 驿站候选扫码和 `POST /api/v1/staff/transfer-batches` 发布均返回 `409 PREFERENCE_HOME_ONLY`。主动修改接口 `PUT /api/v1/recipient/preferences` 已随 ADR-049 退役。
 6. **配送员离线扫码与批量投递**：使用员工会话与 CSRF，每批接收 1–100 条。业务冲突逐条返回，已有提交以 `clientEventId` 幂等。
    - `POST /api/v1/staff/scan-events/batch-sync` 接收 `{events: [{clientEventId, waybillNo, action, occurredAt, payload}]}`。`action` 支持 `PICKUP`、`SIGNOFF`、`FAILURE`，领件可传 `payload.expectedAuthorizationVersion`，问题件须传 `payload.reasonCode`，`occurredAt` 使用带 `+08:00` 的 ISO 8601 时间。按入队顺序提交，返回 `200 {accepted, rejected: [{clientEventId, code, message}]}`。
    - `POST /api/v1/staff/delivery-signoffs/batch` 与 `POST /api/v1/staff/delivery-failures/batch` 接收 `{items: [{clientEventId, parcelId, reasonCode?}]}`，按 `parcelId` 数值升序提交，返回 `200 {succeeded, failed: [{clientEventId, code, message}]}`。问题件须传 `reasonCode`（`RECIPIENT_UNREACHABLE` 联系不上、`ACCESS_BLOCKED` 门禁受阻、`RECIPIENT_REFUSED` 拒收、`WRONG_PHONE` 电话错误、`WRONG_ADDRESS` 地址错误、`RECIPIENT_REQUESTED_STATION` 收件人口头要求驿站自取），离线问题件同样适用。
@@ -21,7 +21,7 @@ Status: delivered（Stage 4 #01–#04 已合入主干，基线 V22。真实承�
 
 ## 实现决定
 
-- **严格兼容现有强一致底座**：保留 `JdbcClient + Flyway`、既有锁序（见 [STATE.md](../../../tickets/STATE.md#L16)）与 `operation_receipt` 占位校验；禁止破坏现有生成列唯一约束。
+- **严格兼容现有强一致底座**：保留 `JdbcClient + Flyway`、既有锁序（见 [STATE.md](../../../tickets/STATE.md#已生效的长期硬约束)）与 `operation_receipt` 占位校验；禁止破坏现有生成列唯一约束。
 - **状态机单一真相**：状态迁移定义保持纯 Java 无副作用，可独立单测覆盖全量合法与非法组合；业务 Service 只通过状态机校验并推进状态。
 - **Webhook 安全与幂等**：外部 Webhook 与内部员工/收件人会话路径隔离（不混用员工 Cookie/CSRF），请求体或头部携带 `Idempotency-Key` 与签名头（或配置化测试密钥），并发重放返回首次处理结果。
 - **配送员在途拦截提醒**：`GET /api/v1/staff/me/intercept-events` 返回 `text/event-stream`。当前有效配送员会话建立流，Webhook 事务提交后向本网点当前实物保管人发送无业务字段的 `refresh`（`data: reload`）。工作台初连、重连与收信后调用 `GET /api/v1/staff/me/intercept-tasks`，按当前岗位、本网点及本人实物保管范围读取 MySQL 中开放待办。响应为数组，元素含 `exceptionId`、`waybillNo`、`kind`（`INTERCEPT_REFUND` 或 `REROUTE_REQUEST`）。单应用实例提供实时通知，断线或丢信号后按当前待办恢复。确认弹层不改变履约、待办或保管状态。
@@ -32,10 +32,9 @@ Status: delivered（Stage 4 #01–#04 已合入主干，基线 V22。真实承�
 
   | 状态 | 定义 |
   | --- | --- |
-  | `EXPECTED`、`IN_STATION`、`OUT_FOR_DELIVERY`、`IN_TRANSFER`、`STATION_RETURNED`、`QUARANTINED`、`DELIVERED`、`RETURNED_UPSTREAM` | 对应当前 `parcel.stage`。已收回与在网点分别筛选。 |
-  | `PENDING_STATION_RETURN` | 当前为待返站阶段，实物仍由本网点配送员保管。跨日未收回继续计入。 |
+  | `EXPECTED`、`IN_STATION`、`OUT_FOR_DELIVERY`、`IN_TRANSFER`、`STATION_RETURNED`、`QUARANTINED`、`DELIVERED`、`RETURNED_UPSTREAM` | 对应当前 `parcel.stage`。原 `PENDING_STATION_RETURN` 已于 V42 收敛为 `OUT_FOR_DELIVERY` + 开放 `DELIVERY_PROBLEM` 异常（实物仍由配送员手持，问题回库后转在站待处理）。 |
   | `AT_PICKUP_STATION`、`AWAITING_PICKUP` | 当前阶段与保管方确认本站驿站已接收。备好沿用同驿站有效分拨授权和本轮接收事件之后的备货记录判定。 |
-  | `UNKNOWN` | 无法识别的阶段，或待返站、驿站阶段缺少相符的当前保管方。 |
+  | `UNKNOWN` | 无法识别的阶段，或驿站阶段缺少相符的当前保管方。 |
 
 - 列表与精确查件增补 `displayState` 和 `holder`。后者返回 `{kind, name}` 或 `null`，网点、员工和驿站名称在登录网点范围内解析。运单轨迹保留既有事件权限、脱敏操作人及排序，以提交的历史事实呈现。
 - 新增 `activity=RECEIVED|DELIVERED` 和 `businessDate=YYYY-MM-DD`，两项须成对使用，无效值返回 `400 INVALID_REQUEST`。日期按北京时间从当日零点起，到次日零点前。入站按本网点当前有效实收，作废记录不计。签收按已提交、未被更正覆盖的实际上门妥投或驿站自取结果。同一网点同一运单、同一指标每天最多计一票。筛选可以与状态、片区、关键词和分页组合。
