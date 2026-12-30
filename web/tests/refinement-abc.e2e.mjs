@@ -331,7 +331,7 @@ try {
   await dispatcher.locator('[data-stage-count="inStation"]').getByText('在站待处理 1').waitFor()
   await button(dispatcher.locator('.batch-lines li').last(), '逐票追溯').click()
   await dispatcher.locator('.inbound [data-testid="staff-parcel-detail"]').getByText(/在站待领/).waitFor()
-  await dispatcher.locator('.inbound [data-testid="staff-parcel-detail"]').getByText('配送员已回交网点').waitFor()
+  await dispatcher.locator('.inbound [data-testid="staff-parcel-detail"]').getByRole('region', { name: '保管与异常追溯' }).getByText('配送员已回交网点', { exact: true }).waitFor()
   evidence.scenarioB.staffSeesLoadReturned = true
   await dispatcher.locator('#console-inbound').screenshot({ path: output + '/scenario-b-load-returned.png' })
   if (saveDocsScreens) {

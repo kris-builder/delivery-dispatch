@@ -32,3 +32,8 @@ test('现场批次分别覆盖丢响重放和普通发布，不依赖收件人�
   assert.match(flow, /assert\.notEqual\(await runBatch\(true\), await runBatch\(false\)\)/)
   assert.doesNotMatch(flow, /if \(login\)|login \?/)
 })
+
+test('回库追溯 E2E 只在保管与异常追溯区域检查节点', () => {
+  assert.match(read('../src/ParcelTracePanel.vue'), /aria-label="保管与异常追溯"/)
+  assert.match(read('./refinement-abc.e2e.mjs'), /getByRole\('region', \{ name: '保管与异常追溯' \}\)\.getByText\('配送员已回交网点', \{ exact: true \}\)/)
+})
