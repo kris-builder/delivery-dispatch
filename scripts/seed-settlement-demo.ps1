@@ -33,7 +33,7 @@ function Submit-Api($Session, [string]$Path, [hashtable]$Body, [string]$Operatio
         -Body ([Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress)))
 }
 
-# 先通过 demo.ps1 装载合成运单，真实妥投事件自动生成默认派费。
+# 只读查看 demo.ps1 合成运单已有派费；旧演示卷可能存在历史人工入账或对账补记，不验证当前默认费率。
 $dispatcher = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
 $dispatcherInfo = Submit-Api $dispatcher '/employee-auth/login' @{ loginName = 'dispatcher-zhou'; password = $DemoPassword }
 if ($dispatcherInfo.mustChangePassword -or !$dispatcherInfo.unitId) {
@@ -51,4 +51,12 @@ for ($attempt = 0; $attempt -lt 10; $attempt++) {
 if ($fees.Count -ne 1) {
     throw "未查到唯一派费流水（运单 $waybill）。请检查实际妥投事件与 Outbox；若是已结束业务日的漏账，在工作台执行对账补记。"
 }
-$fees | Select-Object waybillNo, bizType, businessDate, amount, currency, id, sourceEventId
+$fees | Select-Object waybillNo, bizType, businessDate, amount, currency, id, sourceEventId, operatorAccountId, @{
+    Name = 'recordType'
+    Expression = {
+        if ($_.bizType -eq 'RECONCILE_COMPENSATION') { '既有对账补记（历史费用）' }
+        elseif ($_.operatorAccountId) { '历史人工入账（既有金额）' }
+        elseif ($_.sourceEventId) { '事件关联派费（未核验是否为当前默认费率）' }
+        else { '既有派费（未核验来源或默认费率）' }
+    }
+}

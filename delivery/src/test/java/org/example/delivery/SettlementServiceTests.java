@@ -88,8 +88,12 @@ class SettlementServiceTests {
         assertThrows(ApiProblems.Failure.class, () -> ledger.approveAppealReversal(courier, penaltyId, "s6-appeal"));
         assertThrows(ApiProblems.Failure.class, () -> ledger.queryLedger(courier, 2L, yesterday, yesterday, 1, 20));
         assertThrows(ApiProblems.Failure.class, () -> ledger.approveAppealReversal(otherNetwork, penaltyId, "s6-appeal"));
-        ledger.accrueDeliveredParcel(2, 1, "00Ab"); // Invalid event scope cannot create another ledger entry.
-        ledger.accrueDeliveredParcel(1, 2, "00Ab"); // Mismatched parcel ID cannot create another entry.
+        // Use the genuinely unbooked parcel so existing fee deduplication cannot mask either guard.
+        assertEquals(0, ledger.queryLedger(dispatcher, 1L, null, null, "00ab", 1, 20).total());
+        ledger.accrueDeliveredParcel(2, 2, "00ab"); // Invalid network scope.
+        assertEquals(0, ledger.queryLedger(dispatcher, 1L, null, null, "00ab", 1, 20).total());
+        ledger.accrueDeliveredParcel(1, 1, "00ab"); // Parcel ID must match the waybill.
+        assertEquals(0, ledger.queryLedger(dispatcher, 1L, null, null, "00ab", 1, 20).total());
         assertEquals(3, count("SELECT COUNT(*) FROM settlement_ledger"));
         assertEquals(0, reconcile.run(otherNetwork, yesterday, true).detected());
         assertEquals(1, ledger.queryLedger(courier, null, yesterday, yesterday, 1, 20).total());
