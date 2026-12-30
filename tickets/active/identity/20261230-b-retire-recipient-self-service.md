@@ -36,3 +36,9 @@
 - [ ] 协调者更新 README（演示入口/身份/截图说明）、PROJECT、ROADMAP、MODULES、ARCHITECTURE、ENGINEERING、DATABASE、STATE；区分真实履约与历史自助查件。
 - [ ] 协调者将 Identity/0002、Tracking/0001 标为历史/退役，不继续把 OTP、公开包裹查询、公开凭证/联系方式或取件码作为当前接口。
 - [ ] 将旧收件人性能数字标为历史；不可作为当前员工查询测量结果。若修改三份带行号目录文档，运行 `node scripts/sync-doc-toc.mjs`。
+
+## 独立 Review 返修（C2 工作树单独提交，不计入 C2 实现）
+
+- 发现 1：现场批次浏览器脚本去掉收件人登录参数后仍引用未定义的 `login`，导致丢响回放无法执行。返修 `b37df43bb1f76c39993673aaae57971920d01809`，将参数明确改为 `simulateLostResponse`，分别调用 true/false，保留丢响获原批次 ID、HTTP 200 重放、ID 一致及正常 201 新批次。
+- 发现 2：回库事件文本可能同时被员工追溯与原始事件区匹配。返修 `0821ac28d61913bda981bcaf1caf9c916b4b3ac8`，改为专属 `保管与异常追溯` region 内 exact 匹配。
+- `node --check web/tests/live-batch.e2e.mjs`、`node --check web/tests/refinement-abc.e2e.mjs` 退出 0；`node --test web/tests/recipient-retirement.test.mjs` 退出 0，4/4（含两条新增静态回归）。未执行 Docker/live browser replay，待批次集成验收。
