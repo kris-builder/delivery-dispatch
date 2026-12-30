@@ -58,7 +58,9 @@ class AreaRuleHttpTests {
         properties.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
     }
 
-    @Autowired org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping mappings;
+    @Autowired
+    @org.springframework.beans.factory.annotation.Qualifier("requestMappingHandlerMapping")
+    org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping mappings;
     @Autowired ReadCache cache;
     @Autowired StringRedisTemplate redis;
     @Autowired DistributedLockService locks;
@@ -82,8 +84,10 @@ class AreaRuleHttpTests {
 
     @Test
     void obsoleteGeoRoutesAreUnmapped() throws Exception {
-        var paths = mappings.getHandlerMethods().keySet().stream().flatMap(info -> info.getPatternValues().stream());
-        assertTrue(paths.noneMatch(path -> path.startsWith("/api/v1/staff/pickup-points")));
+        var paths = mappings.getHandlerMethods().keySet().stream()
+                .flatMap(info -> info.getPatternValues().stream()).toList();
+        assertTrue(paths.contains("/api/v1" + RULES), "The MVC mapping must include the current area-rule controller");
+        assertTrue(paths.stream().noneMatch(path -> path.startsWith("/api/v1/staff/pickup-points")));
         try (var dispatcher = new AuthHttpClient(port)) {
             expect(200, dispatcher.login("dispatcher-zhou", UPDATED));
             assertNotEquals(200, dispatcher.get("/staff/pickup-points/nearest?longitude=114.3&latitude=30.6&radiusMeters=1000").statusCode());
