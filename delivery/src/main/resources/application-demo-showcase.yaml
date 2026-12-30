@@ -1,8 +1,6 @@
 delivery:
   employee:
     session-timeout: 2h
-  recipient:
-    session-timeout: 2h
   ops:
     fault-demo-enabled: true
 

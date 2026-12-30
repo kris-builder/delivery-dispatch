@@ -1,21 +1,16 @@
 package org.example.delivery;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.JsonNode;
 
 import static org.example.delivery.AuthHttpClient.expect;
@@ -26,23 +21,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Import(TestcontainersConfiguration.class)
-@ActiveProfiles({"identity-demo", "recipient-demo"})
+@ActiveProfiles({"identity-demo"})
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "delivery.demo.temporary-password=Demo-Temporary-001")
 class StationPickupClosureHttpTests {
     private static final String PHONE = "+8610000000101";
-    private static final String OTHER_PHONE = "+8610000000102";
     private static final String BATCHES = "/staff/transfer-batches";
     private static final String STATIONS = "/staff/pickup-stations";
 
-    @TempDir static Path inbox;
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
-
-    @DynamicPropertySource
-    static void demoSettings(DynamicPropertyRegistry properties) {
-        properties.add("delivery.recipient.demo-inbox", () -> inbox.toString());
-    }
 
     @Test
     void actualReturnsCloseTheBatchWhileMissingStaysOpenAndStationPickupUsesRealCustody() throws Exception {
@@ -63,9 +51,7 @@ class StationPickupClosureHttpTests {
             account("closure-sorter", "PICKUP_STATION_SORTER", station, null);
             account("closure-foreign-operator", "NETWORK_OPERATOR", foreignNetwork, null);
             try (var sorter = login(port, "closure-sorter");
-                 var foreign = login(port, "closure-foreign-operator");
-                 var recipient = new AuthHttpClient(port);
-                 var outsider = new AuthHttpClient(port)) {
+                 var foreign = login(port, "closure-foreign-operator")) {
                 var items = List.of("000A", "000B", "000Damaged", "000Missing", "000Expected", "000WrongIn").stream()
                         .map(waybill -> parcel(network, point, waybill)).toList();
                 String batch = expect(201, dispatcher.post(BATCHES, Map.of(
@@ -159,12 +145,9 @@ class StationPickupClosureHttpTests {
                         otherLeader.csrf(), "deny"));
 
                 String parcel = items.getFirst().get("parcelId");
-                String ownDetail = "/me/parcels/" + parcel;
-                signInRecipient(recipient, PHONE);
-                signInRecipient(outsider, OTHER_PHONE);
-                assertTracking(recipient, ownDetail, "STATION_PICKUP_READY");
-                assertEquals(0, expect(200, outsider.get("/me/parcels")).path("total").asInt());
-                expect(404, outsider.get(ownDetail));
+                var readyOutcome = expect(200, dispatcher.get("/staff/parcels/" + parcel + "/delivery-outcome"));
+                assertEquals("AT_PICKUP_STATION", readyOutcome.path("parcelStage").asText());
+                assertTrue(readyOutcome.path("actualDelivery").isNull());
 
                 String agreementSql = "SELECT CONCAT(id, ':', method, ':', pickup_point_id) FROM delivery_agreement "
                         + "WHERE active_parcel_id=" + parcel;
@@ -206,31 +189,13 @@ class StationPickupClosureHttpTests {
                           AND h.from_kind='PICKUP_STATION' AND h.from_point_id=
                         """ + point));
                 assertEquals(1, expect(200, leader.get(site + "/inventory")).path("total").asInt());
-                assertTracking(recipient, ownDetail, "STATION_PICKED_UP");
-                expect(404, outsider.get(ownDetail));
+                var outcome = expect(200, dispatcher.get("/staff/parcels/" + parcel + "/delivery-outcome"));
+                assertEquals("STATION_PICKED_UP", outcome.at("/actualDelivery/kind").asText());
+                assertEquals(value("SELECT name FROM pickup_point WHERE id=" + point), outcome.at("/actualDelivery/destination").asText());
+                assertEquals("驿站取件测试地址", value("SELECT destination_snapshot FROM delivery_result "
+                        + "WHERE parcel_id=" + parcel + " AND kind='STATION_PICKED_UP'"));
             }
         }
-    }
-
-    private void assertTracking(AuthHttpClient client, String path, String type) throws Exception {
-        var detail = expect(200, client.get(path));
-        assertEquals("PICKUP", detail.path("agreedMethod").asText());
-        var timeline = detail.path("timeline");
-        var latest = timeline.get(timeline.size() - 1);
-        assertEquals(type, latest.path("eventType").asText());
-        assertEquals("驿站取件测试地址", latest.path("stationAddress").asText());
-        var listed = expect(200, client.get("/me/parcels")).path("items").valueStream()
-                .filter(item -> item.path("parcelId").equals(detail.path("parcelId"))).findFirst().orElseThrow();
-        assertEquals(type, listed.at("/latestEvent/eventType").asText());
-    }
-
-    private void signInRecipient(AuthHttpClient client, String phone) throws Exception {
-        var challenge = expect(202, client.post("/recipient-auth/otp-challenges", Map.of("phone", phone), client.csrf()));
-        long id = jdbc.sql("SELECT id FROM recipient_account WHERE normalized_phone=:phone").param("phone", phone)
-                .query(Long.class).single();
-        String otp = Files.readString(inbox.resolve(id + ".txt")).strip();
-        expect(200, client.post("/recipient-auth/login", Map.of("phone", phone, "code", otp,
-                "challengeId", challenge.path("challengeId").asText()), client.csrf()));
     }
 
     private static JsonNode difference(JsonNode view, String type) {

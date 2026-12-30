@@ -40,7 +40,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         "delivery.demo.temporary-password=TempPass!2026",
         "delivery.rocketmq.enabled=false",
         "delivery.sentinel.inbound-scan.qps=2000",
-        "delivery.sentinel.tracking-recipient.qps=2000",
         "delivery.sentinel.settlement-query.qps=2000"
 })
 class StationAreasCacheBenchmarkRunner {

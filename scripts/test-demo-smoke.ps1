@@ -124,24 +124,22 @@ function Invoke-DemoSmoke($Config) {
     $script:smokePhase = '经 nginx 登录员工并装载 8 票'
     Invoke-ShowcaseSeed $Config 2>$null
 
-    $script:smokePhase = '经 nginx 走收件人 OTP 并查件'
-    $phone = '+8610000000101'
-    $challenge = Invoke-SmokeRequest '/recipient-auth/otp-challenges' @{ phone = $phone } 202
-    $otp = Invoke-SmokeRequest '/recipient-auth/demo-inbox' @{ challengeId = $challenge.challengeId }
-    $recipient = Invoke-SmokeRequest '/recipient-auth/login' @{ phone = $phone; challengeId = $challenge.challengeId; code = $otp.code }
-    if ($recipient.type -cne 'RECIPIENT') { throw '未建立收件人会话。' }
-    $page = Invoke-SmokeRequest '/me/parcels'
-    $parcel = $page.items | Where-Object waybillNo -CEQ '000726080001'
-    if ($parcel.parcelId -cnotmatch '^[0-9]+$') { throw '未查到已造数的收件人运单。' }
-    $path = "/me/parcels/$($parcel.parcelId)"
-    $detail = Invoke-SmokeRequest $path
-    if ($detail.waybillNo -cne '000726080001' -or $detail.actualDelivery.kind -cne 'DELIVERED_TO_RECIPIENT' -or
+    $script:smokePhase = '经 nginx 验证员工查件和已退役入口'
+    $index = Invoke-WebRequest "http://127.0.0.1:$($Config.Port)/" -NoProxy
+    if ($index.StatusCode -ne 200) { throw '员工入口未加载。' }
+    $oldPage = Invoke-WebRequest "http://127.0.0.1:$($Config.Port)/recipient.html" -NoProxy -SkipHttpErrorCheck
+    if ($oldPage.StatusCode -ne 404) { throw '旧收件人页面仍可达。' }
+    $null = Invoke-SmokeRequest '/me/parcels' $null 401
+    $null = Invoke-SmokeRequest '/recipient-auth/otp-challenges' @{ phone = '+8610000000101' } 401
+    $employee = Invoke-SmokeRequest '/employee-auth/login' @{ loginName = 'dispatcher-zhou'; password = $Config.Password }
+    if ($employee.type -cne 'EMPLOYEE') { throw '未建立员工会话。' }
+    $null = Invoke-SmokeRequest '/me/parcels/1/proof' $null 403
+    $parcel = Invoke-SmokeRequest '/staff/parcels?waybillNo=000726080001'
+    if ($parcel.parcelId -cnotmatch '^[0-9]+$') { throw '未查到已造数的员工运单。' }
+    $detail = Invoke-SmokeRequest "/staff/parcels/$($parcel.parcelId)/delivery-outcome"
+    if ($detail.actualDelivery.kind -cne 'DELIVERED_TO_RECIPIENT' -or
         $detail.actualDelivery.signType -cne 'SELF' -or !$detail.actualDelivery.deliveredAt) {
         throw '查件缺少真实交接记录。'
     }
-
-    if (!$detail.businessContact.contactName -or !$detail.businessContact.businessPhone) {
-        throw '查件缺少当前保管方业务联系方式。'
-    }
-    Write-Host '冒烟通过。运单 000726080001 已由本人签收，查件返回实际交接记录与业务联系方式。'
+    Write-Host '冒烟通过。员工可追溯本人签收的运单 000726080001；旧页面与旧公开接口已关闭。'
 }

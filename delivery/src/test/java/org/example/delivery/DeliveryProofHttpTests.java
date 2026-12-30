@@ -38,12 +38,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * End-to-end real MySQL 8.4.13 + filesystem tests for Batch 3 (A2 Delivery Proof Management):
  * - Real multipart upload with magic-byte & size validation
- * - Cross-parcel & cross-network & cross-recipient ownership enforcement (preserving anti-enumeration 404)
- * - Staff & recipient authenticated download with safe headers
+ * - Cross-parcel & cross-network ownership enforcement (preserving anti-enumeration 404)
+ * - Staff authenticated download with safe headers
  * - Expiration (410 PROOF_EXPIRED), revocation (410 PROOF_REVOKED), and physical file purge
  */
 @Import(TestcontainersConfiguration.class)
-@ActiveProfiles({"identity-demo", "recipient-demo"})
+@ActiveProfiles({"identity-demo"})
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "delivery.demo.temporary-password=Demo-Temporary-001",
         "delivery.proof.max-bytes=2048",
@@ -55,8 +55,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DeliveryProofHttpTests {
     @TempDir
     static Path proofRoot;
-    @TempDir
-    static Path demoInboxDir;
 
     private static final byte[] MINIMAL_PNG = new byte[]{
             (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -68,7 +66,6 @@ class DeliveryProofHttpTests {
     @DynamicPropertySource
     static void storageProps(DynamicPropertyRegistry registry) {
         registry.add("delivery.proof-root", () -> proofRoot.toAbsolutePath().toString());
-        registry.add("delivery.recipient.demo-inbox", () -> demoInboxDir.toAbsolutePath().toString());
     }
 
     @LocalServerPort int port;
@@ -91,9 +88,7 @@ class DeliveryProofHttpTests {
         try (var clientA = loginCourier(courierA.loginName());
              var clientB = loginCourier(courierB.loginName());
              var dispatcher = login(port, "dispatcher-zhou");
-             var operator = login(port, "operator-xu");
-             var ownerRecipient = loginRecipient("+8610000000101");
-             var foreignRecipient = loginRecipient("+8610000000102")) {
+             var operator = login(port, "operator-xu")) {
 
             // Reject forged HTML disguised as JPEG.
             var forged = uploadMultipart(clientA, "/staff/parcels/" + parcelA + "/proof",
@@ -168,26 +163,18 @@ class DeliveryProofHttpTests {
             assertEquals(200, getBytes(clientA, "/staff/parcels/" + parcelA + "/proof").statusCode());
             assertEquals(404, getBytes(clientB, "/staff/parcels/" + parcelA + "/proof").statusCode());
 
-            // Owning recipient sees link and downloads exact bytes; foreign recipient gets identical 404.
-            var recipientDetail = expect(200, ownerRecipient.get("/me/parcels/" + parcelA));
-            assertEquals("/api/v1/me/parcels/" + parcelA + "/proof",
-                    recipientDetail.path("actualDelivery").path("proofUrl").asText());
-            var recipientDownload = getBytes(ownerRecipient, "/me/parcels/" + parcelA + "/proof");
-            assertEquals(200, recipientDownload.statusCode());
-            assertEquals("image/png", recipientDownload.headers().firstValue("Content-Type").orElseThrow());
-            assertArrayEquals(MINIMAL_PNG, recipientDownload.body());
-            assertEquals(404, getBytes(foreignRecipient, "/me/parcels/" + parcelA + "/proof").statusCode());
+            // An anonymous request cannot download even an existing, known staff proof.
+            try (var anonymous = new AuthHttpClient(port)) {
+                expect(401, anonymous.get("/staff/parcels/" + parcelA + "/proof"));
+            }
 
-            // Expire the proof -> both staff & owning recipient get 410 PROOF_EXPIRED; foreign recipient stays 404.
+            // Expire the proof: authorized staff get 410; an unrelated courier still gets 404.
             jdbc.sql("UPDATE delivery_proof SET expires_at = :past WHERE parcel_id = :p AND object_key = :k")
                     .param("past", BeijingTime.now().minusMinutes(5)).param("p", parcelA).param("k", objectKey).update();
             var expiredStaff = getBytes(dispatcher, "/staff/parcels/" + parcelA + "/proof");
             assertEquals(410, expiredStaff.statusCode());
             assertEquals("PROOF_EXPIRED", json.readTree(expiredStaff.body()).path("code").asText());
-            var expiredRecipient = getBytes(ownerRecipient, "/me/parcels/" + parcelA + "/proof");
-            assertEquals(410, expiredRecipient.statusCode());
-            assertEquals("PROOF_EXPIRED", json.readTree(expiredRecipient.body()).path("code").asText());
-            assertEquals(404, getBytes(foreignRecipient, "/me/parcels/" + parcelA + "/proof").statusCode());
+            assertEquals(404, getBytes(clientB, "/staff/parcels/" + parcelA + "/proof").statusCode());
 
             // Non-dispatcher cannot purge; dispatcher purges expired proof file from disk and marks purged_at.
             expect(403, operator.post("/staff/proofs/purge-expired", Map.of(), operator.csrf()));
@@ -254,8 +241,7 @@ class DeliveryProofHttpTests {
 
         try (var courierClient = loginCourier(courier.loginName());
              var dispatcher = login(port, "dispatcher-zhou");
-             var operator = login(port, "operator-xu");
-             var recipient = loginRecipient("+8610000000101")) {
+             var operator = login(port, "operator-xu")) {
             var uploadResp = uploadMultipart(courierClient, "/staff/parcels/" + parcelId + "/proof",
                     "rev.png", "image/png", MINIMAL_PNG);
             assertEquals(200, uploadResp.statusCode());
@@ -274,9 +260,6 @@ class DeliveryProofHttpTests {
             var staffResp = getBytes(dispatcher, "/staff/parcels/" + parcelId + "/proof");
             assertEquals(410, staffResp.statusCode());
             assertEquals("PROOF_REVOKED", json.readTree(staffResp.body()).path("code").asText());
-            var recipientResp = getBytes(recipient, "/me/parcels/" + parcelId + "/proof");
-            assertEquals(410, recipientResp.statusCode());
-            assertEquals("PROOF_REVOKED", json.readTree(recipientResp.body()).path("code").asText());
         }
     }
 
@@ -306,18 +289,6 @@ class DeliveryProofHttpTests {
                 .header("Cookie", "JSESSIONID=" + client.sessionId())
                 .GET().build();
         return HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofByteArray());
-    }
-
-    private AuthHttpClient loginRecipient(String phone) throws Exception {
-        jdbc.sql("DELETE FROM recipient_login_challenge").update();
-        var client = new AuthHttpClient(port);
-        var challenge = expect(202, client.post("/recipient-auth/otp-challenges", Map.of("phone", phone), client.csrf()));
-        long recipientId = jdbc.sql("SELECT id FROM recipient_account WHERE normalized_phone=:phone")
-                .param("phone", phone).query(Long.class).single();
-        String code = Files.readString(demoInboxDir.resolve(recipientId + ".txt"), StandardCharsets.UTF_8).strip();
-        expect(200, client.post("/recipient-auth/login",
-                Map.of("phone", phone, "challengeId", challenge.path("challengeId").asText(), "code", code), client.csrf()));
-        return client;
     }
 
     private record CourierFixture(String loginName, long workerId) {}

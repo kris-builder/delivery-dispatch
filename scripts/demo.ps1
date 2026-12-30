@@ -41,7 +41,6 @@ DELIVERY_DEMO_TEMPORARY_PASSWORD=$(New-DemoSecret)
 DELIVERY_API_DOCS_ENABLED=true
 WEB_HOST_PORT=$Port
 # 合成演示热线（仅演示用）：保管方无公开电话时展示拨号入口；生产默认留空，无可靠号码则不展示。
-RECIPIENT_CONTACT_SERVICE_HOTLINE=400-800-0101
 "@
     $options = [IO.FileStreamOptions]::new()
     $options.Mode = [IO.FileMode]::CreateNew
@@ -160,7 +159,7 @@ try {
     # Compose gives process variables priority over --env-file. Keep this stack on its own file.
     $overrideNames = @('DEMO_INSTANCE', 'MYSQL_DATABASE', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_ROOT_PASSWORD',
             'DELIVERY_DEMO_TEMPORARY_PASSWORD', 'DELIVERY_API_DOCS_ENABLED', 'WEB_HOST_PORT',
-            'RECIPIENT_CONTACT_SERVICE_HOTLINE', 'NPM_REGISTRY')
+            'NPM_REGISTRY')
     if ($smoke) { $overrideNames += @(Get-ChildItem Env:COMPOSE_* | ForEach-Object Name) }
     foreach ($name in $overrideNames) {
         $overrides[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')

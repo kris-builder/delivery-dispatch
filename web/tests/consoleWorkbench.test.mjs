@@ -9,8 +9,6 @@ const api = loadModule('api')
 const { DISPLAY_STATES, displayMeta, eventTitle, holderLabel, sortRows,
   listStaffParcels, getStaffParcel, actorLabel } = loadModule('parcelBoard', { './api': api })
 
-const recipientApi = loadModule('recipientApi', { './api': api })
-const { getRecipientPickupCode } = recipientApi
 const { batchStaffOutcomes } = loadModule('deliveryOutcomeApi', { './api': api })
 
 function loadModule(name, dependencies = {}) {
@@ -177,13 +175,6 @@ test('工作台当前页排序时无更新时间沉底', () => {
     ['000726080001', '000726080002', '000726080003'])
 })
 
-test('收件人详情首屏含横向四步进度', () => {
-  const template = templateOf('RecipientPage.vue')
-  assert.match(template, /class="h-stepper"/)
-  assert.match(template, /aria-label="履约进度"/)
-  assert.match(template, /:aria-current="step\.state === 'current' \|\| step\.state === 'failed' \? 'step' : undefined"/)
-})
-
 test('运单工作台使用服务端分页并显示真实字段', () => {
   const source = readFileSync(new URL('../src/ParcelBoardPanel.vue', import.meta.url), 'utf8')
   const template = templateOf('ParcelBoardPanel.vue')
@@ -248,95 +239,6 @@ test('员工分页、精确查件及批量实际交付使用不同的请求契�
   assert.deepEqual(await getStaffParcel('000007'), parcel)
   assert.deepEqual(await batchStaffOutcomes(['7']), batch)
   assert.equal(fetch.mock.callCount(), 6)
-})
-
-test('收件人取件码保留前导零，409 经现有 HTTP/CSRF 契约处理', async t => {
-  const pickup = { parcelId: '7', waybillNo: '000007', pickupCode: '000031',
-    stationName: '东驿站', stationAddress: '测试路 12 号', readyAt: '2026-12-08T18:00:00+08:00' }
-  let ready = true
-  t.mock.method(globalThis, 'fetch', async (path, options) => {
-    assert.equal(options.credentials, 'same-origin')
-    if (path === '/api/v1/auth/csrf') return json({ headerName: 'X-XSRF-TOKEN', token: 'csrf' })
-    assert.equal(path, '/api/v1/me/parcels/7/pickup-code')
-    return ready ? json(pickup) : json({ code: 'PICKUP_CODE_UNAVAILABLE' }, 409)
-  })
-  assert.deepEqual(await getRecipientPickupCode('7'), pickup)
-  ready = false
-  await assert.rejects(getRecipientPickupCode('7'), { status: 409, code: 'PICKUP_CODE_UNAVAILABLE' })
-})
-
-test('包裹详情渲染已授权的真实信息、取件码及人工核验分支', async () => {
-  const readyAt = '2026-12-08T18:00:00+08:00'
-  const pickupFact = { eventType: 'STATION_PICKUP_READY', label: '驿站已备好',
-    occurredAt: readyAt, actorName: '徐**', actorRole: 'PICKUP_STATION_SORTER' }
-  const state = {
-    recipientSubtitle: '我的包裹', loading: false, busy: false, error: '',
-    contact: { contactName: '江岸网点', businessPhone: '027-12345678' },
-    closeParcel() {},
-    session: { type: 'RECIPIENT' }, detail: { parcelId: '7', waybillNo: '000007',
-      recipientName: '测试收件人', maskedPhone: '100****0037', address: '测试路 12 号',
-      homeOnly: true, timeline: [pickupFact] },
-    heroEvent: pickupFact, stepper: [], pickupFact, pickupLoading: false,
-    visiblePickup: { pickupCode: '000031', stationName: '东驿站', readyAt },
-    timelineDesc: [pickupFact], actorLabel,
-    classifyFromEventType: () => ({ tone: 'blue', label: '待取件' }),
-    nodeTitle: event => event.label, formatBeijingTime: value => value,
-  }
-  const Shell = { inheritAttrs: false, render() { return this.$slots.default() } }
-  const Empty = { render: () => null }
-  const components = { PhoneShell: Shell, DeliveryOutcomePanel: Empty, ToastHost: Empty, TechDetails: Shell }
-  const readyHtml = await renderTemplate('RecipientPage.vue', state, components)
-  assert.doesNotMatch(readyHtml, /parcelId：|技术详情（调试）/)
-  for (const expected of ['000031', '复制取件码', '测试收件人', '100****0037', '测试路 12 号', '驿站分拣员 徐**']) {
-    assert.ok(readyHtml.includes(expected), expected)
-  }
-  assert.match(readyHtml, /必须送货上门/)
-  assert.match(readyHtml, /当前要求/)
-  assert.doesNotMatch(readyHtml, /保存送货要求|允许驿站或柜自取/)
-  assert.match(readyHtml, /联系 江岸网点：027-12345678/)
-  assert.match(readyHtml, /href="tel:027-12345678"/)
-  assert.doesNotMatch(readyHtml, /node-raw|UTC\+08:00|配送时间|联系偏好|允许放门口/)
-  const fallbackHtml = await renderTemplate('RecipientPage.vue', { ...state, visiblePickup: null }, components)
-  assert.match(fallbackHtml, /出示运单号与收件手机号/)
-  assert.match(fallbackHtml, /复制运单号/)
-  assert.doesNotMatch(fallbackHtml, /000031|复制取件码/)
-})
-
-test('收件页按履约状态加载取件码并只读回显送货要求', async t => {
-  const parcelBoard = loadModule('parcelBoard', { './api': api })
-  const scope = vue.effectScope()
-  t.after(() => scope.stop())
-  const panel = scope.run(() => setupPanel('RecipientPage.vue', {
-    vue: { ...vue, onMounted: () => {} }, './api': api, './parcelBoard': parcelBoard,
-    './deliveryOutcomeApi': { startOutcomeRefresh: () => () => {} }, './demoData': {}, './toast': { notify() {} },
-    './DeliveryOutcomePanel.vue': {}, './ToastHost.vue': {}, './PhoneShell.vue': {},
-    './TechDetails.vue': {}, './recipientApi': recipientApi,
-  }))
-  const readyEvent = { eventType: 'STATION_PICKUP_READY', occurredAt: '2026-12-08T18:00:00+08:00' }
-  const parcel = {
-    parcelId: '7', waybillNo: '000007', timeline: [readyEvent], homeOnly: false,
-    businessContact: { contactName: '江岸网点', businessPhone: '027-12345678' },
-  }
-  let pickupRequests = 0
-  t.mock.method(globalThis, 'fetch', async (path) => {
-    if (path === '/api/v1/me/parcels/7/pickup-code') {
-      pickupRequests++
-      return json({ code: 'PICKUP_CODE_UNAVAILABLE' }, 409)
-    }
-    if (path === '/api/v1/auth/csrf') return json({ headerName: 'X-XSRF-TOKEN', token: 'csrf' })
-    assert.equal(path, '/api/v1/me/parcels/7')
-    return json(parcel)
-  })
-  await panel.openParcel('7')
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(pickupRequests, 1)
-  assert.equal(panel.pickupLoading.value, false)
-  assert.equal(panel.visiblePickup.value, null)
-  assert.equal(panel.detail.value.homeOnly, false)
-  assert.equal(panel.contact.value.businessPhone, '027-12345678')
-  parcel.timeline = [{ ...readyEvent, eventType: 'STATION_PICKED_UP' }]
-  await panel.openParcel('7')
-  assert.equal(pickupRequests, 1)
 })
 
 test('签收凭证使用实际交付字段，只渲染可导航的 HTTP 链接', async () => {

@@ -13,7 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 演示环境的合成包裹与规则初始化（默认在岗，不再预生成班次）。
  */
-@Profile("demo-showcase & identity-demo & recipient-demo & !prod")
+@Profile("demo-showcase & identity-demo & !prod")
 @Component
 class DemoShowcaseData {
     private static final String DEMO_PARCELS = """

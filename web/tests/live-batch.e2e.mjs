@@ -81,7 +81,7 @@ async function staff(account, viewport) {
   return tab
 }
 
-async function runBatch(recipient, login) {
+async function runBatch() {
   const dispatcher = await staff('dispatcher-zhou', desktop)
   await button(dispatcher, '入站批次').click()
   let committedId
@@ -162,16 +162,9 @@ async function runBatch(recipient, login) {
   await progress.screenshot({ path: output + '/' + batch.sourceBatchNo + '-signed.png' })
   await button(progress.locator('li').last(), '逐票追溯').click()
   await dispatcher.locator('.inbound .lookup-result').getByText(bills[2], { exact: true }).first().waitFor()
-  await recipient.goto('/recipient.html')
-  if (login) {
-    await post(recipient, '/recipient-auth/login', () => button(recipient, '以张先生登录').click())
-  }
-  await button(recipient, new RegExp(bills[2])).waitFor()
-  assert.equal(await button(recipient, new RegExp(bills[1])).count(), 0)
-  await button(recipient, new RegExp(bills[2])).click()
-  await recipient.locator('.outcome-panel').getByText(/家人代收/).waitFor()
-  await recipient.locator('.v-timeline').getByText('已签收', { exact: true }).first().waitFor()
-  await recipient.locator('.outcome-panel').screenshot({ path: output + '/' + batch.sourceBatchNo + '-receipt.png' })
+  const outcome = dispatcher.locator('.inbound .outcome-panel')
+  await outcome.getByText('家人代收').waitFor()
+  await outcome.screenshot({ path: output + '/' + batch.sourceBatchNo + '-receipt.png' })
   const billList = bills.map(bill => "'" + bill + "'").join(',')
   assert.equal(sql(`SELECT COUNT(*) FROM inbound_receipt r JOIN parcel p ON p.id=r.parcel_id
     JOIN sort_credit sc ON sc.receipt_id=r.id AND sc.void_event_id IS NULL
@@ -192,8 +185,7 @@ async function runBatch(recipient, login) {
 }
 
 try {
-  const recipient = await page(mobile)
-  assert.notEqual(await runBatch(recipient, true), await runBatch(recipient, false))
+  assert.notEqual(await runBatch(), await runBatch())
 } finally {
   await browser.close()
 }

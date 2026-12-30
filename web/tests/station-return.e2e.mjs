@@ -174,18 +174,10 @@ async function assertNoLedger(tab, waybill) {
   await button(tab, '调度概览').click()
 }
 
-async function checkRecipient(tab, label) {
-  const link = tab.getByTestId('recipient-contact')
-  await link.waitFor()
-  assert.match(await link.getAttribute('href'), /^tel:/)
-  await capture(tab, label)
-}
-
 try {
   const courier = await staff('courier-chen', mobile)
   const operator = await staff('operator-xu', mobile)
   const dispatcher = await staff('dispatcher-zhou', desktop)
-  const recipient = await page(mobile)
   const overview = dispatcher.getByRole('region', { name: '调度概览' })
   const readOverview = () => action(dispatcher, 'overview', overviewPath, () => button(overview, '刷新').click(), 200, 'GET')
   async function assertPending(expected) {
@@ -305,13 +297,6 @@ try {
   await trace.getByText('第 1 次 · 联系不上收件人', { exact: true }).waitFor()
   await assertNoLedger(dispatcher, target)
   await capture(dispatcher, '04-dispatch-returned-1366')
-
-  // 收件人：受阻时派送异常，交回后已回库；保管方业务联系入口保留。
-  await recipient.goto('/recipient.html')
-  await button(recipient, '以张先生登录').click()
-  await button(recipient, new RegExp(target)).click()
-  await recipient.locator('.hero-status').getByText('已回库').waitFor()
-  await checkRecipient(recipient, '05-recipient-returned-390')
 
   // 配送员已处理列表显示已回库；无待处理包裹。
   await courier.getByTestId('refresh-btn').click()

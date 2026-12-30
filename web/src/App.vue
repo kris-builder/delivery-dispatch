@@ -44,7 +44,6 @@ const roleNames = {
 const employee = ref<EmployeeSession | null>(null)
 const courierWorkbench = ref<InstanceType<typeof CourierWorkbenchPanel> | null>(null)
 const showCourierLedger = ref(false)
-const recipientConnected = ref(false)
 const loading = ref(true)
 const working = ref(false)
 const error = ref('')
@@ -99,7 +98,6 @@ let sessionVersion = 0
 function otherTabChangedSession(event: StorageEvent) {
   if (event.key !== sessionChangeKey || event.storageArea !== localStorage) return
   sessionVersion++
-  recipientConnected.value = false
   if (employee.value) sessionExpired()
 }
 
@@ -118,10 +116,9 @@ onMounted(async () => {
 
 async function loadSession() {
   const version = sessionVersion
-  const session = await requestJson<EmployeeSession | { type: 'RECIPIENT' }>('/auth/session')
+  const session = await requestJson<EmployeeSession>('/auth/session')
   if (version !== sessionVersion) return
-  recipientConnected.value = session.type === 'RECIPIENT'
-  employee.value = session.type === 'EMPLOYEE' ? session : null
+  employee.value = session
 }
 
 function displayError(reason: unknown) {
@@ -150,11 +147,6 @@ async function login() {
 
 async function switchDemoRole(role: DemoRole) {
   if (working.value || !showcase.value) return
-  if (role.kind === 'recipient') {
-    window.open('/recipient.html', '_blank', 'noopener,noreferrer')
-    return
-  }
-  if (!role.loginName) return
   await logout()
   if (employee.value !== null) return
   loginName.value = role.loginName
@@ -166,11 +158,6 @@ async function switchDemoRole(role: DemoRole) {
 
 function selectDemoRole(role: DemoRole) {
   if (working.value || !showcase.value) return
-  if (role.kind === 'recipient') {
-    window.location.href = '/recipient.html'
-    return
-  }
-  if (!role.loginName) return
   loginName.value = role.loginName
   password.value = ''
   error.value = ''
@@ -321,7 +308,6 @@ async function logout() {
           </div>
         </div>
         <nav class="top-nav">
-          <a class="nav-pill" href="/recipient.html" target="_blank" rel="noopener noreferrer">收件人查件 ↗</a>
           <select v-if="showcase && employee" class="nav-pill role-switch-top" aria-label="演示快速切换角色" :disabled="working"
             @change="e => { const r = DEMO_ROLES.find(x => x.id === (e.target as HTMLSelectElement).value); (e.target as HTMLSelectElement).value = ''; if (r) void switchDemoRole(r) }">
             <option value="">演示切换角色…</option>
@@ -335,12 +321,6 @@ async function logout() {
     <main id="app-main" :class="{ desktop: isDispatcher }">
       <p v-if="loading" class="panel" role="status">正在读取会话…</p>
 
-      <section v-else-if="recipientConnected" class="panel auth">
-        <h1>当前使用收件人会话</h1>
-        <p class="muted">请在收件人入口退出后，再登录员工账号。</p>
-        <a class="cta-link" href="/recipient.html">前往收件人入口 →</a>
-      </section>
-
       <!-- 员工登录 + 演示快捷角色 -->
       <div v-else-if="!employee" class="login-wrap">
         <form class="panel auth" @submit.prevent="login">
@@ -352,7 +332,6 @@ async function logout() {
           <label>登录名 <input v-model="loginName" required maxlength="64" autocomplete="username"></label>
           <label>密码 <input ref="passwordInput" v-model="password" required type="password" autocomplete="current-password"></label>
           <button type="submit" :disabled="working">{{ working ? '登录中…' : '登录' }}</button>
-          <a class="sub-link" href="/recipient.html">收件人登录 →</a>
         </form>
 
         <section v-if="showcase" class="panel demo-dock" aria-labelledby="demo-roles-title">
@@ -378,7 +357,7 @@ async function logout() {
                 </span>
               </div>
               <p class="role-desc">{{ role.desc }}</p>
-              <span class="role-account">{{ role.maskedPhone ?? role.loginName }}</span>
+              <span class="role-account">{{ role.loginName }}</span>
             </button>
           </div>
         </section>
@@ -587,7 +566,6 @@ main.desktop { width: min(calc(100% - 32px), 1280px); }
 .auth { display: grid; gap: 14px; width: 100%; }
 .auth-head { display: grid; gap: 6px; justify-items: start; }
 .auth label { display: grid; gap: 5px; font-size: 14px; font-weight: 500; }
-.sub-link { justify-self: end; font-size: 14px; text-decoration: none; }
 .muted { color: var(--c-muted); font-size: 13px; }
 
 .demo-dock { display: grid; gap: 14px; }
@@ -620,7 +598,7 @@ main.desktop { width: min(calc(100% - 32px), 1280px); }
   flex-wrap: wrap;
 }
 .hero-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.cta-btn, .cta-link {
+.cta-btn {
   display: inline-flex;
   align-items: center;
   min-height: 40px;
@@ -631,7 +609,7 @@ main.desktop { width: min(calc(100% - 32px), 1280px); }
   text-decoration: none;
   font-weight: 600;
 }
-.cta-btn:hover, .cta-link:hover { background: var(--c-brand-strong); color: #fff; }
+.cta-btn:hover { background: var(--c-brand-strong); color: #fff; }
 
 /* PC 控制台壳：左侧固定模块导航 + 右侧模块组（调研报告模块四 IA） */
 .console-shell {

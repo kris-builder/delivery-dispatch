@@ -5,7 +5,6 @@ import java.util.Map;
 import java.util.UUID;
 
 import org.example.delivery.fulfillment.PickupCodeAttempts;
-import org.example.delivery.fulfillment.StationPickupCodes;
 import org.example.delivery.time.BeijingTime;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,7 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 class PickupCodeTtlAndProofTests {
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
-    @Autowired StationPickupCodes codes;
     @Autowired PickupCodeAttempts attempts;
     @Autowired PasswordEncoder passwords;
 
@@ -66,16 +64,11 @@ class PickupCodeTtlAndProofTests {
                     Map.of("waybillNo", waybill, "shelf", "A-1"), leader.csrf(), "ttl-shelve-" + waybill));
             String code = shelved.path("pickupCode").asText();
 
-            // 凭证携带真实有效截止时间（备货时间 + 配置 TTL），供页面在停留期间自行清码，不写死 72h。
-            var freshCredential = codes.forAuthorizedParcel(parcelId).orElseThrow();
-            assertEquals(freshCredential.readyAt().plusHours(72), freshCredential.expiresAt());
-
             // Age the ready record past the 72h pickup TTL.
             LocalDateTime expiredAt = BeijingTime.now().minusHours(73);
             jdbc.sql("UPDATE delivery_result SET completed_at=:at WHERE parcel_id=:parcel AND kind='STATION_PICKUP_READY'")
                     .param("at", expiredAt).param("parcel", parcelId).update();
 
-            assertFalse(codes.forAuthorizedParcel(parcelId).isPresent());
             // Both code-only and waybillNo+code pickup must reject the expired code.
             assertEquals("PICKUP_CODE_MISMATCH", expect(409, leader.post(base + "/pickup-confirmations",
                     Map.of("pickupCode", code), leader.csrf(), "ttl-code-only-" + waybill)).path("code").asText());

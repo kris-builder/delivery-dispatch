@@ -47,10 +47,9 @@ class EmployeeAuthController {
     }
 
     @GetMapping("/auth/session")
-    Object current(Authentication authentication) {
+    EmployeeSession current(Authentication authentication) {
         return switch (authentication.getPrincipal()) {
             case EmployeePrincipal employee -> EmployeeSession.from(employee);
-            case RecipientPrincipal recipient -> RecipientAuthController.RecipientSession.from(recipient);
             default -> throw new ApiProblems.Failure(HttpStatus.UNAUTHORIZED, "SESSION_REQUIRED", "请登录后继续。");
         };
     }

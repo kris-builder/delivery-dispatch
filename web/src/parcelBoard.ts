@@ -183,7 +183,7 @@ export interface BoardRow {
   parcel: StaffParcel
 }
 
-/** 节点标题人话化（与收件人端同一套口径） */
+/** 员工履约追溯的节点标题 */
 export const EVENT_TITLES: Record<string, string> = {
   INBOUND_RECEIVED: '包裹到达派送网点',
   MANUAL_AREA_ASSIGNED: '已人工补分',

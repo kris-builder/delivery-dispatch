@@ -2,7 +2,6 @@ package org.example.delivery.fulfillment;
 
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Optional;
@@ -91,21 +90,4 @@ public class StationPickupCodes {
                 .param("network", network).param("station", station);
     }
 
-    // Call after checking recipient ownership in the same read snapshot.
-    public Optional<Credential> forAuthorizedParcel(long parcelId) {
-        return jdbc.sql("""
-                SELECT p.id, p.waybill_no, r.pickup_code, COALESCE(r.point_name_snapshot, pt.name) AS station_name,
-                       COALESCE(r.destination_snapshot, pt.address) AS station_address, r.completed_at
-                """ + ACTIVE_CODES + " AND p.id = :parcel AND r.completed_at > :cutoff ORDER BY r.id DESC LIMIT 1")
-                .param("cutoff", BeijingTime.now().minusHours(ttlHours))
-                .param("parcel", parcelId).query((row, index) -> {
-                    OffsetDateTime readyAt = BeijingTime.fromDatabase(row.getObject("completed_at", LocalDateTime.class));
-                    return new Credential(row.getString("id"),
-                            row.getString("waybill_no"), row.getString("pickup_code"), row.getString("station_name"),
-                            row.getString("station_address"), readyAt, readyAt.plusHours(ttlHours));
-                }).optional();
-    }
-
-    public record Credential(String parcelId, String waybillNo, String pickupCode, String stationName,
-                             String stationAddress, OffsetDateTime readyAt, OffsetDateTime expiresAt) {}
 }

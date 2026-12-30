@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Import(TestcontainersConfiguration.class)
-@ActiveProfiles({"identity-demo", "recipient-demo", "demo-showcase"})
+@ActiveProfiles({"identity-demo", "demo-showcase"})
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "delivery.demo.temporary-password=Demo-Temporary-001")
 class IndustryAlignmentTests {
@@ -46,15 +46,14 @@ class IndustryAlignmentTests {
     private static final String PARCELS = "/staff/parcels";
     private static final String BATCH_OUTCOME = "/staff/delivery-outcomes:batch";
 
-    @TempDir static Path inbox;
+    @TempDir static Path proofRoot;
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
     @Autowired ApplicationContext context;
 
     @DynamicPropertySource
     static void demoSettings(DynamicPropertyRegistry properties) {
-        properties.add("delivery.recipient.demo-inbox", () -> inbox.toString());
-        properties.add("delivery.proof-root", () -> inbox.resolve("proofs").toString());
+        properties.add("delivery.proof-root", () -> proofRoot.toString());
     }
 
     @BeforeEach
@@ -65,7 +64,6 @@ class IndustryAlignmentTests {
                 activate(port, login);
             }
         }
-        jdbc.sql("DELETE FROM recipient_login_challenge").update();
     }
 
     @Test
@@ -160,96 +158,39 @@ class IndustryAlignmentTests {
     }
 
     @Test
-    void servesOnlyTheCurrentRecipientsParcelScopedProof() throws Exception {
-        String own = parcel("S9-PROOF", PHONE.substring(3), "DELIVERED", "JIANGAN-DEMO");
-        long event = event(own, "DELIVERED_TO_RECIPIENT", "courier-chen");
-        jdbc.sql("""
-                INSERT INTO delivery_result (parcel_id, event_id, kind, proof_url, completed_at)
-                VALUES (:id, :event, 'DELIVERED_TO_RECIPIENT', 'photos/sign.jpg', NOW(6))
-                """).param("id", own).param("event", event).update();
-        String path = "/me/parcels/" + own;
-        try (var owner = new AuthHttpClient(port); var outsider = new AuthHttpClient(port)) {
-            recipient(owner, PHONE);
-            recipient(outsider, OTHER_PHONE);
-            expect(404, owner.get(path + "/proof"));
-            Files.writeString(Files.createDirectories(inbox.resolve("proofs").resolve(own).resolve("photos"))
-                    .resolve("sign.jpg"), "synthetic-proof");
-            var detail = expect(200, owner.get(path));
-            assertEquals("/api/v1" + path + "/proof", detail.at("/actualDelivery/proofUrl").asText());
-            assertFalse(detail.toString().contains("photos/sign.jpg"));
-            var response = owner.get(path + "/proof");
-            assertEquals(200, response.statusCode());
-            assertEquals("synthetic-proof", response.body());
-            expect(404, outsider.get(path + "/proof"));
-        }
-    }
-
-    @Test
-    void returnsRecipientFieldsAndProofAndPersistsHomeOnlyLockingTerminal() throws Exception {
+    void authorizedStaffLookupRetainsOperationalRecipientFieldsAndProof() throws Exception {
         String own = parcel("S9-PREF", PHONE.substring(3), "DELIVERED", "JIANGAN-DEMO");
         update("UPDATE parcel SET recipient_name='赵女士', address='测试门牌 8 号', holder_kind='RECIPIENT' WHERE id=:id", own);
         long event = event(own, "DELIVERED_TO_RECIPIENT", "courier-chen");
         jdbc.sql("""
                 INSERT INTO delivery_result (parcel_id, event_id, kind, proof_url, completed_at)
-                VALUES (:id, :event, 'DELIVERED_TO_RECIPIENT', '/synthetic/proof-s9', NOW(6))
+                VALUES (:id, :event, 'DELIVERED_TO_RECIPIENT', 'photos/sign.jpg', NOW(6))
                 """).param("id", own).param("event", event).update();
-        try (var employee = showcaseLogin("operator-xu"); var owner = new AuthHttpClient(port)) {
-            recipient(owner, PHONE);
-            expect(403, owner.login("operator-xu", EmployeeSessionTests.TEMP));
-            expect(403, employee.get("/me/parcels/" + own));
-            var detail = expect(200, owner.get("/me/parcels/" + own));
+        try (var employee = showcaseLogin("operator-xu"); var foreign = login(port, "dispatcher-other")) {
+            var detail = expect(200, employee.get(PARCELS + "?waybillNo=S9-PREF"));
             assertEquals("赵女士", detail.path("recipientName").asText());
             assertEquals("100****0101", detail.path("maskedPhone").asText());
             assertEquals("测试门牌 8 号", detail.path("address").asText());
-            assertTrue(detail.at("/timeline/0/actorName").asText().matches(".[*]{2}"));
-            assertEquals("NETWORK_COURIER", detail.at("/timeline/0/actorRole").asText());
-            assertEquals("/synthetic/proof-s9", detail.at("/actualDelivery/proofUrl").asText());
-            assertEquals("/synthetic/proof-s9", expect(200, employee.get(PARCELS + "/" + own + "/delivery-outcome"))
-                    .at("/actualDelivery/proofUrl").asText());
-            assertEquals("/synthetic/proof-s9", expect(200, employee.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(own)),
+            var path = PARCELS + "/" + own + "/proof";
+            expect(404, employee.get(path));
+            Files.writeString(Files.createDirectories(proofRoot.resolve(own).resolve("photos"))
+                    .resolve("sign.jpg"), "synthetic-proof");
+            var outcome = expect(200, employee.get(PARCELS + "/" + own + "/delivery-outcome"));
+            assertEquals("/api/v1" + path, outcome.at("/actualDelivery/proofUrl").asText());
+            assertFalse(outcome.toString().contains("photos/sign.jpg"));
+            assertEquals("/api/v1" + path, expect(200, employee.post(BATCH_OUTCOME, Map.of("parcelIds", List.of(own)),
                     employee.csrf())).at("/items/" + own + "/actualDelivery/proofUrl").asText());
-
-            // 送货要求只读回显（主动修改表单已退役，必须上门约定由履约分拨规则强制）。
-            assertTrue(detail.has("homeOnly"));
-            // M10：业务联系方式随详情一起返回并刷新，无需独立请求。
-            long custodianUnit = jdbc.sql("SELECT COALESCE(holder_unit_id, network_id) FROM parcel WHERE id=:id")
-                    .param("id", own).query(Long.class).single();
-            String originalPhone = jdbc.sql("SELECT business_phone FROM org_unit WHERE id=:id")
-                    .param("id", custodianUnit).query(String.class).optional().orElse(null);
-            Object contacts = context.getBean("recipientBusinessContacts");
-            Object originalProps = ReflectionTestUtils.getField(contacts, "properties");
-            try {
-                // 有效保管方业务电话原样展示。
-                jdbc.sql("UPDATE org_unit SET business_phone=:phone WHERE id=:id")
-                        .param("phone", "027-88886666").param("id", custodianUnit).update();
-                var withPhone = expect(200, owner.get("/me/parcels/" + own));
-                assertFalse(withPhone.at("/businessContact/contactName").asText().isBlank());
-                assertEquals("027-88886666", withPhone.at("/businessContact/businessPhone").asText());
-                // 无可靠号码且未配置兜底热线（默认空）：不返回拨号号码，前端据此隐藏拨号链接。
-                jdbc.sql("UPDATE org_unit SET business_phone=NULL WHERE id=:id").param("id", custodianUnit).update();
-                var noPhone = expect(200, owner.get("/me/parcels/" + own)).at("/businessContact/businessPhone");
-                assertTrue(noPhone.isNull() || noPhone.asText("").isBlank(), "无号码且无兜底热线时不应返回拨号号码");
-                // 自定义热线透传：显式配置兜底热线后，无公开电话时使用该号码。
-                try {
-                    ReflectionTestUtils.setField(contacts, "properties",
-                            new org.example.delivery.tracking.RecipientContactProperties("400-123-4567"));
-                    var withHotline = expect(200, owner.get("/me/parcels/" + own));
-                    assertEquals("400-123-4567", withHotline.at("/businessContact/businessPhone").asText());
-                } finally {
-                    ReflectionTestUtils.setField(contacts, "properties", originalProps);
-                }
-            } finally {
-                jdbc.sql("UPDATE org_unit SET business_phone=:phone WHERE id=:id")
-                        .param("phone", originalPhone).param("id", custodianUnit).update();
-            }
+            var response = employee.get(path);
+            assertEquals(200, response.statusCode());
+            assertEquals("synthetic-proof", response.body());
+            expect(404, foreign.get(path));
         }
     }
 
     @Test
-    void assignsCodesConcurrentlyAndValidatesOwnershipAndBothPickupModes() throws Exception {
+    void assignsCodesConcurrentlyAndValidatesBothStaffPickupModes() throws Exception {
         try (var dispatcher = showcaseLogin("dispatcher-zhou"); var leader = login(port, "station-leader-a");
-             var secondLeader = login(port, "station-leader-a"); var owner = new AuthHttpClient(port);
-             var outsider = new AuthHttpClient(port)) {
+             var secondLeader = login(port, "station-leader-a")) {
             String station = jdbc.sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A'").query(String.class).single();
             String base = "/staff/pickup-stations/" + station;
             String point = jdbc.sql("SELECT id FROM pickup_point WHERE site_unit_id=:station AND active ORDER BY id LIMIT 1")
@@ -275,16 +216,6 @@ class IndustryAlignmentTests {
             assertEquals("AT_PICKUP_STATION", before.path("displayState").asText());
             assertEquals("PICKUP_STATION", before.at("/holder/kind").asText());
             assertFalse(before.at("/holder/name").asText().isBlank());
-            recipient(owner, PHONE);
-            recipient(outsider, OTHER_PHONE);
-            String path = "/me/parcels/" + a + "/pickup-code";
-            assertEquals("PICKUP_CODE_UNAVAILABLE", expect(409, owner.get(path)).path("code").asText());
-            var missing = outsider.get("/me/parcels/" + Long.MAX_VALUE + "/pickup-code");
-            var denied = outsider.get(path);
-            assertEquals("RESOURCE_NOT_FOUND", expect(404, denied).path("code").asText());
-            assertEquals(missing.body(), denied.body());
-            expect(403, leader.get(path));
-
             JsonNode first;
             JsonNode second;
             var firstCsrf = leader.csrf();
@@ -304,13 +235,6 @@ class IndustryAlignmentTests {
             assertNotEquals(codeA, codeB);
             assertEquals(first, expect(200, leader.post(base + "/shelvings", Map.of("waybillNo", "S9-CODE-A"),
                     firstCsrf, "s9-shelve-a")));
-            var credential = expect(200, owner.get(path));
-            assertEquals(codeA, credential.path("pickupCode").asText());
-            assertEquals("S9 驿站测试地址", credential.path("stationAddress").asText());
-            assertTrue(credential.path("readyAt").asText().endsWith("+08:00"));
-            assertTrue(credential.path("expiresAt").asText().endsWith("+08:00"));
-            assertEquals(java.time.OffsetDateTime.parse(credential.path("readyAt").asText()).plusHours(72),
-                    java.time.OffsetDateTime.parse(credential.path("expiresAt").asText()));
             assertEquals(codeA, expect(200, leader.get(base + "/inventory?waybillNo=S9-CODE-A"))
                     .at("/items/0/pickupCode").asText());
             var found = expect(200, dispatcher.get(PARCELS + "?q=S9-CODE&status=AWAITING_PICKUP"));
@@ -338,7 +262,7 @@ class IndustryAlignmentTests {
                     firstCsrf, "s9-pick-b")));
             assertEquals("PICKUP_CODE_MISMATCH", expect(409, leader.post(confirmation, Map.of("pickupCode", codeB),
                     firstCsrf, "s9-spent")).path("code").asText());
-            assertEquals("PICKUP_CODE_UNAVAILABLE", expect(409, owner.get(path)).path("code").asText());
+            assertEquals(0, expect(200, leader.get(base + "/inventory?waybillNo=S9-CODE-A")).path("total").asInt());
             assertEquals(2, jdbc.sql("SELECT COUNT(*) FROM parcel WHERE id IN (:ids) AND holder_kind='RECIPIENT'")
                     .param("ids", List.of(a, b)).query(Integer.class).single());
             String date = org.example.delivery.time.BeijingTime.now().toLocalDate().toString();
@@ -354,15 +278,14 @@ class IndustryAlignmentTests {
                     INSERT INTO delivery_result (parcel_id, event_id, kind, actual_point_id, completed_at)
                     VALUES (:id, :event, 'STATION_PICKUP_READY', :point, NOW(6))
                     """).param("id", legacy).param("event", ready).param("point", point).update();
-            String legacyPath = "/me/parcels/" + legacy + "/pickup-code";
-            expect(409, owner.get(legacyPath));
+            String inventory = base + "/inventory?waybillNo=S9-LEGACY-READY";
+            assertTrue(expect(200, leader.get(inventory)).at("/items/0/pickupCode").isNull());
             var showcase = context.getBean("demoShowcaseData");
             ReflectionTestUtils.invokeMethod(showcase, "prepareShowcase");
-            var backfilled = expect(200, owner.get(legacyPath));
-            assertTrue(backfilled.path("pickupCode").asText().matches("[0-9]{6}"));
-            assertEquals("S9 驿站测试地址", backfilled.path("stationAddress").asText());
+            String backfilled = expect(200, leader.get(inventory)).at("/items/0/pickupCode").asText();
+            assertTrue(backfilled.matches("[0-9]{6}"));
             ReflectionTestUtils.invokeMethod(showcase, "prepareShowcase");
-            assertEquals(backfilled, expect(200, owner.get(legacyPath)));
+            assertEquals(backfilled, expect(200, leader.get(inventory)).at("/items/0/pickupCode").asText());
         }
     }
 
@@ -393,7 +316,6 @@ class IndustryAlignmentTests {
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM delivery_result WHERE event_id=:event AND proof_url IS NULL")
                 .param("event", foreignDelivery).query(Integer.class).single());
         assertEquals("2h", context.getEnvironment().getProperty("delivery.employee.session-timeout"));
-        assertEquals("2h", context.getEnvironment().getProperty("delivery.recipient.session-timeout"));
     }
 
     private AuthHttpClient showcaseLogin(String account) throws Exception {
@@ -405,15 +327,6 @@ class IndustryAlignmentTests {
             client.close();
             throw failure;
         }
-    }
-
-    private void recipient(AuthHttpClient client, String phone) throws Exception {
-        var otp = expect(202, client.post("/recipient-auth/otp-challenges", Map.of("phone", phone), client.csrf()));
-        long id = jdbc.sql("SELECT id FROM recipient_account WHERE normalized_phone=:phone").param("phone", phone)
-                .query(Long.class).single();
-        expect(200, client.post("/recipient-auth/login", Map.of("phone", phone,
-                "challengeId", otp.path("challengeId").asText(), "code", Files.readString(inbox.resolve(id + ".txt")).strip()),
-                client.csrf()));
     }
 
     private String area() {

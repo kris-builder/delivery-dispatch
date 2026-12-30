@@ -141,14 +141,6 @@ test('3.3 DeliveryOutcomePanel 按运单请求实际交付，签收后停止轮�
   scope.stop()
 })
 
-test('3.4 收件人页默认聚焦查件，送货要求只读折叠且无 AI 客服入口', () => {
-  const template = templateOf('RecipientPage.vue')
-  assert.doesNotMatch(template, /问 AI|AI 客服/, '收件人页不应挂载 AI 客服入口')
-  assert.match(template, /<details class="panel preference-card"[^>]*>\s*<summary>送货要求<\/summary>/)
-  assert.doesNotMatch(template, /保存送货要求|savePreference|允许驿站或柜自取/, '送货要求只读，不再提供主动修改表单')
-  assert.doesNotMatch(template, /\/staff\//, '收件人页不得暴露任何员工专用接口')
-})
-
 test('3.5 统一使用“每票派费”“派费流水”“有效分拣件数”文案', () => {
   const ledgerSrc = readFileSync(new URL('../src/SettlementLedgerPanel.vue', import.meta.url), 'utf8')
   const creditsSrc = readFileSync(new URL('../src/SortCreditsPanel.vue', import.meta.url), 'utf8')
@@ -159,79 +151,4 @@ test('3.5 统一使用“每票派费”“派费流水”“有效分拣件数�
   assert.match(creditsSrc, /有效分拣件数/)
   assert.match(creditsSrc, /不代表实发工资/)
   assert.match(inboundSrc, /有效分拣件数/)
-})
-
-function recipientDeps(recipientApi) {
-  const stub = { default: { render: () => null } }
-  return {
-    vue,
-    './DeliveryOutcomePanel.vue': stub,
-    './ToastHost.vue': stub,
-    './PhoneShell.vue': stub,
-    './deliveryOutcomeApi': { startOutcomeRefresh: () => () => {} },
-    './api': api,
-    './demoData': loadModule('demoData'),
-    './parcelBoard': parcelBoard,
-    './toast': { notify: () => {} },
-    './recipientApi': recipientApi,
-  }
-}
-const flushRecipient = async () => { await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)) }
-const readyDetail = () => ({
-  parcelId: '101', waybillNo: '000726070001', agreedMethod: 'PICKUP', actualDelivery: null, businessContact: null,
-  timeline: [{ eventType: 'STATION_PICKUP_READY', occurredAt: '2026-12-01T09:00:00+08:00', stationName: '江岸驿站', stationAddress: '江岸路 1 号' }],
-})
-
-test('3.6 取件码保留前导零，停留跨过截止时间自动清码，同票刷新不复活旧码', async () => {
-  const scope = vue.effectScope()
-  let codeCalls = 0
-  const panel = scope.run(() => setupPanel('RecipientPage.vue', recipientDeps({
-    getRecipientParcel: async () => readyDetail(),
-    listRecipientParcels: async () => ({ items: [], page: 1, total: 0 }),
-    getRecipientPickupCode: async () => {
-      codeCalls += 1
-      return { parcelId: '101', waybillNo: '000726070001', pickupCode: '000123', stationName: '江岸驿站', stationAddress: '江岸路 1 号', readyAt: '2026-12-01T09:00:00+08:00', expiresAt: new Date(Date.now() + 50).toISOString() }
-    },
-  })))
-  panel.detail.value = readyDetail()
-  await flushRecipient()
-  assert.equal(codeCalls, 1)
-  assert.equal(panel.visiblePickup.value?.pickupCode, '000123', '六位码保留前导零')
-  // 页面停留跨过截止时间：后端给出的 expiresAt 到期，定时器清码并降级人工核验。
-  await new Promise(r => setTimeout(r, 120))
-  assert.equal(panel.pickup.value, null, '过期后旧码清除')
-  assert.equal(panel.visiblePickup.value, null, '过期后不再展示取件码与复制入口')
-  // 同票刷新（备货时间未变）不会复活已清除的旧码，也不重复请求。
-  panel.detail.value = readyDetail()
-  await flushRecipient()
-  assert.equal(panel.visiblePickup.value, null)
-  assert.equal(codeCalls, 1, '同票刷新不复活旧码')
-  scope.stop()
-})
-
-test('3.7 查码返回 409（过期/核销/查证失效）清除旧码降级人工核验，重新备货后重查', async () => {
-  const scope = vue.effectScope()
-  let codeCalls = 0
-  const panel = scope.run(() => setupPanel('RecipientPage.vue', recipientDeps({
-    getRecipientParcel: async () => readyDetail(),
-    listRecipientParcels: async () => ({ items: [], page: 1, total: 0 }),
-    getRecipientPickupCode: async () => {
-      codeCalls += 1
-      if (codeCalls === 1) throw new api.ApiError('当前运单没有可用的取件码。', 409, 'req-409', 'PICKUP_CODE_UNAVAILABLE')
-      return { parcelId: '101', waybillNo: '000726070001', pickupCode: '000456', stationName: '江岸驿站', stationAddress: '江岸路 1 号', readyAt: '2026-12-02T09:00:00+08:00', expiresAt: new Date(Date.now() + 3600_000).toISOString() }
-    },
-  })))
-  panel.detail.value = readyDetail()
-  await flushRecipient()
-  assert.equal(codeCalls, 1)
-  assert.equal(panel.pickup.value, null, '409 时清除旧码')
-  assert.equal(panel.visiblePickup.value, null, '409 时降级人工核验')
-  // 重新备货（备货时间变化）触发重查，恢复有效取件码。
-  const reshelf = readyDetail()
-  reshelf.timeline = [{ eventType: 'STATION_PICKUP_READY', occurredAt: '2026-12-02T09:00:00+08:00', stationName: '江岸驿站', stationAddress: '江岸路 1 号' }]
-  panel.detail.value = reshelf
-  await flushRecipient()
-  assert.equal(codeCalls, 2)
-  assert.equal(panel.visiblePickup.value?.pickupCode, '000456')
-  scope.stop()
 })

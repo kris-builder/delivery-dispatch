@@ -138,9 +138,8 @@ class ObservabilityMetricsHttpTests {
             assertTrue(biz.path("outboxPendingCount").asLong() >= 1L);
             assertTrue(biz.path("apiP95Ms").asDouble() > 0.0);
             assertEquals(3, duringFault.path("threadPools").size());
-            // 5 个 Sentinel 资源：inbound:scan / tracking:recipient / webhook:intercept / settlement:query / pickup:verify。
-            // eta:amap 随 B1 删 ETA 移除、ai:support 随 AI 客服移除移除（原 7 个）。
-            assertEquals(5, duringFault.path("sentinelResources").size());
+            // 仅保留四个运营入口的治理资源。
+            assertEquals(4, duringFault.path("sentinelResources").size());
 
             // 3b. Verify strict per-network isolation: foreign network dispatcher sees 0 for all network-scoped KPIs.
             var foreignBiz = expect(200, foreignDispatcher.get("/staff/governance/observability")).path("business");

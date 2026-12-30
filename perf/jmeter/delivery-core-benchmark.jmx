@@ -55,21 +55,6 @@
             <stringProp name="Argument.value">${__P(OPERATOR_PASSWORD,${__groovy(System.getenv('OPERATOR_PASSWORD') ?: (System.getenv('STAFF_PASSWORD') ?: 'CHANGE_ME'))})}</stringProp>
             <stringProp name="Argument.metadata">=</stringProp>
           </elementProp>
-          <elementProp name="RECIPIENT_PHONE" elementType="Argument">
-            <stringProp name="Argument.name">RECIPIENT_PHONE</stringProp>
-            <stringProp name="Argument.value">${__P(RECIPIENT_PHONE,${__groovy(System.getenv('RECIPIENT_PHONE') ?: 'CHANGE_ME')})}</stringProp>
-            <stringProp name="Argument.metadata">=</stringProp>
-          </elementProp>
-          <elementProp name="RECIPIENT_OTP" elementType="Argument">
-            <stringProp name="Argument.name">RECIPIENT_OTP</stringProp>
-            <stringProp name="Argument.value">${__P(RECIPIENT_OTP,${__groovy(System.getenv('RECIPIENT_OTP') ?: 'CHANGE_ME')})}</stringProp>
-            <stringProp name="Argument.metadata">=</stringProp>
-          </elementProp>
-          <elementProp name="RECIPIENT_OTP_FILE" elementType="Argument">
-            <stringProp name="Argument.name">RECIPIENT_OTP_FILE</stringProp>
-            <stringProp name="Argument.value">${__groovy(System.getenv('RECIPIENT_OTP_FILE') ?: '')}</stringProp>
-            <stringProp name="Argument.metadata">=</stringProp>
-          </elementProp>
           <elementProp name="NETWORK_CODE" elementType="Argument">
             <stringProp name="Argument.name">NETWORK_CODE</stringProp>
             <stringProp name="Argument.value">${__P(NETWORK_CODE,JIANGAN-DEMO)}</stringProp>
@@ -415,159 +400,6 @@ if (prev.isSuccessful()) {
           <hashTree />
         </hashTree>
       </hashTree>
-      <SetupThreadGroup guiclass="SetupThreadGroupGui" testclass="SetupThreadGroup" testname="Prepare recipient session" enabled="true">
-        <stringProp name="ThreadGroup.on_sample_error">stoptest</stringProp>
-        <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="Loop Controller" enabled="true">
-          <boolProp name="LoopController.continue_forever">false</boolProp>
-          <stringProp name="LoopController.loops">1</stringProp>
-        </elementProp>
-        <stringProp name="ThreadGroup.num_threads">1</stringProp>
-        <stringProp name="ThreadGroup.ramp_time">0</stringProp>
-        <boolProp name="ThreadGroup.scheduler">false</boolProp>
-      </SetupThreadGroup>
-      <hashTree>
-        <CookieManager guiclass="CookiePanel" testclass="CookieManager" testname="Session cookie jar" enabled="true">
-          <collectionProp name="CookieManager.cookies" />
-        </CookieManager>
-        <hashTree />
-        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="setup: csrf" enabled="true">
-          <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
-            <collectionProp name="Arguments.arguments" />
-          </elementProp>
-          <stringProp name="HTTPSampler.domain">${HOST}</stringProp>
-          <stringProp name="HTTPSampler.port">${PORT}</stringProp>
-          <stringProp name="HTTPSampler.protocol">${PROTOCOL}</stringProp>
-          <stringProp name="HTTPSampler.path">/api/v1/auth/csrf</stringProp>
-          <stringProp name="HTTPSampler.method">GET</stringProp>
-          <stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp>
-          <stringProp name="HTTPSampler.connect_timeout">10000</stringProp>
-          <stringProp name="HTTPSampler.response_timeout">30000</stringProp>
-          <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
-          <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
-        </HTTPSamplerProxy>
-        <hashTree>
-          <JSR223PostProcessor guiclass="TestBeanGUI" testclass="JSR223PostProcessor" testname="Read CSRF response" enabled="true">
-            <stringProp name="cacheKey">true</stringProp>
-            <stringProp name="scriptLanguage">groovy</stringProp>
-            <stringProp name="script">import groovy.json.JsonSlurper
-
-if (prev.isSuccessful()) {
-    def token = new JsonSlurper().parseText(prev.getResponseDataAsString()).token
-    if (token) {
-        vars.put('csrf', token.toString())
-    } else {
-        prev.setSuccessful(false)
-    }
-}</stringProp>
-          </JSR223PostProcessor>
-          <hashTree />
-        </hashTree>
-        <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="CSRF token" enabled="true">
-          <collectionProp name="HeaderManager.headers">
-            <elementProp name="" elementType="Header">
-              <stringProp name="Header.name">X-CSRF-TOKEN</stringProp>
-              <stringProp name="Header.value">${csrf}</stringProp>
-            </elementProp>
-          </collectionProp>
-        </HeaderManager>
-        <hashTree />
-        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="setup: OTP challenge" enabled="true">
-          <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
-            <collectionProp name="Arguments.arguments">
-              <elementProp name="" elementType="HTTPArgument">
-                <boolProp name="HTTPArgument.always_encode">false</boolProp>
-                <stringProp name="Argument.value">${payload}</stringProp>
-                <stringProp name="Argument.metadata">=</stringProp>
-              </elementProp>
-            </collectionProp>
-          </elementProp>
-          <boolProp name="HTTPSampler.postBodyRaw">true</boolProp>
-          <stringProp name="HTTPSampler.domain">${HOST}</stringProp>
-          <stringProp name="HTTPSampler.port">${PORT}</stringProp>
-          <stringProp name="HTTPSampler.protocol">${PROTOCOL}</stringProp>
-          <stringProp name="HTTPSampler.path">/api/v1/recipient-auth/otp-challenges</stringProp>
-          <stringProp name="HTTPSampler.method">POST</stringProp>
-          <stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp>
-          <stringProp name="HTTPSampler.connect_timeout">10000</stringProp>
-          <stringProp name="HTTPSampler.response_timeout">30000</stringProp>
-          <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
-          <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
-        </HTTPSamplerProxy>
-        <hashTree>
-          <JSR223PreProcessor guiclass="TestBeanGUI" testclass="JSR223PreProcessor" testname="Encode OTP request" enabled="true">
-            <stringProp name="cacheKey">true</stringProp>
-            <stringProp name="scriptLanguage">groovy</stringProp>
-            <stringProp name="script">import groovy.json.JsonOutput
-
-vars.put("payload", JsonOutput.toJson([phone: vars.get('RECIPIENT_PHONE')]))</stringProp>
-          </JSR223PreProcessor>
-          <hashTree />
-          <JSR223PostProcessor guiclass="TestBeanGUI" testclass="JSR223PostProcessor" testname="Read challenge ID" enabled="true">
-            <stringProp name="cacheKey">true</stringProp>
-            <stringProp name="scriptLanguage">groovy</stringProp>
-            <stringProp name="script">import groovy.json.JsonSlurper
-
-if (prev.isSuccessful()) {
-    def challengeId = new JsonSlurper().parseText(prev.getResponseDataAsString()).challengeId
-    if (challengeId) {
-        vars.put('challengeId', challengeId.toString())
-    } else {
-        prev.setSuccessful(false)
-    }
-}</stringProp>
-          </JSR223PostProcessor>
-          <hashTree />
-        </hashTree>
-        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="setup: recipient login" enabled="true">
-          <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
-            <collectionProp name="Arguments.arguments">
-              <elementProp name="" elementType="HTTPArgument">
-                <boolProp name="HTTPArgument.always_encode">false</boolProp>
-                <stringProp name="Argument.value">${payload}</stringProp>
-                <stringProp name="Argument.metadata">=</stringProp>
-              </elementProp>
-            </collectionProp>
-          </elementProp>
-          <boolProp name="HTTPSampler.postBodyRaw">true</boolProp>
-          <stringProp name="HTTPSampler.domain">${HOST}</stringProp>
-          <stringProp name="HTTPSampler.port">${PORT}</stringProp>
-          <stringProp name="HTTPSampler.protocol">${PROTOCOL}</stringProp>
-          <stringProp name="HTTPSampler.path">/api/v1/recipient-auth/login</stringProp>
-          <stringProp name="HTTPSampler.method">POST</stringProp>
-          <stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp>
-          <stringProp name="HTTPSampler.connect_timeout">10000</stringProp>
-          <stringProp name="HTTPSampler.response_timeout">30000</stringProp>
-          <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
-          <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
-        </HTTPSamplerProxy>
-        <hashTree>
-          <JSR223PreProcessor guiclass="TestBeanGUI" testclass="JSR223PreProcessor" testname="Encode recipient credentials" enabled="true">
-            <stringProp name="cacheKey">true</stringProp>
-            <stringProp name="scriptLanguage">groovy</stringProp>
-            <stringProp name="script">import groovy.json.JsonOutput
-
-// The demo server writes the new OTP synchronously before returning HTTP 202.
-String otpFile = vars.get('RECIPIENT_OTP_FILE')
-String otp = otpFile ? new File(otpFile).getText('UTF-8').trim() : vars.get('RECIPIENT_OTP')
-vars.put('payload', JsonOutput.toJson([phone: vars.get('RECIPIENT_PHONE'),
-                                      challengeId: vars.get('challengeId'), code: otp]))</stringProp>
-          </JSR223PreProcessor>
-          <hashTree />
-          <JSR223PostProcessor guiclass="TestBeanGUI" testclass="JSR223PostProcessor" testname="Share session with load threads" enabled="true">
-            <stringProp name="cacheKey">true</stringProp>
-            <stringProp name="scriptLanguage">groovy</stringProp>
-            <stringProp name="script">if (prev.isSuccessful()) {
-    def cookie = sampler.getCookieManager().getCookieHeaderForURL(prev.getURL())
-    if (cookie) {
-        props.put('recipient.cookie', cookie)
-    } else {
-        prev.setSuccessful(false)
-    }
-}</stringProp>
-          </JSR223PostProcessor>
-          <hashTree />
-        </hashTree>
-      </hashTree>
       <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="Inbound scans" enabled="true">
         <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
         <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="Loop Controller" enabled="true">
@@ -629,7 +461,7 @@ vars.put("payload", JsonOutput.toJson([waybillNo: props.get('inbound.waybills')[
           <hashTree />
         </hashTree>
       </hashTree>
-      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="Recipient tracking" enabled="true">
+      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="Staff parcel list" enabled="true">
         <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
         <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="Loop Controller" enabled="true">
           <boolProp name="LoopController.continue_forever">false</boolProp>
@@ -644,19 +476,19 @@ vars.put("payload", JsonOutput.toJson([waybillNo: props.get('inbound.waybills')[
           <collectionProp name="HeaderManager.headers">
             <elementProp name="" elementType="Header">
               <stringProp name="Header.name">Cookie</stringProp>
-              <stringProp name="Header.value">${__P(recipient.cookie,)}</stringProp>
+              <stringProp name="Header.value">${__P(staff.cookie,)}</stringProp>
             </elementProp>
           </collectionProp>
         </HeaderManager>
         <hashTree />
-        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="tracking" enabled="true">
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="staff-parcels" enabled="true">
           <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
             <collectionProp name="Arguments.arguments" />
           </elementProp>
           <stringProp name="HTTPSampler.domain">${HOST}</stringProp>
           <stringProp name="HTTPSampler.port">${PORT}</stringProp>
           <stringProp name="HTTPSampler.protocol">${PROTOCOL}</stringProp>
-          <stringProp name="HTTPSampler.path">/api/v1/me/parcels</stringProp>
+          <stringProp name="HTTPSampler.path">/api/v1/staff/parcels</stringProp>
           <stringProp name="HTTPSampler.method">GET</stringProp>
           <stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp>
           <stringProp name="HTTPSampler.connect_timeout">10000</stringProp>

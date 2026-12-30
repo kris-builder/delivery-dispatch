@@ -37,7 +37,7 @@ services:
         condition: service_healthy
     environment:
       # container last so its datasource and bind address win over the demo profiles.
-      SPRING_PROFILES_ACTIVE: identity-demo,recipient-demo,demo-showcase,container
+      SPRING_PROFILES_ACTIVE: identity-demo,demo-showcase,container
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_DATABASE: ${MYSQL_DATABASE:-delivery_demo}
@@ -48,7 +48,6 @@ services:
       DELIVERY_DEMO_TEMPORARY_PASSWORD: ${DELIVERY_DEMO_TEMPORARY_PASSWORD:?set DELIVERY_DEMO_TEMPORARY_PASSWORD}
       DELIVERY_API_DOCS_ENABLED: ${DELIVERY_API_DOCS_ENABLED:-true}
       DELIVERY_PROOF_ROOT: /data/delivery-proofs
-      RECIPIENT_CONTACT_SERVICE_HOTLINE: ${RECIPIENT_CONTACT_SERVICE_HOTLINE:-}
     volumes:
       - proof-demo-data:/data/delivery-proofs
     healthcheck:

@@ -113,8 +113,7 @@ try {
         $env:REDIS_HOST_PORT = $Matches[1]
     }
     $spring = Start-Process -FilePath $java.Source -ArgumentList @(
-        '-jar', ('"{0}"' -f $jar), '--spring.profiles.active=local,identity-demo,recipient-demo',
-        ('"--delivery.recipient.demo-inbox={0}/delivery/target/demo-recipient-inbox"' -f $root)
+        '-jar', ('"{0}"' -f $jar), '--spring.profiles.active=local,identity-demo'
     ) -WorkingDirectory "$root/delivery" -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput "$logs/ps04-spring.log" -RedirectStandardError "$logs/ps04-spring-error.log"
     Wait-Http "http://127.0.0.1:$ApiPort/api/v1/system/health" $spring

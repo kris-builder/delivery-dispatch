@@ -110,7 +110,6 @@ async function getCsrfToken(signal?: AbortSignal): Promise<CsrfToken> {
 const SESSION_MUTATION_PATHS = new Set([
   '/auth/logout',
   '/employee-auth/login',
-  '/recipient-auth/login',
   '/employee-auth/password-changes',
 ])
 

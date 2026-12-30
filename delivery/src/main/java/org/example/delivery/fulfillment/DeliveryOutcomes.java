@@ -120,7 +120,7 @@ public class DeliveryOutcomes {
     }
 
     // Call only after authorizing the parcel, in the same read snapshot as that authorization.
-    public ActualDelivery actualDelivery(long authorizedParcelId, String stage) {
+    private ActualDelivery actualDelivery(long authorizedParcelId, String stage) {
         if (!"DELIVERED".equals(stage)) {
             return null;
         }

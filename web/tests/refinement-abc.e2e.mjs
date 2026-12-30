@@ -175,8 +175,6 @@ try {
   const dispatcher = await loginStaff('dispatcher-zhou', desktop)
   const operator = await loginStaff('operator-xu', mobile)
   const courier = await loginStaff('courier-chen', mobile)
-  const zhang = await newTab(mobile)
-  const li = await newTab(mobile)
 
   // =========================================================================
   // SCENARIO A: Live new batch normal signoff + synthetic proof + ownership
@@ -224,39 +222,27 @@ try {
     await dispatcher.locator('#console-inbound').screenshot({ path: 'docs/screenshots/21-live-cross-role-trace.png' })
   }
 
-  // Recipient Zhang sees 3rd parcel FAMILY signoff & can download proof; cannot see 2nd parcel; Li gets 404 on Zhang's proof
-  await zhang.goto('/recipient.html')
-  await waitPost(zhang, '/recipient-auth/login', () => button(zhang, '以张先生登录').click())
-  await button(zhang, new RegExp(batchA.bills[2])).waitFor()
-  assert.equal(await button(zhang, new RegExp(batchA.bills[1])).count(), 0)
-  await button(zhang, new RegExp(batchA.bills[2])).click()
-  await zhang.locator('.outcome-panel').getByText(/家人代收/).waitFor()
-  const proofLink = zhang.locator('.outcome-panel a', { hasText: '查看签收凭证' })
+  // Dispatcher follows the actual staff proof link; a new unauthenticated browser cannot.
+  const outcome = dispatcher.locator('.inbound [data-testid="staff-parcel-detail"] .outcome-panel')
+  await outcome.getByText('家人代收').waitFor()
+  const proofLink = outcome.getByRole('link', { name: '查看签收凭证' })
   await proofLink.waitFor()
   const proofLinkHref = await proofLink.getAttribute('href')
-  assert.ok(proofLinkHref, '凭证查看链接应存在')
-  // 跟随实际链接：本人获取到与上传一致的正确图片（不再依赖已移除的预览组件）。
-  const zhangProofResp = await zhang.request.get(proofLinkHref)
-  assert.equal(zhangProofResp.status(), 200)
-  assert.match(zhangProofResp.headers()['content-type'] ?? '', /image\//)
-  const zhangProofBytes = await zhangProofResp.body()
-  assert.deepEqual(zhangProofBytes, proofSample.buffer, '本人通过链接获取的凭证应与上传样例完全一致')
-  evidence.scenarioA.zhangProofHttp = zhangProofResp.status()
+  assert.equal(proofLinkHref, '/api/v1/staff/parcels/' + parcelA3Id + '/proof')
+  const staffProof = await dispatcher.request.get(proofLinkHref)
+  assert.equal(staffProof.status(), 200)
+  assert.match(staffProof.headers()['content-type'] ?? '', /image\//)
+  const staffBytes = await staffProof.body()
+  assert.deepEqual(staffBytes, proofSample.buffer)
+  evidence.scenarioA.staffProofHttp = staffProof.status()
   evidence.scenarioA.proofLinkHref = proofLinkHref
-  evidence.scenarioA.proofBytes = zhangProofBytes.length
-  await zhang.locator('.toast').first().waitFor({ state: 'hidden' })
-  assert.equal(await zhang.getByText(/100\*+0101/).count(), 1, '详情页仅展示一次收件人信息')
-  await zhang.screenshot({ path: output + '/scenario-a-recipient-proof.png' })
-  if (saveDocsScreens) {
-    await zhang.screenshot({ path: 'docs/screenshots/23-recipient-family-proof.png' })
-  }
+  evidence.scenarioA.proofBytes = staffBytes.length
+  await outcome.screenshot({ path: output + '/scenario-a-staff-proof.png' })
 
-  await li.goto('/recipient.html')
-  await waitPost(li, '/recipient-auth/login', () => button(li, '以李女士登录').click())
-  // 他人跟随同一实际链接获取凭证被拒（404）。
-  const liProofDenied = await li.request.get(proofLinkHref)
-  assert.equal(liProofDenied.status(), 404)
-  evidence.scenarioA.liProofCrossDeniedHttp = liProofDenied.status()
+  const anonymous = await newTab(mobile)
+  assert.equal((await anonymous.request.get(proofLinkHref)).status(), 401)
+  assert.equal((await anonymous.request.get('/recipient.html')).status(), 404)
+  await anonymous.context().close()
 
   // Verify SQL: 3 valid sort credits & 3 DELIVERY_FEE entries totaling 4.50
   const billListA = batchA.bills.map(b => `'${b}'`).join(',')
@@ -335,13 +321,6 @@ try {
   assert.equal(returnEventCount, '1')
   evidence.scenarioB.duplicateReturnBlocked = `200 ALREADY_LOAD_RETURNED (events=${returnEventCount})`
 
-  // Recipient Zhang verifies timeline shows load return (not delivered, not the retired station-return wording)
-  await zhang.goto('/recipient.html')
-  await button(zhang, new RegExp(batchB.bills[2])).waitFor()
-  await button(zhang, new RegExp(batchB.bills[2])).click()
-  await zhang.locator('.h-stepper').getByText('已回库').waitFor()
-  evidence.scenarioB.recipientSeesLoadReturned = true
-
   // Dispatcher verifies Batch B stats: 已签收 2 / 3, 待领件 0, 配送中 0, 待返站 0, 网点已收回 0, 在站待处理 1
   await button(dispatcher, '刷新批次').click()
   await dispatcher.getByText('已签收 2 / 3').waitFor()
@@ -352,6 +331,8 @@ try {
   await dispatcher.locator('[data-stage-count="inStation"]').getByText('在站待处理 1').waitFor()
   await button(dispatcher.locator('.batch-lines li').last(), '逐票追溯').click()
   await dispatcher.locator('.inbound [data-testid="staff-parcel-detail"]').getByText(/在站待领/).waitFor()
+  await dispatcher.locator('.inbound [data-testid="staff-parcel-detail"]').getByText('配送员已回交网点').waitFor()
+  evidence.scenarioB.staffSeesLoadReturned = true
   await dispatcher.locator('#console-inbound').screenshot({ path: output + '/scenario-b-load-returned.png' })
   if (saveDocsScreens) {
     await dispatcher.locator('#console-inbound').screenshot({ path: 'docs/screenshots/22-load-returned.png' })

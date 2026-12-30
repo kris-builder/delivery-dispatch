@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -191,40 +190,18 @@ try {
 
   await field(sorter, '本站实物运单').fill(pickup)
   await field(sorter, '货架位置（选填）').fill('A-04')
-  await operation(sorter, '/shelvings', () => field(sorter, '本站实物运单').press('Enter'))
+  const shelved = await operation(sorter, '/shelvings', () => field(sorter, '本站实物运单').press('Enter'))
   await shown(sorter.getByText(`${pickup} · 已备好待取 · 货架 A-04`))
   assert.equal(await field(sorter, '本站实物运单').evaluate(input => document.activeElement === input), true)
 
-  const recipient = await page()
-  await recipient.goto(`${origin}/recipient.html`)
-  await field(recipient, '手机号').fill(phone)
-  await operation(recipient, '/otp-challenges', () => button(recipient, '获取验证码').click(), 202)
-  const recipientId = sql(`SELECT id FROM recipient_account WHERE normalized_phone='${phone}';`)
-  await field(recipient, '验证码').fill(readFileSync(`delivery/target/demo-recipient-inbox/${recipientId}.txt`, 'utf8').trim())
-  await operation(recipient, '/recipient-auth/login', () => button(recipient, '登录').click())
-  const parcel = recipient.getByRole('button', { name: new RegExp(pickup) })
-  await parcel.click()
-  const pickupPanel = recipient.getByRole('region', { name: '驿站自取' })
-  await shown(pickupPanel.getByRole('heading', { name: '驿站已备好待取' }))
-  await shown(pickupPanel.getByText(site.name, { exact: true }))
-  await shown(pickupPanel.getByText(address, { exact: true }))
-  await shown(recipient.getByRole('region', { name: '实际交付' }))
-
-  // 主场景：从收件人页面读取六位取件码，原样填入站长核销框提交，不勾人工核验（不输出真实取件码）。
-  await pickupPanel.locator('.credential-code').waitFor()
-  const codeText = (await pickupPanel.locator('.credential-code').textContent())?.trim() ?? ''
-  assert.match(codeText, /^[0-9]{6}$/, '收件人页面应展示六位取件码')
+  // The authorized station workflow issues the code; use it at the leader's pickup desk.
+  const codeText = shelved.pickupCode
+  assert.match(codeText, /^[0-9]{6}$/, '备货应返回六位取件码')
   await leader.getByRole('tab', { name: '核销自取' }).click()
   await field(leader, '本站实物运单').fill(pickup)
   await field(leader, '取件码').fill(codeText)
   await operation(leader, '/pickup-confirmations', () => button(leader, '核销自取').click())
   await shown(leader.getByText('本站库存 17 件'))
-  // 刷新收件人页：核销后旧取件码与复制入口消失，转为已领取。
-  await recipient.getByRole('region', { name: '实际交付' }).getByRole('button', { name: '刷新' }).click()
-  await shown(pickupPanel.getByRole('heading', { name: '驿站已领取' }))
-  assert.equal(await pickupPanel.locator('.credential-code').count(), 0, '核销后旧取件码与复制入口应消失')
-  await shown(pickupPanel.getByText(address, { exact: true }))
-  await shown(recipient.getByRole('region', { name: '实际交付' }))
   // 重复核销同一取件码不再产生新交接（包裹已离站，本站库存查无此件返回 404）。
   await field(leader, '本站实物运单').fill(pickup)
   await field(leader, '取件码').fill(codeText)
@@ -237,7 +214,7 @@ try {
     WHERE p.waybill_no='${pickup}' AND r.kind='STATION_PICKED_UP' GROUP BY p.holder_kind,ch.to_kind;
     SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON a.parcel_id=p.id WHERE p.waybill_no='${pickup}';
   `), 'RECIPIENT\tRECIPIENT\t1\n0')
-  console.log('分拣员扫码上架，收件人页面显示点位快照、备货状态与六位取件码；凭码核销后刷新页面旧码消失、库存减一、保管转收件人并释放授权，重复核销被拒且仅一条交接')
+  console.log('分拣员扫码上架取得六位取件码；站长核销后库存减一、保管转收件人并释放授权，重复核销拒绝且仅一条交接')
 
   // 独立用例：人工核验核销（不依赖取件码），与凭码核销分开验证。
   const manual = ways[2]

@@ -1,8 +1,6 @@
 package org.example.delivery;
 
 import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -21,15 +19,12 @@ import org.example.delivery.messaging.OutboxRelay;
 import org.example.delivery.messaging.RocketMqTransport;
 import org.example.delivery.time.BeijingTime;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import static org.example.delivery.AuthHttpClient.expect;
@@ -39,7 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 
 @Import(TestcontainersConfiguration.class)
-@ActiveProfiles({"identity-demo", "recipient-demo"})
+@ActiveProfiles({"identity-demo"})
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "delivery.demo.temporary-password=Demo-Temporary-001",
         "delivery.rocketmq.enabled=false",
@@ -48,38 +43,11 @@ import static org.mockito.Mockito.doAnswer;
         "delivery.sentinel.settlement-query.qps=0.5"
 })
 class GovernanceTests {
-    @TempDir static Path inbox;
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
     @Autowired OutboxRelay relay;
     @Autowired Map<String, ThreadPoolExecutor> pools;
     @MockitoSpyBean RocketMqTransport transport;
-
-    @DynamicPropertySource
-    static void demoSettings(DynamicPropertyRegistry properties) {
-        properties.add("delivery.recipient.demo-inbox", () -> inbox.toString());
-    }
-
-    @Test
-    void recipientCannotReadStaffMetricsAndMissingParcelsNeverOpenCircuit() throws Exception {
-        String phone = "+8610000000101";
-        try (var recipient = new AuthHttpClient(port)) {
-            var challenge = expect(202, recipient.post("/recipient-auth/otp-challenges", Map.of("phone", phone),
-                    recipient.csrf())).path("challengeId").asText();
-            long id = jdbc.sql("SELECT id FROM recipient_account WHERE normalized_phone = :phone")
-                    .param("phone", phone).query(Long.class).single();
-            String code = Files.readString(inbox.resolve(id + ".txt")).strip();
-            expect(200, recipient.post("/recipient-auth/login", Map.of("phone", phone,
-                    "challengeId", challenge, "code", code), recipient.csrf()));
-            expect(403, recipient.get("/staff/governance/metrics"));
-            for (int i = 0; i < 12; i++) {
-                var body = expect(404, recipient.get("/me/parcels/999999"));
-                assertEquals("RESOURCE_NOT_FOUND", body.path("code").asText());
-                assertFalse(body.has("traceId"));
-                assertFalse(body.has("requestId"));
-            }
-        }
-    }
 
     @Test
     void guardsRequestsAndCarriesTraceThroughCommittedOutbox() throws Exception {
@@ -94,7 +62,7 @@ class GovernanceTests {
              var http = HttpClient.newHttpClient()) {
             var metrics = expect(200, operator.get("/staff/governance/metrics"));
             assertEquals(3, metrics.path("threadPools").size());
-            assertEquals(5, metrics.path("sentinelResources").size());
+            assertEquals(4, metrics.path("sentinelResources").size());
             var limited = operator.get("/staff/settlement/ledger");
             assertEquals("RATE_LIMITED", expect(429, limited).path("code").asText());
             assertTrue(limited.headers().firstValue("Content-Type").orElseThrow().startsWith("application/problem+json"));
