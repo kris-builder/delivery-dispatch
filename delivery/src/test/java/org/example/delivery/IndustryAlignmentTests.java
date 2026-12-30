@@ -6,7 +6,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
@@ -70,16 +69,18 @@ class IndustryAlignmentTests {
     }
 
     @Test
-    void demoShowcaseSeedsBrandSpecificGridTails() throws Exception {
+    void demoShowcaseSeedsAnExactAddressRule() throws Exception {
         try (var dispatcher = showcaseLogin("dispatcher-zhou")) {
-            var result = expect(200, dispatcher.get("/staff/area-grid-rules"));
-            var mappings = new LinkedHashMap<String, String>();
+            var result = expect(200, dispatcher.get("/staff/area-rules"));
+            boolean found = false;
             for (var rule : result.path("items")) {
-                assertTrue(rule.path("active").asBoolean());
-                mappings.put(rule.path("brandCode").asText() + ":" + rule.path("gridCode").asText(),
-                        rule.path("areaName").asText());
+                if ("演示东路".equals(rule.path("street").asText()) && "江岸示范小区".equals(rule.path("community").asText())) {
+                    assertTrue(rule.path("active").asBoolean());
+                    assertEquals("东片区", rule.path("areaName").asText());
+                    found = true;
+                }
             }
-            assertEquals(Map.of("SF:03", "东片区", "ZTO:05", "西片区"), mappings);
+            assertTrue(found);
         }
     }
 

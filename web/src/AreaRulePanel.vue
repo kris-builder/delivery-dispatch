@@ -121,6 +121,7 @@ onBeforeUnmount(() => lifetime.abort())
 <template>
   <section class="panel area-rules" aria-labelledby="area-rule-title">
     <h2 id="area-rule-title">地址分区规则</h2>
+    <p class="muted">街道和小区/楼栋须同时匹配。期数、楼栋号请按清单完整填写；无法确认的包裹会进入待补分。</p>
     <ul v-if="rules?.items.length" class="rules">
       <li v-for="rule in rules.items" :key="rule.id">
         <div>
@@ -143,7 +144,7 @@ onBeforeUnmount(() => lifetime.abort())
       <fieldset :disabled="saving">
         <legend>{{ editing ? '修改规则' : '新增规则' }}</legend>
         <label>街道 <input v-model="street" required maxlength="128" :readonly="!!editing"></label>
-        <label>小区 <input v-model="community" required maxlength="128" :readonly="!!editing"></label>
+        <label>小区 / 楼栋 <input v-model="community" required maxlength="128" :readonly="!!editing"></label>
         <label>片区
           <select v-model="areaId" required :disabled="loadingAreas">
             <option value="" disabled>选择本网点启用片区</option>
