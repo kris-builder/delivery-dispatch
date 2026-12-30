@@ -8,7 +8,6 @@ import org.example.delivery.station.CourierAttendance;
 import org.example.delivery.station.StationQueries;
 import org.example.delivery.station.StationQueries.StaffContext;
 import org.example.delivery.station.StationQueries.Worker;
-import org.example.delivery.station.StationScheduling;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -55,8 +54,6 @@ class CourierAttendanceTests {
     private CourierAttendance attendance;
     @Autowired
     private StationQueries queries;
-    @Autowired
-    private StationScheduling scheduling;
     @Autowired
     private JdbcClient jdbc;
 
@@ -124,18 +121,16 @@ class CourierAttendanceTests {
     }
 
     @Test
-    void legacyShiftLeaveEntryWritesSingleCourierLeaveSource() {
-        Instant start = Instant.parse("2026-12-02T00:00:00Z");
-        long shift = scheduling.schedule(DISPATCHER, ACTOR, CHEN, "DAY", start, start.plusSeconds(3600));
-        scheduling.setDutyStatus(DISPATCHER, ACTOR, CHEN, shift, StationScheduling.DutyStatus.ON_LEAVE, 0);
-        // 请假落到 courier_leave 单一真相源；shift_member.duty_status 不再被改写。
+    void leaveWritesSingleCourierLeaveSourceAndExcludesFromOnDuty() {
+        long leave = attendance.registerLeave(DISPATCHER, ACTOR, CHEN, DAY, DAY, "当日请假");
+        // 请假落到 courier_leave 单一真相源，不再依赖任何班次表。
         assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM courier_leave WHERE worker_id = 301 AND status = 'ACTIVE'
-                  AND start_date = '2026-12-02' AND end_date = '2026-12-02'
+                  AND start_date = '2026-12-01' AND end_date = '2026-12-01'
                 """).query(Integer.class).single());
-        assertEquals("ON_DUTY", jdbc.sql("SELECT duty_status FROM shift_member WHERE shift_id = :s AND worker_id = 301")
-                .param("s", shift).query(String.class).single());
-        assertTrue(onDuty(Instant.parse("2026-12-02T02:00:00Z")).stream().noneMatch("陈立"::equals));
+        assertTrue(onDuty(AT).stream().noneMatch("陈立"::equals));
+        attendance.cancelLeave(DISPATCHER, ACTOR, leave, 0);
+        assertTrue(onDuty(AT).stream().anyMatch("陈立"::equals));
     }
 
     private List<String> onDuty(Instant at) {

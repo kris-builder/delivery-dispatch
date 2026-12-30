@@ -10,7 +10,7 @@ import InboundBatchPanel from './InboundBatchPanel.vue'
 import WaybillLookupPanel from './WaybillLookupPanel.vue'
 import AreaRulePanel from './AreaRulePanel.vue'
 import CourierWorkbenchPanel from './CourierWorkbenchPanel.vue'
-import StationReturnPanel from './StationReturnPanel.vue'
+import DeliveryProblemsPanel from './DeliveryProblemsPanel.vue'
 import NetworkTransferPanel from './NetworkTransferPanel.vue'
 import TransferHandoverPanel from './TransferHandoverPanel.vue'
 import AreaAssignmentPanel from './AreaAssignmentPanel.vue'
@@ -19,7 +19,7 @@ import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
 import DispatchOverviewPanel from './DispatchOverviewPanel.vue'
 import ObservabilityPanel from './ObservabilityPanel.vue'
 import ParcelBoardPanel from './ParcelBoardPanel.vue'
-import { listStaffParcels, type ParcelFilter } from './parcelBoard'
+import { type ParcelFilter } from './parcelBoard'
 import PickupStationWorkbench from './PickupStationWorkbench.vue'
 
 interface EmployeeSession {
@@ -55,7 +55,7 @@ const passwordInput = ref<HTMLInputElement | null>(null)
 const temporaryPassword = ref('')
 const newPassword = ref('')
 
-const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'transfers' | 'settlement' | 'station' | 'observability'>('overview')
+const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'problems' | 'transfers' | 'settlement' | 'station' | 'observability'>('overview')
 const boardFilter = ref<ParcelFilter>()
 function gotoConsole(view: typeof consoleView.value, filter?: ParcelFilter) {
   boardFilter.value = filter
@@ -70,8 +70,6 @@ watch(() => employee.value?.employeeId, () => {
   operatorHandoverPending.value = 0
 })
 
-const pendingReturnCandidates = ref<{ waybillNo: string; label: string }[]>()
-
 // 角色端分离：调度员走 PC 宽屏控制台；网点操作员与配送员一样走手机端极简作业页
 const isDispatcher = computed(() =>
   employee.value?.role === 'NETWORK_DISPATCHER' && !employee.value.mustChangePassword,
@@ -80,12 +78,8 @@ const isOperator = computed(() =>
   employee.value?.role === 'NETWORK_OPERATOR' && !employee.value.mustChangePassword,
 )
 const isCourier = computed(() => employee.value?.role === 'NETWORK_COURIER' && !employee.value.mustChangePassword)
-watch([() => employee.value?.employeeId, isOperator, showcase], () => {
-  pendingReturnCandidates.value = undefined
-  void refreshReturnCandidates()
-})
 
-// 操作员手机端：今日计件 + 扫码分拣 + 补分返站默认可见；交接有待办时突出提示，查件按需展开
+// 操作员手机端：今日计件 + 扫码分拣 + 补分与问题处理默认可见；交接有待办时突出提示，查件按需展开
 const operatorCredits = ref(0)
 const operatorHandoverPending = ref(0)
 const operatorTab = ref<'scan' | 'aux' | 'handover' | 'lookup'>('scan')
@@ -128,22 +122,6 @@ async function loadSession() {
   if (version !== sessionVersion) return
   recipientConnected.value = session.type === 'RECIPIENT'
   employee.value = session.type === 'EMPLOYEE' ? session : null
-}
-
-async function refreshReturnCandidates() {
-  if (!isOperator.value || !showcase.value) return
-  const owner = employee.value
-  pendingReturnCandidates.value = undefined
-  try {
-    const pending = await listStaffParcels({ displayState: 'PENDING_STATION_RETURN' })
-    if (employee.value !== owner) return
-    pendingReturnCandidates.value = pending.items.map(({ waybillNo, recipientName, maskedPhone, address }) => ({
-      waybillNo,
-      label: [waybillNo, recipientName, maskedPhone, address].filter(Boolean).join(' · '),
-    }))
-  } catch (reason) {
-    if (employee.value === owner && reason instanceof ApiError && reason.status === 401) sessionExpired()
-  }
 }
 
 function displayError(reason: unknown) {
@@ -291,11 +269,10 @@ async function logout() {
                          @credited="operatorCredits++" @session-expired="sessionExpired" />
     </div>
     <details id="op-aux" class="panel op-details" open>
-      <summary>补分与返站</summary>
+      <summary>补分与问题处理</summary>
       <div class="op-details-body">
         <AreaAssignmentPanel :scanning="false" @assigned="operatorAssigned" @session-expired="sessionExpired" />
-        <StationReturnPanel :key="`ret-${employee.employeeId}`" :demo-candidates="pendingReturnCandidates"
-                            @returned="refreshReturnCandidates" @session-expired="sessionExpired" />
+        <DeliveryProblemsPanel :key="`problems-${employee.employeeId}`" @session-expired="sessionExpired" />
       </div>
     </details>
     <details id="op-handover" class="panel op-details" :class="{ 'op-handover-alert': operatorHandoverPending > 0 }" :open="operatorHandoverPending > 0">
@@ -326,7 +303,7 @@ async function logout() {
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <template #footer>
       <button type="button" :aria-pressed="operatorTab === 'scan'" @click="gotoOperatorTab('scan')">扫码</button>
-      <button type="button" :aria-pressed="operatorTab === 'aux'" @click="gotoOperatorTab('aux')">补分·返站</button>
+      <button type="button" :aria-pressed="operatorTab === 'aux'" @click="gotoOperatorTab('aux')">补分·问题</button>
       <button type="button" :aria-pressed="operatorTab === 'handover'" @click="gotoOperatorTab('handover')">交接</button>
       <button type="button" :aria-pressed="operatorTab === 'lookup'" @click="gotoOperatorTab('lookup')">查询</button>
     </template>
@@ -427,9 +404,10 @@ async function logout() {
               <button type="button" :aria-current="consoleView === 'overview' ? 'page' : undefined" @click="gotoConsole('overview')">调度概览</button>
               <button type="button" :aria-current="consoleView === 'inbound' ? 'page' : undefined" @click="gotoConsole('inbound')">入站批次</button>
               <button type="button" :aria-current="consoleView === 'parcels' ? 'page' : undefined" @click="gotoConsole('parcels')">运单</button>
-              <details class="side-group" :open="consoleView === 'transfers' || consoleView === 'settlement'">
+              <details class="side-group" :open="consoleView === 'problems' || consoleView === 'transfers' || consoleView === 'settlement'">
                 <summary>更多业务</summary>
                 <div class="side-subnav">
+                  <button type="button" :aria-current="consoleView === 'problems' ? 'page' : undefined" @click="gotoConsole('problems')">问题件</button>
                   <button type="button" :aria-current="consoleView === 'transfers' ? 'page' : undefined" @click="gotoConsole('transfers')">驿站交接</button>
                   <button type="button" :aria-current="consoleView === 'settlement' ? 'page' : undefined" @click="gotoConsole('settlement')">派费结算</button>
                 </div>
@@ -491,6 +469,14 @@ async function logout() {
                   @session-expired="sessionExpired"
                 />
               </div>
+            </section>
+
+            <section v-else-if="consoleView === 'problems'" class="console-group" id="console-problems">
+              <header class="group-head">
+                <h2>问题件</h2>
+                <p class="muted">受阻与问题回库的两岗处理；改派走调度改派入口，核实退回、破损与驿站沿用既有流程</p>
+              </header>
+              <DeliveryProblemsPanel :key="`console-problems-${employee.employeeId}`" @session-expired="sessionExpired" />
             </section>
 
             <section v-else-if="consoleView === 'transfers'" class="console-group" id="network-transfers">

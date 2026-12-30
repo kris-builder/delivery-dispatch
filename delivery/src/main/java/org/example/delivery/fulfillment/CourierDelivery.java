@@ -174,9 +174,9 @@ public class CourierDelivery {
                     WHERE parcel_id = :parcel AND agreement_id = :agreement AND counts_as_attempt
                     """).param("parcel", parcelId).param("agreement", agreementId).query(Integer.class).single();
             jdbc.sql("""
-                    INSERT INTO delivery_attempt (parcel_id, agreement_id, trip_parcel_id, attempt_key, attempt_no,
+                    INSERT INTO delivery_attempt (parcel_id, agreement_id, attempt_key, attempt_no,
                                                   attempted_at, result_code, reason_code, counts_as_attempt, event_id)
-                    VALUES (:parcel, :agreement, NULL, :key, :number, :now, 'FAILED', :reason, TRUE, :event)
+                    VALUES (:parcel, :agreement, :key, :number, :now, 'FAILED', :reason, TRUE, :event)
                     """).param("parcel", parcelId).param("agreement", agreementId)
                     .param("key", Long.toString(operation.id())).param("number", attempts + 1).param("now", now)
                     .param("reason", reason).param("event", eventId).update();

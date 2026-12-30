@@ -5,13 +5,17 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+// 任务书 §177：旧「操作员扫码收回 / 待返站」两段式已清退。本脚本验证新模型——
+// 配送员本人扫码一次回库（受阻件按真实原因问题回库），网点两岗处理问题件，
+// 无趟次、无 PENDING_STATION_RETURN 新写入；保留合成三票、重复键、越权、落库与派费断言。
 const project = process.env.E_RETURN_PROJECT ?? 'delivery-interview-e'
 const envFile = process.env.E_RETURN_ENV ?? '.env.demo'
 const output = resolve(process.env.E_RETURN_OUTPUT ?? 'logs/interview-e')
 const playwright = process.env.E_RETURN_PLAYWRIGHT
 const [signed, target, other] = ['002', '003', '004'].map(suffix => `000726080${suffix}`)
 const overviewPath = '/api/v1/staff/dashboard/overview'
-const returnPath = '/api/v1/staff/station-returns'
+const loadReturnPath = '/api/v1/staff/me/load-returns'
+const resolvePath = '/resolve'
 const checks = { browserVersion: '', http: [], mysql: {}, layouts: [], pendingCounts: [], ready: false }
 const pageErrors = []
 
@@ -41,13 +45,15 @@ function sql(query) {
     .replaceAll('\r\n', '\n')
 }
 
+// 新模型快照：不再 JOIN trip_parcel / delivery_trip（已删表）。保管事实直接读 parcel，
+// 回库事实数以 COURIER_LOAD_RETURNED 事件与操作回执为准。
 function snapshot(label) {
   const facts = sql(`
     SELECT p.waybill_no,p.stage,p.holder_kind,COALESCE(u.code,'-'),COALESCE(w.worker_no,'-'),
-           p.version,t.status,COALESCE(tp.outcome,'-'),COALESCE(tp.closed_event_id,0),
+           p.version,
            (SELECT COUNT(*) FROM delivery_attempt a WHERE a.parcel_id=p.id AND a.counts_as_attempt),
-           (SELECT COUNT(*) FROM parcel_event e WHERE e.parcel_id=p.id AND e.event_type='STATION_RETURN_RECEIVED')
-    FROM parcel p JOIN trip_parcel tp ON tp.parcel_id=p.id JOIN delivery_trip t ON t.id=tp.trip_id
+           (SELECT COUNT(*) FROM parcel_event e WHERE e.parcel_id=p.id AND e.event_type='COURIER_LOAD_RETURNED')
+    FROM parcel p
     LEFT JOIN org_unit u ON u.id=p.holder_unit_id LEFT JOIN worker_profile w ON w.id=p.holder_worker_id
     WHERE p.waybill_no IN ('${signed}','${target}','${other}') ORDER BY p.waybill_no;
     SELECT event_type,occurred_at,COALESCE(c.from_kind,'-'),COALESCE(c.to_kind,'-'),
@@ -55,13 +61,17 @@ function snapshot(label) {
     FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id JOIN operation_receipt o ON o.id=e.operation_receipt_id
     LEFT JOIN custody_handover c ON c.event_id=e.id WHERE p.waybill_no='${target}' ORDER BY occurred_at,e.id;
     SELECT command,COUNT(*) FROM operation_receipt
-    WHERE command = 'STATION_RETURN_RECEIVED' GROUP BY command ORDER BY command;
+    WHERE command = 'COURIER_LOAD_RETURN' GROUP BY command ORDER BY command;
   `)
   checks.mysql[label] = facts
   return facts
 }
 
 const hash = value => value ? createHash('sha256').update(value).digest('hex').slice(0, 12) : null
+// 「只交接一次」的不变量是包裹状态＋COURIER_LOAD_RETURNED 事件，而非操作回执条数：
+// 新键重复回库（200 ALREADY_LOAD_RETURNED）与越权/改体请求都会登记 operation_receipt，
+// 但不会新增实物交接事件。比对时剥离末行回执计数。
+const stateOf = facts => facts.trimEnd().split('\n').slice(0, -1).join('\n')
 function record(label, response, expected, key) {
   const headers = response.headers()
   const entry = { label, status: response.status(), request: hash(headers['x-request-id']), trace: hash(headers['x-trace-id']), key: hash(key) }
@@ -72,11 +82,15 @@ function record(label, response, expected, key) {
 
 checks.mysql.server = sql('SELECT DATABASE(), @@version, @@time_zone;')
 assert.match(checks.mysql.server, new RegExp(`^delivery_demo_${instance}\\t8\\.4\\..*\\t\\+08:00$`))
+// 种子：002 手持待签，003/004 受阻仍手持（OUT_FOR_DELIVERY，各 1 次尝试），无待返站。
 assert.equal(sql(`SELECT COUNT(*) FROM parcel; SELECT COUNT(*) FROM parcel WHERE
   (waybill_no='${signed}' AND stage='OUT_FOR_DELIVERY') OR
-  (waybill_no IN ('${target}','${other}') AND stage='PENDING_STATION_RETURN');`), '8\n3', 'Run against a fresh seeded scenario')
+  (waybill_no IN ('${target}','${other}') AND stage='OUT_FOR_DELIVERY');`), '8\n3', 'Run against a fresh seeded scenario')
 assert.equal(sql(`SELECT reason_code FROM delivery_attempt a JOIN parcel p ON p.id=a.parcel_id
   WHERE p.waybill_no='${target}' AND a.counts_as_attempt;`), 'RECIPIENT_UNREACHABLE')
+assert.equal(sql(`SELECT reason_code FROM delivery_attempt a JOIN parcel p ON p.id=a.parcel_id
+  WHERE p.waybill_no='${other}' AND a.counts_as_attempt;`), 'ACCESS_BLOCKED')
+assert.equal(sql(`SELECT COUNT(*) FROM parcel WHERE stage='PENDING_STATION_RETURN';`), '0', '新模型不再产生待返站')
 snapshot('seed')
 
 const { chromium } = await import(playwright ? pathToFileURL(resolve(playwright)).href : 'playwright')
@@ -139,12 +153,17 @@ async function capture(tab, name, anchor) {
   await tab.screenshot({ path: resolve(output, `${name}.png`), animations: 'disabled' })
 }
 
-async function scan(tab, waybill) {
-  await field(tab, '待返站运单号').fill(waybill)
-  await button(tab, '确认实物收回').click()
+// 本人扫码交回：进入回库扫码模式后复扫运单号（受阻件自动带出最近未解决原因）。
+async function enterReturnMode(tab) {
+  await tab.getByTestId('start-load-return-btn').click()
+  await tab.getByTestId('pickup-scan-input').waitFor()
+}
+async function scanReturn(tab, waybill) {
+  await tab.getByTestId('pickup-scan-input').fill(waybill)
+  await tab.getByTestId('pickup-scan-submit').click()
 }
 
-// B4 调度收敛：派费流水移至独立「派费结算」视图。核验指定运单无派费流水后返回调度概览。
+// 派费流水独立视图：核验指定运单无派费流水（问题回库不结算）后返回调度概览。
 async function assertNoLedger(tab, waybill) {
   await tab.locator('details').filter({ hasText: '更多业务' }).first().evaluate(el => { el.open = true })
   await button(tab, '派费结算').click()
@@ -156,7 +175,6 @@ async function assertNoLedger(tab, waybill) {
 }
 
 async function checkRecipient(tab, label) {
-  // AI 客服已移除（ADR-049）：收件人详情随附当前保管方业务联系入口，核验 tel: 拨号链接后截图。
   const link = tab.getByTestId('recipient-contact')
   await link.waitFor()
   assert.match(await link.getAttribute('href'), /^tel:/)
@@ -172,72 +190,40 @@ try {
   const readOverview = () => action(dispatcher, 'overview', overviewPath, () => button(overview, '刷新').click(), 200, 'GET')
   async function assertPending(expected) {
     const data = await (await readOverview()).json()
-    const count = data.current.find(metric => metric.filter.displayState === 'PENDING_STATION_RETURN').count
+    const metric = data.current.find(item => item.filter.displayState === 'PENDING_STATION_RETURN')
+    const count = metric ? metric.count : 0
     assert.equal(count, expected)
     checks.pendingCounts.push(count)
   }
-  await button(overview, /^待返站\s+2$/).waitFor()
-  await assertPending(2)
+  // 新模型全程无待返站；手持 3 件、受阻 2 件。
+  await assertPending(0)
+  await courier.getByTestId('picked-up-count').filter({ hasText: '3' }).waitFor()
+  await courier.getByTestId('blocked-count').filter({ hasText: '2' }).waitFor()
+  assert.equal(await courier.getByTestId('close-trip-btn').count(), 0, '无手动关趟')
 
-  await button(row(courier, signed), '登记投递失败').waitFor()
+  // 002 本人签收。
   const delivered = await action(courier, '002 signed', '/delivery-results',
     () => button(row(courier, signed), '确认送达').click())
   assert.equal((await delivered.json()).parcelStage, 'DELIVERED')
-  await button(operator, '补分·返站').click()
-  const received004 = await action(operator, '004 returned with scanner Enter suffix', returnPath, async () => {
-    await field(operator, '待返站运单号').fill(other)
-    await field(operator, '待返站运单号').press('Enter')
-  })
-  assert.equal((await received004.json()).parcelStage, 'STATION_RETURNED')
-  await courier.getByTestId('refresh-btn').click()
-  await courier.getByTestId('processed-section').evaluate(el => { el.open = true })
-  await row(courier, other).getByText('网点已收回').waitFor()
-  await row(courier, target).getByText('已尝试 1 次', { exact: false }).waitFor()
-  await capture(courier, '01-courier-pending-390', row(courier, target))
 
-  await assertPending(1)
-  await overview.getByRole('row').filter({ hasText: target }).getByText('本次派送未成功').waitFor()
-  await capture(dispatcher, '02-dispatch-pending-1440')
-  await button(overview, /^待返站\s+1$/).click()
-  await dispatcher.getByRole('row').filter({ hasText: target }).getByText('待返站', { exact: true }).waitFor()
+  // 004 受阻件本人扫码问题回库（ACCESS_BLOCKED 自动带出）。
+  await enterReturnMode(courier)
+  const received004 = await action(courier, '004 problem return', loadReturnPath, () => scanReturn(courier, other))
+  const body004 = await received004.json()
+  assert.equal(body004.status, 'LOAD_RETURNED')
+  assert.equal(body004.parcelStage, 'IN_STATION')
+  assert.equal(body004.holderKind, 'NETWORK')
+  assert.equal(body004.restorable, false, '问题回库未解决前不可再领')
+  assert.equal(body004.reasonCode, 'ACCESS_BLOCKED')
+  assert.match(body004.returnedAt, /\+08:00$/)
+  await courier.getByTestId('blocked-count').filter({ hasText: '1' }).waitFor()
 
-  await button(dispatcher, '调度概览').click()
-  await field(overview, '完整运单号').fill(target)
-  await button(overview, '查件').click()
-  await overview.getByTestId('staff-parcel-detail').getByText('待返站', { exact: true }).waitFor()
-  await assertNoLedger(dispatcher, target)
-
-  await recipient.goto('/recipient.html')
-  await button(recipient, '以张先生登录').click()
-  await button(recipient, new RegExp(target)).click()
-  await recipient.locator('.hero-status').getByText('派送异常').waitFor()
-  assert.equal(await recipient.getByText('网点已收回', { exact: true }).count(), 0)
-  await checkRecipient(recipient, '03-recipient-worker-390')
-
+  // 003 受阻件扫码回库：提交成功但响应在浏览器侧中断，原键重试只产生一条实际交接。
   const before = snapshot('before-rejections')
-  const failedId = sql(`SELECT id FROM parcel WHERE waybill_no='${target}';`)
-  const attempt = await post(courier, '003 seed failure replay', `/api/v1/staff/parcels/${failedId}/delivery-attempts`,
-    { reasonCode: 'RECIPIENT_UNREACHABLE' }, 200, `showcase-fail-${target}`)
-  assert.equal(attempt.parcelStage, 'PENDING_STATION_RETURN')
-  assert.equal(attempt.holderKind, 'WORKER')
-  assert.equal(await courier.getByTestId('close-trip-btn').count(), 0)
-  await courier.getByTestId('pending-return-hint').waitFor()
-  await capture(courier, '04-pending-return-390', courier.getByTestId('pending-return-hint'))
-
-  // Showcase has no foreign operator. Bind one synthetic account only in the guarded demo database.
-  sql(`INSERT INTO employee_account (unit_id, login_name, password_hash, role_code, must_change_password)
-    SELECT u.id,'e-foreign-operator',a.password_hash,'NETWORK_OPERATOR',FALSE
-    FROM org_unit u CROSS JOIN employee_account a WHERE u.code='OTHER-DEMO' AND a.login_name='operator-xu';`)
-  const foreign = await staff('e-foreign-operator', mobile)
-  await button(foreign, '补分·返站').click()
-  const denied = await action(foreign, 'cross-network return', returnPath, () => scan(foreign, target), 404)
-  assert.equal((await denied.json()).code, 'RESOURCE_NOT_FOUND')
-  assert.equal(snapshot('after-rejections'), before)
-
   let first
   let operationKey
   let originalBody
-  await operator.route(`**${returnPath}`, async route => {
+  await courier.route(`**${loadReturnPath}`, async route => {
     operationKey = route.request().headers()['idempotency-key']
     originalBody = route.request().postDataJSON()
     const response = await route.fetch({ maxRetries: 0 })
@@ -245,41 +231,72 @@ try {
     first = await response.json()
     await route.abort('connectionreset')
   }, { times: 1 })
-  await scan(operator, target)
-  const retry = button(operator, '重试本次返站')
-  await retry.waitFor()
-  await operator.getByText('结果待确认，请重试本次返站。', { exact: true }).first().waitFor()
+  await scanReturn(courier, target)
+  await courier.getByTestId('pending-confirmation').waitFor()
+  const retry = courier.getByTestId('retry-pickup-btn')
+  await courier.getByText(/结果待确认/).first().waitFor()
   assert.ok(operationKey)
-  assert.deepEqual(originalBody, { waybillNo: target })
-  assert.equal(first.parcelStage, 'STATION_RETURNED')
+  assert.equal(originalBody.waybillNo, target)
+  assert.equal(originalBody.reasonCode, 'RECIPIENT_UNREACHABLE')
+  assert.equal(first.status, 'LOAD_RETURNED')
+  assert.equal(first.parcelStage, 'IN_STATION')
   assert.equal(first.holderKind, 'NETWORK')
-  assert.equal(first.eventType, 'STATION_RETURN_RECEIVED')
-  assert.match(first.occurredAt, /\+08:00$/)
+  assert.equal(first.reasonCode, 'RECIPIENT_UNREACHABLE')
   const committed = snapshot('after-commit-before-retry')
-  assert.match(committed, /000726080003\tSTATION_RETURNED\tNETWORK\tJIANGAN-DEMO\t-\t\d+\tCLOSED\tSTATION_RETURN_RECEIVED\t\d+\t1\t1/)
-  assert.match(committed, /STATION_RETURN_RECEIVED\t[^\t]+\tWORKER\tNETWORK\t1\t\d+/)
-  await capture(operator, '05-return-uncertain-390', retry)
+  assert.match(committed, /000726080003\tIN_STATION\tNETWORK\tJIANGAN-DEMO\t-\t\d+\t1\t1/)
+  assert.match(committed, /COURIER_LOAD_RETURNED\t[^\t]+\tWORKER\tNETWORK\t1\t\d+/)
+  await capture(courier, '01-return-uncertain-390', retry)
 
-  const replay = await action(operator, '003 same-key replay', returnPath, () => retry.click())
+  const replay = await action(courier, '003 same-key retry', loadReturnPath, () => retry.click())
   assert.equal(replay.request().headers()['idempotency-key'], operationKey)
   assert.deepEqual(replay.request().postDataJSON(), originalBody)
   assert.deepEqual(await replay.json(), first)
-  await operator.getByRole('region', { name: '返站收回' }).getByText(`${target} 已返站收回。`).waitFor()
-  await capture(operator, '06-operator-returned-390', operator.getByRole('region', { name: '返站收回' }))
-  const modified = await post(operator, 'same-key modified body', returnPath, { waybillNo: other }, 409, operationKey)
-  assert.equal(modified.code, 'IDEMPOTENCY_KEY_REUSED')
-  const duplicate = await post(operator, 'new-key duplicate', returnPath, originalBody, 409, randomUUID())
-  assert.equal(duplicate.code, 'PARCEL_STATE_CONFLICT')
-  assert.equal(snapshot('after-retries'), committed)
+  await courier.getByTestId('blocked-count').filter({ hasText: '0' }).waitFor()
+  await courier.getByTestId('trip-empty').waitFor()
+  await capture(courier, '02-courier-returned-390', courier.getByTestId('trip-empty'))
 
+  // 重复回库：新键中性 200 ALREADY_LOAD_RETURNED；同键改体 409 IDEMPOTENCY_KEY_REUSED。
+  const duplicate = await post(courier, 'new-key duplicate', loadReturnPath, originalBody, 200, randomUUID())
+  assert.equal(duplicate.status, 'ALREADY_LOAD_RETURNED')
+  assert.equal(duplicate.parcelStage, 'IN_STATION')
+  const modified = await post(courier, 'same-key modified body', loadReturnPath, { ...originalBody, waybillNo: other }, 409, operationKey)
+  assert.equal(modified.code, 'IDEMPOTENCY_KEY_REUSED')
+  assert.equal(stateOf(snapshot('after-retries')), stateOf(committed), '重复/改体不新增实物交接')
+
+  // 越权：对照网点配送员（绑定 courier-wang 工号）扫本网点件 → 403 LOAD_RETURN_NOT_AUTHORIZED。
+  sql(`INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, status, must_change_password)
+    SELECT u.id, w.id, 'e-foreign-courier', a.password_hash, 'NETWORK_COURIER', 'ACTIVE', FALSE
+    FROM org_unit u
+    JOIN worker_profile w ON w.unit_id=u.id AND w.worker_no='courier-wang'
+    CROSS JOIN employee_account a WHERE u.code='OTHER-DEMO' AND a.login_name='courier-chen';`)
+  const foreign = await staff('e-foreign-courier', mobile)
+  const denied = await post(foreign, 'cross-network return', loadReturnPath,
+    { waybillNo: target, reasonCode: 'RECIPIENT_UNREACHABLE' }, 403, randomUUID())
+  assert.equal(denied.code, 'LOAD_RETURN_NOT_AUTHORIZED')
+  assert.equal(stateOf(snapshot('after-rejections')), stateOf(committed), '越权不新增实物交接')
+
+  // 网点两岗处理：操作员在「补分·问题」记录真实处理结果，问题解决后件恢复可领。
+  await button(operator, '补分·问题').click()
+  const problems = operator.getByRole('region', { name: '问题件处理' })
+  await problems.getByTestId('problem-item').filter({ hasText: target }).waitFor()
+  await problems.getByTestId('problem-item').filter({ hasText: other }).waitFor()
+  for (const waybill of [target, other]) {
+    const item = problems.getByTestId('problem-item').filter({ hasText: waybill })
+    await field(item, `处理结果 ${waybill}`).fill('已联系收件人，约定今日再次派送。')
+    await action(operator, `${waybill} problem resolved`, resolvePath,
+      () => button(item, '记录处理结果').click())
+  }
+  await problems.getByTestId('problems-empty').waitFor()
+  await capture(operator, '03-operator-problems-390', problems)
+
+  // 调度详情：在站待领新文案，追溯含交回与受阻节点，问题回库不结算。
   await dispatcher.setViewportSize({ width: 1366, height: 768 })
   await assertPending(0)
-  await button(overview, /^待返站\s+0$/).waitFor()
-  // 派费视图切换会重挂调度概览，重新查件打开详情后再核验已收回状态与追溯。
   await field(overview, '完整运单号').fill(target)
   await button(overview, '查件').click()
-  await overview.getByTestId('staff-parcel-detail').getByText('已收回', { exact: true }).waitFor()
-  for (const event of ['网点已收回问题件', '本次派送未成功']) {
+  const detail = overview.getByTestId('staff-parcel-detail')
+  await detail.getByText('在站待领', { exact: false }).waitFor()
+  for (const event of ['配送员已回交网点', '本次派送未成功']) {
     const node = overview.locator('.v-node').filter({ hasText: event })
     assert.match(await node.locator('time').getAttribute('datetime'), /\+08:00$/)
   }
@@ -287,24 +304,26 @@ try {
   await trace.getByRole('heading', { name: '交接记录' }).waitFor()
   await trace.getByText('第 1 次 · 联系不上收件人', { exact: true }).waitFor()
   await assertNoLedger(dispatcher, target)
-  await capture(dispatcher, '07-dispatch-returned-1366')
+  await capture(dispatcher, '04-dispatch-returned-1366')
 
-  await courier.getByTestId('refresh-btn').click()
-  await courier.getByTestId('trip-empty').waitFor()
-  await courier.getByTestId('processed-section').evaluate(el => { el.open = true })
-  await row(courier, target).getByText('网点已收回').waitFor()
-  await recipient.reload()
+  // 收件人：受阻时派送异常，交回后已回库；保管方业务联系入口保留。
+  await recipient.goto('/recipient.html')
+  await button(recipient, '以张先生登录').click()
   await button(recipient, new RegExp(target)).click()
-  await recipient.locator('.hero-status').getByText('网点已收回').waitFor()
-  await recipient.getByText('本次派送未成功', { exact: true }).waitFor()
-  await capture(recipient, '08-recipient-returned-390')
-  await checkRecipient(recipient, '09-recipient-network-390')
+  await recipient.locator('.hero-status').getByText('已回库').waitFor()
+  await checkRecipient(recipient, '05-recipient-returned-390')
 
-  await capture(courier, '10-auto-settled-390', courier.getByTestId('trip-empty'))
-  assert.match(snapshot('after-auto-settled'), /000726080003\tSTATION_RETURNED\tNETWORK\tJIANGAN-DEMO\t-\t\d+\tCLOSED\t/)
+  // 配送员已处理列表显示已回库；无待处理包裹。
+  await courier.getByTestId('refresh-btn').click()
+  await courier.getByTestId('processed-section').evaluate(el => { el.open = true })
+  await row(courier, target).getByText('已回库').waitFor()
+  await row(courier, other).getByText('已回库').waitFor()
+  await capture(courier, '06-courier-processed-390', courier.getByTestId('processed-section'))
+
+  assert.match(snapshot('after-resolved'), /000726080003\tIN_STATION\tNETWORK\tJIANGAN-DEMO\t-\t\d+\t1\t1/)
   assert.deepEqual(pageErrors, [])
   checks.ready = true
-  console.log('E browser regression passed: four roles plus foreign operator, 390px, 1366×768, 1440×900')
+  console.log('E browser regression passed: self-scan problem return, two-role problem handling, foreign courier, 390px / 1366×768 / 1440×900')
 } finally {
   writeFileSync(resolve(output, 'results.json'), JSON.stringify({ ...checks, pageErrors }, null, 2))
   await browser.close()

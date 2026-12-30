@@ -54,6 +54,14 @@ let disposed = false
 const operationController = new AbortController()
 
 const scanMode = ref<ScanMode>('idle')
+// 回库原因（任务书 2.3）：普通临时/滞留 + 问题原因；受阻件默认带出该票最近未解决原因，可按事实纠正。
+const returnReason = ref('LOAD_RETURN')
+const returnReasonChoices = [
+  { code: 'LOAD_RETURN', label: '装不下 / 临时放回（当天可再领）' },
+  { code: 'UNDELIVERED_TODAY', label: '当日未派完' },
+  { code: 'RECIPIENT_RESCHEDULE', label: '收件人要求改日送' },
+  ...failureReasons.map(reason => ({ code: reason.code as string, label: reason.label })),
+]
 const scanning = computed(() => scanMode.value !== 'idle')
 const scanInput = ref<HTMLInputElement | null>(null)
 const waybillInput = ref('')
@@ -532,7 +540,7 @@ function startDelivery(item: HeldParcelItem, reason: FailureReason | null) {
   })
 }
 
-// 单票交回网点：复用扫码队列的幂等/查证/重试基础设施，普通回库原因 LOAD_RETURN。
+// 单票交回网点：复用扫码队列的幂等/查证/重试基础设施；受阻件带出最近未解决原因，其余普通回库 LOAD_RETURN。
 function returnToNetwork(item: HeldParcelItem) {
   if (item.stage !== 'OUT_FOR_DELIVERY') return
   if (sendingDelivery.value || pendingDelivery.value) return
@@ -540,7 +548,7 @@ function returnToNetwork(item: HeldParcelItem) {
     mode: 'load_return',
     waybillNo: item.waybillNo,
     receivedEventId: item.receivedEventId,
-    reasonCode: 'LOAD_RETURN',
+    reasonCode: item.lastProblemReason ?? 'LOAD_RETURN',
     key: crypto.randomUUID(),
   })
   void processQueue()
@@ -660,11 +668,14 @@ function queueScan() {
   if (!value || scanMode.value === 'idle') return
   if (scanMode.value === 'load_return') {
     const matched = work.value?.items.find(item => item.waybillNo === value && item.stage === 'OUT_FOR_DELIVERY')
+    // 默认原因下受阻件带出最近未解决原因；显式选择其他原因视为按事实纠正。
+    const reasonCode = matched?.lastProblemReason && returnReason.value === 'LOAD_RETURN'
+      ? matched.lastProblemReason : returnReason.value
     scanQueue.value.push({
       mode: 'load_return',
       waybillNo: value,
       receivedEventId: matched?.receivedEventId ?? null,
-      reasonCode: 'LOAD_RETURN',
+      reasonCode,
       key: crypto.randomUUID(),
     })
   } else {
@@ -977,6 +988,12 @@ function goToPage(nextPage: number) {
           :data-scan-mode="scanMode"
           @submit.prevent="queueScan"
         >
+          <label v-if="scanMode === 'load_return'" class="return-reason">
+            回库原因（受阻件默认带出最近未解决原因，可按事实纠正）
+            <select v-model="returnReason" aria-label="回库原因" data-testid="return-reason-select">
+              <option v-for="choice in returnReasonChoices" :key="choice.code" :value="choice.code">{{ choice.label }}</option>
+            </select>
+          </label>
           <label>
             {{
               scanMode === 'load_return'

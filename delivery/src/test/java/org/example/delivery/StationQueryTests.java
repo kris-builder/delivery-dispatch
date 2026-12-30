@@ -55,6 +55,7 @@ class StationQueryTests {
 
         Flyway.configure().dataSource(dataSource).target("2").load().migrate();
         new ResourceDatabasePopulator(new ClassPathResource("station-query-seed.sql")).execute(dataSource);
+        new ResourceDatabasePopulator(new ClassPathResource("station-query-shift-seed.sql")).execute(dataSource);
         Flyway.configure().dataSource(dataSource).target("3").load().migrate();
         jdbc.sql("""
                 INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, status, must_change_password)
@@ -77,35 +78,42 @@ class StationQueryTests {
     }
 
     @Test
-    void upgradesV4WithExistingAreasAndAuditedShiftMembers() {
+    void upgradesV4AndConvertsLegacyLeavePreservingArea() {
         assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM flyway_schema_history WHERE version = '5' AND success = 1
                 """).query(Integer.class).single());
         assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM area_rule").query(Integer.class).single());
-        assertEquals(1, jdbc.sql("""
-                SELECT COUNT(*) FROM shift_member WHERE shift_id = 401 AND worker_id = 301
-                AND version = 2 AND updated_by = 502
-                """).query(Integer.class).single());
         assertEquals("EAST", jdbc.sql("SELECT code FROM delivery_area WHERE id = 201").query(String.class).single());
+        // V39 将旧 ON_LEAVE 班次成员（王平 303 / 其他网点 102）按业务日转为请假记录。
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM courier_leave WHERE unit_id = 102 AND worker_id = 303
+                  AND start_date = '2026-11-25' AND end_date = '2026-11-25' AND status = 'ACTIVE'
+                """).query(Integer.class).single());
+        // V41 删表后精确班次结构不再存在。
+        assertEquals(0, jdbc.sql("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema = DATABASE() AND table_name = 'shift_member'
+                """).query(Integer.class).single());
     }
 
     @Test
-    void upgradesExistingShiftMembersWithoutInventingAnOperator() {
+    void convertsLegacyLeaveWithoutInventingAnOperator() {
         assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM flyway_schema_history WHERE version = '4' AND success = 1
                 """).query(Integer.class).single(), "Expected V4 to migrate the existing shift members");
+        // 转换保全可追溯信息：原 updated_by 为空时不臆造操作人。
         assertEquals(1, jdbc.sql("""
-                SELECT COUNT(*) FROM shift_member WHERE shift_id = 402 AND worker_id = 303
-                AND duty_status = 'ON_LEAVE' AND version = 0 AND updated_by IS NULL
+                SELECT COUNT(*) FROM courier_leave WHERE worker_id = 303 AND status = 'ACTIVE'
+                  AND reason = '历史班次请假转换' AND created_by IS NULL
                 """).query(Integer.class).single());
         assertEquals("legacy-dispatcher", jdbc.sql("SELECT login_name FROM employee_account WHERE id = 501")
                 .query(String.class).single());
         assertEquals(1, jdbc.sql("""
-                SELECT COUNT(*) FROM duty_shift WHERE id = 402 AND service_date = '2026-11-25'
-                AND starts_at = '2026-11-25 08:00:00' AND ends_at = '2026-11-25 12:00:00'
-                """).query(Integer.class).single());
-        assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM area_duty WHERE area_id = 201 AND updated_at = '2026-11-24 08:00:00'
+                """).query(Integer.class).single());
+        assertEquals(0, jdbc.sql("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema = DATABASE() AND table_name = 'duty_shift'
                 """).query(Integer.class).single());
     }
 

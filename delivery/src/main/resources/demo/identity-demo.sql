@@ -42,16 +42,4 @@ WHERE (network.code = 'JIANGAN-DEMO' AND area.code IN ('EAST', 'WEST'))
    OR (network.code = 'OTHER-DEMO' AND area.code = 'EAST')
 ON DUPLICATE KEY UPDATE area_id = area_duty.area_id;
 
-INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
-SELECT id, '2026-11-25', 'MORNING', '2026-11-25 08:00:00', '2026-11-25 12:00:00'
-FROM org_unit WHERE code IN ('JIANGAN-DEMO', 'OTHER-DEMO')
-ON DUPLICATE KEY UPDATE code = duty_shift.code;
-
-INSERT INTO shift_member (shift_id, worker_id, duty_status)
-SELECT shift.id, worker.id, 'ON_DUTY' FROM duty_shift shift
-JOIN org_unit network ON network.id = shift.unit_id
-JOIN worker_profile worker ON worker.unit_id = network.id AND worker.kind = 'NETWORK_COURIER'
-WHERE shift.service_date = '2026-11-25' AND shift.code = 'MORNING'
-  AND ((network.code = 'JIANGAN-DEMO' AND worker.worker_no IN ('courier-chen', 'courier-liu'))
-      OR (network.code = 'OTHER-DEMO' AND worker.worker_no = 'courier-wang'))
-ON DUPLICATE KEY UPDATE duty_status = shift_member.duty_status;
+-- 在职默认在岗（V39+）：配送员账号 ACTIVE 即当日在岗，无需建班次；请假走 courier_leave。

@@ -34,6 +34,11 @@ class CourierMigrationTests {
                 .param("unit", unitId).query(Long.class).single();
         long workerId = jdbc.sql("SELECT id FROM worker_profile WHERE unit_id = :unit AND worker_no = 'courier-chen'")
                 .param("unit", unitId).query(Long.class).single();
+        // V13.1 历史库自建 MORNING 班次（demo 种子已随默认在岗移除 duty_shift 插入，本历史测试自seed）。
+        jdbc.sql("""
+                INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
+                VALUES (:unit, '2026-11-25', 'MORNING', '2026-11-25 08:00:00', '2026-11-25 12:00:00')
+                """).param("unit", unitId).update();
         long shiftId = jdbc.sql("SELECT id FROM duty_shift WHERE unit_id = :unit AND code = 'MORNING'")
                 .param("unit", unitId).query(Long.class).single();
         LocalDateTime at = LocalDateTime.of(2026, 11, 25, 8, 10, 0);

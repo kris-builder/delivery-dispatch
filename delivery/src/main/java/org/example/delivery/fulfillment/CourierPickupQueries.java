@@ -84,7 +84,10 @@ class CourierPickupQueries {
                        p.stage, e.occurred_at AS picked_up_at, p.pickup_event_id,
                        p.recipient_phone,
                        (SELECT COUNT(*) FROM delivery_attempt da WHERE da.parcel_id = p.id
-                        AND da.agreement_id = ag.id AND da.counts_as_attempt) AS attempt_count
+                        AND da.agreement_id = ag.id AND da.counts_as_attempt) AS attempt_count,
+                       (SELECT a.reason FROM parcel_exception ex JOIN exception_action a ON a.exception_id = ex.id
+                        WHERE ex.parcel_id = p.id AND ex.kind = 'DELIVERY_PROBLEM' AND ex.status = 'OPEN'
+                        ORDER BY a.id DESC LIMIT 1) AS last_problem_reason
                 FROM parcel p
                 JOIN parcel_event e ON e.id = p.pickup_event_id
                 LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id
@@ -109,7 +112,8 @@ class CourierPickupQueries {
                             row.getString("pickup_event_id"),
                             row.getInt("attempt_count"),
                             null, null,
-                            row.getString("recipient_phone"));
+                            row.getString("recipient_phone"),
+                            row.getString("last_problem_reason"));
                 }).list();
 
         // 今日已处理：本人今天完成的签收/返站/回库事件（复用事件 ID，不依赖趟次明细）。
@@ -147,7 +151,7 @@ class CourierPickupQueries {
                             row.getString("received_event_id"),
                             row.getInt("attempt_count"),
                             row.getString("outcome"), row.getString("sign_type"),
-                            null);
+                            null, null);
                 }).list();
 
         var activeParcelIds = new HashSet<String>();

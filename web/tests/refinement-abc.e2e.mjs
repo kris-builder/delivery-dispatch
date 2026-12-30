@@ -2,6 +2,7 @@
 // Runs against an isolated -SetupOnly Docker Compose demo project. No SQL writes.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -106,6 +107,17 @@ async function loginStaff(account, viewport) {
   await field(tab, '密码').fill(password)
   await waitPost(tab, '/employee-auth/login', () => button(tab, '登录').click())
   return tab
+}
+
+// 带幂等键的直接 API 写入（用于重复回库等无法经 UI 复扫的场景）。
+async function postKey(tab, path, data, expected, key) {
+  const csrf = await tab.request.get('/api/v1/auth/csrf')
+  assert.equal(csrf.status(), 200)
+  const { headerName, token } = await csrf.json()
+  const response = await tab.request.post(path, { data, headers: { [headerName]: token, 'Idempotency-Key': key } })
+  const body = await response.json().catch(() => ({}))
+  assert.equal(response.status(), expected, `${path} expected ${expected}, got ${response.status()} ${JSON.stringify(body)}`)
+  return body
 }
 
 async function createAndScanLiveBatch(dispatcher, operator) {
@@ -285,12 +297,12 @@ try {
   await waitPost(courier, '/delivery-results', () => button(second, '确认送达').click())
   await second.locator('.signoff-btn').waitFor({ state: 'detached' })
 
-  // Register delivery failure on 3rd parcel
+  // Register delivery blocked on 3rd parcel (new model: still held by courier, OUT_FOR_DELIVERY)
   const itemB3 = row(courier, batchB.bills[2])
-  await button(itemB3, '登记投递失败').click()
-  await itemB3.getByLabel('失败原因').selectOption('RECIPIENT_UNREACHABLE')
-  const failB3 = await waitPost(courier, '/delivery-attempts', () => button(itemB3, '确认待返站').click())
-  assert.equal(failB3.parcelStage, 'PENDING_STATION_RETURN')
+  await button(itemB3, '登记受阻').click()
+  await itemB3.getByLabel('受阻原因').selectOption('RECIPIENT_UNREACHABLE')
+  const failB3 = await waitPost(courier, '/delivery-attempts', () => button(itemB3, '确认登记受阻').click())
+  assert.equal(failB3.parcelStage, 'OUT_FOR_DELIVERY')
   assert.equal(failB3.holderKind, 'WORKER')
   evidence.scenarioB.afterFailStage = `${failB3.parcelStage}/${failB3.holderKind}`
 
@@ -303,48 +315,53 @@ try {
   }, 15000, 'Scenario B 2 fees before return')
   assert.equal(ledgerBBeforeReturn, '2\t2\t3.00')
 
-  // Operator scans return for 3rd parcel
-  const retInput = field(operator, '待返站运单号')
-  await retInput.fill(batchB.bills[2])
-  const retRes = await waitPost(operator, '/station-returns', () => button(operator, '确认实物收回').click())
-  assert.equal(retRes.parcelStage, 'STATION_RETURNED')
+  // Courier self-scan problem return for 3rd parcel (one-step load return, no operator station-returns).
+  await courier.getByTestId('start-load-return-btn').click()
+  await courier.getByTestId('pickup-scan-input').fill(batchB.bills[2])
+  const retRes = await waitPost(courier, '/me/load-returns', () => courier.getByTestId('pickup-scan-submit').click())
+  assert.equal(retRes.status, 'LOAD_RETURNED')
+  assert.equal(retRes.parcelStage, 'IN_STATION')
   assert.equal(retRes.holderKind, 'NETWORK')
+  assert.equal(retRes.restorable, false, '问题回库未解决前不可再领')
+  assert.equal(retRes.reasonCode, 'RECIPIENT_UNREACHABLE')
   evidence.scenarioB.afterReturnStage = `${retRes.parcelStage}/${retRes.holderKind}`
 
-  // Duplicate station-return scan must NOT create a second handover event
-  await retInput.fill(batchB.bills[2])
-  await waitPost(operator, '/station-returns', () => button(operator, '确认实物收回').click(), 409)
+  // Duplicate new-key return is a neutral 200 ALREADY_LOAD_RETURNED and creates NO second handover event.
+  const dupRes = await postKey(courier, '/api/v1/staff/me/load-returns',
+    { waybillNo: batchB.bills[2], reasonCode: 'RECIPIENT_UNREACHABLE' }, 200, randomUUID())
+  assert.equal(dupRes.status, 'ALREADY_LOAD_RETURNED')
   const returnEventCount = sql(`SELECT COUNT(*) FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id
-    WHERE p.waybill_no='${batchB.bills[2]}' AND e.event_type='STATION_RETURN_RECEIVED'`)
+    WHERE p.waybill_no='${batchB.bills[2]}' AND e.event_type='COURIER_LOAD_RETURNED'`)
   assert.equal(returnEventCount, '1')
-  evidence.scenarioB.duplicateReturnBlocked = `409 (events=${returnEventCount})`
+  evidence.scenarioB.duplicateReturnBlocked = `200 ALREADY_LOAD_RETURNED (events=${returnEventCount})`
 
-  // Recipient Zhang verifies timeline shows station return (not delivered)
+  // Recipient Zhang verifies timeline shows load return (not delivered, not the retired station-return wording)
   await zhang.goto('/recipient.html')
   await button(zhang, new RegExp(batchB.bills[2])).waitFor()
   await button(zhang, new RegExp(batchB.bills[2])).click()
-  await zhang.locator('.h-stepper').getByText('网点已收回').waitFor()
-  evidence.scenarioB.recipientSeesStationReturned = true
+  await zhang.locator('.h-stepper').getByText('已回库').waitFor()
+  evidence.scenarioB.recipientSeesLoadReturned = true
 
-  // Dispatcher verifies Batch 1 stats: 已签收 2 / 3, 待领件 0, 配送中 0, 待返站 0, 网点已收回 1
+  // Dispatcher verifies Batch B stats: 已签收 2 / 3, 待领件 0, 配送中 0, 待返站 0, 网点已收回 0, 在站待处理 1
   await button(dispatcher, '刷新批次').click()
   await dispatcher.getByText('已签收 2 / 3').waitFor()
   await dispatcher.locator('[data-stage-count="ready"]').getByText('待领件 0').waitFor()
   await dispatcher.locator('[data-stage-count="delivering"]').getByText('配送中 0').waitFor()
   await dispatcher.locator('[data-stage-count="pendingReturn"]').getByText('待返站 0').waitFor()
-  await dispatcher.locator('[data-stage-count="stationReturned"]').getByText('网点已收回 1').waitFor()
+  await dispatcher.locator('[data-stage-count="stationReturned"]').getByText('网点已收回 0').waitFor()
+  await dispatcher.locator('[data-stage-count="inStation"]').getByText('在站待处理 1').waitFor()
   await button(dispatcher.locator('.batch-lines li').last(), '逐票追溯').click()
-  await dispatcher.locator('.inbound [data-testid="staff-parcel-detail"]').getByText(/不会自动重新授权/).waitFor()
-  await dispatcher.locator('#console-inbound').screenshot({ path: output + '/scenario-b-return-received.png' })
+  await dispatcher.locator('.inbound [data-testid="staff-parcel-detail"]').getByText(/在站待领/).waitFor()
+  await dispatcher.locator('#console-inbound').screenshot({ path: output + '/scenario-b-load-returned.png' })
   if (saveDocsScreens) {
-    await dispatcher.locator('#console-inbound').screenshot({ path: 'docs/screenshots/22-return-station-received.png' })
+    await dispatcher.locator('#console-inbound').screenshot({ path: 'docs/screenshots/22-load-returned.png' })
   }
 
-  // Courier workbench shows 0 unsettled after operator scan-return (auto-closed).
+  // Courier workbench shows 0 held after self-scan problem return.
   await button(courier, '刷新').click()
   await courier.getByTestId('trip-empty').waitFor()
 
-  // Confirm still ONLY 2 delivery fees for Batch B
+  // Confirm still ONLY 2 delivery fees for Batch B (problem return does not settle)
   const ledgerBAfterReturn = sql(`SELECT COUNT(*), COUNT(DISTINCT waybill_no), SUM(amount) FROM settlement_ledger
     WHERE waybill_no IN (${billListB}) AND biz_type='DELIVERY_FEE'`)
   assert.equal(ledgerBAfterReturn, '2\t2\t3.00')

@@ -305,6 +305,51 @@ test('单票交回网点走普通回库 LOAD_RETURN，复用扫码队列幂等�
   assert.equal(panel.heldCount.value, 0)
 })
 
+test('受阻件交回带出最近未解决原因，显式选择原因可按事实纠正（任务书 2.2/2.3）', async () => {
+  const blocked = { ...heldItem('101', '000726070001', '301', 1), lastProblemReason: 'RECIPIENT_UNREACHABLE' }
+  const normal = heldItem('102', '000726070002', '302')
+  let work = workState([blocked, normal])
+  const posts = []
+  const panel = loadPanel({
+    async requestJson(path) {
+      if (path.startsWith('/staff/me/pickup-items')) return { items: [], page: 1, pageSize: 100, total: 0 }
+      if (path === '/staff/me/current-work') return { work }
+      throw new Error('unexpected GET ' + path)
+    },
+    async postJson(path, body, options) {
+      assert.equal(path, '/staff/me/load-returns')
+      posts.push({ body, key: options.operationKey })
+      work = workState(work.items.filter(item => item.waybillNo !== body.waybillNo))
+      return loadReturnOk(body.waybillNo, { reasonCode: body.reasonCode, restorable: false })
+    },
+  })
+  await panel.loadAll(1)
+  // 单票交回：受阻件带出最近未解决原因，而非普通 LOAD_RETURN（否则后端 409）。
+  panel.returnToNetwork(panel.work.value.items[0])
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(posts[0].body.reasonCode, 'RECIPIENT_UNREACHABLE')
+  assert.equal(posts[0].body.receivedEventId, '301')
+  // 连续扫码：默认原因下受阻件仍带出；普通件用默认 LOAD_RETURN。
+  panel.scanInput.value = { focus() {} }
+  panel.startLoadReturnScanning()
+  await vue.nextTick()
+  assert.equal(panel.returnReason.value, 'LOAD_RETURN')
+  panel.waybillInput.value = '000726070002'
+  panel.queueScan()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(posts[1].body.reasonCode, 'LOAD_RETURN')
+  // 显式选择「当日未派完」视为按事实纠正，覆盖默认带出。
+  work = workState([{ ...blocked }])
+  await panel.loadAll(1)
+  panel.startLoadReturnScanning()
+  await vue.nextTick()
+  panel.returnReason.value = 'UNDELIVERED_TODAY'
+  panel.waybillInput.value = '000726070001'
+  panel.queueScan()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(posts[2].body.reasonCode, 'UNDELIVERED_TODAY')
+})
+
 test('回库成功与能否再领分离：restorable 才承诺当天可再领，USED/重复/问题件分别口径', () => {
   const helpers = loadHelpers()
   assert.match(helpers.formatLoadReturnOutcome(loadReturnOk('WB', { restorable: true })), /当天可再领/)

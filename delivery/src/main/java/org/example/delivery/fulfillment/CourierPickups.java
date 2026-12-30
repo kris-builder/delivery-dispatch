@@ -208,12 +208,6 @@ public class CourierPickups {
                 WHERE id = :parcel
                 """).param("stage", nextStage).param("worker", workerId).param("now", now).param("parcel", parcel.id()).update();
 
-        // 历史遗留的上门领件授权随实领消费，避免台账残留 ACTIVE（新流程不再创建）。
-        jdbc.sql("""
-                UPDATE parcel_authorization SET status = 'USED', version = version + 1
-                WHERE parcel_id = :parcel AND kind = 'HOME_PICKUP' AND status = 'ACTIVE'
-                """).param("parcel", parcel.id()).update();
-
         var details = json.createObjectNode()
                 .put("workerId", Long.toString(workerId))
                 .put("assignedWorkerId", Long.toString(workerId));
@@ -311,7 +305,7 @@ public class CourierPickups {
     public record HeldParcelItem(String parcelId, String waybillNo, Area area,
                                  String deliveryMethod, String homeAddress, String stage,
                                  OffsetDateTime pickedUpAt, String receivedEventId, int attemptCount, String outcome,
-                                 String signType, String recipientPhone) {}
+                                 String signType, String recipientPhone, String lastProblemReason) {}
     public record CurrentWorkDetail(String originUnitId, String workerId,
                                     int pickedUpCount, List<HeldParcelItem> items, List<HeldParcelItem> processedItems) {}
     public record CurrentWorkResponse(CurrentWorkDetail work) {}

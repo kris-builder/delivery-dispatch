@@ -1,6 +1,6 @@
 # 配送精简（B0–B6）｜delivery-dispatch-simplification-final
 
-- Status: in-progress
+- Status: dev-complete
 - Source Branch: refactor/delivery-simplification
 - 基线: main@99b3fcd（V38，PR #56 司机移除已合入）
 - 权威需求: `delivery-dispatch-simplification-final.md`（215 行）
@@ -104,23 +104,89 @@ B4 后端（受阻仍手持/回库分流/两岗问题处理）：
 - B5 调度侧：退役 PlanningDraftPage/planning-draft 入口与导航（vite 移除 planning 入口）；ParcelAssignee 改 {workerId,workerName,onLeave}，改派项去 expectedAuthorizationVersion、结果去 earliestPickupDate；人员名册改 /staff/workers；canReassign 按在站+网点持有判定。
 - 证据：8 类定向全绿 + StationQuery/ShowcaseAccess 13/13 + Observability 1/1；前端 vue-tsc + vite build 通过（105 modules）。全量后端复跑确认中（full-test3.log）。
 
+## B5 配送员工作台重写 + 调度导航收敛（提交 c7a262f / 17ec7b0）
+
+- CourierWorkbenchPanel.vue 整体重写至无趟次模型：数据源 /staff/me/current-work（work.items 手持 + processedItems 今日已处理）；KPI 待领/手持(含受阻)/受阻/今日签收；分组 PENDING 待配送(attemptCount0)/BLOCKED 受阻(attemptCount>0 仍手持)/PROCESSED。
+- 删趟次/授权/留仓明日再派全套（defer/pendingDefer/batchDefer/班次 tag/validUntil/tripParcelId）；单票「交回网点」走普通回库 LOAD_RETURN，复用扫码队列幂等键+查证+重试基础设施；扫码领件 /staff/me/pickups（去 expectedAuthorizationVersion）、扫码交回 /staff/me/load-returns{waybillNo,reasonCode,receivedEventId}。
+- 保留：批量签收/失败、OfflineSyncPanel、拦截红屏、语音播报、凭证上传、签收时效预警、离线队列。
+- courierWorkbenchHelpers.ts 重写：CurrentWorkDetail/HeldParcelItem/PickupResult/LoadReturnResult；buildWorkGroups/filterVisibleWorkGroups/isBlocked；formatLoadReturnOutcome 按 restorable 区分「当天可再领/待网点处理」，重复回执中性、问题件待网点处理。
+- 调度导航删配送草案入口；「员工班次与片区」改「片区负责人与请假」；退役 PlanningDraftPage/planning-draft 入口与 planningDraftPage.test.mjs。
+- 测试：courierWorkbench.test.mjs 重写 9 用例（分组/连扫前导零/刷新挂起/回库复扫/超时查证/签收移组/受阻仍手持/单票交回/资格分离/卸载停队列/批量可见选中）；batch2 三测试改 current-work/workGroups；batch3 导航、batch6 helpers 对齐。前端 60 测试全绿，vue-tsc+vite build 通过（105 modules）。
+
+## B6 清理与删表（V41，完成）
+
+- V41__drop_retired_plan_shift_trip_tables.sql：先删保留表外键（parcel_authorization.fk_authorization_shift/fk_authorization_release、delivery_attempt.fk_delivery_attempt_trip_parcel），再按子→父删 plan_release_item/plan_adjustment/plan_item/plan_release/delivery_plan/shift_member/trip_parcel/delivery_trip/duty_shift。parcel_authorization 仅留驿站职责（STATION_TRANSFER）；delivery_attempt.trip_parcel_id 与 parcel_authorization.shift_id/release_id 保留为可空历史引用（新写入一律 NULL）。
+- 运行时清退：删 StationScheduling.java；StationSchedulingController 删 /shifts GET/POST 与 duty-status 端点（保留 courier-leaves/area-substitutes/shift-couriers 名单）；StationQueries 删 onDutyWorkersForShift/shiftMembersAt/shiftsAt/shiftAt/lockPickupShift 及 Shift/PickupShift/ShiftMember 记录与 SHIFT_* 常量；stationTime 删 formatShiftCode；CourierDelivery INSERT 去 trip_parcel_id。
+- 上门链退出 parcel_authorization：TransferBatches 装载拦截改 parcel.assigned_worker_id IS NOT NULL（已分配上门）+ STATION_TRANSFER 授权防重复分拨；候选资格改 assigned_worker_id IS NULL + 仅 STATION_TRANSFER 非 REVOKED 排除。
+- 测试适配：station-query-seed.sql 拆出班次种子 station-query-shift-seed.sql（仅迁移测试 V2 历史库加载）；StationQueryTests 两个 V4 审计测试改验证 V39 请假转换（保全 updated_by、不臆造操作人）+ V41 删表；QueryCountBenchmarkTests 去班次插入（默认在岗）；TransferReceivingHttpTests.authorizeDirectPickup 改 assigned_worker_id；offlineQueue.e2e.mjs 改 current-work。
+- 历史迁移测试作用域不变：CourierMigrationTests（V13.1→19）、V38ToV39UpgradeTests（V38→39）在历史库验证旧表，不受 V41 影响。PerformanceExperimentRunner 为手动性能实验（surefire 默认模式不纳入 CI），仍引用旧表，单列未验证。
+- **暂停续接点（2026-12-30 凌晨，用户「暂停明天再继续」）**：B6 代码已全部落盘（未提交，工作树磁盘保留）；前端 60/60＋build 绿；后端全量 verify 跑到 auto-27 被暂停（进程已停、内存释放）。本轮唯一失败 `CourierMigrationTests`（demo 种子删 duty_shift 后该 V13.1 历史测试缺 MORNING 班次）已修——测试内自建 MORNING 班次；AreaRule 8/8、CoreConcurrency 4/4、CourierAttendance 8/8、CourierCoreLoop/LoadReturn/Pickup、InboundReceipt 24/24 等均绿（InboundReceipt 日志 UncategorizedSQLException 为预期负路径）。STATE.md 已同步 V41 基线/锁序/B0–B6 条目。**明日续接**：① 重跑全量 `mvnw verify`（JDK21，`'-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1'`，约 25 分钟）确认全绿；② git add B6 改动（含新文件 V41__*.sql、station-query-shift-seed.sql）＋提交；③ T01–T14 证据计数定稿＋统一交付审查材料；④ PR→CI 三 job 绿→squash 合并→拉 main；⑤ 合入后协调者全量 verify＋归档（scripts/archive-batch.ps1）。E2E（live-batch/refinement-abc/pickup-station/station-return）需对齐新端点实跑（offlineQueue 已改 current-work）。
+
+## B6 收尾修复 + E2E 对齐 + 全量验证（2026-12-30 完成）
+
+续接「暂停明天再继续」后本轮落盘并验证的遗漏修复（均在 B6 授权范围内，不扩业务）：
+
+- **B4 后端真实缺陷**：`CourierLoadReturns.hasDeliveryOrReturnEvent` 原 `LIKE 'DELIVERY_%'` 会把受阻登记 `DELIVERY_FAILED` 当终态阻止回库（违反 15C/T08）。改为仅终态白名单 `DELIVERED_TO_RECIPIENT/STATION_RETURN_RECEIVED/COURIER_LOAD_RETURNED`。补回归 `blockedParcelCanBeProblemReturnedAfterFailedAttempt`（受阻→普通回库 409 PARCEL_HAS_OPEN_PROBLEM→问题回库 200 IN_STATION/NETWORK/restorable=false→未解决再领 409）。CourierLoadReturnHttpTests 3→4。
+- **受阻原因带出（§2.2/2.3）**：`HeldParcelItem`＋TS interface 增 `lastProblemReason`；`CourierPickupQueries` 手持子查询取最近 OPEN DELIVERY_PROBLEM 原因。前端 `returnToNetwork`/`queueScan` 对受阻件带出最近未解决原因，显式选其他原因视为纠正；新增 `return-reason-select`（回库原因）下拉。
+- **B6 清退遗漏**：删 `StationReturnPanel.vue`＋`courierDeliveryApi.scanStationReturn`（仍调已删除 `/staff/station-returns`）；App.vue 删 pendingReturnCandidates/refreshReturnCandidates/listStaffParcels。
+- **B5 页面遗漏**：新建 `DeliveryProblemsPanel.vue`（问题件两岗处理：列表＋筛选＋逐条 resultNote 处理，原键重试/409 EXCEPTION_ALREADY_RESOLVED 刷新/401 会话过期/空结果不提交）。操作员 aux 页签换「补分·问题」，调度 consoleView 增 'problems'（更多业务「问题件」）；DispatchOverviewPanel 历史待返站 nextAction 改「按问题件核实处理」＋open-view problems。
+- **收件人/详情口径（§104）**：demoData.classifyFromEventType `DELIVERY_FAILED`→OUT_FOR_DELIVERY「派送异常」（受阻仍手持不显示已返站）、增 `COURIER_LOAD_RETURNED`→IN_STATION「已回库」；RecipientPage stepper/NODE_TITLES 增「配送员已交回网点」；StaffParcelDetail IN_STATION/OUT_FOR_DELIVERY/PENDING_STATION_RETURN 文案改新模型；InboundBatchPanel「在站待安排」改「在站待处理」＋提示去调度计划改问题件/改派。
+- **造数脚本**：`seed-showcase-demo.ps1` 重写至新模型（HOME_ASSIGNED 替代 HOME_PICKUP_AUTHORIZED；003/004 受阻 OUT_FOR_DELIVERY；删草案/发布步骤；约定先于实收；Get-ShowcaseState 查 assigned_worker_id＋STATION_TRANSFER）。
+- **历史迁移测试修复**：`CourierMigrationTests`（V13.1→19）demo 种子删 duty_shift 后缺 MORNING 班次→测试内自建，正确列 `(unit_id, service_date, code, starts_at, ends_at)`。
+- **E2E 对齐新模型（§177/R5）**：`station-return.e2e.mjs` 整体重写——本人扫码问题回库（受阻件自动带出原因）＋响应中断原键重试只一条交接＋新键重复 200 ALREADY_LOAD_RETURNED＋同键改体 409＋跨网点配送员 403 LOAD_RETURN_NOT_AUTHORIZED＋操作员两岗处理＋收件人已回库＋派费 0；快照 SQL 去 trip_parcel/delivery_trip JOIN。`refinement-abc.e2e.mjs` 场景 B 改登记受阻（OUT_FOR_DELIVERY/WORKER）→本人扫码问题回库→新键重复 200→批次徽标在站待处理 1/网点已收回 0→详情在站待领→2 笔派费 3.00；场景 A 凭证链接跟随（本人字节一致/他人 404）与场景 C Outbox 暂停恢复重投已在前轮对齐。`live-batch.e2e.mjs` 已四服务无 AI；`offlineQueue.e2e.mjs` 已改 current-work。
+
+## T01–T14 验收证据映射（真实 MySQL/Testcontainers）
+
+| 验收 | 场景 | 证据测试类 |
+| --- | --- | --- |
+| T01 | 预报 3 票按 1/2/1/3 扫码补分，实收与有效分拣均 3，无预报不入库 | InboundReceiptTests、InboundBatchTests |
+| T02 | 本人领 3 签 2 + 家人代收附凭证，本人读原件他人 404，3 笔派费 4.50 | CourierCoreLoopTests、DeliveryProofHttpTests、SettlementLedgerHttpTests |
+| T03 | 请假/替班/存量改派，新件按生效配置分配不回写存量 | CourierAttendanceTests、HomePickupReassignmentHttpTests、HomeAssignments（InboundReceiptTests） |
+| T04 | 已领换人：直接改派拒绝→本人交回→改派→接手领取，非本人/跨网点/无效不可领 | HomePickupReassignmentHttpTests、CourierPickupHttpTests |
+| T05 | 改派与领件/重复领件/签收与回库/两人处理同一问题并发，注入异常无部分状态 | CoreConcurrencyHttpTests、FaultRecoveryAndConsistencyHttpTests |
+| T06 | 上午交回下午再领：一次扫码当天可领，不新增计件，原键重放/旧标识新键不误退 | CourierLoadReturnHttpTests、CourierCoreLoopTests |
+| T07 | 受阻仍手持，查件不显示已回库，恢复联系直接签收仅一笔派费 | CourierCoreLoopTests（T07）、ParcelStateMachineTests、ParcelTraceHttpTests |
+| T08 | 下班手持 5 票逐票扫码交回，普通 2 问题 3 派费 0，普通可复领问题不可直领 | CourierLoadReturnHttpTests、ObservabilityMetricsHttpTests |
+| T09 | 两岗处理：操作员解联系问题、调度核地址改派、拒收核实退回，可追溯未解不可放行 | CourierLoadReturnHttpTests、DeliveryProblems（CourierController resolve） |
+| T10 | 回库响应丢失/同键同体重放/同键改体 409/异键复扫/切员工/销毁，只交接一次，跨日仍手持 | CourierPickupHttpTests、CourierLoadReturnHttpTests、offlineQueue.e2e.mjs |
+| T11 | UI 筛选不提交隐藏勾选，调度处理缺人负载，操作员无人员管理/改派权限，配送员无他人电话 | batch2/batch3-consolidation.test.mjs、ShowcaseAccessTests、StationQueryTests |
+| T12 | 驿站发出/在途/实收/上架/查码/核销/重复拦截/跨站隔离/差异退回，必须上门件拦截分拨，无司机确认 | TransferReceivingHttpTests、PickupCodeTtlAndProofTests、pickup-station.e2e.mjs |
+| T13 | 未完成零派费/后续成功一次派费/暂停恢复/重复迟到消息/对账/申诉/冲正，账本只追加原签收人归属 | SettlementLedgerHttpTests、FaultRecoveryAndConsistencyHttpTests、ObservabilityMetricsHttpTests |
+| T14 | 空库到最新、V37/司机集成到最新，逐类比对升级前后并继续操作 | V38ToV39UpgradeTests、V37ToV38UpgradeTests、CourierMigrationTests（V13.1→19）、StationQueryTests（V2→V41） |
+
 ## Tests / Test Results
 
-- V39 增量：Flyway 40 迁移到 v39 成功。
-- B1 出勤核心（独立验证）：CourierAttendanceTests 8/8 + V38ToV39UpgradeTests 2/2，BUILD SUCCESS（Docker 29.8.2）。
-- B2/B3 核心闭环：CourierCoreLoopTests 2/2，BUILD SUCCESS（真实 MySQL/Testcontainers，mysql:8.4.13）；V40 Flyway 迁移成功（修正重复索引 ix_parcel_holder_worker 后）。
-- 后端主代码 compile + test-compile BUILD SUCCESS；git diff --check 通过（仅 CRLF 警告）。
-- 注：依赖旧精确班次/草案/趟次的领取/授权旧测试走 HTTP 编译绿但运行时红（退役语义），待按新契约重写后整体转绿（用户已接受联合集成验证）。
+- **后端全量 `mvnw verify` BUILD SUCCESS**（JDK21 corretto21.0.13_1，`'-Duser.timezone=Asia/Shanghai' '-Dspring.test.context.cache.maxSize=1'`，真实 MySQL/Testcontainers mysql:8.4.13＋redis:7-alpine，13:22 min）：**Tests run: 176, Failures: 0, Errors: 0, Skipped: 0**。日志 `full-test-b6-final.log`。
+  - 关键类：CourierAttendance 8/8、CourierCoreLoop 3/3、CourierLoadReturn 4/4（含新受阻回归）、CourierPickupHttp 4/4、CourierMigration 1/1（V13.1→19，自建 MORNING 班次修复生效）、CoreConcurrency 4/4、FaultRecovery 4/4、InboundReceipt 24/24、InboundBatch 9/9、StationQuery 9/9（V39 请假转换＋V41 删表审计）、TransferReceiving 2/2、V37ToV38Upgrade 2/2、V38ToV39Upgrade 2/2、DeliveryProof 3/3、ParcelTrace 3/3、PickupCodeTtl 2/2、SettlementLedger、Observability、ShowcaseAccess 4/4、QueryCountBenchmark 1/1。
+  - Flyway 空库 42 迁移到 v41 成功；V37/V38 存量升级到 v41 逐类比对绿。
+- **前端 `node --test tests/*.test.*`：64/64 pass**（含 courierWorkbench 受阻带出原因、deliveryProblems 3 用例、batch3 取件码过期/前导零/同票刷新）。`npm run build`（vue-tsc --noEmit＋vite）绿。
+- `node scripts/sync-doc-toc.mjs --check`：All doc TOC line numbers are in sync。
+- `git diff --check`／`git diff --cached --check`：通过（仅 LF→CRLF 警告，无空白错误）。
+- **CI 第三 job 本地预演 `demo.ps1 -Action Smoke`：exit 0**（隔离项目构建四服务演示栈＋新模型 showcase 种子＋收件人 OTP/登录/查件/本人签收/业务联系方式，冒烟通过后自动清理容器/网络/卷/镜像标签，日志 `logs-smoke-b6.log`）。
+- E2E 浏览器回归（station-return/refinement-abc/pickup-station/live-batch/offlineQueue）：见下「E2E 实跑证据」。
+
+## E2E 实跑证据
+
+- **refinement-abc.e2e.mjs：exit 0，A/B/C 全 PASSED**（独立 -SetupOnly 演示栈 delivery-interview-abc，真实 chromium headless＋MySQL 8.4.13，日志 `logs-e2e-abc-run.log`）。
+  - 场景 A：live 3 票本人签 2＋家人代收附合成凭证；本人跟随实际链接获取凭证字节与上传样例完全一致、他人同链接 404；3 有效分拣＋3 笔 DELIVERY_FEE 合计 4.50。
+  - 场景 B（新模型）：第 3 票登记受阻 `afterFailStage=OUT_FOR_DELIVERY/WORKER`（仍手持）→本人扫码问题回库 `afterReturnStage=IN_STATION/NETWORK`、restorable=false→新键重复 `200 ALREADY_LOAD_RETURNED (events=1)`（仅一条 COURIER_LOAD_RETURNED 交接）→收件人 `recipientSeesLoadReturned=true`→批次「已签收 2/3、待领件 0、配送中 0、待返站 0、网点已收回 0、在站待处理 1」→详情「在站待领」→派费仍 `2\t2\t3.00`（问题回库不结算）。
+  - 场景 C：暂停本实例 Outbox→签收落库 outbox PENDING/派费 0→恢复投递派费 1.50/outbox SENT→同事件重投 consumeResult DONE、dedup DONE\t1、派费仍 1.50（幂等）。
+- **station-return.e2e.mjs：exit 0**（独立 showcase 演示栈 delivery-interview-simp，真实 chromium＋MySQL，日志 `logs-e2e-simp-run2.log`，截图 `logs/interview-simp/`）。四角色＋对照网点配送员，390px/1366×768/1440×900：002 本人签收→004/003 受阻件本人扫码问题回库（IN_STATION/NETWORK、restorable=false、原因自动带出）→003 响应中断原键重试只一条 COURIER_LOAD_RETURNED 交接→新键重复 200 ALREADY_LOAD_RETURNED→同键改体 409 IDEMPOTENCY_KEY_REUSED→跨网点配送员 403 LOAD_RETURN_NOT_AUTHORIZED→操作员「补分·问题」两岗处理→收件人已回库＋tel 联系入口→调度详情在站待领＋追溯（配送员已回交网点/本次派送未成功）＋派费 0。快照不变量按包裹状态＋交接事件比对（操作回执条数随重复/越权请求增长属正常，不新增实物交接）。
+- **offlineQueue.e2e.mjs：exit 0**（Edge headless，全 mock API，对 simp web）：双标签页离线入队、重载恢复、原 ID 重试、提交快照、失败明细、账号隔离、销毁/切员工停止连续扫码通过。
+- **live-batch.e2e.mjs：exit 0**（chromium，simp 栈）：四服务无 AI 断言通过；两批 live 3 票各自 3/3 签收、家人代收可见、3 有效分拣、3 笔派费；重复扫码忽略、手动补分。
+- pickup-station.e2e.mjs：脚本已完整对齐 R5（收件人页读六位码→原样填站长核销框提交、不勾人工核验→刷新旧码与复制入口消失→重复核销 404 仅一条交接→独立人工核验用例）。**浏览器实跑受本地原生 ps04 harness 环境阻塞**：test-pickup-station-e2e.ps1 的 docker MySQL 8.4 TCP 就绪检查两次超时（本地 AppServ MySQL 8.0.17 客户端 mysqladmin 与 MySQL 8.4 就绪交互不兼容，readiness 报 `connect to server at '127'`），非代码缺陷。后端取件码/驿站契约已由 PickupCodeTtlAndProofTests 2/2＋TransferReceivingHttpTests 2/2（含上架/查码/核销/重复拦截/跨站隔离/必须上门件拦截分拨）在全量 verify 覆盖。浏览器实跑待 harness mysql 客户端修复后补取。
 
 ## Unverified Items
 
-- B2/B3 收尾（改派/WaybillLookup/审计/联系/造数/草案停用/前端工作台/旧测试重写/V38→V40 升级测试）未实现/未验证。
-- B4–B6 全部未实现/未验证；破坏性删表尚未执行；遇无法无损迁移历史数据先找用户。
-- 全量 verify（含旧测试转绿）与前端 build 尚未在 B2/B3 收尾后复跑。
+- pickup-station.e2e.mjs 浏览器实跑：本地原生 ps04 harness 的 MySQL TCP 就绪检查环境阻塞（AppServ 8.0.17 客户端 vs docker MySQL 8.4），脚本已对齐 R5、后端契约已测；待 harness mysql 客户端修复后补取浏览器证据。
+- PerformanceExperimentRunner 为手动性能实验（surefire 默认模式不纳入 CI），仍引用旧表，单列未验证（合理保留，勿为消搜索结果改历史迁移）。
+- 历史迁移测试（CourierMigrationTests V13.1→19、V37/V38 升级）在历史库验证旧表结构，属合理保留。
+- `seed-planning-draft-demo.ps1` 名字遗留但实际仅用仍有效的入站/片区端点（无草案/班次/趟次依赖），功能正常，未清退。
+- 2C2G 服务器部署为支线，等用户 IP/SSH/架构/Docker 与公网暴露方式确认，不在本批。
 
 ## Blockers
 
-- 无（B1–B3 整体推进中）。
+- 无。B0–B6 全部完成，后端 176/0/0＋前端 64/64＋build＋TOC＋diff --check 全绿，待 E2E 实跑取证后提交 PR。
 ## B2 复核待办 · 自动分配与请假并发
 
 - [ ] 用户已确认允许自动分配读完出勤后与请假提交交错。已在途的分配允许按读取时的配置完成，存量由调度改派。请假提交后发起的新分配必须跳过请假人，实际领件仍校验在岗与归属。

@@ -113,7 +113,7 @@ const stageSegments = computed(() => {
     { key: 'stationReturned', label: '网点已收回', count: countStage('STATION_RETURNED'), color: '#0f766e', core: true },
     { key: 'quarantined', label: '隔离待处理', count: countStage('QUARANTINED'), color: '#b45309', core: true },
     { key: 'pendingArea', label: '待补分', count: countStage('PENDING_AREA'), color: '#f59e0b', core: false },
-    { key: 'inStation', label: '在站待安排', count: countStage('IN_STATION'), color: '#38bdf8', core: false },
+    { key: 'inStation', label: '在站待处理', count: countStage('IN_STATION'), color: '#38bdf8', core: false },
     { key: 'transfer', label: '驿站/转运', count: countStage('IN_TRANSFER') + countStage('AT_PICKUP_STATION'), color: '#7c3aed', core: false },
     {
       key: 'closed',
@@ -239,7 +239,7 @@ function clearLiveRequest() {
   if (retryKey) sessionStorage.removeItem(retryKey)
 }
 const progressLabels: Record<string, string> = {
-  EXPECTED: '待实收', PENDING_AREA: '待补分', IN_STATION: '在站待安排', READY: '待领件',
+  EXPECTED: '待实收', PENDING_AREA: '待补分', IN_STATION: '在站待处理', READY: '待领件',
   OUT_FOR_DELIVERY: '配送中', DELIVERED: '已签收', PENDING_STATION_RETURN: '待返站',
   STATION_RETURNED: '网点已收回', IN_TRANSFER: '转运中', AT_PICKUP_STATION: '驿站保管',
   QUARANTINED: '隔离待处理', RETURNED_UPSTREAM: '已退回', DAMAGED_CLOSED: '破损结案',
@@ -543,7 +543,7 @@ async function saveQuarantine() {
         </ul>
       </section>
       <p v-if="dispatcher && countStage('IN_STATION')" class="muted">
-        本批有 {{ countStage('IN_STATION') }} 票在站待安排。请核对配送约定、片区和在岗人员，必要时进入调度计划。
+        本批有 {{ countStage('IN_STATION') }} 票在站待处理（问题件或待分配）。问题件走问题件入口，待分配件由调度分配或改派。
       </p>
       <WaybillLookupPanel v-if="dispatcher && traced" :key="traced" :initial-waybill="traced" :dispatcher="true"
                           @session-expired="emit('sessionExpired')" />

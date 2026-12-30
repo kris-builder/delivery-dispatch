@@ -37,6 +37,8 @@ export interface HeldParcelItem {
   outcome: string | null
   signType: 'SELF' | 'FAMILY' | 'GUARD' | null
   recipientPhone?: string | null
+  /** 受阻件最近未解决问题原因；交回时带出，允许按事实纠正（任务书 2.2）。 */
+  lastProblemReason?: string | null
 }
 
 export interface CurrentWorkDetail {

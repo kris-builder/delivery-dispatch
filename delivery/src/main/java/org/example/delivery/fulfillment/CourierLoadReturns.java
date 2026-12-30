@@ -114,14 +114,13 @@ class CourierLoadReturns {
         if (quarantined) {
             throw loadReturnStateConflict();
         }
+        // 仅终态事实（已签收/已返站/已回库）阻止再次回库；受阻登记（DELIVERY_FAILED）与问题处理
+        // 不是实物交接，受阻件仍由本人持有，可按实际原因扫码交回（任务书 15C/2.3/T08）。
         boolean hasDeliveryOrReturnEvent = jdbc.sql("""
                 SELECT EXISTS (
                     SELECT 1 FROM parcel_event
                     WHERE parcel_id = :parcel AND id > :receivedEventId
-                      AND (event_type LIKE 'DELIVERY_%'
-                           OR event_type LIKE 'DELIVERED%'
-                           OR event_type LIKE '%RETURN%'
-                           OR event_type LIKE '%EXCEPTION%')
+                      AND event_type IN ('DELIVERED_TO_RECIPIENT', 'STATION_RETURN_RECEIVED', 'COURIER_LOAD_RETURNED')
                 )
                 """).param("parcel", parcel.id()).param("receivedEventId", parcel.pickupEventId())
                 .query(Boolean.class).single();

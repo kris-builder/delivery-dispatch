@@ -116,10 +116,11 @@ const stepper = computed(() => {
   const type = heroEvent.value?.eventType
   const failed = type === 'DELIVERY_FAILED'
   let current = detail.value?.timeline.length ? 1 : 0
-  if (type === 'COURIER_PICKED_UP' || type === 'STATION_PICKUP_READY' || type === 'STATION_RETURN_RECEIVED' || failed) current = 2
+  if (type === 'COURIER_PICKED_UP' || type === 'STATION_PICKUP_READY' || type === 'STATION_RETURN_RECEIVED' || type === 'COURIER_LOAD_RETURNED' || failed) current = 2
   if (type === 'DELIVERED_TO_RECIPIENT' || type === 'STATION_PICKED_UP') current = 3
   return labels.map((label, index) => ({
     label: index === 2 && type === 'STATION_RETURN_RECEIVED' ? '网点已收回'
+      : index === 2 && type === 'COURIER_LOAD_RETURNED' ? '已回库'
       : failed && index === 2 && !station ? '派送异常' : label,
     state: index < current ? 'done' : index === current ? (failed ? 'failed' : 'current') : 'todo',
   }))
@@ -130,6 +131,7 @@ const NODE_TITLES: Record<string, string> = {
   INBOUND_RECEIVED: '包裹到达派送网点',
   COURIER_PICKED_UP: '快递员已取件，正在派送',
   DELIVERY_FAILED: '本次派送未成功',
+  COURIER_LOAD_RETURNED: '配送员已交回网点',
   DELIVERED_TO_RECIPIENT: '已签收',
   STATION_PICKUP_READY: '驿站已备好，待取件',
   STATION_PICKED_UP: '已在驿站领取',

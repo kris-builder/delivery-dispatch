@@ -69,17 +69,7 @@ class QueryCountBenchmarkTests {
             expect(201, dispatcher.post("/staff/area-rules", Map.of(
                     "street", "基准测试街", "community", "基准东区小区", "areaId", eastId), dispatcher.csrf()));
         }
-        LocalDate today = BeijingTime.today();
-        jdbc.sql("""
-                INSERT INTO duty_shift (unit_id, service_date, code, starts_at, ends_at)
-                SELECT id, :day, 'BENCH-DAY', :start, :end FROM org_unit WHERE code = 'JIANGAN-DEMO'
-                """).param("day", today).param("start", today.atTime(8, 0)).param("end", today.atTime(18, 0)).update();
-        jdbc.sql("""
-                INSERT INTO shift_member (shift_id, worker_id, duty_status)
-                SELECT s.id, w.id, 'ON_DUTY' FROM duty_shift s JOIN org_unit u ON u.id = s.unit_id
-                JOIN worker_profile w ON w.unit_id = u.id
-                WHERE u.code = 'JIANGAN-DEMO' AND s.code = 'BENCH-DAY' AND w.worker_no = 'courier-chen'
-                """).update();
+        // 在职默认在岗：bench-chen 账号 ACTIVE 即当日在岗，无需建班次。
     }
 
     @Test

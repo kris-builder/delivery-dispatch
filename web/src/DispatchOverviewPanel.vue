@@ -8,7 +8,7 @@ import { createStationTime } from './stationTime'
 
 const emit = defineEmits<{
   'open-parcels': [filter: ParcelFilter]
-  'open-view': [view: 'inbound' | 'settlement']
+  'open-view': [view: 'inbound' | 'settlement' | 'problems']
   'session-expired': []
 }>()
 const stationTime = createStationTime()
@@ -29,7 +29,7 @@ let detailTrigger: HTMLElement | null = null
 let syncTimer: ReturnType<typeof setInterval> | undefined
 
 const nextAction = {
-  PENDING_STATION_RETURN: '核对实物并扫码收回',
+  PENDING_STATION_RETURN: '历史待返站：按问题件核实处理',
   QUARANTINED: '核对异常并跟进处理',
 }
 
@@ -213,8 +213,8 @@ onUnmounted(() => {
                     v-else
                     type="button"
                     class="inline-jump"
-                    @click="emit('open-parcels', { displayState: item.displayState })"
-                  >进入待返站列表 →</button>
+                    @click="emit('open-view', 'problems')"
+                  >去问题件处理 →</button>
                 </td>
               </tr>
             </tbody>

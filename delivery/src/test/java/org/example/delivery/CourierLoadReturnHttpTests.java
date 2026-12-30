@@ -108,6 +108,36 @@ class CourierLoadReturnHttpTests {
         }
     }
 
+    @Test
+    void blockedParcelCanBeProblemReturnedAfterFailedAttempt() throws Exception {
+        String wb = receiveHome("000LR00004", "LR-BLOCKED");
+        long received = pickup(wb, "lr-pk-8");
+        long parcelId = parcelId(wb);
+        try (var courier = login(port, "courier-chen-acc")) {
+            // 登记受阻：仍由本人持有，不产生返站实收（任务书 15C）。
+            var fail = expect(200, courier.post("/staff/parcels/" + parcelId + "/delivery-attempts",
+                    Map.of("reasonCode", "RECIPIENT_UNREACHABLE"), courier.csrf(), "lr-fail-1"));
+            assertEquals("OUT_FOR_DELIVERY", fail.path("parcelStage").asText());
+            assertEquals("WORKER", fail.path("holderKind").asText());
+            // 普通回库不能覆盖未解决问题。
+            assertEquals("PARCEL_HAS_OPEN_PROBLEM", expect(409, courier.post(LOAD_RETURNS,
+                    Map.of("waybillNo", wb, "reasonCode", "LOAD_RETURN", "receivedEventId", received),
+                    courier.csrf(), "lr-normal-blocked")).path("code").asText());
+            // 问题回库：受阻登记（DELIVERY_FAILED）不阻止本人扫码交回，一次完成交接。
+            var result = expect(200, courier.post(LOAD_RETURNS,
+                    Map.of("waybillNo", wb, "reasonCode", "RECIPIENT_UNREACHABLE", "receivedEventId", received),
+                    courier.csrf(), "lr-prob-after-fail"));
+            assertEquals("IN_STATION", result.path("parcelStage").asText());
+            assertEquals("NETWORK", result.path("holderKind").asText());
+            assertFalse(result.path("restorable").asBoolean());
+            assertEquals(1, count("SELECT COUNT(*) FROM parcel_event WHERE parcel_id="
+                    + "(SELECT id FROM parcel WHERE waybill_no=:w) AND event_type='COURIER_LOAD_RETURNED'", wb));
+            // 问题未解决前不可再领。
+            assertEquals("PARCEL_HAS_OPEN_PROBLEM", expect(409, courier.post(PICKUPS,
+                    Map.of("waybillNo", wb), courier.csrf(), "lr-pk-9")).path("code").asText());
+        }
+    }
+
     private long pickup(String wb, String key) throws Exception {
         try (var courier = login(port, "courier-chen-acc")) {
             return expect(201, courier.post(PICKUPS, Map.of("waybillNo", wb), courier.csrf(), key))
@@ -128,6 +158,10 @@ class CourierLoadReturnHttpTests {
 
     private String stage(String wb) {
         return jdbc.sql("SELECT stage FROM parcel WHERE waybill_no=:w").param("w", wb).query(String.class).single();
+    }
+
+    private long parcelId(String wb) {
+        return jdbc.sql("SELECT id FROM parcel WHERE waybill_no=:w").param("w", wb).query(Long.class).single();
     }
 
     private int count(String sql, String wb) {
