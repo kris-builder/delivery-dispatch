@@ -1,6 +1,6 @@
 # 08 — B2B 共配网点范围收口（2026-12-30）
 
-Status: in-progress
+Status: dev-complete (整批真实数据库/Compose/浏览器验收待完成)
 Base: 09a7745 (main / PR #59, V42)
 Integration Branch: scope-20261230/integration
 
@@ -15,10 +15,10 @@ Integration Branch: scope-20261230/integration
 ## 分批
 | Batch | Source Branch | Scope | 状态/证据 |
 |---|---|---|---|
-| A | scope-20261230/address | 地址分区/段码退役 | 开发中；V43仅必要时使用 |
-| B | scope-20261230/recipient | 独立收件人产品退役 | 开发中；V44仅必要时使用 |
-| C | 待只读审计 | 驿站、异常、财务实际范围差异 | 只读审计中 |
-| D | scope-20261230/integration | 合入、权威文档与全量验收 | 待 A/B/C 完成 |
+| A | scope-20261230/address | 地址分区/段码退役 | 源码 9223756 + d3928e7 + 727b3e0；独审通过，无迁移 |
+| B | scope-20261230/recipient | 独立收件人产品退役 | 源码 1f17947 + 044d801；验收脚本返修 b37df43 + 0821ac2，复审通过，无迁移 |
+| C | scope-20261230/finance + scope-20261230/station | 驿站、异常、财务收口 | Finance 858a2cc + 7a4965c + 708208d；Station cc04776 + e5c1a7f + 075dcef + 7af4a90；独审通过，无迁移 |
+| D | scope-20261230/integration | 合入、权威文档与全量验收 | 所有代码已集成，文档 310b5f5，离线验证通过；真实验收未完成 |
 
 ## 验收
 - 部门/员工授权和跨网点/跨站隔离不退化；无新未授权外部入口。
@@ -29,9 +29,9 @@ Integration Branch: scope-20261230/integration
 - 不宣称模拟运输为真实 RocketMQ、模拟数据为真实承运商接入，不把本地演示当生产服务。
 
 ## 批次交接与证据（协调者填写）
-- Source commits: pending
-- Integration commit: pending
-- Integration tests: pending
-- Review: pending
-- PR/CI/Merge: pending
-- Unverified: pending
+- Source commits: A 9223756/d3928e7/727b3e0；B 1f17947/044d801/b37df43/0821ac2/e5c1a7f；C1 858a2cc/7a4965c/708208d；C2 cc04776/075dcef/7af4a90；D 310b5f5
+- Integration commit: 4aca806（本记录的前一提交），每个源提交使用 git cherry-pick -x 留痕。main 原始工作树仍 09a7745，未推送合并。
+- Integration Tests: 5c5d26e（全部生产代码已合入；后续两提交仅新增真实 DB 回归和文档）：offline npm ci 退出 0，14 文件 63/63 Node tests，vue-tsc + Vite build 退出 0；Java21/Maven3.9.16 offline compilation 99 main / 62 tests，十个非 Docker 类 26/26，无失败跳过；7 JS/MJS 与 5 PowerShell 语法通过。7af4a90 新增 DB 负例在源工作树 testCompile 通过、10/10 窄测试，真实 DB 断言未执行。4aca806 整合后 git diff --check 与 node scripts/sync-doc-toc.mjs --check 通过。详见各票据与集成 logs/verify-{java,web-install,web-test,web-build}.log（本地）。
+- Review: A 独审对原空格假设纠正后，727b3e0 复核通过；B 两项 E2E 脚本修复后复审通过；C1 两处证据缺口修复并复审通过；C2 独审通过，补真实 OPEN 拦截负例。以上均为独立源码/定向证据，未达到 batch-verified。
+- PR / CI / Merge: 尚未推送、建 PR 或合并；Docker 本机关闭，Dot 云环境无 Docker，暂不能完成本机 Maven 全量与真实 E2E，需按约定补验收。避免为测试重启用户此前造成内存问题的 Docker。
+- Unverified Items / Blockers: 真实 MySQL/Redis（入站、并发、升级、派费/对账、实物交接）、Compose smoke、全量 Maven verify、浏览器真实后端闭环（合成 API 页面单独验证不等于真实 E2E）；外部承运商、真实扫码枪、外部 MQ/调度器、生产部署仍未联调。禁止跳过这些门禁后宣称完成。
