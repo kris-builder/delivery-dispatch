@@ -133,6 +133,7 @@ export interface InterceptTask {
 }
 
 export type DeliverySubmission = {
+  receivedEventId: string
   parcelId: string
   waybillNo: string
   reason: FailureReason | null
@@ -263,15 +264,19 @@ export function groupPendingByArea(items: PickupItem[]): { area: Area; items: Pi
   return Array.from(groups.values())
 }
 
-/** 受阻是手持的子集：有过计次失败尝试（attemptCount>0）仍手持即受阻，不重复累加。 */
+/** 受阻是手持的子集：仅看当前未结问题，历史尝试次数只用于展示。 */
 export function isBlocked(item: HeldParcelItem): boolean {
-  return item.stage === 'OUT_FOR_DELIVERY' && item.attemptCount > 0
+  return item.stage === 'OUT_FOR_DELIVERY' && !!item.lastProblemReason
+}
+
+export function requiresReview(item: HeldParcelItem): boolean {
+  return !!item.lastProblemReason && !['RECIPIENT_UNREACHABLE', 'ACCESS_BLOCKED'].includes(item.lastProblemReason)
 }
 
 export function buildWorkGroups(work: CurrentWorkDetail | null) {
   const held = work?.items ?? []
   return [
-    { key: 'PENDING', label: '待配送', items: held.filter(item => item.stage === 'OUT_FOR_DELIVERY' && item.attemptCount === 0) },
+    { key: 'PENDING', label: '待配送', items: held.filter(item => item.stage === 'OUT_FOR_DELIVERY' && !isBlocked(item)) },
     { key: 'BLOCKED', label: '受阻', items: held.filter(isBlocked) },
     { key: 'PROCESSED', label: '今日已处理', items: work?.processedItems ?? [] },
   ]

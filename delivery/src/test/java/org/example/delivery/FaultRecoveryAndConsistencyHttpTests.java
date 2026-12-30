@@ -78,7 +78,7 @@ class FaultRecoveryAndConsistencyHttpTests {
 
             // Step 2: Courier completes delivery while consumption is paused.
             expect(200, courierClient.post("/staff/parcels/" + parcelId + "/delivery-results",
-                    Map.of("signType", "SELF"), courierClient.csrf(), "fault-del-" + waybill));
+                    Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, parcelId), "signType", "SELF"), courierClient.csrf(), "fault-del-" + waybill));
 
             // Delivery succeeded, but settlement fee has NOT arrived yet.
             assertEquals("DELIVERED", jdbc.sql("SELECT stage FROM parcel WHERE id=:p")
@@ -142,7 +142,7 @@ class FaultRecoveryAndConsistencyHttpTests {
              var courierClient = loginCourier(courier.loginName())) {
             expect(200, dispatcher.post("/staff/mq/relay/pause", Map.of(), dispatcher.csrf()));
             expect(200, courierClient.post("/staff/parcels/" + parcelId + "/delivery-results",
-                    Map.of("signType", "SELF"), courierClient.csrf(), "rec-del-" + waybill));
+                    Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, parcelId), "signType", "SELF"), courierClient.csrf(), "rec-del-" + waybill));
 
             // Simulate lost outbox row (hard failure where message never arrives).
             long outboxId = jdbc.sql("SELECT id FROM outbox_event WHERE parcel_id=:p AND event_type='PARCEL_DELIVERED'")
@@ -266,7 +266,7 @@ class FaultRecoveryAndConsistencyHttpTests {
              var courierClient = loginCourier(courier.loginName())) {
             expect(200, dispatcher.post("/staff/mq/relay/pause", Map.of(), dispatcher.csrf()));
             expect(200, courierClient.post("/staff/parcels/" + parcelId + "/delivery-results",
-                    Map.of("signType", "SELF"), courierClient.csrf(), "iso-del-" + waybill));
+                    Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, parcelId), "signType", "SELF"), courierClient.csrf(), "iso-del-" + waybill));
             long outboxId = jdbc.sql("SELECT id FROM outbox_event WHERE parcel_id=:p AND event_type='PARCEL_DELIVERED'")
                     .param("p", parcelId).query(Long.class).single();
 

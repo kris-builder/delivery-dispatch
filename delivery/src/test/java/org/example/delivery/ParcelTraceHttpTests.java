@@ -75,9 +75,9 @@ class ParcelTraceHttpTests {
             assertTrue(before.path("authorization").isNull());
             assertTrue(before.path("handovers").isEmpty());
 
-            expect(201, courier.post("/staff/me/pickups", Map.of("waybillNo", waybill), courier.csrf(), "trace-pick"));
+            var pickup = expect(201, courier.post("/staff/me/pickups", Map.of("waybillNo", waybill), courier.csrf(), "trace-pick"));
             var failure = expect(200, courier.post(path + "/delivery-attempts",
-                    Map.of("reasonCode", "RECIPIENT_UNREACHABLE"), courier.csrf(), "trace-failure"));
+                    Map.of("receivedEventId", pickup.path("receivedEventId").asText(), "reasonCode", "RECIPIENT_UNREACHABLE"), courier.csrf(), "trace-failure"));
             var exception = expect(200, WebhookFixtures.sendIntercept(port, webhook,
                     """
                     {"waybillNo":"%s","kind":"REROUTE_REQUEST","newAddress":"%s"}

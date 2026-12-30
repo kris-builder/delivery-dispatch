@@ -121,7 +121,7 @@ class InboundBatches {
                 """ + CourierPickups.ELIGIBLE_PICKUP_BASE + """
                 ) eligible ON eligible.parcel_id=p.id
                 WHERE e.batch_id = :batch AND p.network_id=:unit ORDER BY p.waybill_no
-                """).param("batch", batchId).param("unit", employee.unitId())
+                """).param("businessDay", BeijingTime.today()).param("batch", batchId).param("unit", employee.unitId())
                 .query((row, index) -> new ExpectedLine(row.getString("waybill_no"),
                 row.getString("street"), row.getString("community"), row.getString("progress"))).list();
         var counts = jdbc.sql("""

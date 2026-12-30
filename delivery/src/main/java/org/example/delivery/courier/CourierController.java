@@ -81,13 +81,13 @@ class CourierController {
                                    @RequestBody(required = false) DeliveryResultInput input,
                                    @RequestHeader("Idempotency-Key") String key) {
         return delivery.deliver(employee, parcelId, input == null ? null : input.signType(),
-                input == null ? null : input.proofUrl(), key);
+                input == null ? null : input.proofUrl(), key, input == null ? null : input.receivedEventId());
     }
 
     @PostMapping("/staff/parcels/{parcelId}/delivery-attempts")
     CourierDelivery.Result fail(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long parcelId,
                                 @RequestBody DeliveryAttemptInput input, @RequestHeader("Idempotency-Key") String key) {
-        return delivery.fail(employee, parcelId, input.reasonCode(), key);
+        return delivery.fail(employee, parcelId, input.reasonCode(), key, input.receivedEventId());
     }
 
     @GetMapping("/operations/COURIER_PICKUP/{key}")
@@ -104,6 +104,6 @@ class CourierController {
     record PickupInput(JsonNode waybillNo) {}
     record LoadReturnInput(JsonNode waybillNo, JsonNode reasonCode, JsonNode receivedEventId) {}
     record ProblemResolveInput(JsonNode resultNote) {}
-    record DeliveryAttemptInput(JsonNode reasonCode) {}
-    record DeliveryResultInput(JsonNode signType, JsonNode proofUrl) {}
+    record DeliveryAttemptInput(JsonNode reasonCode, JsonNode receivedEventId) {}
+    record DeliveryResultInput(JsonNode signType, JsonNode proofUrl, JsonNode receivedEventId) {}
 }

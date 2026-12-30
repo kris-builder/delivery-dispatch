@@ -146,10 +146,9 @@ function jumpToAnomaly(kind: 'pendingArea' | 'pendingReturn' | 'quarantine') {
     if (kind === 'pendingReturn') {
       emit('openParcels', { displayState: 'PENDING_STATION_RETURN' })
     } else {
-      const pendingLine = detail.value?.expected.find(line => line.progress === 'PENDING_AREA')
-      emit('openParcels', pendingLine && detail.value?.pendingAreaCount === 1
-        ? { q: pendingLine.waybillNo }
-        : { displayState: 'IN_STATION' })
+      if (detail.value) emit('openParcels', {
+        batchId: detail.value.id, status: 'PENDING_AREA', scopeLabel: detail.value.sourceBatchNo + ' · 待补分',
+      })
     }
   } else {
     const target = document.getElementById('op-aux')

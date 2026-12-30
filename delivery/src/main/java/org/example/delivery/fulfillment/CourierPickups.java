@@ -38,7 +38,12 @@ public class CourierPickups {
             JOIN delivery_agreement ag ON ag.active_parcel_id = p.id AND ag.method = 'HOME'
             JOIN worker_profile w ON w.id = p.assigned_worker_id AND w.unit_id = :unit AND w.active = TRUE
                                   AND w.kind = 'NETWORK_COURIER'
+            JOIN employee_account a ON a.worker_id = w.id AND a.unit_id = w.unit_id
+                                   AND a.status = 'ACTIVE' AND a.role_code = 'NETWORK_COURIER'
+            JOIN inbound_receipt r ON r.active_parcel_id = p.id
             WHERE p.network_id = :unit
+              AND NOT EXISTS (SELECT 1 FROM courier_leave l WHERE l.worker_id = w.id AND l.status = 'ACTIVE'
+                              AND :businessDay BETWEEN l.start_date AND l.end_date)
               AND p.stage = 'IN_STATION'
               AND p.holder_kind = 'NETWORK'
               AND p.holder_unit_id = :unit
@@ -46,7 +51,7 @@ public class CourierPickups {
               AND p.pending_area_reason IS NULL
               AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = p.id)
               AND NOT EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id = p.id
-                              AND x.kind = 'DELIVERY_PROBLEM' AND x.status = 'OPEN')
+                              AND x.kind IN ('DELIVERY_PROBLEM','INTERCEPT_REFUND','REROUTE_REQUEST') AND x.status = 'OPEN')
             """;
 
     static final String ELIGIBLE_PICKUPS = ELIGIBLE_PICKUP_BASE + " AND p.assigned_worker_id = :worker\n";

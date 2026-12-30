@@ -15,6 +15,12 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 final class AuthHttpClient implements AutoCloseable {
+    /** Simulated pickup snapshot for tests that seed an already-held parcel directly. */
+    static long pickupEvent(org.springframework.jdbc.core.simple.JdbcClient jdbc, long parcelId) {
+        return jdbc.sql("SELECT pickup_event_id FROM parcel WHERE id=:parcel")
+                .param("parcel", parcelId).query(Long.class).single();
+    }
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private final CookieManager cookies = new CookieManager();
     private final HttpClient client = HttpClient.newBuilder().cookieHandler(cookies).build();

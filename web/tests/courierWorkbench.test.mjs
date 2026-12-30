@@ -67,7 +67,7 @@ const pendingItem = (id, wb, addr = '江岸东路 1 号') => ({
 })
 const heldItem = (id, wb, ev, attemptCount = 0, stage = 'OUT_FOR_DELIVERY') => ({
   parcelId: id, waybillNo: wb, area: AREA, deliveryMethod: 'HOME', homeAddress: '江岸东路 1 号',
-  stage, pickedUpAt: '2026-12-29T08:15:00+08:00', receivedEventId: ev, attemptCount, outcome: null, signType: null,
+  stage, pickedUpAt: '2026-12-29T08:15:00+08:00', receivedEventId: ev, attemptCount, lastProblemReason: attemptCount ? 'RECIPIENT_UNREACHABLE' : null, outcome: null, signType: null,
   recipientPhone: '13800000001',
 })
 const workState = (items, processed = []) => ({
@@ -426,4 +426,10 @@ test('批量签收只提交可见选中件，筛选取消隐藏选择', async ()
   await panel.submitBatch('signoffs')
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.deepEqual(batchPosts[0], ['102'])
+})
+test('历史失败不影响已解决后重新领取的包裹', () => {
+  const item = { ...heldItem('101', '000726070001', '399', 1), lastProblemReason: null }
+  const groups = loadHelpers().buildWorkGroups(workState([item]))
+  assert.equal(groups.find(g => g.key === 'PENDING').items.length, 1)
+  assert.equal(groups.find(g => g.key === 'BLOCKED').items.length, 0)
 })

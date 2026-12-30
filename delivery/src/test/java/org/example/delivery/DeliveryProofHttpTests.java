@@ -136,13 +136,13 @@ class DeliveryProofHttpTests {
 
             // Courier B cannot attach Courier A's proof key to Parcel B.
             var crossAttach = clientB.post("/staff/parcels/" + parcelB + "/delivery-results",
-                    Map.of("signType", "SELF", "proofUrl", objectKey), clientB.csrf(), "cross-attach-" + waybillB);
+                    Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, parcelB), "signType", "SELF", "proofUrl", objectKey), clientB.csrf(), "cross-attach-" + waybillB);
             assertEquals(400, crossAttach.statusCode());
             assertEquals("INVALID_PROOF_OWNER", json.readTree(crossAttach.body()).path("code").asText());
 
             // Courier A delivers Parcel A with the uploaded proof key.
             expect(200, clientA.post("/staff/parcels/" + parcelA + "/delivery-results",
-                    Map.of("signType", "SELF", "proofUrl", objectKey), clientA.csrf(), "del-proof-" + waybillA));
+                    Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, parcelA), "signType", "SELF", "proofUrl", objectKey), clientA.csrf(), "del-proof-" + waybillA));
 
             // Staff single & batch delivery-outcome expose staff proof download URL; staff can download inline or attachment.
             var staffOutcome = expect(200, dispatcher.get("/staff/parcels/" + parcelA + "/delivery-outcome"));
@@ -237,7 +237,7 @@ class DeliveryProofHttpTests {
             assertEquals(1, expect(200, dispatcher.post("/staff/parcels/" + parcelId + "/proof/revoke",
                     Map.of(), dispatcher.csrf())).path("revokedCount").asInt());
             var attachRevoked = courierClient.post("/staff/parcels/" + parcelId + "/delivery-results",
-                    Map.of("signType", "SELF", "proofUrl", objectKey), courierClient.csrf(), "att-rev-" + waybill);
+                    Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, parcelId), "signType", "SELF", "proofUrl", objectKey), courierClient.csrf(), "att-rev-" + waybill);
             assertEquals(409, attachRevoked.statusCode());
             assertEquals("PROOF_EXPIRED", json.readTree(attachRevoked.body()).path("code").asText());
         }
@@ -264,7 +264,7 @@ class DeliveryProofHttpTests {
             assertTrue(Files.exists(storedFile));
 
             expect(200, courierClient.post("/staff/parcels/" + parcelId + "/delivery-results",
-                    Map.of("signType", "FAMILY", "proofUrl", objectKey), courierClient.csrf(), "rev-del-" + waybill));
+                    Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, parcelId), "signType", "FAMILY", "proofUrl", objectKey), courierClient.csrf(), "rev-del-" + waybill));
 
             expect(403, operator.post("/staff/parcels/" + parcelId + "/proof/revoke", Map.of(), operator.csrf()));
             var revoked = expect(200, dispatcher.post("/staff/parcels/" + parcelId + "/proof/revoke", Map.of(), dispatcher.csrf()));

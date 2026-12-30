@@ -238,28 +238,30 @@ function Invoke-ShowcaseSeed {
     Write-Host "[6/6] 配送员小陈领件 4 票并演进至在途/受阻仍手持/已签收..." -ForegroundColor Cyan
     $pickupWaybills = @('000726080001', '000726080002', '000726080003', '000726080004')
     $pickedByWaybill = @{}
+    $pickupEvents = @{}
     foreach ($wb in $pickupWaybills) {
         $res = Invoke-Api -Session $courier -Method Post -Path '/staff/me/pickups' `
             -Body @{ waybillNo = $wb } -IdempotencyKey "showcase-pick-$wb"
         $pickedByWaybill[$wb] = $res.parcelId
+        $pickupEvents[$wb] = $res.receivedEventId
     }
 
     # 000726080001 -> 已签收
     $null = Invoke-Api -Session $courier -Method Post `
         -Path '/staff/parcels/{id}/delivery-results' -ResourceId $pickedByWaybill['000726080001'] `
-        -Body @{ signType = 'SELF' } `
+        -Body @{ receivedEventId = $pickupEvents['000726080001']; signType = 'SELF' } `
         -IdempotencyKey 'showcase-deliver-000726080001'
 
     # 000726080003 -> 派送受阻仍手持 (联系不上，可稍后再试或本人扫码交回)
     $null = Invoke-Api -Session $courier -Method Post `
         -Path '/staff/parcels/{id}/delivery-attempts' -ResourceId $pickedByWaybill['000726080003'] `
-        -Body @{ reasonCode = 'RECIPIENT_UNREACHABLE' } `
+        -Body @{ receivedEventId = $pickupEvents['000726080003']; reasonCode = 'RECIPIENT_UNREACHABLE' } `
         -IdempotencyKey 'showcase-fail-000726080003'
 
     # 000726080004 -> 派送受阻仍手持 (门禁/小区受限)
     $null = Invoke-Api -Session $courier -Method Post `
         -Path '/staff/parcels/{id}/delivery-attempts' -ResourceId $pickedByWaybill['000726080004'] `
-        -Body @{ reasonCode = 'ACCESS_BLOCKED' } `
+        -Body @{ receivedEventId = $pickupEvents['000726080004']; reasonCode = 'ACCESS_BLOCKED' } `
         -IdempotencyKey 'showcase-fail-000726080004'
 
     # The sample URL is attached only to the real result created by this exact synthetic operation.

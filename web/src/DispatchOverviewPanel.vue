@@ -28,6 +28,13 @@ let detailRequest: AbortController | undefined
 let detailTrigger: HTMLElement | null = null
 let syncTimer: ReturnType<typeof setInterval> | undefined
 
+const loadColumns = [
+  { key: 'ready', label: '待领', workload: 'READY' },
+  { key: 'carrying', label: '手持', workload: 'CARRYING' },
+  { key: 'blocked', label: '受阻', workload: 'BLOCKED' },
+  { key: 'signed', label: '今日签收', workload: 'SIGNED' },
+] as const
+
 const nextAction = {
   PENDING_STATION_RETURN: '历史待返站：按问题件核实处理',
   QUARANTINED: '核对异常并跟进处理',
@@ -162,6 +169,39 @@ onUnmounted(() => {
       <p class="muted" aria-live="polite">
         最近成功读取于 <time :datetime="overview.asOf">{{ stationTime.format(overview.asOf) }}</time>（北京时间）
       </p>
+      <h2>待安排</h2>
+      <div class="overview-metrics">
+        <button type="button" @click="emit('open-parcels', { status: 'PENDING_AREA', scopeLabel: '待补分' })">
+          待补分 <strong>{{ overview.pendingAreaCount }}</strong>
+        </button>
+        <button type="button" @click="emit('open-parcels', { status: 'UNASSIGNED', scopeLabel: '待分配' })">
+          待分配 <strong>{{ overview.unassignedCount }}</strong>
+        </button>
+        <button type="button" @click="emit('open-parcels', { onLeaveUncollected: true })">
+          请假未领 <strong>{{ overview.onLeaveUncollectedCount }}</strong>
+        </button>
+      </div>
+      <h2>配送安排</h2>
+      <div class="queue-scroll">
+        <table>
+          <thead><tr>
+            <th>配送员</th><th>片区</th><th>出勤</th>
+            <th v-for="col in loadColumns" :key="col.key">{{ col.label }}</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="worker in overview.workers" :key="worker.workerId">
+              <th scope="row">{{ worker.name }}</th><td>{{ worker.areas || '—' }}</td>
+              <td>{{ worker.onLeave ? '请假' : '在岗' }}</td>
+              <td v-for="col in loadColumns" :key="col.key">
+                <button type="button" class="waybill-button" :aria-label="worker.name + col.label + worker[col.key] + '票'"
+                  @click="emit('open-parcels', { workerId: worker.workerId, workload: col.workload, scopeLabel: worker.name + ' · ' + col.label })">
+                  {{ worker[col.key] }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <h2>当前在途与待处理</h2>
       <div class="overview-metrics">
         <button v-for="metric in overview.current" :key="metric.filter.displayState" type="button"

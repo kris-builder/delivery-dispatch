@@ -62,13 +62,13 @@ public class HomeAssignments {
 
     private void assign(EmployeePrincipal employee, long parcel, long worker, long areaId,
                         long operation, LocalDateTime now, String eventType) {
-        jdbc.sql("""
-                UPDATE parcel SET assigned_worker_id = :worker, assigned_event_id = :event, updated_at = :now
-                WHERE id = :parcel
-                """).param("worker", worker).param("event", operation).param("now", now).param("parcel", parcel).update();
         var details = json.createObjectNode()
                 .put("workerId", Long.toString(worker))
                 .put("areaId", Long.toString(areaId));
-        events.writeEvent(employee, parcel, operation, now, eventType, details);
+        long eventId = events.writeEvent(employee, parcel, operation, now, eventType, details);
+        jdbc.sql("""
+                UPDATE parcel SET assigned_worker_id = :worker, assigned_event_id = :event, updated_at = :now
+                WHERE id = :parcel
+                """).param("worker", worker).param("event", eventId).param("now", now).param("parcel", parcel).update();
     }
 }

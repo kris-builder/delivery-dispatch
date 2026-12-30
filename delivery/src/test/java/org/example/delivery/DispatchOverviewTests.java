@@ -58,6 +58,7 @@ class DispatchOverviewTests {
              var otherOperator = login(port, "c-other-operator"); var anonymous = new AuthHttpClient(port)) {
             var empty = expect(200, dispatcher.get(OVERVIEW));
             assertTrue(empty.path("workQueue").isEmpty());
+            assertTrue(expect(200, operator.get(OVERVIEW)).path("workers").isEmpty());
             for (String section : List.of("current", "today")) {
                 assertFalse(empty.path(section).isEmpty());
                 empty.path(section).forEach(card -> assertEquals(0, card.path("count").asInt()));
@@ -73,6 +74,13 @@ class DispatchOverviewTests {
                 for (var item : input) {
                     expect(201, operator.post(BATCHES + "/" + id + "/receipts", item, operator.csrf(),
                             item.get("waybillNo")));
+                }
+                if (batch == 1) {
+                    String filter = PARCELS + "?status=PENDING_AREA&batchId=" + id;
+                    var scoped = expect(200, dispatcher.get(filter));
+                    assertEquals(20, scoped.path("total").asInt());
+                    for (var row : scoped.path("items")) assertTrue(row.path("waybillNo").asText().startsWith("C-1-"));
+                    assertEquals(0, expect(200, other.get(filter)).path("total").asInt());
                 }
             }
             String foreign = expect(201, other.post(BATCHES, Map.of("targetNetworkCode", "OTHER-DEMO",

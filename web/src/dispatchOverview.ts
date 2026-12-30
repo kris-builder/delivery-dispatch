@@ -2,6 +2,13 @@ import { requestJson } from './api'
 import type { DisplayState, Holder, ParcelActivity } from './parcelBoard'
 
 export interface DispatchOverview {
+  pendingAreaCount: number
+  unassignedCount: number
+  onLeaveUncollectedCount: number
+  workers: {
+    workerId: string; name: string; areas: string | null; onLeave: boolean
+    ready: number; carrying: number; blocked: number; signed: number
+  }[]
   asOf: string
   businessDate: string
   current: { count: number; filter: { displayState: DisplayState } }[]

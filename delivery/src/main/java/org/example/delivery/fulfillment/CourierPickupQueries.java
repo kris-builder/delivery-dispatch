@@ -47,8 +47,9 @@ class CourierPickupQueries {
         }
         long unitId = employee.unitId();
         long offset = (page - 1L) * pageSize;
+        var businessDay = BeijingTime.today();
         long total = jdbc.sql("SELECT COUNT(*) " + CourierPickups.ELIGIBLE_PICKUPS)
-                .param("unit", unitId).param("worker", workerId)
+                .param("unit", unitId).param("worker", workerId).param("businessDay", businessDay)
                 .query(Long.class).single();
         List<PickupItem> items = offset >= total ? List.of() : jdbc.sql("""
                 SELECT p.id AS parcel_id, p.waybill_no, p.version AS parcel_version,
@@ -56,7 +57,7 @@ class CourierPickupQueries {
                        ag.method AS delivery_method, ag.home_address
                 """ + CourierPickups.ELIGIBLE_PICKUPS
                 + " ORDER BY area.name, p.waybill_no, p.id LIMIT :limit OFFSET :offset")
-                .param("unit", unitId).param("worker", workerId)
+                .param("unit", unitId).param("worker", workerId).param("businessDay", businessDay)
                 .param("limit", pageSize).param("offset", offset)
                 .query((row, index) -> new PickupItem(
                         row.getString("parcel_id"),
@@ -87,7 +88,7 @@ class CourierPickupQueries {
                         AND da.agreement_id = ag.id AND da.counts_as_attempt) AS attempt_count,
                        (SELECT a.reason FROM parcel_exception ex JOIN exception_action a ON a.exception_id = ex.id
                         WHERE ex.parcel_id = p.id AND ex.kind = 'DELIVERY_PROBLEM' AND ex.status = 'OPEN'
-                        ORDER BY a.id DESC LIMIT 1) AS last_problem_reason
+                        AND a.action_type = 'REPORTED' ORDER BY a.id DESC LIMIT 1) AS last_problem_reason
                 FROM parcel p
                 JOIN parcel_event e ON e.id = p.pickup_event_id
                 LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id

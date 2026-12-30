@@ -11,7 +11,9 @@ const tool = process.env.PS04_PLAYWRIGHT ?? 'logs/ps04-tools/node_modules/playwr
 const { chromium } = await import(pathToFileURL(resolve(tool)).href)
 // The isolated MySQL instance must have an empty, migrated ps04 schema.
 function sql(input) {
-  return execFileSync(mysql, ['--protocol=TCP', '--host=127.0.0.1', `--port=${mysqlPort}`,
+  const container = process.env.PS04_MYSQL_CONTAINER
+  const client = container ? ['exec', '-i', '-e', 'MYSQL_PWD', container, 'mysql'] : []
+  return execFileSync(container ? 'docker' : mysql, [...client, '--protocol=TCP', '--host=127.0.0.1', `--port=${container ? 3306 : mysqlPort}`,
     '--connect-timeout=5', '--default-character-set=utf8mb4', '-ups04', '-N', '-B', 'ps04'], {
     input, encoding: 'utf8', env: { ...process.env, MYSQL_PWD: 'ps04-local' }, timeout: 15000,
   }).trim().replaceAll('\r\n', '\n')

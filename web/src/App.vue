@@ -65,7 +65,7 @@ function openParcels(filter: ParcelFilter) {
   gotoConsole('parcels', filter)
 }
 watch(() => employee.value?.employeeId, () => {
-  gotoConsole('overview')
+  gotoConsole(new URLSearchParams(globalThis.location?.search).get('view') === 'observability' ? 'observability' : 'overview')
   showCourierLedger.value = false
   operatorHandoverPending.value = 0
 })
@@ -418,9 +418,6 @@ async function logout() {
                   <button type="button" :aria-current="consoleView === 'station' ? 'page' : undefined" @click="gotoConsole('station')">片区负责人与请假</button>
                 </div>
               </details>
-              <button type="button" class="side-tech-entry" :aria-current="consoleView === 'observability' ? 'page' : undefined" @click="gotoConsole('observability')">
-                {{ showcase ? '技术监控与演练' : '技术监控' }}
-              </button>
             </nav>
           </aside>
           <div class="console-main">
@@ -441,7 +438,7 @@ async function logout() {
             <section v-else-if="consoleView === 'inbound'" class="console-group" id="console-ops">
               <header class="group-head">
                 <h2>入站批次</h2>
-                <p class="muted">本批预报、实收与履约追溯；需调整班次或人工调度时可进入「基础管理」或「更多业务」</p>
+                <p class="muted">查看预报、实收和交接记录。分配或改派请进入「运单」。</p>
               </header>
               <InboundBatchPanel
                 id="console-inbound"
@@ -454,8 +451,8 @@ async function logout() {
 
             <section v-else-if="consoleView === 'station'" class="console-group" id="console-station">
               <header class="group-head">
-                <h2>员工班次与片区</h2>
-                <p class="muted">当班运力查询、班次请假管理与片区地址规则</p>
+                <h2>片区负责人与请假</h2>
+                <p class="muted">查看在岗人员，登记请假、临时替班和片区地址规则。</p>
               </header>
               <div class="group-grid group-grid--ops">
                 <StationQueryPanel
@@ -474,7 +471,7 @@ async function logout() {
             <section v-else-if="consoleView === 'problems'" class="console-group" id="console-problems">
               <header class="group-head">
                 <h2>问题件</h2>
-                <p class="muted">受阻与问题回库的两岗处理；改派走调度改派入口，核实退回、破损与驿站沿用既有流程</p>
+                <p class="muted">查看已交回网点的问题件。核实后如需改派，请进入「运单」。</p>
               </header>
               <DeliveryProblemsPanel :key="`console-problems-${employee.employeeId}`" @session-expired="sessionExpired" />
             </section>
@@ -674,7 +671,6 @@ main.desktop { width: min(calc(100% - 32px), 1280px); }
 .side-group { border-top: 1px solid var(--c-border); padding-top: 6px; margin-top: 4px; }
 .side-group summary { cursor: pointer; padding: 6px 8px; font-size: 12px; font-weight: 600; color: var(--c-muted); list-style: none; }
 .side-subnav { display: grid; gap: 3px; padding-left: 6px; }
-.side-tech-entry { border-top: 1px solid var(--c-border); margin-top: 4px; padding-top: 8px; color: var(--c-muted); }
 .op-handover-alert { border-left: 3px solid var(--c-orange); }
 .side-actions { display: grid; gap: 8px; }
 .console-main { display: grid; gap: 20px; min-width: 0; }

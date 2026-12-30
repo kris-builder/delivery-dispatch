@@ -33,8 +33,9 @@ const query = ref(props.initialFilter?.q ?? '')
 const area = ref('')
 const activity = ref<ParcelActivity | ''>(props.initialFilter?.activity ?? '')
 const businessDate = ref(props.initialFilter?.businessDate ?? '')
-const onLeaveUncollected = ref(false)
-const filters = ref({ q: query.value, area: '', activity: activity.value, businessDate: businessDate.value, onLeaveUncollected: false })
+const scope = ref<ParcelFilter | undefined>(props.initialFilter)
+const onLeaveUncollected = ref(props.initialFilter?.onLeaveUncollected ?? false)
+const filters = ref({ q: query.value, area: '', activity: activity.value, businessDate: businessDate.value, onLeaveUncollected: onLeaveUncollected.value })
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
@@ -43,7 +44,7 @@ const closeBtn = ref<HTMLButtonElement | null>(null)
 const couriers = ref<{ id: string; displayName: string }[]>([])
 const selectedIds = ref<Set<string>>(new Set())
 const targetWorkerId = ref('')
-const reassignReason = ref('临时请假支援改派')
+const reassignReason = ref('')
 const reassigning = ref(false)
 const reassignError = ref('')
 const reassignResult = ref<ReassignResult | null>(null)
@@ -71,7 +72,7 @@ function applyFilters() {
 }
 
 function canReassign(row: BoardRow): boolean {
-  return row.bucket === 'IN_STATION' && row.parcel.holder?.kind === 'NETWORK'
+  return !!row.parcel.area && row.bucket === 'IN_STATION' && row.parcel.holder?.kind === 'NETWORK'
 }
 
 function toggleSelect(parcelId: string) {
@@ -98,8 +99,9 @@ async function loadCouriers() {
 }
 
 async function submitReassign() {
+  if (loading.value || error.value || reassigning.value) return
   const items = rows.value
-    .filter(r => selectedIds.value.has(r.parcelId))
+    .filter(r => canReassign(r) && selectedIds.value.has(r.parcelId))
     .map(r => ({
       parcelId: r.parcelId,
       expectedParcelVersion: r.parcel.parcelVersion ?? undefined,
@@ -116,6 +118,7 @@ async function submitReassign() {
       targetWorkerId.value, reassignReason.value.trim(), items, crypto.randomUUID(),
     )
     selectedIds.value = new Set()
+    reassignReason.value = ''
     await load(page.value)
   } catch (reason) {
     if (reason instanceof ApiError && reason.status === 401) {
@@ -135,6 +138,8 @@ function selectState(state: StateSelection) {
 }
 
 watch(() => props.initialFilter, initialFilter => {
+  scope.value = initialFilter
+  onLeaveUncollected.value = initialFilter?.onLeaveUncollected ?? false
   bucket.value = initialFilter?.displayState ?? 'all'
   query.value = initialFilter?.q ?? ''
   area.value = ''
@@ -144,6 +149,8 @@ watch(() => props.initialFilter, initialFilter => {
 })
 
 async function load(targetPage = page.value) {
+  selectedIds.value = new Set()
+  rows.value = []
   pending?.abort()
   const request = new AbortController()
   pending = request
@@ -156,6 +163,8 @@ async function load(targetPage = page.value) {
     const facts: ParcelFilter = activity ? { activity, businessDate } : {}
     const params = {
       ...facts, q, area, pageSize: pageSize.value,
+      batchId: scope.value?.batchId, status: scope.value?.status,
+      workerId: scope.value?.workerId, workload: scope.value?.workload,
       displayState: state === 'all' ? undefined : state,
       onLeaveUncollected: leaveOnly || undefined,
     }
@@ -168,7 +177,6 @@ async function load(targetPage = page.value) {
     page.value = result.page
     pageSize.value = result.pageSize
     total.value = result.total
-    selectedIds.value = new Set()
     rows.value = result.items.map(parcel => {
       const last = parcel.events.at(-1)
       const meta = displayMeta(parcel.displayState)
@@ -254,6 +262,9 @@ onUnmounted(() => {
         <option value="DELIVERED">实际签收</option>
       </select>
       <input v-if="activity" v-model="businessDate" type="date" aria-label="发生日期（北京时间）" required />
+      <button v-if="scope?.scopeLabel" type="button" @click="scope = undefined; applyFilters()">
+        {{ scope.scopeLabel }} ×
+      </button>
       <label class="leave-toggle">
         <input v-model="onLeaveUncollected" type="checkbox" @change="applyFilters" />
         仅看请假未领件
@@ -269,7 +280,7 @@ onUnmounted(() => {
         <option v-for="c in couriers" :key="c.id" :value="c.id">{{ c.displayName }}</option>
       </select>
       <input v-model="reassignReason" aria-label="改派原因" placeholder="改派原因" maxlength="500" :disabled="reassigning" />
-      <button type="button" :disabled="reassigning || !selectedIds.size || !targetWorkerId" @click="submitReassign">
+      <button type="button" :disabled="loading || !!error || reassigning || !selectedIds.size || !targetWorkerId || !reassignReason.trim()" @click="submitReassign">
         {{ reassigning ? '改派中…' : '改派选中运单' }}
       </button>
     </div>

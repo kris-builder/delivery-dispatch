@@ -106,7 +106,7 @@ class CourierCoreLoopTests {
             var work = expect(200, courier.get(CURRENT_WORK)).path("work");
             assertTrue(work.path("items").toString().contains(waybill), "当前手持应含该件");
             expect(200, courier.post("/staff/parcels/" + id + "/delivery-results",
-                    Map.of("signType", "SELF"), courier.csrf(), "sign-" + waybill));
+                    Map.of("receivedEventId", pickup.path("receivedEventId").asText(), "signType", "SELF"), courier.csrf(), "sign-" + waybill));
             assertEquals("DELIVERED", jdbc.sql("SELECT stage FROM parcel WHERE id = :id").param("id", id)
                     .query(String.class).single());
             assertNull(jdbc.sql("SELECT pickup_event_id FROM parcel WHERE id = :id").param("id", id)
@@ -119,9 +119,9 @@ class CourierCoreLoopTests {
         String waybill = receiveHome("000CORE0002", "CORE-RETURN");
         long id = parcelId(waybill);
         try (var courier = login(port, "courier-chen-acc")) {
-            expect(201, courier.post(PICKUPS, Map.of("waybillNo", waybill), courier.csrf(), "pick-" + waybill));
+            var pickup = expect(201, courier.post(PICKUPS, Map.of("waybillNo", waybill), courier.csrf(), "pick-" + waybill));
             var returned = expect(200, courier.post(LOAD_RETURNS,
-                    Map.of("waybillNo", waybill, "reasonCode", "LOAD_RETURN"), courier.csrf(), "ret-" + waybill));
+                    Map.of("waybillNo", waybill, "reasonCode", "LOAD_RETURN", "receivedEventId", pickup.path("receivedEventId").asText()), courier.csrf(), "ret-" + waybill));
             assertEquals("IN_STATION", returned.path("parcelStage").asText(), "普通回库直接回到在库可领状态");
             assertTrue(returned.path("restorable").asBoolean(), "本人在岗且无拦截应可再领");
             assertEquals(Long.toString(chenWorkerId), returned.path("assignedWorkerId").asText());
@@ -145,16 +145,16 @@ class CourierCoreLoopTests {
         String waybill = receiveHome("000CORE0003", "CORE-FAIL");
         long id = parcelId(waybill);
         try (var courier = login(port, "courier-chen-acc")) {
-            expect(201, courier.post(PICKUPS, Map.of("waybillNo", waybill), courier.csrf(), "pick-" + waybill));
+            var pickup = expect(201, courier.post(PICKUPS, Map.of("waybillNo", waybill), courier.csrf(), "pick-" + waybill));
             var fail = expect(200, courier.post("/staff/parcels/" + id + "/delivery-attempts",
-                    Map.of("reasonCode", "ACCESS_BLOCKED"), courier.csrf(), "fail-" + waybill));
+                    Map.of("receivedEventId", pickup.path("receivedEventId").asText(), "reasonCode", "ACCESS_BLOCKED"), courier.csrf(), "fail-" + waybill));
             assertEquals("OUT_FOR_DELIVERY", fail.path("parcelStage").asText(), "受阻仍手持，不强制回库");
             assertEquals("WORKER", jdbc.sql("SELECT holder_kind FROM parcel WHERE id = :id").param("id", id)
                     .query(String.class).single());
             assertEquals(1, openProblems(id));
             // 障碍解除后同一配送员直接签收，无需重新领取。
             var done = expect(200, courier.post("/staff/parcels/" + id + "/delivery-results",
-                    Map.of("signType", "SELF"), courier.csrf(), "sign-" + waybill));
+                    Map.of("receivedEventId", pickup.path("receivedEventId").asText(), "signType", "SELF"), courier.csrf(), "sign-" + waybill));
             assertEquals("DELIVERED", done.path("parcelStage").asText());
             assertEquals(0, openProblems(id), "签收应自动关闭配送问题");
         }

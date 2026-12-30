@@ -159,7 +159,7 @@ onUnmounted(() => {
       <h2 id="delivery-problems-heading">问题件处理</h2>
       <button type="button" class="ghost" :disabled="loading" @click="load">刷新</button>
     </header>
-    <p class="muted">调度员与操作员均可记录真实处理结果；改派请走调度改派入口，核实退回、破损与驿站沿用既有流程。</p>
+    <p class="muted">仅显示已交回网点的未解决问题。调度员和操作员核实后可登记结果，需要改派时由调度员处理。</p>
     <label class="problems-filter">
       <span>按运单号 / 原因 / 负责人筛选</span>
       <input v-model="keyword" type="search" placeholder="输入运单号、原因或负责人…" aria-label="筛选问题件" />

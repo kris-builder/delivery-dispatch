@@ -814,7 +814,16 @@ class InboundReceiptTests {
             assertEquals(1, before.path("sortCreditCount").asInt());
             assertEquals(originalCredits + 1, expect(200, operator.get(credits)).path("effectiveCount").asInt());
 
+            assertEquals(1, jdbc.sql("""
+                    UPDATE parcel p JOIN worker_profile w ON w.unit_id=p.network_id AND w.kind='NETWORK_COURIER'
+                    JOIN parcel_event e ON e.parcel_id=p.id AND e.event_type='INBOUND_RECEIVED'
+                    SET p.assigned_worker_id=w.id, p.assigned_event_id=e.id WHERE p.waybill_no=:wb
+                    """).param("wb", waybill).update());
             var result = expect(200, dispatcher.post(path, input, dispatcher.csrf(), "void-correct"));
+            assertEquals(0, jdbc.sql("""
+                    SELECT COUNT(*) FROM parcel WHERE waybill_no=:wb
+                    AND (assigned_worker_id IS NOT NULL OR assigned_event_id IS NOT NULL)
+                    """).param("wb", waybill).query(Integer.class).single());
             assertEquals(result, expect(200, dispatcher.post(path, input, dispatcher.csrf(), "void-correct")));
             assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, dispatcher.post(path,
                     Map.of("reason", "另一个原因", "expectedVersion", version), dispatcher.csrf(), "void-correct")

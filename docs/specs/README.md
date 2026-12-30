@@ -18,12 +18,12 @@
 
 | 模块或操作入口 | 当前入口 | 接续条件 |
 | --- | --- | --- |
-| 网点与运力 `station` | [0001 片区责任与当班人员](station/0001-station-areas-and-capacity.md) | 可独立验收片区、班次和当前在岗人员。 |
+| 网点与运力 `station` | [0001 片区责任与当班人员](station/0001-station-areas-and-capacity.md) | 按业务日验证请假、替班与当前在岗人员。 |
 | 包裹履约 `fulfillment` | [0001 扫码入站、自动分区与查件](fulfillment/0001-inbound-scan-and-area-matching.md) · [0002 异常跟进、遗失与找回](fulfillment/0002-exception-ownership-and-recovery.md) · [0003 显式状态机、多品牌与在途拦截](fulfillment/0003-fsm-brand-adapter-and-intercept-webhook.md) | `0003` 按 Stage 4 落地显式 FSM、`BrandWaybillAdapter`、电商拦截 Webhook 及入站作废/计划撤销。 |
-| 配送计划 `planning` | [0001 按片区生成和调整领件草案](planning/0001-area-pickup-plan.md) · [0002 发布网点直派清单与逐票领件授权](planning/0002-release-home-pickup-authorizations.md) | 草案与直派发布均已交付并验收，沿用真实 HOME 候选与站内保管规则。 |
+| 配送计划 `planning` | [0001 按片区生成和调整领件草案](planning/0001-area-pickup-plan.md) · [0002 发布网点直派清单与逐票领件授权](planning/0002-release-home-pickup-authorizations.md) | 历史方案，V41 已移除。现行上门件按片区负责人、请假和替班分配，调度可逐票改派。 |
 | 账号与身份 `identity` | [0001 网点与驿站员工权限](identity/0001-station-accounts-and-access.md) · [0002 收件人账号与登录](identity/0002-recipient-accounts-and-access.md) | 验网点岗位、站长与收件人各自的单位或运单权限。 |
 | 下属驿站 `pickup-station` | [0001 分拨交接、对账与自取](pickup-station/0001-transfer-and-receiving.md) | 第 2 阶段验实际发出、驿站批签、拒收回交、备货与核销。 |
-| 配送员工作台 `courier` | [0001 按趟领件与配送工作台](courier/0001-trip-delivery-workbench.md) | 先用固定数据验页面，联调依赖配送员登录、已发布清单和履约交接操作。 |
+| 配送员工作台 `courier` | [0001 配送员领件、派送与扫码回库](courier/0001-trip-delivery-workbench.md) | 由在岗负责人扫码领取，按实际交接处理签收与回库。 |
 | 收件人服务 `tracking` | [0001 收件人查件与通知演示](tracking/0001-recipient-parcel-tracking.md) · [0002 收件人 AI 智能客服（已移除）](tracking/0002-recipient-ai-support.md) | MVP 查件依赖收件人会话和履约记录。AI 客服已整体移除（ADR-049），收件人查件保留查件、取件码、业务联系与签收凭证。 |
 
 在途查件 `presence` 与预计送达 `eta` 曾交付，已随体验精简整体移除（V36），对应 Spec 已删除；历史实现查 Git 与 `.archive/`。

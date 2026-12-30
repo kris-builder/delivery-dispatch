@@ -140,17 +140,21 @@ class InboundController {
                   @RequestParam(required = false) String displayState, @RequestParam(required = false) String activity,
                   @RequestParam(required = false) String businessDate,
                   @RequestParam(required = false) String assigneeWorkerId,
+                  @RequestParam(required = false) String batchId,
+                  @RequestParam(required = false) WaybillLookup.Workload workload,
+                  @RequestParam(required = false) String workerId,
                   @RequestParam(required = false, defaultValue = "false") boolean onLeaveUncollected) {
         String waybill = searchText(waybillNo, 64, "运单号");
         if (waybill != null && status == null && area == null && q == null && page == null && pageSize == null
                 && displayState == null && activity == null && businessDate == null
-                && assigneeWorkerId == null && !onLeaveUncollected) {
+                && batchId == null && workerId == null && workload == null && assigneeWorkerId == null && !onLeaveUncollected) {
             return waybills.find(employee, waybill);
         }
         Long assigneeId = optionalPositiveLong(assigneeWorkerId);
         return waybills.search(employee, waybill, searchText(status, 32, "状态"), searchText(area, 128, "片区"),
                 searchText(q, 255, "关键字"), factFilter(displayState, activity, businessDate),
-                assigneeId, onLeaveUncollected, pageNumber(page, 1), pageNumber(pageSize, 20));
+                assigneeId, onLeaveUncollected, optionalPositiveLong(batchId), workload,
+                optionalPositiveLong(workerId), pageNumber(page, 1), pageNumber(pageSize, 20));
     }
 
     @PostMapping("/staff/parcels/reassignments")

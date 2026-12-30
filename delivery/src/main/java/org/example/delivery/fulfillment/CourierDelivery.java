@@ -51,25 +51,16 @@ public class CourierDelivery {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Result deliver(EmployeePrincipal employee, long parcelId, String key) {
-        return deliver(employee, parcelId, null, key);
-    }
-
-    @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Result deliver(EmployeePrincipal employee, long parcelId, JsonNode signType, String key) {
-        return deliver(employee, parcelId, signType, null, key);
-    }
-
-    @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Result deliver(EmployeePrincipal employee, long parcelId, JsonNode signType, JsonNode proofUrl, String key) {
-        long worker = pickups.requireNetworkCourierRole(employee);
-        return record(employee, worker, parcelId, key, Action.DELIVERED, normalizeSignType(signType), null,
-                proofKey(proofUrl));
+    public Result deliver(EmployeePrincipal employee, long parcelId, JsonNode signType, JsonNode proofUrl,
+                          String key, JsonNode receivedEventId) {
+        return record(employee, pickups.requireNetworkCourierRole(employee), parcelId, key, Action.DELIVERED,
+                normalizeSignType(signType), null, proofKey(proofUrl),
+                CourierLoadReturns.optionalPositiveId(receivedEventId, "领件事件标识"));
     }
 
     Result deliver(EmployeePrincipal employee, long parcelId, JsonNode signType, String key, BatchScan scan) {
-        long worker = pickups.requireNetworkCourierRole(employee);
-        return record(employee, worker, parcelId, key, Action.DELIVERED, normalizeSignType(signType), scan, null);
+        return record(employee, pickups.requireNetworkCourierRole(employee), parcelId, key, Action.DELIVERED,
+                normalizeSignType(signType), scan, null, scan.receivedEventId());
     }
 
     static String normalizeSignType(JsonNode input) {
@@ -80,28 +71,32 @@ public class CourierDelivery {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Result fail(EmployeePrincipal employee, long parcelId, JsonNode reasonNode, String key) {
-        return fail(employee, parcelId, reasonNode, key, null);
+    public Result fail(EmployeePrincipal employee, long parcelId, JsonNode reasonNode, String key, JsonNode receivedEventId) {
+        return fail(employee, parcelId, reasonNode, key, null, CourierLoadReturns.optionalPositiveId(receivedEventId, "领件事件标识"));
     }
 
     Result fail(EmployeePrincipal employee, long parcelId, JsonNode reasonNode, String key, BatchScan scan) {
+        return fail(employee, parcelId, reasonNode, key, scan, scan.receivedEventId());
+    }
+
+    private Result fail(EmployeePrincipal employee, long parcelId, JsonNode reasonNode, String key, BatchScan scan, Long receivedEventId) {
         long worker = pickups.requireNetworkCourierRole(employee);
         String reason = InboundBatches.requiredText(reasonNode, 32, "失败原因");
         if (!FAILURE_REASONS.contains(reason)) {
             throw InboundBatches.invalid("请选择有效的到场投递失败原因。");
         }
-        return record(employee, worker, parcelId, key, Action.FAILED, reason, scan, null);
+        return record(employee, worker, parcelId, key, Action.FAILED, reason, scan, null, receivedEventId);
     }
 
     private Result record(EmployeePrincipal employee, Long courier, long parcelId, String key,
-                          Action action, String reason, BatchScan scan, String proofUrl) {
+                          Action action, String reason, BatchScan scan, String proofUrl, Long receivedEventId) {
         if (parcelId <= 0) {
             throw InboundBatches.invalid("包裹标识无效。");
         }
         OperationReceipts.requireOperationKey(key);
         long unit = employee.unitId();
         byte[] hash = OperationReceipts.hash(json.writeValueAsBytes(new Fingerprint(parcelId,
-                action == Action.DELIVERED && "SELF".equals(reason) ? null : reason, proofUrl)));
+                action == Action.DELIVERED && "SELF".equals(reason) ? null : reason, proofUrl, receivedEventId)));
         var operation = scan == null ? operations.reserveOperation(employee.accountId(), action.eventType, key, hash)
                 : scan.reserve(operations, json, employee.accountId());
         if (operation.result() != null) {
@@ -136,8 +131,11 @@ public class CourierDelivery {
         // 与领件/回库一致的锁序：包裹行锁 + 本网点有效配送员校验。
         pickups.requireLockedActiveCourier(worker, unit);
         // 本次领取事实（复用事件 ID）；无有效领取记录不允许派送/失败。
-        if (parcel.pickupEventId() == null) {
-            throw stateConflict();
+        if (receivedEventId == null || !receivedEventId.equals(parcel.pickupEventId())) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT", "领件记录已变化或缺失，请刷新手持清单后核实。");
+        }
+        if (problems.requiresReview(parcelId)) {
+            throw new ApiProblems.Failure(HttpStatus.CONFLICT, "DELIVERY_REVIEW_REQUIRED", "该件需网点核实，请交回网点处理。");
         }
         var agreement = jdbc.sql("""
                 SELECT id, home_address FROM delivery_agreement WHERE active_parcel_id = :parcel AND method = 'HOME'
@@ -181,9 +179,9 @@ public class CourierDelivery {
                     .param("key", Long.toString(operation.id())).param("number", attempts + 1).param("now", now)
                     .param("reason", reason).param("event", eventId).update();
             // 受阻仍由本人持有，可继续派送；登记未解决问题供回库分流与两岗处理。
-            problems.open(employee, parcelId, unit, reason, nextStage, operation.id(), now);
+            problems.open(employee, parcelId, unit, reason, nextStage, eventId, now);
         } else {
-            problems.resolveOpenForParcel(parcelId, unit, operation.id(), now, "签收完成，自动关闭配送问题。");
+            problems.resolveOpenForParcel(employee, parcelId, operation.id(), now, "签收完成，自动关闭配送问题。");
             jdbc.sql("""
                     INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, completed_at, sign_type, proof_url)
                     VALUES (:parcel, :event, :kind, :address, :now, :signType, :proof)
@@ -249,7 +247,8 @@ public class CourierDelivery {
     }
 
     private record Fingerprint(long parcelId, String reasonCode,
-                               @JsonInclude(JsonInclude.Include.NON_NULL) String proofUrl) {}
+                               @JsonInclude(JsonInclude.Include.NON_NULL) String proofUrl,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) Long receivedEventId) {}
     private record LockedParcel(String waybillNo, String stage, String holderKind, Long workerId, Long pickupEventId) {}
     private record Agreement(long id, String homeAddress) {}
 

@@ -85,6 +85,7 @@ class InboundReceiptVoids {
                 .param("event", event).param("id", id).update();
         jdbc.sql("""
                 UPDATE parcel SET stage = :stage, holder_kind = NULL, holder_unit_id = NULL,
+                    assigned_worker_id = NULL, assigned_event_id = NULL,
                     address_area_id = NULL, address_area_name = NULL, pending_area_reason = NULL,
                     version = version + 1, updated_at = :now
                 WHERE id = :parcel

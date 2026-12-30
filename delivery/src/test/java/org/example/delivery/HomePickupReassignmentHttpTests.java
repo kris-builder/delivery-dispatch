@@ -60,12 +60,17 @@ class HomePickupReassignmentHttpTests {
     @Test
     void reassignUncollectedParcelChangesHolderAndNewWorkerCanPickup() throws Exception {
         String wb = receiveHome("000RA00001", "RA-OK");
+        assertEquals(chen, assigned(wb));
         long id = parcelId(wb);
         try (var dispatcher = login(port, "dispatcher-zhou"); var liuClient = login(port, "courier-liu-acc")) {
             var result = expect(200, dispatcher.post(REASSIGN, Map.of("targetWorkerId", liu, "reason", "调度平衡",
                     "items", List.of(Map.of("parcelId", id, "expectedParcelVersion", version(wb)))), dispatcher.csrf(), "ra-1"));
             assertEquals(1, result.path("reassignedCount").asInt());
             assertEquals(liu, assigned(wb));
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM parcel p JOIN parcel_event e ON e.id=p.assigned_event_id
+                    WHERE p.id=:id AND e.parcel_id=p.id AND e.event_type='HOME_PICKUP_REASSIGNED'
+                    """).param("id", id).query(Integer.class).single());
             assertEquals(201, liuClient.post(PICKUPS, Map.of("waybillNo", wb), liuClient.csrf(), "ra-pk").statusCode());
         }
     }
@@ -80,6 +85,63 @@ class HomePickupReassignmentHttpTests {
                     "items", List.of(Map.of("parcelId", id, "expectedParcelVersion", version(wb)))), dispatcher.csrf(), "ra-2"));
             assertEquals("PARCEL_ALREADY_PICKED_UP", result.path("failed").get(0).path("code").asText());
             assertEquals(chen, assigned(wb));
+            expect(200, courier.post("/staff/me/load-returns", Map.of("waybillNo", wb, "reasonCode", "LOAD_RETURN",
+                    "receivedEventId", AuthHttpClient.pickupEvent(jdbc, id)), courier.csrf(), "ra-return"));
+            var afterReturn = expect(200, dispatcher.post(REASSIGN, Map.of("targetWorkerId", liu, "reason", "交回后改派",
+                    "items", List.of(Map.of("parcelId", id, "expectedParcelVersion", version(wb)))), dispatcher.csrf(), "ra-after"));
+            assertEquals(1, afterReturn.path("reassignedCount").asInt());
+            expect(403, courier.post(PICKUPS, Map.of("waybillNo", wb), courier.csrf(), "ra-old"));
+            try (var next = login(port, "courier-liu-acc")) {
+                expect(201, next.post(PICKUPS, Map.of("waybillNo", wb), next.csrf(), "ra-new"));
+            }
+        }
+    }
+
+    @Test
+    void leaveOnlyChangesNewAssignmentsAndWorkloadLinksMatchTheirRows() throws Exception {
+        String old = receiveHome("000RA00004", "RA-OLD");
+        String day = org.example.delivery.time.BeijingTime.today().toString();
+        long area = jdbc.sql("SELECT address_area_id FROM parcel WHERE waybill_no=:wb")
+                .param("wb", old).query(Long.class).single();
+        try (var dispatcher = login(port, "dispatcher-zhou"); var courier = login(port, "courier-chen-acc")) {
+            expect(200, dispatcher.post("/staff/courier-leaves", Map.of("workerId", Long.toString(chen),
+                    "startDate", day, "endDate", day, "reason", "临时请假"), dispatcher.csrf()));
+            assertEquals(chen, assigned(old));
+            assertTrue(expect(200, dispatcher.get("/staff/parcels?onLeaveUncollected=true")).toString().contains(old));
+            assertEquals(0, expect(200, courier.get("/staff/me/pickup-items")).path("items").size());
+            String unassigned = receiveHome("000RA00005", "RA-UNASSIGNED");
+            assertTrue(jdbc.sql("SELECT assigned_worker_id IS NULL FROM parcel WHERE waybill_no=:wb")
+                    .param("wb", unassigned).query(Boolean.class).single());
+            assertTrue(expect(200, dispatcher.get("/staff/parcels?status=UNASSIGNED")).toString().contains(unassigned));
+            expect(200, dispatcher.post("/staff/area-substitutes", Map.of("areaId", Long.toString(area),
+                    "workerId", Long.toString(liu), "serviceDate", day), dispatcher.csrf()));
+            String substitute = receiveHome("000RA00006", "RA-SUBSTITUTE");
+            assertEquals(liu, assigned(substitute));
+            assertEquals(chen, assigned(old));
+            var overview = expect(200, dispatcher.get("/staff/dashboard/overview"));
+            assertEquals(1, overview.path("unassignedCount").asInt());
+            assertTrue(overview.path("onLeaveUncollectedCount").asInt() >= 1);
+            assertTrue(overview.path("workers").size() >= 2);
+            for (var worker : overview.path("workers")) {
+                for (var field : List.of("ready", "carrying", "blocked", "signed")) {
+                    var rows = expect(200, dispatcher.get("/staff/parcels?workerId=" + worker.path("workerId").asText()
+                            + "&workload=" + field.toUpperCase(java.util.Locale.ROOT)));
+                    assertEquals(worker.path(field).asInt(), rows.path("total").asInt(), field);
+                    if (worker.path("workerId").asLong() == liu && field.equals("ready")) {
+                        assertTrue(rows.toString().contains(substitute));
+                    }
+                }
+            }
+            var result = expect(200, dispatcher.post(REASSIGN, Map.of("targetWorkerId", liu, "reason", "临时请假",
+                    "items", List.of(Map.of("parcelId", parcelId(old), "expectedParcelVersion", version(old)),
+                            Map.of("parcelId", parcelId(unassigned), "expectedParcelVersion", version(unassigned)))),
+                    dispatcher.csrf(), "ra-leave"));
+            assertEquals(2, result.path("reassignedCount").asInt());
+            assertEquals(liu, assigned(old));
+            assertEquals(liu, assigned(unassigned));
+        } finally {
+            jdbc.sql("DELETE FROM area_substitute WHERE area_id=:area").param("area", area).update();
+            jdbc.sql("UPDATE courier_leave SET status='CANCELLED' WHERE worker_id=:worker").param("worker", chen).update();
         }
     }
 
@@ -116,7 +178,6 @@ class HomePickupReassignmentHttpTests {
             expect(201, operator.post(BATCHES + "/" + batch.path("id").asText() + "/receipts",
                     Map.of("waybillNo", wb), operator.csrf(), "recv-" + wb));
         }
-        assertEquals(chen, assigned(wb));
         return wb;
     }
 

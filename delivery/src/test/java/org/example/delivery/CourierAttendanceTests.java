@@ -96,6 +96,7 @@ class CourierAttendanceTests {
         // 替班人请假 → 回退固定负责人。
         long subLeave = attendance.registerLeave(DISPATCHER, ACTOR, LIU, DAY, DAY, "替班人请假");
         assertEquals(CHEN, attendance.effectiveWorkerId(201, DAY));
+        assertThrows(IllegalArgumentException.class, () -> attendance.setSubstitute(DISPATCHER, ACTOR, 201, DAY, LIU));
         // 固定负责人也请假 → 待分配。
         long fixedLeave = attendance.registerLeave(DISPATCHER, ACTOR, CHEN, DAY, DAY, "固定请假");
         assertNull(attendance.effectiveWorkerId(201, DAY));

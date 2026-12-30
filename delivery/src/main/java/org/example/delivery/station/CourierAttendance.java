@@ -74,6 +74,9 @@ public class CourierAttendance {
         }
         requireArea(staff, areaId);
         lockCourier(staff, workerId);
+        if (!isOnDuty(workerId, serviceDate)) {
+            throw new IllegalArgumentException("该配送员当天请假或账号不可用，请选择在岗配送员。");
+        }
         jdbc.sql("""
                 INSERT INTO area_substitute (unit_id, area_id, service_date, worker_id, created_by, created_at)
                 VALUES (:unitId, :areaId, :day, :workerId, :actor, NOW(6))
@@ -119,7 +122,8 @@ public class CourierAttendance {
         return jdbc.sql("""
                 SELECT EXISTS(
                     SELECT 1 FROM worker_profile w
-                    JOIN employee_account a ON a.worker_id = w.id AND a.status = 'ACTIVE'
+                    JOIN employee_account a ON a.worker_id = w.id AND a.unit_id = w.unit_id
+                        AND a.status = 'ACTIVE' AND a.role_code = 'NETWORK_COURIER'
                     WHERE w.id = :workerId AND w.kind = 'NETWORK_COURIER' AND w.active = TRUE
                       AND NOT EXISTS(
                           SELECT 1 FROM courier_leave l

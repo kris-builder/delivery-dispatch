@@ -18,7 +18,7 @@ import {
   INTERCEPT_ERROR_CODES,
   INTERCEPT_TASKS_PATH,
   type InterceptTask,
-  isBlocked,
+  isBlocked, requiresReview,
   isNonRetryableApiError,
   type LoadReturnOperation,
   type LoadReturnResult,
@@ -245,7 +245,7 @@ const BATCH_LIMIT = 100
 type BatchOperation = 'signoffs' | 'failures'
 interface BatchSubmission {
   operation: BatchOperation
-  items: { parcelId: string; waybillNo: string; clientEventId: string; reasonCode?: string }[]
+  items: { receivedEventId: string; parcelId: string; waybillNo: string; clientEventId: string; reasonCode?: string }[]
 }
 const batchMode = ref(false)
 const selectedBatchIds = ref(new Set<string>())
@@ -356,6 +356,10 @@ async function submitBatch(operation: BatchOperation) {
   if (!batchSubmission.value) {
     const picked = selectableItems.value.filter(item => selectedBatchIds.value.has(item.parcelId))
     if (!picked.length) return
+    if (operation === 'signoffs' && picked.some(requiresReview)) {
+      batchError.value = '已选运单中有需网点核实的问题件，请取消勾选后再签收。'
+      return
+    }
     if (picked.length > BATCH_LIMIT) {
       batchLimitWarning.value = `已选 ${picked.length} 件，超过单次批量上限 ${BATCH_LIMIT} 件，请缩减后分批提交。`
       return
@@ -363,6 +367,7 @@ async function submitBatch(operation: BatchOperation) {
     batchSubmission.value = {
       operation,
       items: picked.map(item => ({
+        receivedEventId: item.receivedEventId,
         parcelId: item.parcelId,
         waybillNo: item.waybillNo,
         clientEventId: crypto.randomUUID(),
@@ -379,7 +384,8 @@ async function submitBatch(operation: BatchOperation) {
     const result = await postJson<{ succeeded: string[]; failed: ScanRejection[] }>(
       `/staff/delivery-${current.operation}/batch`,
       {
-        items: current.items.map(({ parcelId, clientEventId, reasonCode }) => ({
+        items: current.items.map(({ parcelId, receivedEventId, clientEventId, reasonCode }) => ({
+          receivedEventId,
           parcelId,
           clientEventId,
           reasonCode,
@@ -457,6 +463,7 @@ async function submitDelivery(submission: DeliverySubmission) {
         submission.parcelId,
         submission.reason,
         submission.key,
+        submission.receivedEventId,
         submission.signType,
         submission.proofUrl,
       )
@@ -469,6 +476,7 @@ async function submitDelivery(submission: DeliverySubmission) {
         submission.parcelId,
         submission.reason,
         submission.key,
+        submission.receivedEventId,
         submission.signType,
         submission.proofUrl,
       )
@@ -531,6 +539,7 @@ function clearProof(parcelId: string) {
 function startDelivery(item: HeldParcelItem, reason: FailureReason | null) {
   if (pendingDelivery.value) return
   void submitDelivery({
+    receivedEventId: item.receivedEventId,
     parcelId: item.parcelId,
     waybillNo: item.waybillNo,
     reason,
@@ -1120,6 +1129,7 @@ function goToPage(nextPage: number) {
     <OfflineSyncPanel
       v-if="props.accountScope"
       :account-scope="props.accountScope"
+      :held-items="work?.items ?? []"
       :collapsible="true"
       @synced="onOfflineSynced"
       @session-expired="emit('sessionExpired')"
@@ -1282,7 +1292,8 @@ function goToPage(nextPage: number) {
             批量失败：{{ batchFailedByParcel[item.parcelId] }}
           </p>
           <div v-if="!batchMode && item.deliveryMethod === 'HOME'" class="mode-actions">
-            <button type="button" class="primary signoff-btn" :disabled="sendingDelivery || !!pendingDelivery || !!uploadingProofs[item.parcelId]" @click="startDelivery(item, null)">{{ signTypes[item.parcelId] ? '确认代收' : '确认送达' }}</button>
+            <span v-if="requiresReview(item)" class="warning">需网点核实，暂不可签收</span>
+            <button type="button" class="primary signoff-btn" :disabled="requiresReview(item) || sendingDelivery || !!pendingDelivery || !!uploadingProofs[item.parcelId]" @click="startDelivery(item, null)">{{ signTypes[item.parcelId] ? '确认代收' : '确认送达' }}</button>
             <button type="button" :disabled="sendingDelivery || !!pendingDelivery"
               @click="failureDraft = { parcelId: item.parcelId, reason: '' }">登记受阻</button>
             <button type="button" data-testid="return-to-network-btn"
