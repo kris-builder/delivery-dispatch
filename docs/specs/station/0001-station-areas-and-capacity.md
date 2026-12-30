@@ -4,10 +4,10 @@ Status: delivered（V39 请假与当日替班模型已替代旧班次表，基�
 
 ## 范围与现行规则
 
-- 网点与运力持有网点（`org_unit`）、下属驿站、配送片区（`delivery_area`）、地址规则（`area_rule`）、三段码规则（`area_grid_rule`，V29）、常规负责人（`area_duty`）、请假（`courier_leave`，V39）、当日替班（`area_substitute`，V39）与自取点（`pickup_point`）。
+- 网点与运力持有网点（`org_unit`）、下属驿站、配送片区（`delivery_area`）、精确街道+小区/楼栋地址规则（`area_rule`）、常规负责人（`area_duty`）、请假（`courier_leave`，V39）、当日替班（`area_substitute`，V39）与自取点（`pickup_point`）。
 - **出勤规则（V39–V41 替代旧 `duty_shift`/`shift_member`）**：在职配送员默认在岗，仅登记请假（`ACTIVE`/`CANCELLED`，`start_date <= end_date`）。片区当天生效负责人 = **当日在岗替班人 → 在岗固定负责人 → 待分配**。
 - 随后登记的请假**不回写存量**已分配未领件，由调度在「请假未领」中处理；请假后停止新领件，已有手持件仍可交回或完成投递。
-- 旧精确班次接口（`/staff/shifts*`）与表已随 V41 删除；历史说明见 Git 与 `.archive/`。
+- 旧精确班次接口（`/staff/shifts*`）与表已随 V41 删除；历史说明见 Git 与 `.archive/`；V29 三段码规则入口退役、历史数据保留（ADR-051），不参与现行分配；GEO 最近驿站/电子围栏入口退役，V24 坐标与迁移历史不改。
 
 ## 现行接口
 
@@ -19,9 +19,7 @@ Status: delivered（V39 请假与当日替班模型已替代旧班次表，基�
 | `GET /api/v1/staff/shift-couriers` | 查询本网点可用于替班/改派的启用配送员。 |
 | `GET/POST /api/v1/staff/courier-leaves`、`POST /api/v1/staff/courier-leaves/{leaveId}/cancel` | 查询、登记与撤销配送员请假。 |
 | `GET/POST /api/v1/staff/area-substitutes` | 查询与设置某片区某业务日的替班人（`UQ(area_id, service_date)`，仅影响生效后新分配件）。 |
-| `GET/POST /api/v1/staff/area-rules`、`GET/PATCH /api/v1/staff/area-rules/{id}` | 维护「街道 + 小区 → 片区」精确匹配规则（冲突返回 `409 AREA_RULE_CONFLICT`）。 |
-| `GET/POST /api/v1/staff/area-grid-rules`、`GET/PATCH /api/v1/staff/area-grid-rules/{id}` | 维护三段码（可选品牌）匹配规则。 |
-| `GET /api/v1/staff/pickup-points/nearest`、`GET /api/v1/staff/pickup-points/{pickupPointId}/fence-check` | Redis GEO 最近驿站与电子围栏校验（故障回源 Haversine）。 |
+| `GET/POST /api/v1/staff/area-rules`、`GET/PATCH /api/v1/staff/area-rules/{id}` | 维护「街道 + 小区/楼栋 → 片区」精确匹配规则（仅忽略空白，保留期、栋，不按品牌或单独街道推断）（冲突返回 `409 AREA_RULE_CONFLICT`）。 |
 
 ## 权限与验收要点
 
