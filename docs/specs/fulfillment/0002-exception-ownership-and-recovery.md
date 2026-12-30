@@ -1,6 +1,6 @@
 # 0002 异常包裹跟进、遗失与找回
 
-Status: ready-for-agent
+Status: delivered（投递失败、返站核实与基础异常跟进已合入 `main`；遗失找回等二期增量按需建票）
 
 ## 问题陈述
 

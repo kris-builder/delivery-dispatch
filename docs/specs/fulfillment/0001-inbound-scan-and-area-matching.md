@@ -1,6 +1,6 @@
 # 0001 扫码入站、自动分区与查件
 
-Status: ready-for-agent
+Status: delivered（核心入站扫码、自动分区与查件已合入 `main`；二期增量见 `tickets/backlog/fulfillment-0001/`）
 
 ## 问题陈述
 
@@ -49,9 +49,9 @@ Status: ready-for-agent
 
 ## 入站自动直派
 
-普通实收、隔离放行或人工补分确定有效片区后，若当前配送约定为已确认上门，且片区的固定快递员正处于本网点当天有效的 `ON_DUTY` 班次，入站事务直接创建该快递员的领件授权，授权有效至班次结束。授权通过 `parcel_authorization.auto_operation_id` 追溯到入站操作，计划发布则沿用 `release_id`。快递员仍须扫码确认实际领件。缺少固定快递员、请假、存在待处理拦截或无有效班次时保留规划台入口。当前有效的自动授权不进入草案候选，授权过期或快递员已不在岗的件可由调度重新安排。
+普通实收、隔离放行或人工补分确定有效片区后，若当前配送约定为已确认上门，且无开放拦截/隔离，入站事务按当日片区生效负责人（**替班人优先 → 固定负责人 → 待分配**，V39）直接写入 `parcel.assigned_worker_id` 与 `assigned_event_id`（V40–V42）。原基于 `parcel_authorization.auto_operation_id` / `ON_DUTY` 班次 / `release_id` 草案的机制已随 V41 移除。配送员仍须本人扫码领取后才转移实物保管。
 
-片区承运模式为 `DIRECT` 或 `PICKUP_STATION`。驿站包干片区以有效配送约定中明确选择的驿站为优先承接点，否则使用片区绑定的合作驿站。入站后按该目标驿站创建待发批次，网点实发和驿站上架按同一承接点核验。原配送约定保持不变。存在拦截时保留网点库存，待后续处理。
+无人负责或请假时包裹保留待分配或出现在调度「请假未领」中，由调度逐票或批量改派。片区若配置合作驿站且包裹无 `preference_home_only=true`，可走驿站分拨流程（见[驿站分拨 Spec](../pickup-station/0001-transfer-and-receiving.md)）。
 
 ## 清单外扫码接口
 
