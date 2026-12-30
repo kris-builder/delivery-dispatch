@@ -2,7 +2,7 @@
 
 ## 范围
 
-- 状态为 `dev-complete`。Source Branch 为 `fix/delivery-post57-correctness`，基线为 `main@f3ee28e`。本次仅本地返修。
+- 状态为 `dev-complete`。Source Branch 为 `fix/delivery-post57-correctness`，基线为 `main@f3ee28e`，Source Commit 为 `8095dfa`。本次仅本地返修。
 - 以现有 Java、MySQL、Redis 和 Vue 完成。不恢复趟次、发布授权、人工关趟、AI、ETA 或司机岗位。
 
 ## 实现与验收要点
@@ -23,5 +23,5 @@
 - `node scripts/sync-doc-toc.mjs --check` 与 `git diff --check` 通过。
 - `./scripts/test-pickup-station-e2e.ps1 -MysqlPort 33483 -ApiPort 8893 -WebPort 5583` 退出 0。首次尝试的短参数 `-h127.0.0.1` 被 PowerShell 拆成两段，改用完整带引号的主机参数和真实数据库查询后通过。真实 Edge、Vite、Spring Boot、MySQL 8.4 验证了 20 票交接、破损与缺件、跨站隔离、上架、六位码核销、人工核验和改上门申请。日志在本地 `logs/ps04-5583/`，脚本已停止独立容器。
 - Compose 前后端镜像构建完成。初次调用等待 Maven 过久，中止 Compose 客户端后 BuildKit 仍完成本轮后端镜像。使用同一项目 `delivery-interview-r57check` 和本次镜像 `up --no-build --wait`，四服务 healthy。真实 Edge 运行 `node web/tests/refinement-abc.e2e.mjs` 打印 A/B/C 全部通过。A 三笔 4.50 元，凭证本人 200、其他收件人 404。B 两笔 3.00 元，问题回库重复请求只交接一次。C 暂停期间零派费，恢复与重复投递后仍一笔 1.50 元。消息传输为进程内实现。
-- `node web/tests/offlineQueue.e2e.mjs` 使用真实 Edge 与模拟接口，打印双标签页入队、重载、重试和账号隔离通过。上述两个浏览器脚本按实际断言输出记录，不把输出末行当作进程退出码。
+- `node web/tests/offlineQueue.e2e.mjs` 使用真实 Edge 与模拟接口，打印双标签页入队、重载、重试和账号隔离通过。两个浏览器脚本在断言完成后等待无头 Edge 退出数分钟，最终均返回退出码 0。已核对并清理本次演示栈的四个容器、网络、两个临时卷和本地配置。
 - 未做全量 verify、独立审查、远程 CI、推送和合并。自测不替代独立审查。
