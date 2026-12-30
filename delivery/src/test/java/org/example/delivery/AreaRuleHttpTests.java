@@ -83,13 +83,16 @@ class AreaRuleHttpTests {
     }
 
     @Test
-    void obsoleteGeoRoutesAreUnmapped() throws Exception {
+    void obsoleteRoutingRoutesAreUnmappedAndGridRouteIsDenied() throws Exception {
         var paths = mappings.getHandlerMethods().keySet().stream()
                 .flatMap(info -> info.getPatternValues().stream()).toList();
         assertTrue(paths.contains("/api/v1" + RULES), "The MVC mapping must include the current area-rule controller");
         assertTrue(paths.stream().noneMatch(path -> path.startsWith("/api/v1/staff/pickup-points")));
+        assertTrue(paths.stream().noneMatch(path -> path.startsWith("/api/v1/staff/area-grid-rules")));
         try (var dispatcher = new AuthHttpClient(port)) {
             expect(200, dispatcher.login("dispatcher-zhou", UPDATED));
+            // An unmapped staff route reaches the default error redispatch, which security denies.
+            assertEquals("FORBIDDEN", expect(403, dispatcher.get("/staff/area-grid-rules")).path("code").asText());
             assertNotEquals(200, dispatcher.get("/staff/pickup-points/nearest?longitude=114.3&latitude=30.6&radiusMeters=1000").statusCode());
             assertNotEquals(200, dispatcher.get("/staff/pickup-points/1/fence-check?longitude=114.3&latitude=30.6").statusCode());
         }
@@ -238,7 +241,6 @@ class AreaRuleHttpTests {
             var session = expect(200, dispatcher.get("/auth/session"));
             String east = areaId(dispatcher, 0);
             String west = areaId(dispatcher, 1);
-            expect(404, dispatcher.get("/staff/area-grid-rules"));
             expect(201, dispatcher.post(RULES, Map.of("street", "门牌规则路", "community", "海棠小区2期",
                     "areaId", east), dispatcher.csrf()));
             jdbc.sql("""
