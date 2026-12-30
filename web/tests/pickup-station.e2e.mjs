@@ -189,14 +189,14 @@ try {
   console.log('破损实物由网点操作员本人扫码一次收回，批次结清；缺件异常开放、在途保管归网点，回交流水 0')
 
   await field(sorter, '本站实物运单').fill(pickup)
-  await field(sorter, '货架位置（选填）').fill('A-04')
+  assert.equal(await field(sorter, '货架位置（选填）').count(), 0)
   const shelved = await operation(sorter, '/shelvings', () => field(sorter, '本站实物运单').press('Enter'))
-  await shown(sorter.getByText(`${pickup} · 已备好待取 · 货架 A-04`))
+  await shown(sorter.getByText(`${pickup} · 可取件`))
   assert.equal(await field(sorter, '本站实物运单').evaluate(input => document.activeElement === input), true)
 
   // The authorized station workflow issues the code; use it at the leader's pickup desk.
   const codeText = shelved.pickupCode
-  assert.match(codeText, /^[0-9]{6}$/, '备货应返回六位取件码')
+  assert.match(codeText, /^[0-9]{6}$/, '确认可取应返回六位取件码')
   await leader.getByRole('tab', { name: '核销自取' }).click()
   await field(leader, '本站实物运单').fill(pickup)
   await field(leader, '取件码').fill(codeText)
@@ -214,7 +214,7 @@ try {
     WHERE p.waybill_no='${pickup}' AND r.kind='STATION_PICKED_UP' GROUP BY p.holder_kind,ch.to_kind;
     SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON a.parcel_id=p.id WHERE p.waybill_no='${pickup}';
   `), 'RECIPIENT\tRECIPIENT\t1\n0')
-  console.log('分拣员扫码上架取得六位取件码；站长核销后库存减一、保管转收件人并释放授权，重复核销拒绝且仅一条交接')
+  console.log('分拣员扫码确认可取取得六位取件码；站长核销后库存减一、保管转收件人并释放授权，重复核销拒绝且仅一条交接')
 
   // 独立用例：人工核验核销（不依赖取件码），与凭码核销分开验证。
   const manual = ways[2]
@@ -230,9 +230,9 @@ try {
     ORDER BY e.id DESC LIMIT 1) t;`), 'MANUAL_WAYBILL_PHONE')
   console.log('人工核验独立用例：不填取件码、勾选当面核验后核销成功，库存再减一，核验方式记为人工运单手机号')
 
-  await leader.getByRole('tab', { name: '上架备货' }).click()
+  await leader.getByRole('tab', { name: '确认可取' }).click()
   await field(leader, '本站实物运单').fill(home)
-  await operation(leader, '/shelvings', () => button(leader, '上架备货').click())
+  await operation(leader, '/shelvings', () => button(leader, '确认可取').click())
   const snapshot = `
     SELECT a.id,a.method,a.pickup_point_id,p.version,p.stage,p.holder_kind,
       COALESCE(CAST(p.holder_unit_id AS CHAR),'NULL'),COALESCE(CAST(p.holder_worker_id AS CHAR),'NULL'),p.holder_point_id,
@@ -243,17 +243,18 @@ try {
   const before = sql(snapshot)
   assert.match(before, /\tPICKUP\t/)
   assert.match(before, /\tPICKUP_STATION\t/)
-  await leader.getByRole('tab', { name: '改上门诉求' }).click()
-  await field(leader, '本站实物运单').fill(home)
-  await field(leader, '收件人诉求').fill('收件人来电希望改约上门')
-  await operation(leader, '/home-delivery-requests', () => button(leader, '改上门诉求').click())
+  assert.equal(await leader.getByRole('tab', { name: '改上门诉求' }).count(), 0)
+  const csrf = await leader.request.get(origin + '/api/v1/auth/csrf')
+  const token = await csrf.json()
+  const removed = await leader.request.post(origin + '/api/v1/staff/pickup-stations/' + stationId + '/home-delivery-requests', {
+    data: { waybillNo: home, reason: '旧接口回归验证' },
+    headers: { [token.headerName]: token.token, 'Idempotency-Key': 'ps04-retired-home-request' },
+  })
+  assert.ok([403, 404].includes(removed.status()), '已退役的接口应拒绝写入')
   assert.equal(sql(snapshot), before)
-  assert.equal(sql(`
-    SELECT x.status,u.code,COUNT(*) FROM parcel_exception x JOIN parcel p ON p.id=x.parcel_id
-      JOIN exception_action a ON a.exception_id=x.id JOIN org_unit u ON u.id=x.handling_unit_id
-    WHERE p.waybill_no='${home}' AND a.action_type='HOME_DELIVERY_REQUESTED' GROUP BY x.status,u.code;
-  `), 'OPEN\tJIANGAN-DEMO\t1')
-  console.log('第二票登记改上门后形成 1 条本网点待跟进诉求，自取约定、包裹版本、保管和授权逐字段一致')
+  assert.equal(sql(`SELECT COUNT(*) FROM parcel_exception x JOIN parcel p ON p.id=x.parcel_id
+    WHERE p.waybill_no='${home}' AND x.kind='HOME_DELIVERY_REQUESTED';`), '0')
+  console.log('旧改上门入口不可达，未改变约定、保管、授权或创建异常待办')
 
   assert.equal(sql(`SELECT COUNT(*) FROM org_unit WHERE id=${otherStationId} AND code='PICKUP-DEMO-B';`), '1')
   assert.deepEqual(pageErrors, [])

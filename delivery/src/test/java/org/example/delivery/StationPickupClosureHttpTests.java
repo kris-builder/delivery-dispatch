@@ -139,7 +139,10 @@ class StationPickupClosureHttpTests {
                 expect(200, sorter.post(site + "/shelvings", Map.of("waybillNo", "000B"), sorter.csrf(), "shelve-B"));
                 var filtered = expect(200, sorter.get(site + "/inventory?waybillNo=000A&status=READY"));
                 assertEquals(1, filtered.path("total").asInt());
-                assertEquals("A-01", filtered.at("/items/0/shelf").asText());
+                assertFalse(filtered.at("/items/0").has("shelf"));
+                assertFalse(filtered.at("/items/0").has("homeRequested"));
+                assertEquals("A-01", value("SELECT r.pickup_reference FROM delivery_result r JOIN parcel p ON p.id=r.parcel_id "
+                        + "WHERE p.waybill_no='000A' AND r.kind='STATION_PICKUP_READY'"));
                 expect(403, sorter.post(site + "/pickup-confirmations", Map.of("waybillNo", "000A"), sorter.csrf(), "deny"));
                 expect(404, otherLeader.post(otherSite + "/pickup-confirmations", Map.of("waybillNo", "000A"),
                         otherLeader.csrf(), "deny"));
@@ -156,23 +159,36 @@ class StationPickupClosureHttpTests {
                 var agreement = value(agreementSql);
                 var authorization = value(authSql);
                 var requestHome = Map.of("waybillNo", "000A", "reason", "收件人来电希望改上门");
-                expect(403, sorter.post(site + "/home-delivery-requests", requestHome, sorter.csrf(), "request-home"));
-                expect(200, leader.post(site + "/home-delivery-requests", requestHome, leader.csrf(), "request-home"));
+                int removed = leader.post(site + "/home-delivery-requests", requestHome, leader.csrf(), "request-home").statusCode();
+                assertTrue(removed == 404 || removed == 403, "retired path must not admit a write");
+                assertEquals("0", value("SELECT COUNT(*) FROM parcel_exception WHERE kind='HOME_DELIVERY_REQUESTED'"));
                 assertEquals(agreement, value(agreementSql));
                 assertEquals(authorization, value(authSql));
-                // M7 手机尾号搜索 + M9 改上门诉求状态回显（库存项 homeRequested）。
+
+                // Legacy request remains in the authorized staff trace, not an operational blocker.
+                jdbc.sql("""
+                        INSERT INTO parcel_exception (network_id,parcel_id,kind,discovered_phase,discovered_unit_id,
+                            last_handover_event_id,responsible_unit_id,handling_unit_id,status,discovered_at)
+                        SELECT :network,i.parcel_id,'HOME_DELIVERY_REQUESTED','STATION_PICKUP',:station,
+                            i.received_event_id,:station,:network,'OPEN',NOW(6) FROM transfer_item i WHERE i.parcel_id=:parcel
+                        """).param("network", network).param("station", station).param("parcel", parcel).update();
+                jdbc.sql("""
+                        INSERT INTO exception_action (exception_id,action_type,actor_id,acted_at,reason,details)
+                        SELECT x.id,'HOME_DELIVERY_REQUESTED',a.id,NOW(6),'历史诉求',JSON_OBJECT()
+                        FROM parcel_exception x JOIN employee_account a ON a.login_name='station-leader-a'
+                        WHERE x.parcel_id=:parcel AND x.kind='HOME_DELIVERY_REQUESTED'
+                        """).param("parcel", parcel).update();
+                var trace = expect(200, dispatcher.get("/staff/parcels/" + parcel + "/trace"));
+                var legacy = trace.path("exceptions").valueStream()
+                        .filter(e -> e.path("kind").asText().equals("HOME_DELIVERY_REQUESTED")).findFirst().orElseThrow();
+                assertEquals("OPEN", legacy.path("status").asText());
+                assertEquals("HOME_DELIVERY_REQUESTED", legacy.at("/actions/0/actionType").asText());
                 var byPhone = expect(200, leader.get(site + "/inventory?phone=0101&waybillNo=000A"));
                 assertEquals(1, byPhone.path("total").asInt());
-                assertTrue(byPhone.at("/items/0/homeRequested").asBoolean());
+                assertFalse(byPhone.at("/items/0").has("homeRequested"));
                 assertEquals(0, expect(200, leader.get(site + "/inventory?phone=9999")).path("total").asInt());
                 expect(400, leader.get(site + "/inventory?phone=abc"));
-                var noRequest = expect(200, leader.get(site + "/inventory?waybillNo=000B"));
-                assertFalse(noRequest.at("/items/0/homeRequested").asBoolean());
                 assertEquals(point, value("SELECT holder_point_id FROM parcel WHERE id=" + parcel));
-                assertEquals(network, value("""
-                        SELECT e.handling_unit_id FROM parcel_exception e JOIN exception_action a ON a.exception_id=e.id
-                        WHERE e.status='OPEN' AND a.action_type='HOME_DELIVERY_REQUESTED' AND a.acted_at IS NOT NULL
-                        """));
 
                 assertEquals("MANUAL_VERIFICATION_REQUIRED", expect(400, leader.post(site + "/pickup-confirmations",
                         Map.of("waybillNo", "000A"), leader.csrf(), "manual-unchecked")).path("code").asText());
@@ -182,6 +198,10 @@ class StationPickupClosureHttpTests {
                 assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, leader.post(site + "/pickup-confirmations",
                         Map.of("waybillNo", "000B"), leader.csrf(), "pickup")).path("code").asText());
                 assertEquals("RECIPIENT", value("SELECT holder_kind FROM parcel WHERE id=" + parcel));
+                assertEquals("OPEN", value("SELECT status FROM parcel_exception WHERE parcel_id=" + parcel
+                        + " AND kind='HOME_DELIVERY_REQUESTED'"));
+                assertEquals("1", value("SELECT COUNT(*) FROM exception_action WHERE exception_id=" + legacy.path("id").asText()
+                        + " AND action_type='HOME_DELIVERY_REQUESTED'"));
                 assertEquals("0", value("SELECT COUNT(*) FROM parcel_authorization WHERE parcel_id=" + parcel));
                 assertEquals("1", value("""
                         SELECT COUNT(*) FROM delivery_result r JOIN custody_handover h ON h.event_id=r.event_id

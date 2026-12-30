@@ -262,6 +262,33 @@ test('签收凭证使用实际交付字段，只渲染可导航的 HTTP 链接',
   }
 })
 
+test('驿站只提供确认可取及核销，确认可取发送纯运单号', async t => {
+  const template = templateOf('PickupStationWorkbench.vue')
+  assert.doesNotMatch(template, /货架|改上门|homeRequested|shelf/)
+  assert.match(template, /本站实物运单/)
+  assert.match(template, /<TransferHandoverPanel/)
+  const stationApi = loadModule('stationApi', { './api': api, vue })
+  const panel = setupPanel('PickupStationWorkbench.vue', {
+    vue: { ...vue, onMounted: () => {} }, './api': api, './stationApi': stationApi,
+    './TransferHandoverPanel.vue': {},
+  }, { stationId: '9', leader: true })
+  const bodies = []
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === '/api/v1/auth/csrf') return json({ headerName: 'X-XSRF-TOKEN', token: 'csrf' })
+    if (path.includes('/inventory?')) return json({ items: [], page: 1, pageSize: 20, total: 0 })
+    assert.equal(path, '/api/v1/staff/pickup-stations/9/shelvings')
+    assert.equal(options.method, 'POST')
+    assert.ok(options.headers.get('Idempotency-Key'))
+    bodies.push(JSON.parse(options.body))
+    return json({})
+  })
+  assert.deepEqual(panel.actionLabels, { shelvings: '确认可取', 'pickup-confirmations': '核销自取' })
+  panel.waybill.value = '000007'
+  await panel.submit()
+  assert.deepEqual(bodies, [{ waybillNo: '000007' }])
+  assert.match(panel.status.value, /确认可取已登记/)
+})
+
 test('驿站核销保留原运单扫码请求，选填取件码时保留前导零及幂等头', async t => {
   const stationApi = loadModule('stationApi', { './api': api, vue })
   const panel = setupPanel('PickupStationWorkbench.vue', {

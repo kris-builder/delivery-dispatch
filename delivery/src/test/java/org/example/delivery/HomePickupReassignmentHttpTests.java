@@ -112,6 +112,13 @@ class HomePickupReassignmentHttpTests {
             String unassigned = receiveHome("000RA00005", "RA-UNASSIGNED");
             assertTrue(jdbc.sql("SELECT assigned_worker_id IS NULL FROM parcel WHERE waybill_no=:wb")
                     .param("wb", unassigned).query(Boolean.class).single());
+            // Historic station home request is audit-only; it must not hide an otherwise unassigned parcel.
+            jdbc.sql("""
+                    INSERT INTO parcel_exception (network_id,parcel_id,kind,discovered_phase,discovered_unit_id,
+                        handling_unit_id,status,discovered_at)
+                    SELECT network_id,id,'HOME_DELIVERY_REQUESTED','STATION_PICKUP',network_id,network_id,'OPEN',NOW(6)
+                    FROM parcel WHERE waybill_no=:waybill
+                    """).param("waybill", unassigned).update();
             assertTrue(expect(200, dispatcher.get("/staff/parcels?status=UNASSIGNED")).toString().contains(unassigned));
             expect(200, dispatcher.post("/staff/area-substitutes", Map.of("areaId", Long.toString(area),
                     "workerId", Long.toString(liu), "serviceDate", day), dispatcher.csrf()));

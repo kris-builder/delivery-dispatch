@@ -198,7 +198,7 @@ export const EVENT_TITLES: Record<string, string> = {
   STATION_TRANSFER_SENT: '已发往驿站',
   STATION_TRANSFER_RECEIVED: '驿站已接收',
   TRANSFER_RETURN_RECEIVED: '网点已收回转运件',
-  STATION_PICKUP_READY: '驿站已备好，待取件',
+  STATION_PICKUP_READY: '驿站已确认可取件',
   STATION_PICKED_UP: '已在驿站领取',
   QUARANTINE_REGISTERED: '异常隔离登记',
   RETURNED_UPSTREAM: '已退回上游',

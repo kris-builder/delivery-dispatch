@@ -12,7 +12,6 @@ import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,7 +24,6 @@ import tools.jackson.databind.ObjectMapper;
 public class StationPickups {
     private static final String READY = "STATION_PICKUP_READY";
     private static final String PICKED_UP = "STATION_PICKED_UP";
-    private static final String HOME_REQUEST = "HOME_DELIVERY_REQUESTED";
     private static final String INVENTORY = """
             FROM parcel p JOIN pickup_point pt ON pt.id=p.holder_point_id AND pt.network_id=p.network_id
             LEFT JOIN parcel_authorization a ON a.parcel_id=p.id AND a.kind='STATION_TRANSFER'
@@ -79,18 +77,14 @@ public class StationPickups {
                 .param("network", actor.networkId()).param("station", station).param("waybill", waybill)
                 .param("phone", phone).param("status", status).query(Long.class).single();
         var items = jdbc.sql("""
-                SELECT p.id, p.waybill_no, pt.id AS point_id, p.stage, r.pickup_reference, r.pickup_code, r.completed_at,
-                    CASE WHEN r.id IS NULL THEN 'RECEIVED' ELSE 'READY' END AS pickup_status,
-                    EXISTS(SELECT 1 FROM parcel_exception e WHERE e.parcel_id=p.id
-                        AND e.kind='HOME_DELIVERY_REQUESTED' AND e.status='OPEN') AS home_requested
+                SELECT p.id, p.waybill_no, pt.id AS point_id, p.stage, r.pickup_code, r.completed_at,
+                    CASE WHEN r.id IS NULL THEN 'RECEIVED' ELSE 'READY' END AS pickup_status
                 """ + INVENTORY + filter + " ORDER BY p.id DESC LIMIT :limit OFFSET :offset")
                 .param("network", actor.networkId()).param("station", station).param("waybill", waybill)
                 .param("phone", phone).param("status", status).param("limit", pageSize).param("offset", (long) (page - 1) * pageSize)
                 .query((row, index) -> new InventoryItem(row.getString("id"), row.getString("waybill_no"),
                         row.getString("point_id"), row.getString("stage"), row.getString("pickup_status"),
-                        row.getString("pickup_reference"),
-                        codes.isExpired(row.getObject("completed_at", LocalDateTime.class)) ? null : row.getString("pickup_code"),
-                        row.getBoolean("home_requested"))).list();
+                        codes.isExpired(row.getObject("completed_at", LocalDateTime.class)) ? null : row.getString("pickup_code"))).list();
         return new Page(items, page, pageSize, total);
     }
 
@@ -112,8 +106,8 @@ public class StationPickups {
             attempts.recordFailure(actor.networkId(), station, actor.accountId());
             throw codeMismatch();
         }
-        String detail = text(note, action == Action.SHELVE ? 128 : 500);
-        if (action == Action.REQUEST_HOME && detail == null) throw invalid();
+        // Legacy optional shelf metadata stays accepted for old clients and idempotency hashes.
+        String detail = text(note, 128);
         OperationReceipts.requireOperationKey(key);
         var operation = operations.reserveOperation(actor.accountId(), action.command, key,
                 OperationReceipts.hash(json.writeValueAsBytes(new Request(station, requestedWaybill, detail, pickupCode))));
@@ -208,45 +202,18 @@ public class StationPickups {
         if (action == Action.PICKUP) {
             details.put("verificationMethod", pickupCode == null ? "MANUAL_WAYBILL_PHONE" : "PICKUP_CODE");
         }
-        long fact;
-        if (action == Action.REQUEST_HOME) {
-            var existing = jdbc.sql("""
-                    SELECT id FROM parcel_exception WHERE network_id=:network AND parcel_id=:parcel
-                        AND kind='HOME_DELIVERY_REQUESTED' AND status='OPEN' ORDER BY id DESC LIMIT 1 FOR UPDATE
-                    """).param("network", actor.networkId()).param("parcel", parcel.id()).query(Long.class).optional();
-            long exception = existing.orElseGet(() -> {
-                var inserted = new GeneratedKeyHolder();
-                jdbc.sql("""
-                        INSERT INTO parcel_exception (network_id,parcel_id,kind,discovered_phase,discovered_unit_id,
-                            last_handover_event_id,responsible_unit_id,handling_unit_id,status,discovered_at)
-                        VALUES (:network,:parcel,:kind,'STATION_PICKUP',:station,:handover,:station,:network,'OPEN',:now)
-                        """).param("network", actor.networkId()).param("parcel", parcel.id()).param("kind", HOME_REQUEST)
-                        .param("station", station).param("handover", receipt.event()).param("now", now).update(inserted, "id");
-                return inserted.getKey().longValue();
-            });
-            details.put("operationReceiptId", Long.toString(operation.id()));
-            var inserted = new GeneratedKeyHolder();
-            jdbc.sql("""
-                    INSERT INTO exception_action (exception_id,action_type,actor_id,acted_at,reason,details)
-                    VALUES (:exception,:action,:actor,:now,:reason,:details)
-                    """).param("exception", exception).param("action", HOME_REQUEST).param("actor", actor.accountId())
-                    .param("now", now).param("reason", detail).param("details", json.writeValueAsString(details))
-                    .update(inserted, "id");
-            fact = inserted.getKey().longValue();
-        } else {
-            if (detail != null) details.put("shelf", detail);
-            fact = events.writeEvent(actor, parcel.id(), operation.id(), now, action.command, details);
-            jdbc.sql("""
-                    INSERT INTO delivery_result (parcel_id,event_id,kind,actual_point_id,point_name_snapshot,
-                        destination_snapshot,pickup_reference,pickup_code,completed_at)
-                    VALUES (:parcel,:event,:kind,:point,:name,:address,:shelf,:code,:now)
-                    """).param("parcel", parcel.id()).param("event", fact).param("kind", action.command)
-                    .param("point", parcel.point()).param("name", receipt.name()).param("address", receipt.address())
-                    .param("shelf", detail).param("code", issuedCode).param("now", now).update();
-            if (action == Action.PICKUP) {
-                custody.giveToRecipient(parcel.id(), parcel.point(), fact, receipt.condition(), now);
-                jdbc.sql("DELETE FROM parcel_authorization WHERE parcel_id=:parcel").param("parcel", parcel.id()).update();
-            }
+        if (detail != null) details.put("shelf", detail);
+        long fact = events.writeEvent(actor, parcel.id(), operation.id(), now, action.command, details);
+        jdbc.sql("""
+                INSERT INTO delivery_result (parcel_id,event_id,kind,actual_point_id,point_name_snapshot,
+                    destination_snapshot,pickup_reference,pickup_code,completed_at)
+                VALUES (:parcel,:event,:kind,:point,:name,:address,:shelf,:code,:now)
+                """).param("parcel", parcel.id()).param("event", fact).param("kind", action.command)
+                .param("point", parcel.point()).param("name", receipt.name()).param("address", receipt.address())
+                .param("shelf", detail).param("code", issuedCode).param("now", now).update();
+        if (action == Action.PICKUP) {
+            custody.giveToRecipient(parcel.id(), parcel.point(), fact, receipt.condition(), now);
+            jdbc.sql("DELETE FROM parcel_authorization WHERE parcel_id=:parcel").param("parcel", parcel.id()).update();
         }
         var result = new Result(Long.toString(parcel.id()), waybill, parcel.point().toString(), action.command,
                 Long.toString(fact), BeijingTime.fromDatabase(now).toString(), issuedCode);
@@ -282,7 +249,7 @@ public class StationPickups {
     }
 
     public enum Action {
-        SHELVE(READY), PICKUP(PICKED_UP), REQUEST_HOME(HOME_REQUEST);
+        SHELVE(READY), PICKUP(PICKED_UP);
         private final String command;
         Action(String command) { this.command = command; }
     }
@@ -294,7 +261,7 @@ public class StationPickups {
     private record Authorization(String status, String kind, long network, long station, long item) {}
     private record Receipt(long event, String name, String address, String condition) {}
     public record InventoryItem(String parcelId, String waybillNo, String pickupPointId, String stage,
-                                String status, String shelf, String pickupCode, boolean homeRequested) {}
+                                String status, String pickupCode) {}
     public record Page(List<InventoryItem> items, int page, int pageSize, long total) {}
     public record Result(String parcelId, String waybillNo, String pickupPointId, String outcome, String factId,
                          String occurredAt, String pickupCode) {}

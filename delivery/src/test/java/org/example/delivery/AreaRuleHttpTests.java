@@ -58,6 +58,7 @@ class AreaRuleHttpTests {
         properties.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
     }
 
+    @Autowired org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping mappings;
     @Autowired ReadCache cache;
     @Autowired StringRedisTemplate redis;
     @Autowired DistributedLockService locks;
@@ -80,37 +81,13 @@ class AreaRuleHttpTests {
     }
 
     @Test
-    void nearestAndFenceUseNetworkScopedPickupPoints() throws Exception {
-        try (var dispatcher = new AuthHttpClient(port); var foreign = new AuthHttpClient(port)) {
-            long unit = expect(200, dispatcher.login("dispatcher-zhou", UPDATED)).path("unitId").asLong();
-            expect(200, foreign.login("dispatcher-other", UPDATED));
-            String area = areaId(dispatcher, 0);
-            long near = insertLocatedStation(unit, area, "GEO-NEAR", 114.3005);
-            long far = insertLocatedStation(unit, area, "GEO-FAR", 114.305);
-            String coordinates = "longitude=114.3&latitude=30.6";
-            String path = "/staff/pickup-points";
-            var nearest = expect(200, dispatcher.get(path + "/nearest?" + coordinates + "&radiusMeters=1000")).path("items");
-            assertEquals(Long.toString(near), nearest.get(0).path("pickupPointId").asText());
-            assertEquals(Long.toString(far), nearest.get(1).path("pickupPointId").asText());
-            assertTrue(nearest.get(0).path("distanceMeters").asDouble() < nearest.get(1).path("distanceMeters").asDouble());
-            assertTrue(expect(200, dispatcher.get(path + "/" + near + "/fence-check?" + coordinates)).path("inside").asBoolean());
-            assertEquals(false, expect(200, dispatcher.get(path + "/" + far + "/fence-check?" + coordinates)).path("inside").asBoolean());
-            expect(404, foreign.get(path + "/" + near + "/fence-check?" + coordinates));
-            String commandStats = REDIS.execInContainer("redis-cli", "INFO", "commandstats").getStdout();
-            assertTrue(commandStats.contains("cmdstat_geosearch:calls=1,"), commandStats);
-            assertTrue(commandStats.contains("cmdstat_geodist:calls=2,"), commandStats);
-            String nearestPath = path + "/nearest?" + coordinates + "&radiusMeters=1000";
-            var docker = org.testcontainers.DockerClientFactory.instance().client();
-            docker.pauseContainerCmd(REDIS.getContainerId()).exec();
-            try {
-                var degraded = expect(200, dispatcher.get(nearestPath)).path("items");
-                assertEquals(Long.toString(near), degraded.get(0).path("pickupPointId").asText());
-                assertEquals(nearest.get(0).path("distanceMeters").asDouble(),
-                        degraded.get(0).path("distanceMeters").asDouble(), 2);
-                expect(200, dispatcher.get(RULES));
-            } finally {
-                docker.unpauseContainerCmd(REDIS.getContainerId()).exec();
-            }
+    void obsoleteGeoRoutesAreUnmapped() throws Exception {
+        var paths = mappings.getHandlerMethods().keySet().stream().flatMap(info -> info.getPatternValues().stream());
+        assertTrue(paths.noneMatch(path -> path.startsWith("/api/v1/staff/pickup-points")));
+        try (var dispatcher = new AuthHttpClient(port)) {
+            expect(200, dispatcher.login("dispatcher-zhou", UPDATED));
+            assertNotEquals(200, dispatcher.get("/staff/pickup-points/nearest?longitude=114.3&latitude=30.6&radiusMeters=1000").statusCode());
+            assertNotEquals(200, dispatcher.get("/staff/pickup-points/1/fence-check?longitude=114.3&latitude=30.6").statusCode());
         }
     }
 
@@ -126,21 +103,6 @@ class AreaRuleHttpTests {
             assertTrue(ttl != null && ttl > 0 && ttl <= 12);
             assertTrue(redis.getExpire(key, TimeUnit.SECONDS) <= ttl);
         }
-    }
-
-    private long insertLocatedStation(long unit, String area, String code, double longitude) {
-        jdbc.sql("""
-                INSERT INTO org_unit (kind, code, name, timezone, parent_id)
-                VALUES ('PICKUP_STATION', :code, :code, 'Asia/Shanghai', :unit)
-                """).param("code", code).param("unit", unit).update();
-        var key = new org.springframework.jdbc.support.GeneratedKeyHolder();
-        jdbc.sql("""
-                INSERT INTO pickup_point (network_id, site_unit_id, area_id, kind, name, address, longitude, latitude)
-                VALUES (:unit, (SELECT id FROM org_unit WHERE code = :code), :area, 'PICKUP_STATION', :code, '合成地址',
-                        :longitude, 30.6)
-                """).param("unit", unit).param("area", area).param("code", code).param("longitude", longitude)
-                .update(key, "id");
-        return key.getKey().longValue();
     }
 
     @Test

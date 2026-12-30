@@ -8,8 +8,8 @@ const props = defineProps<{ stationId: string; leader: boolean }>()
 const emit = defineEmits<{ 'session-expired': [] }>()
 const { busy, error, status, write, run } = useStationActions(() => emit('session-expired'))
 const base = `${stationsPath}/${props.stationId}`
-type Inventory = { parcelId: string; waybillNo: string; shelf: string | null; status: 'RECEIVED' | 'READY'; homeRequested: boolean }
-type Action = 'shelvings' | 'pickup-confirmations' | 'home-delivery-requests'
+type Inventory = { parcelId: string; waybillNo: string; status: 'RECEIVED' | 'READY' }
+type Action = 'shelvings' | 'pickup-confirmations'
 const inventory = ref<Page<Inventory> | null>(null)
 const search = ref('')
 const phoneSearch = ref('')
@@ -19,12 +19,9 @@ const scanInput = ref<HTMLInputElement | null>(null)
 const action = ref<Action>('shelvings')
 const pickupCode = ref('')
 const manualVerified = ref(false)
-const shelf = ref('')
-const reason = ref('')
 const actionLabels = {
-  shelvings: '上架备货',
+  shelvings: '确认可取',
   'pickup-confirmations': '核销自取',
-  'home-delivery-requests': '改上门诉求',
 }
 function setAction(next: Action) {
   action.value = next
@@ -49,21 +46,17 @@ onMounted(() => refresh())
 async function submit() {
   let saved = false
   await run(async () => {
-    const data: { waybillNo: string; pickupCode?: string; manualVerified?: boolean; shelf?: string; reason?: string } = { waybillNo: waybill.value.trim() }
-    if (action.value === 'shelvings' && shelf.value.trim()) data.shelf = shelf.value.trim()
+    const data: { waybillNo: string; pickupCode?: string; manualVerified?: boolean } = { waybillNo: waybill.value.trim() }
     if (action.value === 'pickup-confirmations') {
       if (pickupCode.value.trim()) data.pickupCode = pickupCode.value.trim()
       else if (manualVerified.value) data.manualVerified = true
       else throw new Error('请填写取件码或确认已完成当面核验。')
     }
-    if (action.value === 'home-delivery-requests') data.reason = reason.value.trim()
     await write(`${base}/${action.value}`, data)
     saved = true
-    status.value = action.value === 'home-delivery-requests'
-      ? `${data.waybillNo} · 改上门诉求已登记，待网点跟进；当前自取保管与约定不变。`
-      : `${data.waybillNo} · ${actionLabels[action.value]}已登记。`
+    status.value = `${data.waybillNo} · ${actionLabels[action.value]}已登记。`
     manualVerified.value = false
-    waybill.value = reason.value = pickupCode.value = ''
+    waybill.value = pickupCode.value = ''
     await load(1)
   })
   await nextTick()
@@ -83,11 +76,11 @@ async function submit() {
         <fieldset class="transfer-row" :disabled="busy">
           <label>运单号 <input v-model="search" maxlength="64"></label>
           <label>手机尾号 <input v-model="phoneSearch" maxlength="11" inputmode="numeric" placeholder="收件人手机尾号"></label>
-          <label>备货状态
+          <label>取件状态
             <select v-model="filter">
               <option value="">全部</option>
-              <option value="RECEIVED">已实收待上架</option>
-              <option value="READY">已备好待取</option>
+              <option value="RECEIVED">已实收待确认</option>
+              <option value="READY">可取件</option>
             </select>
           </label>
           <button type="submit">查询库存</button>
@@ -97,9 +90,7 @@ async function submit() {
         <p>本站库存 {{ inventory.total }} 件</p>
         <ul class="transfer-list">
           <li v-for="item in inventory.items" :key="item.parcelId">
-            <code>{{ item.waybillNo }}</code> · {{ item.status === 'READY' ? '已备好待取' : '已实收待上架' }}
-            <template v-if="item.shelf"> · 货架 {{ item.shelf }}</template>
-            <span v-if="item.homeRequested" class="home-request-badge">改上门待跟进</span>
+            <code>{{ item.waybillNo }}</code> · {{ item.status === 'READY' ? '可取件' : '已实收待确认' }}
           </li>
         </ul>
         <div v-if="inventory.total > inventory.pageSize" class="transfer-row">
@@ -129,8 +120,6 @@ async function submit() {
           <label v-if="action === 'pickup-confirmations' && !pickupCode">
             <input v-model="manualVerified" type="checkbox" required>已当面核验运单和收件人手机号
           </label>
-          <label v-if="action === 'shelvings'">货架位置（选填） <input v-model="shelf" maxlength="128"></label>
-          <label v-if="action === 'home-delivery-requests'">收件人诉求 <input v-model="reason" maxlength="500" required></label>
           <button type="submit">{{ actionLabels[action] }}</button>
         </fieldset>
       </form>
@@ -157,8 +146,4 @@ button[type='submit'] { min-height: 46px; font-size: 15px; }
   background: var(--c-surface-2); color: var(--c-muted);
 }
 .action-tabs button.active { border-color: var(--c-brand); background: var(--c-brand-soft); color: var(--c-brand-strong); }
-.home-request-badge {
-  margin-inline-start: 6px; padding: 1px 8px; font-size: 12px; font-weight: 600;
-  color: #874009; background: #fff4db; border: 1px solid #f0d9a8; border-radius: 999px;
-}
 </style>

@@ -125,7 +125,8 @@ class WaybillLookup {
             p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK' AND p.holder_unit_id = :unit
             AND p.address_area_id IS NOT NULL AND p.assigned_worker_id IS NULL
             AND EXISTS (SELECT 1 FROM delivery_agreement ag WHERE ag.active_parcel_id=p.id AND ag.method='HOME')
-            AND NOT EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id=p.id AND x.status='OPEN')
+            AND NOT EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id=p.id AND x.status='OPEN'
+                AND x.kind <> 'HOME_DELIVERY_REQUESTED')
             """;
     private static final String HELD = """
             FROM parcel p WHERE p.network_id=:unit AND p.stage='OUT_FOR_DELIVERY' AND p.holder_kind='WORKER'
