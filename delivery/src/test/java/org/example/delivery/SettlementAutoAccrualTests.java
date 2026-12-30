@@ -2,7 +2,6 @@ package org.example.delivery;
 
 import java.time.LocalDateTime;
 
-import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.messaging.MqDedupStore;
 import org.example.delivery.messaging.OutboxEventService;
 import org.example.delivery.messaging.OutboxMessage;
@@ -36,7 +35,7 @@ class SettlementAutoAccrualTests {
     @Autowired PlatformTransactionManager transactions;
 
     @Test
-    void deliveryMessageAutomaticallyAccruesOnceAndManualRetryReusesIt() {
+    void deliveryMessageAutomaticallyAccruesOnceAndFactRetryReusesIt() {
         var now = BeijingTime.now();
         new TransactionTemplate(transactions).executeWithoutResult(status -> seed(now));
         long outboxId = jdbc.sql("SELECT id FROM outbox_event WHERE event_type='PARCEL_DELIVERED'")
@@ -64,9 +63,9 @@ class SettlementAutoAccrualTests {
                 WHERE account_id=1 AND source_event_id=1 AND operator_account_id IS NULL
                 """).query(Integer.class).single());
         assertEquals("IGNORED", jdbc.sql("SELECT status FROM settlement_reconcile_diff").query(String.class).single());
-        var dispatcher = new EmployeePrincipal(1, "NETWORK_DISPATCHER", 1, "Test", "Asia/Shanghai", 1, null, false, 0);
-        var manual = ledger.accrueDeliveryFee(dispatcher, "AUTO-001", null, "manual-after-auto");
-        assertEquals("1.50", manual.amount());
+        ledger.accrueDeliveredParcel(1, 1, "AUTO-001");
+        assertEquals("1.50", jdbc.sql("SELECT amount FROM settlement_ledger")
+                .query(java.math.BigDecimal.class).single().toPlainString());
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM settlement_ledger").query(Integer.class).single());
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM notify_record").query(Integer.class).single());
     }

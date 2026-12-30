@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.function.IntFunction;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -40,6 +41,9 @@ class SettlementServiceTests {
     @Autowired SettlementReconcileService reconcile;
     @Autowired SettlementReconcileJob job;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
+    @Autowired
+    @org.springframework.beans.factory.annotation.Qualifier("requestMappingHandlerMapping")
+    org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping mappings;
 
     @Test
     void concurrentAccrualReversalIsolationAndTPlusOne() throws Exception {
@@ -49,11 +53,13 @@ class SettlementServiceTests {
         var courier = principal(3, "NETWORK_COURIER", 1, 1L);
         new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status -> seed(yesterday));
 
-        var fees = concurrently(index -> ledger.accrueDeliveryFee(dispatcher, "00Ab", null, "s6-accrue-" + index));
-        assertEquals(1, fees.stream().map(SettlementLedgerService.Entry::id).distinct().count());
-        assertEquals("IDEMPOTENCY_KEY_REUSED", assertThrows(ApiProblems.Failure.class,
-                () -> ledger.accrueDeliveryFee(dispatcher, "00Ab", new BigDecimal("2.00"), "s6-accrue-0")).code());
-        var fee = fees.getFirst();
+        concurrently(index -> {
+            ledger.accrueDeliveredParcel(1, 1, "00Ab");
+            return true;
+        });
+        var fees = ledger.queryLedger(dispatcher, 1L, yesterday, yesterday, "00Ab", 1, 20);
+        assertEquals(1, fees.total());
+        var fee = fees.items().getFirst();
         assertEquals("1.50", fee.amount());
         assertEquals("CNY", fee.currency());
         assertEquals("1", fee.accountId());
@@ -61,7 +67,14 @@ class SettlementServiceTests {
         assertEquals(yesterday, fee.businessDate());
         assertEquals(1, count("SELECT COUNT(*) FROM settlement_ledger WHERE biz_type = 'DELIVERY_FEE'"));
 
-        var penalty = ledger.recordPenalty(dispatcher, "00Ab", 1, new BigDecimal("20"), "synthetic", "s6-penalty");
+        // A debit left by an older deployment, inserted only into this isolated test database.
+        jdbc.sql("""
+                INSERT INTO settlement_ledger (network_id, parcel_id, waybill_no, account_id, biz_type,
+                    amount, business_date, operator_account_id, remark, created_at)
+                VALUES (1, 1, '00Ab', 1, 'PENALTY_DEDUCTION', -20.00, :day, 1, 'legacy fixture', :now)
+                """).param("day", BeijingTime.now().toLocalDate()).param("now", BeijingTime.now()).update();
+        var penalty = ledger.queryLedger(dispatcher, 1L, null, null, "00Ab", 1, 20).items().stream()
+                .filter(entry -> entry.bizType().equals("PENALTY_DEDUCTION")).findFirst().orElseThrow();
         long penaltyId = Long.parseLong(penalty.id());
         var reversals = concurrently(index -> ledger.approveAppealReversal(dispatcher, penaltyId, "s6-appeal-" + index));
         assertEquals(1, reversals.stream().map(SettlementLedgerService.Entry::id).distinct().count());
@@ -72,11 +85,12 @@ class SettlementServiceTests {
         assertTrue(entries.items().contains(penalty));
         assertEquals("1.50", ledger.querySummary(dispatcher, 1L, yesterday, BeijingTime.now().toLocalDate()).netAmount());
 
-        assertThrows(ApiProblems.Failure.class, () -> ledger.recordPenalty(courier, "00Ab", 1, BigDecimal.ONE, null, "s6-penalty"));
         assertThrows(ApiProblems.Failure.class, () -> ledger.approveAppealReversal(courier, penaltyId, "s6-appeal"));
         assertThrows(ApiProblems.Failure.class, () -> ledger.queryLedger(courier, 2L, yesterday, yesterday, 1, 20));
         assertThrows(ApiProblems.Failure.class, () -> ledger.approveAppealReversal(otherNetwork, penaltyId, "s6-appeal"));
-        assertThrows(ApiProblems.Failure.class, () -> ledger.accrueDeliveryFee(otherNetwork, "00Ab", null, "s6-accrue"));
+        ledger.accrueDeliveredParcel(2, 1, "00Ab"); // Invalid event scope cannot create another ledger entry.
+        ledger.accrueDeliveredParcel(1, 2, "00Ab"); // Mismatched parcel ID cannot create another entry.
+        assertEquals(3, count("SELECT COUNT(*) FROM settlement_ledger"));
         assertEquals(0, reconcile.run(otherNetwork, yesterday, true).detected());
         assertEquals(1, ledger.queryLedger(courier, null, yesterday, yesterday, 1, 20).total());
 
@@ -95,7 +109,10 @@ class SettlementServiceTests {
         assertEquals("0.00", diff.actualAmount());
         assertEquals("1.50", diff.expectedAmount());
         assertEquals(1, count("SELECT COUNT(*) FROM settlement_ledger WHERE biz_type = 'RECONCILE_COMPENSATION'"));
-        assertEquals(diff.compensatedLedgerId(), ledger.accrueDeliveryFee(dispatcher, "00ab", null, "s6-after-compensation").id());
+        // The delayed automatically delivered event must not double-book a fee repaired by reconciliation.
+        ledger.accrueDeliveredParcel(1, 2, "00ab");
+        assertEquals(diff.compensatedLedgerId(),
+                ledger.queryLedger(dispatcher, 1L, yesterday, yesterday, "00ab", 1, 20).items().getFirst().id());
         assertEquals(4, count("SELECT COUNT(*) FROM settlement_ledger"));
         verifyReadApis(penalty, reversals.getFirst(), yesterday);
     }
@@ -110,6 +127,21 @@ class SettlementServiceTests {
             expect(200, otherSite.login("S6-2", PASSWORD));
             expect(200, courier.login("S6-3", PASSWORD));
             expect(200, operator.login("S6-4", PASSWORD));
+
+            // Verify both retired paths are absent from MVC and cannot write even with a dispatcher session.
+            assertTrue(mappings.getHandlerMethods().keySet().stream()
+                    .flatMap(mapping -> mapping.getPatternValues().stream())
+                    .noneMatch(path -> path.equals("/api/v1/staff/settlement/accrue")
+                            || path.equals("/api/v1/staff/settlement/penalties")));
+            int storedEntries = count("SELECT COUNT(*) FROM settlement_ledger");
+            var csrf = dispatcher.csrf();
+            var accrue = dispatcher.post(base + "accrue", Map.of("waybillNo", "00Ab", "amount", "99.00"),
+                    csrf, "retired-accrual");
+            var deduction = dispatcher.post(base + "penalties", Map.of("waybillNo", "00ab", "workerId", 1,
+                    "amount", "99.00"), csrf, "retired-penalty");
+            assertTrue(accrue.statusCode() >= 400 && accrue.statusCode() < 500, accrue.body());
+            assertTrue(deduction.statusCode() >= 400 && deduction.statusCode() < 500, deduction.body());
+            assertEquals(storedEntries, count("SELECT COUNT(*) FROM settlement_ledger"));
 
             var page = expect(200, dispatcher.get(base + "ledger?waybillNo=00Ab&workerId=1&pageSize=1"));
             assertEquals(3, page.path("total").asInt());

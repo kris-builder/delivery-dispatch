@@ -1,6 +1,5 @@
 package org.example.delivery.settlement;
 
-import java.math.BigDecimal;
 import java.time.LocalDate;
 
 import org.example.delivery.identity.EmployeePrincipal;
@@ -24,18 +23,6 @@ class SettlementController {
     SettlementController(SettlementLedgerService ledger, SettlementReconcileService reconcile) {
         this.ledger = ledger;
         this.reconcile = reconcile;
-    }
-
-    @PostMapping("/accrue")
-    SettlementLedgerService.Entry accrue(@AuthenticationPrincipal EmployeePrincipal employee, @RequestBody Accrual input,
-            @RequestHeader("Idempotency-Key") String key) {
-        return ledger.accrueDeliveryFee(employee, input.waybillNo(), input.amount(), key);
-    }
-
-    @PostMapping("/penalties")
-    SettlementLedgerService.Entry penalty(@AuthenticationPrincipal EmployeePrincipal employee, @RequestBody Penalty input,
-            @RequestHeader("Idempotency-Key") String key) {
-        return ledger.recordPenalty(employee, input.waybillNo(), input.workerId(), input.amount(), input.remark(), key);
     }
 
     @PostMapping("/appeals/{penaltyLedgerId}/approve")
@@ -73,7 +60,5 @@ class SettlementController {
         return reconcile.diffs(employee, businessDate, page, pageSize);
     }
 
-    record Accrual(String waybillNo, BigDecimal amount) {}
-    record Penalty(String waybillNo, long workerId, BigDecimal amount, String remark) {}
     record Reconcile(LocalDate businessDate, boolean autoCompensate, Boolean allowToday) {}
 }
