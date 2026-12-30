@@ -33,4 +33,4 @@
 
 - **架构演进边界（ADR-047）**：保留 `JdbcClient + Flyway` 与现有锁序演进；MQ 演示/离线默认 `LocalRocketMqTransport`（目标外部 RocketMQ）；定时对账当前为 Spring `@Scheduled` 默认关闭（目标外部 XXL-JOB 管理端）；签收凭证为本地卷存储（非对象存储）。
 - **外部联调未验证项**：真实硬件扫码枪、真实承运商签名密钥、外部 RocketMQ Broker 与 XXL-JOB 管理端。
-- **待确认 / 待补测**：① S10 司机兼岗演示账号收敛涉及共享夹具与大量测试，待单独确认；② ROADMAP 地址补分与发布并发、跨收件人越权与会话失效待整批 E2E 按需复跑；③ 本机留有未跟踪 `ai-agent-service/` 残骸、`logs/`、`.env.demo-*` 与历史 worktree/已合入分支，未随文档整理删除，需要时另行清理。
+- **待确认 / 待补测**：① S10 司机兼岗演示账号收敛涉及共享夹具与大量测试，待单独确认；② 地址补分与并发抢领、跨收件人越权与会话失效待整批 E2E 按需复跑。（注：本机旧 worktree 19 个、已合入分支 37 个、`ai-agent-service/` 与 `logs/` 已清理；仍留有少量 squash 合并或历史分支引用与本地 `.env.demo-*`。）
