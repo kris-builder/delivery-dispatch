@@ -51,7 +51,8 @@ public class CourierPickups {
               AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = p.id)
               AND NOT EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id = p.id
                               AND x.kind IN ('DELIVERY_PROBLEM','INTERCEPT_REFUND','REROUTE_REQUEST') AND x.status = 'OPEN')
-            """;
+            AND NOT EXISTS (SELECT 1 FROM transfer_item i WHERE i.active_parcel_id=p.id)
+            """+" AND NOT "+TransferAuthority.unresolvedLegacyCondition("p.id");
 
     static final String ELIGIBLE_PICKUPS = ELIGIBLE_PICKUP_BASE + " AND p.assigned_employee_id = :worker\n";
 
@@ -157,7 +158,10 @@ public class CourierPickups {
         }
 
         // 本人领件：只有现任负责人可领；待分配/他人件由调度先指派或改派。
-        if (!Objects.equals(parcel.assignedWorkerId(), workerId)) {
+        if (!Objects.equals(parcel.assignedWorkerId(), workerId)
+            || TransferAuthority.unresolvedLegacy(jdbc,parcel.id())
+            || jdbc.sql("SELECT EXISTS(SELECT 1 FROM transfer_item WHERE active_parcel_id=:parcel)")
+                  .param("parcel",parcel.id()).query(Boolean.class).single()) {
             throw notAuthorized();
         }
 

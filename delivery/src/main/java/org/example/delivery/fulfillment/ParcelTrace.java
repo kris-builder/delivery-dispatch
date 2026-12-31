@@ -24,7 +24,7 @@ class ParcelTrace {
             (e.actor_unit_id=:unit OR EXISTS (
                 SELECT 1 FROM org_unit station WHERE station.id=e.actor_unit_id
                     AND station.parent_id=:unit AND station.kind='PICKUP_STATION'
-            ))
+            )) AND e.occurred_at IS NOT NULL AND e.event_type<>'AUTHORIZATION_SNAPSHOT_MIGRATED'
             """;
 
     private final JdbcClient jdbc;

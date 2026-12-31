@@ -32,7 +32,7 @@ public class ContractedStations {
     void route(EmployeePrincipal actor, long parcel, long operation, LocalDateTime now) {
         if (jdbc.sql("SELECT id FROM transfer_item WHERE active_parcel_id=:parcel FOR UPDATE")
                 .param("parcel", parcel).query(Long.class).optional().isPresent()
-                || TransferAuthority.historicalHomeVeto(jdbc,parcel)) return;
+                || TransferAuthority.historicalHomeVeto(jdbc,parcel) || TransferAuthority.unresolvedLegacy(jdbc,parcel)) return;
         // 保留已登记的上门约定：包干片区也不自动分拨入驿站。
         if (jdbc.sql("SELECT preference_home_only FROM parcel WHERE id=:parcel")
                 .param("parcel", parcel).query(Boolean.class).optional().orElse(false)) return;

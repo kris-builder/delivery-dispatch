@@ -68,7 +68,8 @@ class TransferBatches {
                 throw conflict(parcels.get(parcel), "已分配配送员上门，请先核对原安排。");
             }
             if (jdbc.sql("SELECT id FROM transfer_item WHERE active_parcel_id = :id FOR UPDATE")
-                    .param("id", parcel).query(Long.class).optional().isPresent()) {
+                    .param("id", parcel).query(Long.class).optional().isPresent()
+                    || TransferAuthority.unresolvedLegacy(jdbc,parcel)) {
                 throw conflict(parcels.get(parcel), "已有驿站分拨授权，请先核对原安排。");
             }
         }
@@ -135,7 +136,7 @@ class TransferBatches {
                   AND p.assigned_employee_id IS NULL
                   AND NOT EXISTS (SELECT 1 FROM transfer_item i WHERE i.active_parcel_id=p.id)
                   AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id=p.id)
-                """).param("unit", employee.unitId()).param("station", station)
+                """+" AND NOT "+TransferAuthority.unresolvedLegacyCondition("p.id")).param("unit", employee.unitId()).param("station", station)
                 .param("waybill", waybill)
                 .query((row, index) -> new Candidate(row.getString("id"), row.getString("waybill_no"),
                         row.getString("version"))).optional().orElseThrow(TransferRoster::notFound);

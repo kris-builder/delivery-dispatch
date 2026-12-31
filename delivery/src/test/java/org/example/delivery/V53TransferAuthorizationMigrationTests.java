@@ -1,6 +1,7 @@
 package org.example.delivery;
 
 import java.util.List;
+import org.example.delivery.fulfillment.TransferAuthority;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,9 @@ class V53TransferAuthorizationMigrationTests {
         assertEquals(11,count(j,"SELECT COUNT(*) FROM transfer_item"));
         assertEquals(7,count(j,"SELECT COUNT(*) FROM transfer_item WHERE active_parcel_id IS NOT NULL"));
         assertEquals(2,count(j,"SELECT COUNT(*) FROM transfer_check"));
+        assertTrue(TransferAuthority.unresolvedLegacy(j,9));
+        assertFalse(TransferAuthority.unresolvedLegacy(j,8));
+        assertFalse(TransferAuthority.unresolvedLegacy(j,5));
         for(String q:List.of(
             "SELECT COUNT(*) FROM transfer_item WHERE id=1 AND authorization_status='ACTIVE' AND authorization_version=0 AND authorization_event_id=101 AND valid_until='2027-01-02 10:00:00.123456' AND earliest_pickup_date='2027-01-01'",
             "SELECT COUNT(*) FROM transfer_item WHERE id=2 AND authorization_status='USED' AND sent_event_id=202 AND received_event_id IS NULL AND returned_event_id IS NULL AND release_event_id IS NULL AND active_parcel_id=2",
@@ -65,10 +69,25 @@ class V53TransferAuthorizationMigrationTests {
             "UPDATE transfer_item SET target_station_id=20 WHERE id=3",
             "UPDATE transfer_item SET received_event_id=403 WHERE id=3",
             "UPDATE transfer_item SET ready_action_id=10404 WHERE id=3",
+            "UPDATE transfer_item SET ready_action_id=10605 WHERE id=6",
+            "UPDATE transfer_item SET pickup_action_id=10604 WHERE id=6",
+            "UPDATE transfer_item SET ready_action_kind='STATION_PICKED_UP',ready_action_id=10605 WHERE id=6",
             "UPDATE transfer_item SET authorization_status='REVOKED' WHERE id=2",
             "UPDATE parcel_event SET occurred_at=NULL WHERE id=201",
             "UPDATE parcel_event SET occurred_at='2027-01-01 09:00:00' WHERE legacy_source='PARCEL_AUTHORIZATION' AND legacy_pk=7"
         )) assertThrows(RuntimeException.class,()->j.sql(invalid).update(),invalid);
+        // Only independently evidenced subsequent physical receipt can clear the unmapped gate.
+        event(j,2000,9,"INBOUND_RECEIVED",12L,1,"JSON_OBJECT('batchId','500')");
+        j.sql("""
+                INSERT INTO inbound_batch(id,network_id,source_system,source_batch_no,source_fingerprint,imported_by,imported_at)
+                VALUES(500,1,'TEST','V53-later-receipt',UNHEX(REPEAT('cc',32)),11,NOW(6))
+                """).update();
+        j.sql("INSERT INTO inbound_expected(network_id,batch_id,parcel_id,imported_at) VALUES(1,500,9,NOW(6))").update();
+        j.sql("""
+                INSERT INTO inbound_receipt(network_id,batch_id,parcel_id,scan_event_id,received_by_employee_id,received_at)
+                VALUES(1,500,9,2000,12,NOW(6))
+                """).update();
+        assertFalse(TransferAuthority.unresolvedLegacy(j,9));
     }
 
     @ParameterizedTest
@@ -182,6 +201,7 @@ class V53TransferAuthorizationMigrationTests {
         authorization(j,801,8,8,10);
         event(j,802,8,"INTERCEPT_REFUND",null,1,"JSON_OBJECT('authorizationRevoked',CAST('true' AS JSON))");
         authorization(j,803,8,9,10);
+        authorization(j,901,9,10,10);
         authorization(j,1001,10,11,10); send(j,1002,10,11,false); receive(j,1003,10,11,10,false);
         action(j,1004,10,1003L,10,"STATION_PICKUP_READY","000124");
         authorization(j,1101,11,12,20); send(j,1102,11,12,false); receive(j,1103,11,12,20,false);

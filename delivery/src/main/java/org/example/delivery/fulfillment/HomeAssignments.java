@@ -40,7 +40,7 @@ public class HomeAssignments {
     void assignOnInbound(EmployeePrincipal employee, long batch, long parcel, long operation, LocalDateTime now) {
         boolean assigned = jdbc.sql("SELECT assigned_employee_id IS NOT NULL FROM parcel WHERE id = :parcel")
                 .param("parcel", parcel).query(Boolean.class).single();
-        if (assigned) {
+        if (assigned || TransferAuthority.unresolvedLegacy(jdbc,parcel)) {
             return;
         }
         var candidate = candidates.lockConfirmed(employee.unitId(), batch, parcel);

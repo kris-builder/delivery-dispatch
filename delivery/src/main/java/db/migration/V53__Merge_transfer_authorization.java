@@ -33,11 +33,11 @@ public class V53__Merge_transfer_authorization extends BaseJavaMigration {
                     ('network_id','target_station_id','authorization_event_id','authorization_status',
                      'authorization_version','valid_until','earliest_pickup_date','release_event_id',
                      'ready_action_id','pickup_action_id','ready_code','code_expires_at','active_parcel_id',
-                     'active_code','legacy_auth_snapshot_id'))))
+                     'active_code','legacy_auth_snapshot_id','action_row_kind','ready_action_kind','pickup_action_kind'))))
           OR EXISTS (SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND
                  ((table_name='transfer_batch' AND index_name IN ('uq_transfer_batch_network_id','uq_transfer_batch_network_target'))
                   OR (table_name='parcel_event' AND index_name='uq_event_transfer_item_identity')
-                  OR (table_name='delivery_action' AND index_name='uq_action_parcel_station_id')
+                  OR (table_name='delivery_action' AND index_name='uq_action_parcel_station_type')
                   OR (table_name='transfer_item' AND index_name IN ('uq_transfer_item_network_id',
                     'uq_transfer_item_batch_id','uq_transfer_item_network_batch_id','uq_transfer_item_active_parcel',
                     'uq_transfer_item_active_code','ix_transfer_item_station_status','ix_transfer_item_parcel_status'))))
@@ -299,7 +299,7 @@ public class V53__Merge_transfer_authorization extends BaseJavaMigration {
           ADD CONSTRAINT fk_transfer_batch_network_station FOREIGN KEY(network_id,target_unit_id)
               REFERENCES org_unit(parent_id,id)
         """,
-        "ALTER TABLE delivery_action ADD CONSTRAINT uq_action_parcel_station_id UNIQUE(parcel_id,id,actual_station_id)",
+        "ALTER TABLE delivery_action ADD CONSTRAINT uq_action_parcel_station_type UNIQUE(parcel_id,id,actual_station_id,row_kind,action_kind)",
         """
         ALTER TABLE transfer_item MODIFY COLUMN network_id BIGINT NOT NULL,
             MODIFY COLUMN target_station_id BIGINT NOT NULL, MODIFY COLUMN authorization_status VARCHAR(32) NOT NULL,
@@ -308,6 +308,9 @@ public class V53__Merge_transfer_authorization extends BaseJavaMigration {
             ADD COLUMN active_code VARCHAR(16) GENERATED ALWAYS AS
                 (CASE WHEN authorization_status='USED' AND received_event_id IS NOT NULL AND ready_action_id IS NOT NULL
                        AND returned_event_id IS NULL AND pickup_action_id IS NULL THEN ready_code ELSE NULL END) STORED,
+            ADD COLUMN action_row_kind VARCHAR(8) NOT NULL DEFAULT 'RESULT',
+            ADD COLUMN ready_action_kind VARCHAR(32) NOT NULL DEFAULT 'STATION_PICKUP_READY',
+            ADD COLUMN pickup_action_kind VARCHAR(32) NOT NULL DEFAULT 'STATION_PICKED_UP',
             ADD CONSTRAINT uq_transfer_item_network_id UNIQUE(network_id,id),
             ADD CONSTRAINT uq_transfer_item_batch_id UNIQUE(batch_id,id),
             ADD CONSTRAINT uq_transfer_item_network_batch_id UNIQUE(network_id,batch_id,id),
@@ -324,8 +327,12 @@ public class V53__Merge_transfer_authorization extends BaseJavaMigration {
             ADD CONSTRAINT fk_transfer_item_returned_parcel_event FOREIGN KEY(parcel_id,returned_event_id,id) REFERENCES parcel_event(parcel_id,id,transfer_item_id),
             ADD CONSTRAINT fk_transfer_item_release_event FOREIGN KEY(parcel_id,release_event_id,id) REFERENCES parcel_event(parcel_id,id,transfer_item_id),
             ADD CONSTRAINT fk_transfer_item_auth_snapshot FOREIGN KEY(parcel_id,legacy_auth_snapshot_id,id) REFERENCES parcel_event(parcel_id,id,transfer_item_id),
-            ADD CONSTRAINT fk_transfer_item_ready_action FOREIGN KEY(parcel_id,ready_action_id,target_station_id) REFERENCES delivery_action(parcel_id,id,actual_station_id),
-            ADD CONSTRAINT fk_transfer_item_pickup_action FOREIGN KEY(parcel_id,pickup_action_id,target_station_id) REFERENCES delivery_action(parcel_id,id,actual_station_id),
+            ADD CONSTRAINT fk_transfer_item_ready_action FOREIGN KEY(parcel_id,ready_action_id,target_station_id,action_row_kind,ready_action_kind)
+                REFERENCES delivery_action(parcel_id,id,actual_station_id,row_kind,action_kind),
+            ADD CONSTRAINT fk_transfer_item_pickup_action FOREIGN KEY(parcel_id,pickup_action_id,target_station_id,action_row_kind,pickup_action_kind)
+                REFERENCES delivery_action(parcel_id,id,actual_station_id,row_kind,action_kind),
+            ADD CONSTRAINT ck_transfer_item_action_roles CHECK (action_row_kind='RESULT'
+                AND ready_action_kind='STATION_PICKUP_READY' AND pickup_action_kind='STATION_PICKED_UP'),
             ADD CONSTRAINT ck_transfer_item_authorization CHECK (
               authorization_status IN ('ACTIVE','USED','REVOKED','RELEASED','LEGACY_UNMAPPED')
               AND (authorization_version IS NULL OR authorization_version>=0)

@@ -38,7 +38,7 @@ function Invoke-ShowcaseSeed {
            COALESCE((SELECT w.employee_no FROM employee w WHERE w.id = p.assigned_employee_id), '-'),
            COALESCE((SELECT IF(a.status = 'ACTIVE', 'ACTIVE', 'INACTIVE')
                      FROM parcel_authorization a WHERE a.parcel_id = p.id AND a.kind = 'STATION_TRANSFER'), '-'),
-           COALESCE((SELECT GROUP_CONCAT(e.event_type ORDER BY e.id) FROM parcel_event e WHERE e.parcel_id = p.id AND e.task_revision IS NULL), '-'),
+           COALESCE((SELECT GROUP_CONCAT(e.event_type ORDER BY e.id) FROM parcel_event e WHERE e.parcel_id = p.id AND e.task_revision IS NULL AND e.occurred_at IS NOT NULL AND e.event_type<>'AUTHORIZATION_SNAPSHOT_MIGRATED'), '-'),
            EXISTS (SELECT 1 FROM delivery_action r WHERE r.parcel_id = p.id
                    AND r.row_kind='RESULT' AND r.action_kind='DELIVERED_TO_RECIPIENT'
                     AND r.legacy_proof_ref = '/demo-proof/signoff-sample')

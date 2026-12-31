@@ -128,7 +128,7 @@ class HomePickupReassignments {
             boolean stationTransfer = jdbc.sql("""
                     SELECT EXISTS (SELECT 1 FROM transfer_item WHERE active_parcel_id = :parcel)
                     """).param("parcel", parcelId).query(Boolean.class).single();
-            if (stationTransfer) {
+            if (stationTransfer || TransferAuthority.unresolvedLegacy(jdbc,parcelId)) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_IN_STATION_TRANSFER",
                         "该运单已安排驿站分拨，不可改派上门配送员。"));
                 continue;

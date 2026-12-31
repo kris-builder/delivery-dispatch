@@ -10,6 +10,9 @@ public final class TransferAuthority {
 
     public static long publish(JdbcClient jdbc,long network,long batch,long station,long parcel,
                                long actor,long operation,LocalDateTime now,String traceId) {
+        if (unresolvedLegacy(jdbc,parcel)) {
+            throw new IllegalStateException("Unverified historical transfer must be reconciled before publication");
+        }
         // The old per-parcel counter continued through revoke/republication. Historical items without
         // a verified version are not invented; a surviving HOME snapshot can supply the original counter.
         long version=jdbc.sql("""
@@ -44,6 +47,34 @@ public final class TransferAuthority {
                   AND authorization_status='ACTIVE' AND authorization_event_id IS NULL
                 """).param("event",eventKey.getKey().longValue()).param("item",item).update());
         return item;
+    }
+
+    // Only an actual later accepted inbound receipt, or a later proven transfer release, can
+    // clear an uncertain historical item. With no comparable original event there is no safe
+    // chronology; keep the gate closed rather than treating a current stage as proof.
+    public static String unresolvedLegacyCondition(String parcelExpression) {
+        if (!":parcel".equals(parcelExpression) && !"p.id".equals(parcelExpression)) {
+            throw new IllegalArgumentException("Unsupported trusted parcel expression");
+        }
+        String boundary="""
+                GREATEST(COALESCE(old.authorization_event_id,0),COALESCE(old.sent_event_id,0),
+                         COALESCE(old.received_event_id,0),COALESCE(old.returned_event_id,0))
+                """;
+        return """
+                EXISTS (SELECT 1 FROM transfer_item old
+                  WHERE old.parcel_id=%s AND old.authorization_status='LEGACY_UNMAPPED'
+                    AND (%s=0 OR (
+                      NOT EXISTS(SELECT 1 FROM inbound_receipt r WHERE r.active_parcel_id=old.parcel_id
+                                   AND r.scan_event_id>%s)
+                      AND NOT EXISTS(SELECT 1 FROM transfer_item resolved
+                        WHERE resolved.parcel_id=old.parcel_id AND resolved.authorization_status='RELEASED'
+                          AND resolved.sent_event_id>%s AND resolved.release_event_id>resolved.sent_event_id))))
+                """.formatted(parcelExpression,boundary,boundary,boundary);
+    }
+
+    public static boolean unresolvedLegacy(JdbcClient jdbc,long parcel) {
+        return jdbc.sql("SELECT "+unresolvedLegacyCondition(":parcel"))
+                .param("parcel",parcel).query(Boolean.class).single();
     }
 
     // V52 HOME_USED suppressed automatic routing, not manual station publishing or home pickup authorization.
