@@ -8,6 +8,8 @@
 
 前置条件：PowerShell 7.4+、Docker Compose（支持 `up --wait`）。以下命令使用独立 Compose 项目与空业务数据启动**现场模式（`-SetupOnly`）**，仅初始化合成账号、网点、片区负责人与地址规则，**不预置历史履约结果**。
 
+**已有数据库升级前提（非在线滚动升级）：** 已有数据库若需执行 V43–V54 中任何尚未应用的迁移，必须安排停机窗口，先停止所有旧应用实例、后台写入、消息消费/Relay 与对账任务，确认没有写流量，并取得经过隔离恢复验证的完整数据库备份，再由单一迁移进程执行并核验 V54 成功及 23 张活动表。V44、V46–V54 为 Java 迁移；MySQL DDL 自动提交，迁移可能部分成功，不能靠 Git 或事务整体回滚。失败立即保持停写并按经验证的备份及恢复方案处理，不盲目 `flyway repair` 或手工标记成功；迁移核验完成后才启动新版本。全新隔离演示库可正常启动，不涉及既有库升级。详见 [数据库迁移保护](docs/DATABASE.md)。
+
 ```powershell
 pwsh -File scripts/demo.ps1 -SetupOnly -ProjectName delivery-interview-live -EnvFile .env.demo-live -WebPort 5579
 ```
@@ -50,7 +52,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-  Browser["Vue 3 前端（Nginx 反向代理 /api/v1）"] --> Java["Spring Boot 4 / Java 21 单体核心（JdbcClient + Flyway V1-V42）"]
+  Browser["Vue 3 前端（Nginx 反向代理 /api/v1）"] --> Java["Spring Boot 4 / Java 21 单体核心（JdbcClient + Flyway V1–V54）"]
   Java --> MySQL["MySQL 8.4（履约状态 / operation_receipt / outbox_event / settlement_ledger）"]
   Java --> Redis["Redis 7（只读缓存 / 取件码 Lua 防爆破 / Redisson 锁）"]
   Java --> ProofFS["服务端本地私有目录 DELIVERY_PROOF_ROOT（Docker 卷 proof-demo-data，非对象存储）"]
