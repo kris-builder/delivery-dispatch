@@ -71,8 +71,8 @@ erDiagram
 | `org_unit` · station | `id`, `kind`, `parent_id?`, `code`, `name`, `timezone`, `business_phone?`, `active` | `UQ(code)`；网点无上级，驿站挂派件网点。 |
 | `delivery_area` · station | `id`, `network_id`, `code`, `name`, `active` | `UQ(network_id, code)`、`UQ(network_id, id)`（V29）。 |
 | `area_rule` · station | `id`, `network_id`, `street`, `community`, `area_id`, `active`, `updated_by` | `UQ(network_id, street, community)`；街道+小区/楼栋精确匹配有效片区；只忽略空白，保留期、栋。 |
-| `worker_profile` · station | `id`, `unit_id`, `worker_no`, `kind`, `display_name`, `business_phone?`, `active` | `UQ(unit_id, worker_no)`；转运司机档案仅历史引用（V38）。 |
-| `area_duty` · station | `area_id`, `worker_id`, `updated_by`, `updated_at` | `PK(area_id)`；片区常规负责人。 |
+| `worker_profile` · station | `id`, `unit_id`, `worker_no`, `kind`, `display_name`, `active` | `UQ(unit_id, worker_no)`；转运司机档案仅历史引用（V38）。 |
+| `area_duty` · station | `area_id`, `worker_id`, `updated_at` | `PK(area_id)`；片区常规负责人。 |
 | `courier_leave` · station | `id`, `unit_id`, `worker_id`, `start_date`, `end_date`, `reason?`, `status`, `created_by`, `created_at`, `version` | **V39**：请假 ACTIVE/CANCELLED；`start_date <= end_date`；当天不参与新件自动分配。 |
 | `area_substitute` · station | `id`, `unit_id`, `area_id`, `service_date`, `worker_id`, `created_by`, `created_at` | **V39**：`UQ(area_id, service_date)`；当日生效负责人=替班人(在岗)→固定负责人(在岗)→待分配。 |
 | `pickup_point` · station | `id`, `network_id`, `site_unit_id?`, `area_id`, `kind`, `name`, `address`, `business_phone?`, `active`, `longitude?`, `latitude?`, `fence_radius_meters?` | **V19/V24**：含历史经纬度范围与围栏半径 `CHECK`；V24 迁移及坐标保留，GEO 最近/围栏 API 已退役。 |
@@ -83,8 +83,8 @@ erDiagram
 | 表 · 写入模块 | 关键字段 | 核心约束与说明 |
 | --- | --- | --- |
 | `parcel` · fulfillment | `id`, `network_id`, `waybill_no`, `brand_code?`, `grid_code?`, `recipient_name?`, `recipient_phone?`, `street?`, `community?`, `address?`, `address_area_id?`, `address_area_name?`, `pending_area_reason?`, `preference_home_only`, `stage`, `holder_kind?`, `holder_unit_id?`, `holder_worker_id?`, `holder_point_id?`, `assigned_worker_id?`, `assigned_event_id?`, `pickup_event_id?`, `version`, `created_at`, `updated_at` | `UQ(network_id, waybill_no)`；V37 删除时间窗/放门口/联系偏好三列，仅保留 `preference_home_only`；V40 新增直记负责人与本次指派/领取事件列（签收/回库清空 `pickup_event_id`）；`brand_code` 只标识来源，`grid_code` 仅历史保留，不参与分区；旧请求指纹仍可核验。 |
-| `inbound_batch` · fulfillment | `id`, `network_id`, `source_system`, `source_batch_no`, `source_fingerprint`, `imported_by`, `imported_at`, `reconciled_at?`, `reconciled_by?`, `version` | `UQ(network_id, source_system, source_batch_no)`。 |
-| `inbound_expected` · fulfillment | `batch_id`, `parcel_id`, `recipient_name?`, `recipient_phone?`, `street?`, `community?`, `address?`, `source_line_no?`, `imported_at` | `PK(batch_id, parcel_id)`；预报不代表实收。 |
+| `inbound_batch` · fulfillment | `id`, `network_id`, `source_system`, `source_batch_no`, `source_fingerprint`, `imported_by`, `imported_at` | `UQ(network_id, source_system, source_batch_no)`。 |
+| `inbound_expected` · fulfillment | `batch_id`, `parcel_id`, `recipient_name?`, `recipient_phone?`, `street?`, `community?`, `address?`, `imported_at` | `PK(batch_id, parcel_id)`；预报不代表实收。 |
 | `inbound_receipt` · fulfillment | `id`, `batch_id`, `parcel_id`, `scan_event_id`, `received_by`, `received_at`, `matched_area_id?`, `void_event_id?`, `voided_at?`, `active_parcel_id?` | 生成列 `active_parcel_id` 唯一约束未作废实收。 |
 | `inbound_quarantine` · fulfillment | `id`, `batch_id`, `parcel_id?`, `receipt_id?`, `waybill_no?`, `temporary_no?`, `kind`, `status`, `note`, `evidence_ref?`, `reported_by`, `reported_at`, `operation_receipt_id`, `active_parcel_id?` | `UQ(active_parcel_id)`、`UQ(temporary_no)`、`UQ(operation_receipt_id)`。 |
 | `inbound_quarantine_review` · fulfillment | `quarantine_id`, `operation_receipt_id`, `status`, `parcel_id?`, `receipt_id?`, `target_batch_id?`, `waybill_no?`, `evidence`, `verified_at`, `reviewed_at`, `reviewed_by` | `PK(quarantine_id)`、`UQ(operation_receipt_id)`。 |
@@ -96,7 +96,7 @@ erDiagram
 | 表 · 写入模块 | 关键字段 | 核心约束与说明 |
 | --- | --- | --- |
 | `parcel_authorization` · fulfillment | `parcel_id`, `kind`, `status`, `unit_id`, `authorized_worker_id?`, `target_unit_id?`, `shift_id?`, `release_id?`, `transfer_item_id?`, `valid_until?`, `earliest_pickup_date?`, `version` | `PK(parcel_id)`；**V41 起仅用于 `STATION_TRANSFER` 驿站分拨**（`authorized_worker_id` 为空）。上门链不再使用本表；历史 `HOME_PICKUP` 与 `shift_id`/`release_id` 仅只读保留。 |
-| `parcel_event` · fulfillment | `id`, `parcel_id`, `event_type`, `actor_employee_id?`, `actor_unit_id?`, `operation_receipt_id?`, `device_ref?`, `trace_id?`, `occurred_at`, `details JSON` | 只追加。`V27` 增加 `trace_id` 及索引 `ix_parcel_event_trace_id`。 |
+| `parcel_event` · fulfillment | `id`, `parcel_id`, `event_type`, `actor_employee_id?`, `actor_unit_id?`, `operation_receipt_id?`, `trace_id?`, `occurred_at`, `details JSON` | 只追加。`V27` 增加 `trace_id` 及索引 `ix_parcel_event_trace_id`。 |
 | `custody_handover` · fulfillment | `event_id`, `from_kind`, `from_unit_id?`, `from_worker_id?`, `from_point_id?`, `to_kind`, `to_unit_id?`, `to_worker_id?`, `to_point_id?`, `condition_code?` | `PK(event_id)`；记录实物保管转移双方。 |
 | `operation_receipt` · 各写入模块 | `id`, `actor_type`, `actor_id`, `command`, `operation_key`, `request_hash`, `result JSON`, `committed_at` | `UQ(actor_type, actor_id, command, operation_key)`；幂等占位与重放。 |
 
