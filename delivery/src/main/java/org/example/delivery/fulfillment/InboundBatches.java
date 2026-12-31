@@ -135,14 +135,12 @@ class InboundBatches {
                 .query((row, index) -> new ReceiptCounts(row.getLong("received_count"), row.getLong("assigned_count"),
                         row.getLong("pending_count"), row.getLong("sort_credit_count")))
                 .single();
-        var quarantines = jdbc.sql("""
-                SELECT * FROM inbound_quarantine WHERE batch_id = :batch ORDER BY id DESC
-                """).param("batch", batchId).query(InboundQuarantines.MAPPER).list();
-        var reviews = jdbc.sql("""
-                SELECT r.*, q.temporary_no FROM inbound_quarantine_review r
-                JOIN inbound_quarantine q ON q.id = r.quarantine_id
-                WHERE q.batch_id = :batch ORDER BY q.id DESC
-                """).param("batch", batchId).query(InboundQuarantineReviews.MAPPER).list();
+        var quarantines = jdbc.sql(InboundQuarantines.REPORT_ROWS + """
+                AND c.network_id=:unit AND c.inbound_batch_id=:batch ORDER BY c.quarantine_id DESC
+                """).param("unit",employee.unitId()).param("batch",batchId).query(InboundQuarantines.MAPPER).list();
+        var reviews = jdbc.sql(InboundQuarantineReviews.REVIEW_ROWS + """
+                AND c.network_id=:unit AND c.inbound_batch_id=:batch ORDER BY c.quarantine_id DESC
+                """).param("unit",employee.unitId()).param("batch",batchId).query(InboundQuarantineReviews.MAPPER).list();
         return new BatchDetail(Long.toString(batchId), source, lines.size(), counts.received(), counts.assigned(),
                 counts.pending(), counts.sortCredits(), lines, quarantines, reviews);
     }
