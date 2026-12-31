@@ -193,6 +193,33 @@ class AreaFixedOwnerHttpTests {
             assertEquals(changed,expect(200,dispatcher.post(path(west),Map.of(
                     "workerId",Long.toString(chen),"expectedVersion",changeVersion),dispatcher.csrf(),"fixed-noop")));
 
+            // A delayed retry of a prior successful operation returns its original receipt, without reverting the later owner.
+            var later = expect(200,dispatcher.post(path(west),Map.of("workerId",Long.toString(liu),
+                    "expectedVersion",changeVersion),dispatcher.csrf(),"fixed-later"));
+            String afterLaterGeneration = cache.scope("areas:" + network);
+            assertEquals(changed,expect(200,dispatcher.post(path(west),body,dispatcher.csrf(),"fixed-concurrent")));
+            assertEquals(later,expect(200,dispatcher.get(path(west))));
+            assertEquals(liu,id("SELECT worker_id FROM area_duty WHERE area_id="+west));
+            assertEquals(afterLaterGeneration,cache.scope("areas:" + network));
+
+            // Two distinct requests from the same non-null version, both genuinely changing it.
+            long third = addProfile("fixed-third", true);
+            addCourier(third,"fixed-third-acc","ACTIVE");
+            String sharedVersion = later.path("version").asText();
+            var competing = new CountDownLatch(1);
+            try (var pool = Executors.newFixedThreadPool(2)) {
+                var a = pool.submit(() -> { competing.await(); return dispatcher.post(path(west),Map.of(
+                        "workerId",Long.toString(chen),"expectedVersion",sharedVersion),csrfA,"fixed-rival-chen"); });
+                var b = pool.submit(() -> { competing.await(); return second.post(path(west),Map.of(
+                        "workerId",Long.toString(third),"expectedVersion",sharedVersion),csrfB,"fixed-rival-third"); });
+                competing.countDown();
+                var ra = a.get(20,TimeUnit.SECONDS);
+                var rb = b.get(20,TimeUnit.SECONDS);
+                assertEquals(List.of(200,409), java.util.stream.Stream.of(ra.statusCode(),rb.statusCode()).sorted().toList());
+                assertEquals("FIXED_OWNER_VERSION_CONFLICT",expect(409,ra.statusCode()==409?ra:rb).path("code").asText());
+                assertEquals(ra.statusCode()==200?chen:third,id("SELECT worker_id FROM area_duty WHERE area_id="+west));
+            }
+
             jdbc.sql("INSERT INTO delivery_area(network_id,code,name) VALUES (:n,'OWNER-UNSET','未配置片区')")
                     .param("n",network).update();
             long unset = id("SELECT id FROM delivery_area WHERE code='OWNER-UNSET'");
