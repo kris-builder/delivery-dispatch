@@ -24,3 +24,8 @@
 - **Changed Files**：V46 Java 迁移；AreaFixedOwners、CourierAttendance、StationQueries、WaybillLookup、DemoEmployeeData 与对应资源；固定负责人 HTTP/合成数据库迁移、历史版本 fixtures。
 - **Tests / Test Results**：JDK 21/Maven 3.10.1 离线编译 104 主源与 69 测试源；14 个非容器测试类 36/36，通过，其中新增 4 条保护/次序测试。源码 diff 检查与活跃 SQL 旧表引用审查通过。
 - **Unverified Items / Blockers**：V46 MySQL 8.4 空库 32 活动表、V45 带数据原时点升级、重复 migrate、历史跨网点/非配送员、目标部分已存在且非空、FK/CHECK、真实 HTTP/Redis 并发、演示重 seed 保全，均待隔离 CI。未启动真实数据库、MySQL 或 Docker，未推送、未变更 main。
+
+## 集成后隔离真库抽验（2026-12-31 15:56 北京）
+
+- 集成基准 f57a8087d1e763601607050b480a802eb7f20003；用户明确允许临时使用 Docker 后，单 JVM 串行共享 MySQL 8.4.13 Testcontainers。`V46FixedOwnerMergeMigrationTests` 5/5、`V47StationConsolidationMigrationTests` 7/7，均零失败/错误/跳过。包含空库、合成历史升级、失败前隔离数据保全。未改用户数据库。
+- Docker 仅单个 MySQL 和清理辅助容器；测试结束核对本次精确 ID 并关闭，未关闭其他服务。完整 Redis/固定负责人 HTTP 并发仍待后续综合验证。
