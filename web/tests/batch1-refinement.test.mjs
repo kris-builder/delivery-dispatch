@@ -91,6 +91,55 @@ test('1.1 在岗时间：按当前北京时间初始化并处理跨日，支持�
   assert.ok(requested.some(p => decodeURIComponent(p).includes('date=2026-11-25')))
 })
 
+test('固定负责人编辑只对调度开放，读取当前版本并按相同操作键重试', async () => {
+  const area = { id: '9', code: 'EAST', name: '东片区', regularWorker: { id: '10', displayName: '小陈' } }
+  const requested = []
+  const writes = []
+  const deps = {
+    vue: { ...vue, onMounted: () => {}, onBeforeUnmount: () => {} },
+    './api': {
+      ApiError: api.ApiError,
+      requestJson: async path => {
+        requested.push(path)
+        if (path === '/staff/areas/9/fixed-owner') return { areaId: '9', workerId: '10', version: 'v1' }
+        if (path === '/staff/shift-couriers?page=1&pageSize=100') return { items: [{ id: '10', displayName: '小陈' }], page: 1, pageSize: 100, total: 101 }
+        if (path === '/staff/shift-couriers?page=2&pageSize=100') return { items: [{ id: '11', displayName: '小刘' }], page: 2, pageSize: 100, total: 101 }
+        if (path === '/staff/areas?page=1') return { items: [{ ...area, regularWorker: { id: '11', displayName: '小刘' } }], page: 1, pageSize: 20, total: 1 }
+        assert.fail(path)
+      },
+      postJson: async (path, body, options) => {
+        writes.push({ path, body, key: options.operationKey })
+        if (writes.length === 1) throw new api.ApiError('暂时失败', 500, null)
+        return { areaId: '9', workerId: '11', version: 'v2' }
+      },
+    },
+    './StationSchedulingPanel.vue': { default: {} },
+  }
+  const operator = setupPanel('StationQueryPanel.vue', deps, { dispatcher: false })
+  await operator.editOwner(area)
+  await operator.saveOwner()
+  assert.equal(requested.length, 0)
+  assert.equal(writes.length, 0)
+  const dispatcher = setupPanel('StationQueryPanel.vue', deps, { dispatcher: true })
+  await dispatcher.editOwner(area)
+  assert.equal(dispatcher.proposedWorker.value, '10')
+  assert.equal(dispatcher.ownerChoices.value.length, 2)
+  assert.ok(requested.includes('/staff/shift-couriers?page=2&pageSize=100'))
+  dispatcher.proposedWorker.value = '11'
+  await dispatcher.saveOwner()
+  assert.equal(dispatcher.ownerError.value, '暂时失败')
+  await dispatcher.saveOwner()
+  assert.equal(writes.length, 2)
+  assert.equal(writes[0].path, '/staff/areas/9/fixed-owner')
+  assert.deepEqual(writes[0].body, { workerId: '11', expectedVersion: 'v1' })
+  assert.ok(writes[0].key)
+  assert.deepEqual(writes[0], writes[1])
+  assert.equal(dispatcher.editing.value, null)
+  assert.equal(dispatcher.areas.value.items[0].regularWorker.id, '11')
+  assert.match(dispatcher.ownerStatus.value, /仅影响后续新自动分配件/)
+  assert.match(templateOf('StationQueryPanel.vue'), /v-if="dispatcher && editing"/)
+})
+
 test('1.1 扫码入口：普通模式隐藏模拟扫码，演示模式可用且去掉投屏提示', () => {
   const appSource = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(appSource, /投屏演示就绪/)

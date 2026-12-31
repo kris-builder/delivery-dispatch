@@ -98,6 +98,8 @@ const showOutcome = computed(() => props.parcel.displayState === 'DELIVERED')
       <dd class="next-action-text">{{ nextActionHint }}</dd>
       <dt>片区</dt>
       <dd>{{ parcel.area?.name ?? '待分区' }}</dd>
+      <dt>负责人</dt>
+      <dd>{{ parcel.assignee?.workerName || '未分配' }}<template v-if="parcel.assignee?.onLeave">（请假）</template></dd>
       <dt>收件人</dt>
       <dd>{{ parcel.recipientName || '—' }}<template v-if="parcel.maskedPhone"> {{ parcel.maskedPhone }}</template></dd>
       <dt>收件地址</dt>

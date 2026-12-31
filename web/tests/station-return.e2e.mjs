@@ -165,13 +165,13 @@ async function scanReturn(tab, waybill) {
 
 // 派费流水独立视图：核验指定运单无派费流水（问题回库不结算）后返回调度概览。
 async function assertNoLedger(tab, waybill) {
-  await tab.locator('details').filter({ hasText: '更多业务' }).first().evaluate(el => { el.open = true })
-  await button(tab, '派费结算').click()
+  const consoleNav = tab.getByRole('navigation', { name: '控制台模块导航', exact: true })
+  await button(consoleNav, '派费结算').click()
   const settle = tab.getByRole('region', { name: '派费流水与对账' })
   await field(settle, '运单号').fill(waybill)
   await button(settle, '查询流水').click()
   await settle.getByText('筛选范围内暂无派费流水。', { exact: true }).waitFor()
-  await button(tab, '调度概览').click()
+  await button(consoleNav, '调度概览').click()
 }
 
 try {

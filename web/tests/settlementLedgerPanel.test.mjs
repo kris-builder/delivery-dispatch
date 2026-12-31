@@ -47,7 +47,11 @@ test('台账筛选和分页使用真实查询契约，原流水 ID 和金额保�
   await render()
   assert.match(view.text(), /申诉冲正 · 21 笔/)
   assert.match(view.text(), /9999999999\.99 CNY/)
-  assert.match(view.text(), /90071992547409939007199254740992/)
+  const audit = view.all('details').find(node => node.props.class === 'audit-record')
+  assert.ok(audit, '核对记录必须保留在可展开详情内')
+  assert.notEqual(audit.props.open, true, '默认折叠技术编号')
+  assert.equal(flatten(audit).includes('流水编号：9007199254740993'), true)
+  assert.equal(flatten(audit).includes('原流水：9007199254740992'), true)
   assert.match(view.text(), /所查业务日期暂无对账差异/)
 
   const [waybill, worker, start, end, businessDate] = view.all('input')
@@ -74,7 +78,7 @@ test('台账筛选和分页使用真实查询契约，原流水 ID 和金额保�
   await render()
   assert.equal(calls.length, 7)
   assert.equal(calls.at(-1), '/staff/settlement/reconcile/diffs?businessDate=2026-12-09&page=1&pageSize=20')
-  assert.match(view.text(), /缺少派费流水1\.50 CNY0\.00 CNY已补记9007199254740994/)
+  assert.match(view.text(), /缺少派费流水1\.50 CNY0\.00 CNY已补记查看9007199254740994/)
   view.app.unmount()
 })
 

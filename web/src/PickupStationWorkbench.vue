@@ -66,42 +66,10 @@ async function submit() {
 </script>
 
 <template>
-  <div class="transfer-stack">
+  <div class="transfer-stack station-workbench">
     <h1>驿站工作台</h1>
     <TransferHandoverPanel v-if="leader" role="leader" @changed="refresh()"
                            @session-expired="emit('session-expired')" />
-    <section class="panel transfer-stack" aria-label="本站库存">
-      <h2>本站库存</h2>
-      <form @submit.prevent="refresh()">
-        <fieldset class="transfer-row" :disabled="busy">
-          <label>运单号 <input v-model="search" maxlength="64"></label>
-          <label>手机尾号 <input v-model="phoneSearch" maxlength="11" inputmode="numeric" placeholder="收件人手机尾号"></label>
-          <label>取件状态
-            <select v-model="filter">
-              <option value="">全部</option>
-              <option value="RECEIVED">已实收待确认</option>
-              <option value="READY">可取件</option>
-            </select>
-          </label>
-          <button type="submit">查询库存</button>
-        </fieldset>
-      </form>
-      <template v-if="inventory">
-        <p>本站库存 {{ inventory.total }} 件</p>
-        <ul class="transfer-list">
-          <li v-for="item in inventory.items" :key="item.parcelId">
-            <code>{{ item.waybillNo }}</code> · {{ item.status === 'READY' ? '可取件' : '已实收待确认' }}
-          </li>
-        </ul>
-        <div v-if="inventory.total > inventory.pageSize" class="transfer-row">
-          <button type="button" :disabled="busy || inventory.page <= 1" @click="refresh(inventory.page - 1)">上一页</button>
-          <span>第 {{ inventory.page }} 页</span>
-          <button type="button" :disabled="busy || inventory.page * inventory.pageSize >= inventory.total"
-                  @click="refresh(inventory.page + 1)">下一页</button>
-        </div>
-      </template>
-    </section>
-
     <section class="panel transfer-stack" aria-label="驿站扫码作业">
       <h2>驿站扫码作业</h2>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -124,10 +92,44 @@ async function submit() {
         </fieldset>
       </form>
     </section>
+    <details class="panel station-lookup" aria-label="本站包裹核对">
+      <summary>按需核对本站包裹 <span v-if="inventory" class="muted">本站包裹 {{ inventory.total }} 件</span></summary>
+      <form @submit.prevent="refresh()">
+        <fieldset class="transfer-row" :disabled="busy">
+          <label>运单号 <input v-model="search" maxlength="64"></label>
+          <label>手机尾号 <input v-model="phoneSearch" maxlength="11" inputmode="numeric" placeholder="收件人手机尾号"></label>
+          <label>取件状态
+            <select v-model="filter">
+              <option value="">全部</option>
+              <option value="RECEIVED">已实收待确认</option>
+              <option value="READY">可取件</option>
+            </select>
+          </label>
+          <button type="submit">核对包裹</button>
+        </fieldset>
+      </form>
+      <template v-if="inventory">
+        <ul class="transfer-list">
+          <li v-for="item in inventory.items" :key="item.parcelId">
+            <code>{{ item.waybillNo }}</code> · {{ item.status === 'READY' ? '可取件' : '已实收待确认' }}
+          </li>
+        </ul>
+        <div v-if="inventory.total > inventory.pageSize" class="transfer-row">
+          <button type="button" :disabled="busy || inventory.page <= 1" @click="refresh(inventory.page - 1)">上一页</button>
+          <span>第 {{ inventory.page }} 页</span>
+          <button type="button" :disabled="busy || inventory.page * inventory.pageSize >= inventory.total"
+                  @click="refresh(inventory.page + 1)">下一页</button>
+        </div>
+      </template>
+    </details>
+
   </div>
 </template>
 
 <style scoped>
+.station-lookup summary { cursor: pointer; font-weight: 600; }
+.station-lookup summary span { margin-left: 8px; font-size: 12px; font-weight: 400; }
+.station-lookup form { margin-top: 12px; }
 .transfer-list { padding-left: 0; list-style: none; }
 .transfer-list li {
   padding: 8px 12px;
@@ -146,4 +148,13 @@ button[type='submit'] { min-height: 46px; font-size: 15px; }
   background: var(--c-surface-2); color: var(--c-muted);
 }
 .action-tabs button.active { border-color: var(--c-brand); background: var(--c-brand-soft); color: var(--c-brand-strong); }
+
+.station-workbench { gap: 12px; }
+.station-workbench > h1 { font-size: 22px; margin: 3px 0; }
+.station-workbench .panel { border-radius: 10px; }
+.station-workbench .action-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.station-workbench .action-tabs button { min-height: 44px; }
+.station-workbench .station-lookup summary { display: flex; justify-content: space-between; align-items: center; gap: 5px; flex-wrap: wrap; }
+@media (max-width: 600px) { .station-workbench > h1 { font-size: 20px; } .station-workbench .panel { padding: 13px; } }
+
 </style>

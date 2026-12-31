@@ -1711,4 +1711,26 @@ h3 { margin: 0; font-size: 16px; }
   border-color: var(--c-red);
 }
 .intercept-card button:hover:not(:disabled) { background: var(--c-red-strong); border-color: var(--c-red-strong); }
+
+/* Scan remains the dominant activity; counts occupy a shallow strip above it. */
+.courier-workbench { gap: 12px; padding: 0; border: 0; box-shadow: none; background: transparent; }
+.workbench-header { align-items: center; gap: 8px; padding: 4px 2px; }
+.workbench-header h2 { font-size: 20px; }
+.workbench-header .subtitle { font-size: 12px; }
+.workbench-header button { min-height: 36px; }
+.kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+.kpi-card { min-width: 0; padding: 9px 6px; border: 1px solid var(--c-border); border-radius: 8px; background: var(--c-surface); text-align: center; gap: 3px; }
+.kpi-label { font-size: 11px; letter-spacing: 0; white-space: normal; }
+.kpi-value { font-size: 24px; letter-spacing: -.025em; }
+.kpi-card:nth-child(3) .kpi-value { color: var(--c-orange); }
+.kpi-card:nth-child(4) .kpi-value { color: var(--c-green-strong); }
+.scan-viewport { background: #142338; border: 0; border-radius: 11px; padding: 12px; }
+.scan-viewport.idle { background: #142338; }
+.scan-mode-bar { align-items: flex-start; }
+.mode-actions { width: 100%; gap: 6px; }
+.mode-actions button { font-size: 13px; padding: 6px 8px; }
+.mode-actions button[data-testid=start-scan-btn], .mode-actions button[data-testid=start-load-return-btn] { flex: 1 1 88px; }
+.scan-display { min-height: 74px; border-color: rgb(255 255 255 / 22%); }
+.list-section { border: 1px solid var(--c-border); background: var(--c-surface); border-radius: 9px; padding: 12px; }
+
 </style>
