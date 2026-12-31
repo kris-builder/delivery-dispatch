@@ -35,7 +35,7 @@
 | 外部联调未验证 | 真实硬件扫码枪、真实承运商签名密钥、外部 RocketMQ Broker、外部 XXL-JOB 管理端、对象存储（当前为本地私有卷）。 |
 | 待确认 / 待复跑 | ① S10 司机兼岗演示账号收敛（涉及共享夹具与大量测试）；② 地址补分与并发抢领、跨网点/跨站和旧收件人身份拒绝、自动派费/历史红冲、独立 Compose 与浏览器闭环需整批复验。 |
 | 延后二期切片 | 见 `tickets/backlog/`（入站破损/延迟/作废增量、员工开户/重置/停用、片区/驿站管理写入口）。 |
-| 文档与性能复测 | 历史性能实验见 [PERFORMANCE_EXPERIMENTS.md](PERFORMANCE_EXPERIMENTS.md)；B2B 收口后如需最新基准（旧收件人查询已替换为员工运单查询，不可直接比较），可在同条件下复跑 `perf/run-experiments.ps1`。 |
+| 文档与性能复测 | 历史性能实验见 [PERFORMANCE_EXPERIMENTS.md](PERFORMANCE_EXPERIMENTS.md)；旧套件已归档；现行 B2B 业务和员工查询应独立建立/复测可比基准，不直接复用旧趟次脚本。 |
 
 ## 开工时可以直接给总管的任务
 
