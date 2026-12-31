@@ -163,8 +163,9 @@ class IndustryAlignmentTests {
         update("UPDATE parcel SET recipient_name='赵女士', address='测试门牌 8 号', holder_kind='RECIPIENT' WHERE id=:id", own);
         long event = event(own, "DELIVERED_TO_RECIPIENT", "courier-chen");
         jdbc.sql("""
-                INSERT INTO delivery_action (parcel_id, event_id, row_kind, action_kind, legacy_proof_ref, occurred_at)
-                VALUES (:id, :event, 'RESULT', 'DELIVERED_TO_RECIPIENT', 'photos/sign.jpg', NOW(6))
+                INSERT INTO delivery_action (network_id, parcel_id, event_id, row_kind, action_kind, legacy_proof_ref, occurred_at)
+                SELECT network_id, id, :event, 'RESULT', 'DELIVERED_TO_RECIPIENT', 'photos/sign.jpg', NOW(6)
+                FROM parcel WHERE id=:id
                 """).param("id", own).param("event", event).update();
         try (var employee = showcaseLogin("operator-xu"); var foreign = login(port, "dispatcher-other")) {
             var detail = expect(200, employee.get(PARCELS + "?waybillNo=S9-PREF"));
@@ -202,9 +203,10 @@ class IndustryAlignmentTests {
             String stale = atStation("S9-CODE-STALE", point, station);
             long priorReady = event(stale, "STATION_PICKUP_READY", "station-leader-a");
             jdbc.sql("""
-                    INSERT INTO delivery_action (parcel_id, event_id, row_kind, action_kind, actual_station_id, occurred_at,
+                    INSERT INTO delivery_action (network_id, parcel_id, event_id, row_kind, action_kind, actual_station_id, occurred_at,
                                                  legacy_source, legacy_id)
-                    VALUES (:id, :event, 'RESULT', 'STATION_PICKUP_READY', :point, NOW(6), 'DELIVERY_RESULT', :event)
+                    SELECT network_id, id, :event, 'RESULT', 'STATION_PICKUP_READY', :point, NOW(6), 'DELIVERY_RESULT', :event
+                    FROM parcel WHERE id=:id
                     """).param("id", stale).param("event", priorReady).param("point", point).update();
             long currentReceipt = event(stale, "STATION_TRANSFER_RECEIVED", "dispatcher-zhou");
             jdbc.sql("UPDATE transfer_item SET received_event_id=:event WHERE parcel_id=:id")
@@ -276,9 +278,10 @@ class IndustryAlignmentTests {
             String legacy = atStation("S9-LEGACY-READY", point, station);
             long ready = event(legacy, "STATION_PICKUP_READY", "station-leader-a");
             jdbc.sql("""
-                    INSERT INTO delivery_action (parcel_id, event_id, row_kind, action_kind, actual_station_id, occurred_at,
+                    INSERT INTO delivery_action (network_id, parcel_id, event_id, row_kind, action_kind, actual_station_id, occurred_at,
                                                  legacy_source, legacy_id)
-                    VALUES (:id, :event, 'RESULT', 'STATION_PICKUP_READY', :point, NOW(6), 'DELIVERY_RESULT', :event)
+                    SELECT network_id, id, :event, 'RESULT', 'STATION_PICKUP_READY', :point, NOW(6), 'DELIVERY_RESULT', :event
+                    FROM parcel WHERE id=:id
                     """).param("id", legacy).param("event", ready).param("point", point).update();
             String inventory = base + "/inventory?waybillNo=S9-LEGACY-READY";
             assertTrue(expect(200, leader.get(inventory)).at("/items/0/pickupCode").isNull());
@@ -299,8 +302,9 @@ class IndustryAlignmentTests {
         long foreignDelivery = event(foreign, "DELIVERED_TO_RECIPIENT", "dispatcher-other");
         for (long id : List.of(delivery, foreignDelivery)) {
             jdbc.sql("""
-                    INSERT INTO delivery_action (parcel_id, event_id, row_kind, action_kind, occurred_at)
-                    SELECT parcel_id, id, 'RESULT', event_type, occurred_at FROM parcel_event WHERE id=:event
+                    INSERT INTO delivery_action (network_id, parcel_id, event_id, row_kind, action_kind, occurred_at)
+                    SELECT p.network_id, e.parcel_id, e.id, 'RESULT', e.event_type, e.occurred_at
+                    FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id WHERE e.id=:event
                     """).param("event", id).update();
         }
         var showcase = context.getBean("demoShowcaseData");

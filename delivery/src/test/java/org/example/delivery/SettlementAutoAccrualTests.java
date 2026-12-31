@@ -96,8 +96,8 @@ class SettlementAutoAccrualTests {
                 VALUES (1,1,'DELIVERED_TO_RECIPIENT',2,1,:operation,:now,JSON_OBJECT())
                 """).param("operation", operation.id()).param("now", now).update();
         jdbc.sql("""
-                INSERT INTO delivery_action(parcel_id,event_id,row_kind,action_kind,destination_snapshot,occurred_at)
-                VALUES (1,1,'RESULT','DELIVERED_TO_RECIPIENT','Test address',:now)
+                INSERT INTO delivery_action(network_id,parcel_id,event_id,row_kind,action_kind,destination_snapshot,occurred_at)
+                SELECT network_id,id,1,'RESULT','DELIVERED_TO_RECIPIENT','Test address',:now FROM parcel WHERE id=1
                 """).param("now", now).update();
         jdbc.sql("INSERT INTO custody_handover(event_id,from_kind,from_employee_id,to_kind) VALUES (1,'WORKER',2,'RECIPIENT')").update();
         jdbc.sql("""

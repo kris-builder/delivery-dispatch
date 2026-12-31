@@ -231,8 +231,8 @@ class SettlementServiceTests {
                     VALUES (:id, :id, 'DELIVERED_TO_RECIPIENT', 3, 1, :receipt, :time, JSON_OBJECT())
                     """).param("id", id).param("receipt", receipt.id()).param("time", time).update();
             jdbc.sql("""
-                    INSERT INTO delivery_action (parcel_id, event_id, row_kind, action_kind, destination_snapshot, occurred_at)
-                    VALUES (:id, :id, 'RESULT', 'DELIVERED_TO_RECIPIENT', 'Test address', :time)
+                    INSERT INTO delivery_action (network_id, parcel_id, event_id, row_kind, action_kind, destination_snapshot, occurred_at)
+                    SELECT network_id,id,:id,'RESULT','DELIVERED_TO_RECIPIENT','Test address',:time FROM parcel WHERE id=:id
                     """).param("id", id).param("time", time).update();
             jdbc.sql("""
                     INSERT INTO custody_handover (event_id, from_kind, from_employee_id, to_kind)
