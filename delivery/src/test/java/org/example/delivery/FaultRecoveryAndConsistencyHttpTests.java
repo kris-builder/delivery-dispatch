@@ -111,7 +111,7 @@ class FaultRecoveryAndConsistencyHttpTests {
             assertEquals("SENT", jdbc.sql("SELECT status FROM outbox_event WHERE id=:id")
                     .param("id", Long.parseLong(outboxId)).query(String.class).single());
 
-            // Step 5: Redeliver the exact same message 3 times -> still strictly 1 settlement fee and 1 notification.
+            // Step 5: Redeliver the exact same message 3 times -> still strictly 1 settlement fee and 1 completed consumption.
             for (int i = 0; i < 3; i++) {
                 var redelivered = expect(200, dispatcher.post("/staff/mq/outbox/" + outboxId + "/redeliver",
                         Map.of(), dispatcher.csrf()));
@@ -119,8 +119,11 @@ class FaultRecoveryAndConsistencyHttpTests {
                 assertEquals(1L, redelivered.path("deliveryFeeCount").asLong());
             }
             assertEquals(1L, feeCount(network, parcelId));
-            assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM notify_record WHERE network_id=:n AND parcel_id=:p")
-                    .param("n", network).param("p", parcelId).query(Long.class).single());
+            assertEquals(1L, jdbc.sql("""
+                    SELECT COUNT(*) FROM mq_consume_dedup WHERE biz_key=:key AND consume_status='DONE'
+                    """).param("key", "outbox:" + outboxId).query(Long.class).single());
+            int retiredRoute = dispatcher.get("/staff/notifications?parcelId=" + parcelId).statusCode();
+            assertTrue(retiredRoute == 404 || retiredRoute == 403);
 
             // Step 6: Consistency audit now reports healthy = true.
             var cleanAudit = expect(200, dispatcher.get("/staff/consistency/audit?waybillNo=" + waybill));

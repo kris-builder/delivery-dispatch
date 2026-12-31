@@ -11,11 +11,9 @@ class RetentionAlertConsumer {
     static final String UNDELIVERED = "RETENTION_24H_UNDELIVERED";
 
     private final JdbcClient jdbc;
-    private final FulfillmentEventConsumer notifications;
 
-    RetentionAlertConsumer(JdbcClient jdbc, FulfillmentEventConsumer notifications) {
+    RetentionAlertConsumer(JdbcClient jdbc) {
         this.jdbc = jdbc;
-        this.notifications = notifications;
     }
 
     // The caller holds the parcel lock across the eligibility check and projection.
@@ -48,7 +46,6 @@ class RetentionAlertConsumer {
                 VALUES (:id, 'RETENTION_ALERT', :now, :reason, :details)
                 """).param("id", inserted.getKey().longValue()).param("now", now)
                 .param("reason", content).param("details", message.payload()).update();
-        notifications.notify(message, "MOCK_PUSH", Long.toString(message.networkId()), content);
     }
 
     private boolean superseded(OutboxMessage message) {

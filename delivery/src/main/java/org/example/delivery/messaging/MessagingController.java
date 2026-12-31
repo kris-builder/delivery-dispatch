@@ -166,31 +166,6 @@ public class MessagingController {
         return new Replay(Long.toString(dedupId), "DONE");
     }
 
-    @GetMapping("/notifications")
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Page<Notification> notifications(@AuthenticationPrincipal EmployeePrincipal employee,
-                                            @RequestParam(required = false) String waybillNo,
-                                            @RequestParam(required = false) Long parcelId,
-                                            @RequestParam(defaultValue = "1") int page,
-                                            @RequestParam(defaultValue = "20") int pageSize) {
-        if (employee.unitId() != employee.networkId()) {
-            throw forbidden();
-        }
-        if (waybillNo != null && (waybillNo.isBlank() || waybillNo.length() > 64)
-                || parcelId != null && parcelId <= 0) {
-            throw invalid();
-        }
-        return queryPage("id, parcel_id, waybill_no, channel, template_code, recipient_target, content, status, created_at",
-                """
-                FROM notify_record WHERE network_id = :network
-                  AND (:waybill IS NULL OR waybill_no = :waybill) AND (:parcel IS NULL OR parcel_id = :parcel)
-                """, "created_at DESC, id DESC", page, pageSize,
-                statement -> statement.param("network", employee.unitId()).param("waybill", waybillNo).param("parcel", parcelId),
-                (row, index) -> new Notification(row.getString(1), row.getString(2), row.getString(3), row.getString(4),
-                        row.getString(5), row.getString(6), row.getString(7), row.getString(8),
-                        BeijingTime.fromDatabase(row.getObject(9, LocalDateTime.class))));
-    }
-
     private <T> Page<T> queryPage(String columns, String from, String order, int page, int size,
                                   java.util.function.UnaryOperator<JdbcClient.StatementSpec> bind, RowMapper<T> map) {
         if (page < 1 || size < 1 || size > 100) {
@@ -239,6 +214,4 @@ public class MessagingController {
     public record DeadLetter(String id, String waybillNo, String eventType, int attemptCount, String lastError,
                              OffsetDateTime updatedAt) {}
     public record Replay(String id, String status) {}
-    public record Notification(String id, String parcelId, String waybillNo, String channel, String templateCode,
-                               String recipientTarget, String content, String status, OffsetDateTime createdAt) {}
 }

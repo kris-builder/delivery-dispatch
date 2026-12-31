@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class S6OutboxMigrationTests {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void migratesFreshAndV24Databases(boolean upgrade) {
+    void verifiesHistoricalV25LayoutForFreshAndV24Databases(boolean upgrade) {
         var details = new TestcontainersConfiguration().mysqlConnectionDetails();
         var db = new DriverManagerDataSource(details.getJdbcUrl(), details.getUsername(), details.getPassword());
         var jdbc = JdbcClient.create(db);
@@ -22,7 +22,7 @@ class S6OutboxMigrationTests {
                     VALUES (1, 'V24', 'V24 test', 'NETWORK', 'Asia/Shanghai')
                     """).update();
         }
-        Flyway.configure().dataSource(db).load().migrate();
+        Flyway.configure().dataSource(db).target("25").load().migrate();
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '25' AND success = 1")
                 .query(Integer.class).single());
         assertEquals(3, jdbc.sql("""

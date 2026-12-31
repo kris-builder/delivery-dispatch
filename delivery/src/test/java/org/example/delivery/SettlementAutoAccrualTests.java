@@ -45,7 +45,7 @@ class SettlementAutoAccrualTests {
         jdbc.sql("ALTER TABLE settlement_ledger ADD CONSTRAINT fail_auto CHECK (waybill_no <> 'AUTO-001')").update();
         try {
             assertEquals(Result.RETRY, dedup.consume(message));
-            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM notify_record").query(Integer.class).single());
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM settlement_ledger").query(Integer.class).single());
             assertEquals("PROCESSING", jdbc.sql("SELECT consume_status FROM mq_consume_dedup").query(String.class).single());
         } finally {
             jdbc.sql("ALTER TABLE settlement_ledger DROP CHECK fail_auto").update();
@@ -67,7 +67,9 @@ class SettlementAutoAccrualTests {
         assertEquals("1.50", jdbc.sql("SELECT amount FROM settlement_ledger")
                 .query(java.math.BigDecimal.class).single().toPlainString());
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM settlement_ledger").query(Integer.class).single());
-        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM notify_record").query(Integer.class).single());
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM mq_consume_dedup WHERE biz_key=:key AND consume_status='DONE'
+                """).param("key", "outbox:" + outboxId).query(Integer.class).single());
     }
 
     private void seed(LocalDateTime now) {
