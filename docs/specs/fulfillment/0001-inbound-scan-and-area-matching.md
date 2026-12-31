@@ -12,7 +12,7 @@ Status: delivered（原核心扫码/分区/自动分配、清单外隔离与作�
 
 ## 清单外隔离与复核
 
-- **清单外扫码**：本网点应到清单均未列入时，普通扫码返回 `409 WAYBILL_NOT_EXPECTED`；操作员确认实物在场后以新 `Idempotency-Key` 提交 `quarantineIfUnlisted: true`，写入 `inbound_quarantine`（`UNLISTED`、`UPSTREAM_REVIEW`），不计实收与计件。
+- **清单外扫码**：本网点应到清单均未列入时，普通扫码返回 `409 WAYBILL_NOT_EXPECTED`；操作员确认实物在场后以新 `Idempotency-Key` 提交 `quarantineIfUnlisted: true`，写入 `issue_case`（`INBOUND`、`UNLISTED`、`UPSTREAM_REVIEW`），不计实收与计件。
 - **调度复核**（`POST /api/v1/staff/inbound-batches/{batchId}/quarantines/{quarantineId}/reviews`）：
 
 | 裁决 | 行为 |
