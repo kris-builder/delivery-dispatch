@@ -128,16 +128,11 @@ class InboundReceiptTests {
             for (String waybill : List.of(eligible, pending, notReceived, quarantined, departed, inactiveArea, otherBatch)) {
                 insertHomeAgreement(waybill, west);
             }
-            insertHomeAgreement(superseded, east);
-            jdbc.sql("""
-                    UPDATE delivery_agreement SET superseded_at = '2026-11-26 08:10:00'
-                    WHERE parcel_id = :parcel
-                    """).param("parcel", parcelId(superseded)).update();
-            jdbc.sql("""
-                    INSERT INTO delivery_agreement
-                        (parcel_id, method, pickup_station_id, confirmation_source, confirmed_at)
-                    VALUES (:parcel, 'PICKUP', (SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A'), 'SYNTHETIC', '2026-11-26 08:00:00')
-                    """).param("parcel", parcelId(pickup)).update();
+            TaskFixtures.supersededHome(jdbc, parcelId(superseded), east, "Historical home fixture",
+                    "2026-11-26 08:00:00.123456", "2026-11-26 08:10:00");
+            TaskFixtures.synthetic(jdbc, parcelId(pickup), "PICKUP",
+                    jdbc.sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A'").query(Long.class).single(),
+                    null, null, "2026-11-26 08:00:00");
             jdbc.sql("""
                     UPDATE parcel SET stage = 'OUT_FOR_DELIVERY', holder_kind = 'WORKER', holder_unit_id = NULL
                     WHERE waybill_no = :waybill
@@ -160,7 +155,7 @@ class InboundReceiptTests {
             assertEquals("HOME", candidate.path("agreement").path("method").asText());
             assertEquals("0", candidate.path("agreement").path("version").asText());
             assertEquals("2026-11-26T08:00:00.123456+08:00", candidate.path("agreement").path("confirmedAt").asText());
-            assertEquals(jdbc.sql("SELECT id FROM delivery_agreement WHERE parcel_id = :parcel")
+            assertEquals(jdbc.sql("SELECT active_task_event_id FROM parcel WHERE id = :parcel")
                     .param("parcel", parcelId(eligible)).query(String.class).single(),
                     candidate.path("agreement").path("id").asText());
 
@@ -176,11 +171,8 @@ class InboundReceiptTests {
     }
 
     private void insertHomeAgreement(String waybill, String targetArea) {
-        jdbc.sql("""
-                INSERT INTO delivery_agreement
-                    (parcel_id, method, target_area_id, home_address, confirmation_source, confirmed_at)
-                VALUES (:parcel, 'HOME', :area, '合成上门地址 1 号', 'SYNTHETIC', '2026-11-26 08:00:00.123456')
-                """).param("parcel", parcelId(waybill)).param("area", targetArea).update();
+        TaskFixtures.synthetic(jdbc, parcelId(waybill), "HOME", null, targetArea, "合成上门地址 1 号",
+                "2026-11-26 08:00:00.123456");
     }
 
     @Test

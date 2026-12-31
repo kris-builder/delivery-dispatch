@@ -35,12 +35,12 @@ public class CourierPickups {
     static final String ELIGIBLE_PICKUP_BASE = """
             FROM parcel p
             JOIN delivery_area area ON area.id = p.address_area_id AND area.network_id = :unit AND area.active = TRUE
-            JOIN delivery_agreement ag ON ag.active_parcel_id = p.id AND ag.method = 'HOME'
             JOIN employee w ON w.id = p.assigned_employee_id AND w.unit_id = :unit AND w.network_id=:unit
                                   AND w.employment_active=TRUE AND w.legacy_worker_kind='NETWORK_COURIER'
                                   AND w.role_code='NETWORK_COURIER' AND w.login_status='ACTIVE' AND w.legacy_worker_id IS NOT NULL
             JOIN inbound_receipt r ON r.active_parcel_id = p.id
             WHERE p.network_id = :unit
+              AND p.active_task_event_id IS NOT NULL AND p.task_method='HOME'
               AND NOT EXISTS (SELECT 1 FROM courier_leave l WHERE l.employee_id = w.id AND l.status = 'ACTIVE'
                               AND :businessDay BETWEEN l.start_date AND l.end_date)
               AND p.stage = 'IN_STATION'
@@ -171,13 +171,13 @@ public class CourierPickups {
         }
 
         var staging = jdbc.sql("""
-                SELECT area.id AS area_id, area.name AS area_name, ag.method AS delivery_method, ag.home_address
+                SELECT area.id AS area_id, area.name AS area_name, p.task_method AS delivery_method, p.task_home_address AS home_address
                 FROM inbound_receipt r
                 JOIN delivery_area area ON area.id = :areaId AND area.network_id = :unit AND area.active = TRUE
-                JOIN delivery_agreement ag ON ag.active_parcel_id = r.parcel_id AND ag.method = 'HOME'
+                JOIN parcel p ON p.id=r.parcel_id AND p.task_method='HOME' AND p.active_task_event_id IS NOT NULL
                 WHERE r.active_parcel_id = :parcel
                   AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = r.parcel_id)
-                FOR SHARE OF r, area, ag
+                FOR SHARE OF r, area
                 """).param("areaId", parcel.addressAreaId()).param("unit", unitId).param("parcel", parcel.id())
                 .query((row, index) -> new StagingInfo(
                         new Area(row.getString("area_id"), row.getString("area_name")),
@@ -254,9 +254,9 @@ public class CourierPickups {
             throw stateConflict();
         }
         var existing = jdbc.sql("""
-                SELECT e.occurred_at, e.actor_employee_id, ag.method AS delivery_method, ag.home_address
+                SELECT e.occurred_at, e.actor_employee_id, p.task_method AS delivery_method, p.task_home_address AS home_address
                 FROM parcel_event e
-                LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = :parcel
+                JOIN parcel p ON p.id=e.parcel_id AND p.id=:parcel
                 WHERE e.id = :event
                 """).param("parcel", parcel.id()).param("event", parcel.pickupEventId())
                 .query((row, index) -> new ExistingPickup(

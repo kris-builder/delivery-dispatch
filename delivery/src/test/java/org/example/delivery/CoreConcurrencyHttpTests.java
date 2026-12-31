@@ -389,10 +389,7 @@ class CoreConcurrencyHttpTests {
                     holder_kind, holder_unit_id, assigned_employee_id, created_at, updated_at)
                 VALUES (:n, :w, '+8610000000101', :a, 'IN_STATION', 'NETWORK', :n, :worker, :now, :now)
                 """).param("n", network).param("w", waybill).param("a", area).param("worker", workerId).param("now", now));
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at)
-                VALUES (:p, 'HOME', '并发领件测试地址', 'SYNTHETIC', :now)
-                """).param("p", parcel).param("now", now).update();
+        TaskFixtures.synthetic(jdbc, parcel, "HOME", null, null, "并发领件测试地址", now);
         long batch = insert(jdbc.sql("""
                 INSERT INTO inbound_batch (network_id, source_system, source_batch_no, source_fingerprint, imported_by, imported_at)
                 SELECT :n, 'SYNTHETIC', :src, UNHEX(SHA2(:src, 256)), id, :now
@@ -417,10 +414,7 @@ class CoreConcurrencyHttpTests {
                 INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_employee_id, created_at, updated_at)
                 VALUES (:n, :w, '+8610000000101', 'OUT_FOR_DELIVERY', 'WORKER', :worker, :now, :now)
                 """).param("n", network).param("w", waybill).param("worker", worker).param("now", now));
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at)
-                VALUES (:p, 'HOME', '并发签收测试地址', 'SYNTHETIC', :now)
-                """).param("p", parcel).param("now", now).update();
+        TaskFixtures.synthetic(jdbc, parcel, "HOME", null, null, "并发签收测试地址", now);
         long pickedEvent = event(parcel, "COURIER_PICKED_UP", "dispatcher-zhou");
         jdbc.sql("UPDATE parcel SET assigned_employee_id=:w, pickup_event_id=:e WHERE id=:p")
                 .param("w", worker).param("e", pickedEvent).param("p", parcel).update();
@@ -437,10 +431,7 @@ class CoreConcurrencyHttpTests {
                 INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_station_id, created_at, updated_at)
                 VALUES (:n, :w, '+8610000000101', 'AT_PICKUP_STATION', 'PICKUP_STATION', :pt, :now, :now)
                 """).param("n", network).param("w", waybill).param("pt", point).param("now", now));
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, pickup_station_id, confirmation_source, confirmed_at)
-                VALUES (:p, 'PICKUP', :pt, 'SYNTHETIC', :now)
-                """).param("p", parcel).param("pt", point).param("now", now).update();
+        TaskFixtures.synthetic(jdbc, parcel, "PICKUP", point, null, null, now);
         long receivedEvent = event(parcel, "STATION_TRANSFER_RECEIVED", "station-leader-a");
         jdbc.sql("""
                 INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_station_id, condition_code)

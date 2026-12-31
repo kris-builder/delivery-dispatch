@@ -122,9 +122,8 @@ class TransferBatches {
         }
         return jdbc.sql("""
                 SELECT p.id, p.waybill_no, p.version FROM parcel p
-                LEFT JOIN delivery_agreement a ON a.active_parcel_id=p.id
                 LEFT JOIN delivery_area assigned ON assigned.id=p.address_area_id
-                JOIN org_unit pt ON pt.id=COALESCE(CASE WHEN a.method='PICKUP' THEN a.pickup_station_id END,
+                JOIN org_unit pt ON pt.id=COALESCE(CASE WHEN p.task_method='PICKUP' THEN p.task_station_id END,
                     CASE WHEN assigned.fulfillment_mode='PICKUP_STATION' THEN assigned.contracted_station_id END)
                     AND pt.id=:station
                 JOIN delivery_area da ON da.id=pt.station_area_id AND da.network_id=:unit AND da.active

@@ -21,10 +21,9 @@ public class ContractedStations {
 
     public Optional<Long> station(long parcel) {
         return jdbc.sql("""
-                SELECT COALESCE(CASE WHEN ag.method = 'PICKUP' THEN ag.pickup_station_id END,
+                SELECT COALESCE(CASE WHEN p.task_method = 'PICKUP' THEN p.task_station_id END,
                                 CASE WHEN a.fulfillment_mode = 'PICKUP_STATION' THEN a.contracted_station_id END)
                 FROM parcel p
-                LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id
                 LEFT JOIN delivery_area a ON a.id = p.address_area_id AND a.network_id = p.network_id AND a.active
                 WHERE p.id = :parcel
                 """).param("parcel", parcel).query((row, i) -> row.getObject(1, Long.class)).optional();
@@ -39,8 +38,7 @@ public class ContractedStations {
         var target = jdbc.sql("""
                 SELECT s.id
                 FROM parcel p JOIN delivery_area a ON a.id=p.address_area_id AND a.network_id=p.network_id
-                LEFT JOIN delivery_agreement ag ON ag.active_parcel_id=p.id
-                JOIN org_unit s ON s.id=COALESCE(CASE WHEN ag.method='PICKUP' THEN ag.pickup_station_id END,
+                JOIN org_unit s ON s.id=COALESCE(CASE WHEN p.task_method='PICKUP' THEN p.task_station_id END,
                     CASE WHEN a.fulfillment_mode='PICKUP_STATION' THEN a.contracted_station_id END)
                 JOIN delivery_area site_area ON site_area.id=s.station_area_id AND site_area.network_id=p.network_id AND site_area.active
                 WHERE p.id=:parcel AND a.active AND a.fulfillment_mode='PICKUP_STATION'

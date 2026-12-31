@@ -170,10 +170,7 @@ class PickupCodeTtlAndProofTests {
                 INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_employee_id, created_at, updated_at)
                 VALUES (:network, :waybill, '+8610000000101', 'OUT_FOR_DELIVERY', 'WORKER', :worker, :now, :now)
                 """).param("network", network).param("waybill", waybill).param("worker", worker).param("now", now));
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at)
-                VALUES (:parcel, 'HOME', '凭证测试上门地址', 'SYNTHETIC', :now)
-                """).param("parcel", parcel).param("now", now).update();
+        TaskFixtures.synthetic(jdbc, parcel, "HOME", null, null, "凭证测试上门地址", now);
         long pickedEvent = event(parcel, "COURIER_PICKED_UP", "dispatcher-zhou");
         jdbc.sql("UPDATE parcel SET assigned_employee_id=:w, pickup_event_id=:e WHERE id=:p")
                 .param("w", worker).param("e", pickedEvent).param("p", parcel).update();
@@ -190,10 +187,7 @@ class PickupCodeTtlAndProofTests {
                 INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_station_id, created_at, updated_at)
                 VALUES (:network, :waybill, '+8610000000101', 'AT_PICKUP_STATION', 'PICKUP_STATION', :point, :now, :now)
                 """).param("network", network).param("waybill", waybill).param("point", point).param("now", now));
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, pickup_station_id, confirmation_source, confirmed_at)
-                VALUES (:parcel, 'PICKUP', :point, 'SYNTHETIC', :now)
-                """).param("parcel", parcel).param("point", point).param("now", now).update();
+        TaskFixtures.synthetic(jdbc, parcel, "PICKUP", point, null, null, now);
         long receivedEvent = event(parcel, "STATION_TRANSFER_RECEIVED", "station-leader-a");
         jdbc.sql("""
                 INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_station_id, condition_code)

@@ -111,13 +111,12 @@ class InboundBatches {
                          WHEN p.stage='IN_STATION' AND p.address_area_id IS NULL THEN 'PENDING_AREA'
                          WHEN eligible.parcel_id IS NOT NULL THEN 'READY'
                          WHEN p.stage='IN_STATION' AND assigned_area.fulfillment_mode='DIRECT'
-                              AND task.id IS NULL THEN 'PENDING_DELIVERY_TASK'
+                              AND p.active_task_event_id IS NULL THEN 'PENDING_DELIVERY_TASK'
                          ELSE p.stage END AS progress
                 FROM inbound_expected e JOIN parcel p ON p.id = e.parcel_id
                 LEFT JOIN inbound_receipt r ON r.active_parcel_id=p.id AND r.batch_id=e.batch_id
                 LEFT JOIN delivery_area assigned_area ON assigned_area.id=p.address_area_id
                     AND assigned_area.network_id=p.network_id AND assigned_area.active
-                LEFT JOIN delivery_agreement task ON task.active_parcel_id=p.id
                 LEFT JOIN (SELECT p.id AS parcel_id
                 """ + CourierPickups.ELIGIBLE_PICKUP_BASE + """
                 ) eligible ON eligible.parcel_id=p.id

@@ -93,8 +93,17 @@ try {
       FROM employee WHERE login_name='dispatcher-zhou';
     INSERT INTO parcel (network_id,waybill_no,recipient_phone,stage,holder_kind,holder_unit_id,created_at,updated_at)
     VALUES ${ways.map(way => `(@network,'${way}','${phone}','IN_STATION','NETWORK',@network,NOW(6),NOW(6))`).join(',')};
-    INSERT INTO delivery_agreement (parcel_id,method,pickup_station_id,confirmation_source,confirmed_at)
-    SELECT id,'PICKUP',${site.id},'DEMO',NOW(6) FROM parcel;
+    INSERT INTO parcel_event(parcel_id,event_type,actor_employee_id,actor_unit_id,occurred_at,details,
+      task_method,task_station_id,task_source,task_confirmed_employee_id,task_confirmed_at,task_revision,task_network_id)
+    SELECT p.id,'TASK_SNAPSHOT_SYNTHETIC',a.id,p.network_id,NOW(6),JSON_OBJECT(),
+      'PICKUP',${site.id},'SYNTHETIC',a.id,NOW(6),0,p.network_id
+    FROM parcel p JOIN employee a ON a.network_id=p.network_id AND a.login_name='dispatcher-zhou'
+    WHERE p.network_id=@network AND p.waybill_no IN (${ways.map(way => `'${way}'`).join(',')});
+    UPDATE parcel p JOIN parcel_event e ON e.parcel_id=p.id AND e.event_type='TASK_SNAPSHOT_SYNTHETIC'
+    SET p.active_task_event_id=e.id,p.task_revision=e.task_revision,p.task_method=e.task_method,
+      p.task_station_id=e.task_station_id,p.task_source=e.task_source,
+      p.task_confirmed_employee_id=e.task_confirmed_employee_id,p.task_confirmed_at=e.task_confirmed_at
+    WHERE p.network_id=@network AND p.active_task_event_id IS NULL AND p.waybill_no IN (${ways.map(way => `'${way}'`).join(',')});
   `)
 
   await select(dispatcher, '目标驿站').selectOption(stationId)
@@ -235,10 +244,10 @@ try {
   await field(leader, '本站实物运单').fill(home)
   await operation(leader, '/shelvings', () => button(leader, '确认可取').click())
   const snapshot = `
-    SELECT a.id,a.method,a.pickup_station_id,p.version,p.stage,p.holder_kind,
+    SELECT p.active_task_event_id,p.task_method,p.task_station_id,p.version,p.stage,p.holder_kind,
       COALESCE(CAST(p.holder_unit_id AS CHAR),'NULL'),COALESCE(CAST(p.holder_employee_id AS CHAR),'NULL'),p.holder_station_id,
       pa.kind,pa.status,pa.version,pa.unit_id,pa.authorized_employee_id,pa.target_unit_id,pa.transfer_item_id
-    FROM parcel p JOIN delivery_agreement a ON a.active_parcel_id=p.id
+    FROM parcel p
       JOIN parcel_authorization pa ON pa.parcel_id=p.id WHERE p.waybill_no='${home}';
   `
   const before = sql(snapshot)

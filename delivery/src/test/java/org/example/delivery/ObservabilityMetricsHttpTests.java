@@ -239,10 +239,7 @@ class ObservabilityMetricsHttpTests {
                 INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_employee_id, created_at, updated_at)
                 VALUES (:n, :w, '+8610000000101', 'OUT_FOR_DELIVERY', 'WORKER', :worker, :now, :now)
                 """).param("n", network).param("w", waybill).param("worker", worker).param("now", now));
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at)
-                VALUES (:p, 'HOME', '监控测试上门地址', 'SYNTHETIC', :now)
-                """).param("p", parcel).param("now", now).update();
+        TaskFixtures.synthetic(jdbc, parcel, "HOME", null, null, "监控测试上门地址", now);
         long pickedEvent = event(parcel, "COURIER_PICKED_UP", "dispatcher-zhou");
         jdbc.sql("UPDATE parcel SET assigned_employee_id=:w, pickup_event_id=:e WHERE id=:p")
                 .param("w", worker).param("e", pickedEvent).param("p", parcel).update();

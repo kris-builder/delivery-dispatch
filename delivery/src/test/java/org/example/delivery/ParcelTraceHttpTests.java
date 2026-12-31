@@ -209,10 +209,7 @@ class ParcelTraceHttpTests {
                 """).param("network", network).param("waybill", waybill).param("now", BeijingTime.now()).update();
         String parcel = jdbc.sql("SELECT id FROM parcel WHERE network_id=:network AND waybill_no=:waybill")
                 .param("network", network).param("waybill", waybill).query(String.class).single();
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id,method,pickup_station_id,confirmation_source,confirmed_at)
-                VALUES (:parcel,'PICKUP',:point,'DEMO',:now)
-                """).param("parcel", parcel).param("point", point).param("now", BeijingTime.now()).update();
+        TaskFixtures.synthetic(jdbc, parcel, "PICKUP", point, null, null, BeijingTime.now());
         return Map.of("parcelId", parcel, "expectedParcelVersion", "0");
     }
 

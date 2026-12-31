@@ -266,7 +266,7 @@ class InboundReceipts {
         long receipt = Objects.requireNonNull(receiptKey.getKey()).longValue();
         if (!damaged && expected.address() != null && pending != PendingReason.DELIVERY_ADDRESS_CONFLICT) {
             // Use the accepted batch's address snapshot, not an earlier pre-alert for the same waybill.
-            homeTasks.recordNetworkDefault(employee, batch, parcel, now);
+            homeTasks.recordNetworkDefault(employee, batch, parcel, operation, event, receipt, now);
         }
         if (areaId != null) {
             insertSortCredit(employee.unitId(), creditedEmployee, receipt, event, now);

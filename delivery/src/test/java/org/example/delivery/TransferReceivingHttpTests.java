@@ -75,8 +75,8 @@ class TransferReceivingHttpTests {
                     JOIN parcel p ON p.id=i.parcel_id WHERE p.waybill_no='CONTRACT-HOME-001'
                     """);
             assertEquals("HOME", value("""
-                    SELECT a.method FROM delivery_agreement a JOIN parcel p ON p.id=a.parcel_id
-                    WHERE p.waybill_no='CONTRACT-HOME-001' AND a.superseded_at IS NULL
+                    SELECT p.task_method FROM parcel p
+                    WHERE p.waybill_no='CONTRACT-HOME-001' AND p.active_task_event_id IS NOT NULL
                     """));
             String staffPath = BATCHES + "/" + transfer;
             var load = request("0", List.of(line("SEND", waybill)));
@@ -288,12 +288,7 @@ class TransferReceivingHttpTests {
                 """).param("network", network).param("waybill", waybill).update();
         String id = jdbc.sql("SELECT id FROM parcel WHERE waybill_no=:waybill")
                 .param("waybill", waybill).query(String.class).single();
-        jdbc.sql("""
-                INSERT INTO delivery_agreement
-                    (parcel_id, method, pickup_station_id, home_address, confirmation_source, confirmed_at)
-                VALUES (:parcel, :method, :point, :address, 'DEMO', NOW(6))
-                """).param("parcel", id).param("method", point == null ? "HOME" : "PICKUP")
-                .param("point", point).param("address", point == null ? "演示上门地址" : null).update();
+        TaskFixtures.synthetic(jdbc, id, point == null ? "HOME" : "PICKUP", point, null, point == null ? "演示上门地址" : null, null);
         return Map.of("parcelId", id, "expectedParcelVersion", "0");
     }
 

@@ -154,8 +154,8 @@ class StationPickupClosureHttpTests {
                 assertEquals("AT_PICKUP_STATION", readyOutcome.path("parcelStage").asText());
                 assertTrue(readyOutcome.path("actualDelivery").isNull());
 
-                String agreementSql = "SELECT CONCAT(id, ':', method, ':', pickup_station_id) FROM delivery_agreement "
-                        + "WHERE active_parcel_id=" + parcel;
+                String agreementSql = "SELECT CONCAT(active_task_event_id, ':', task_method, ':', task_station_id) FROM parcel "
+                        + "WHERE id=" + parcel;
                 String authSql = "SELECT CONCAT(status, ':', version, ':', transfer_item_id) FROM parcel_authorization "
                         + "WHERE parcel_id=" + parcel;
                 var agreement = value(agreementSql);
@@ -259,10 +259,7 @@ class StationPickupClosureHttpTests {
                 """).param("network", network).param("waybill", waybill).param("phone", PHONE).update();
         String id = jdbc.sql("SELECT id FROM parcel WHERE waybill_no=:waybill")
                 .param("waybill", waybill).query(String.class).single();
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id,method,pickup_station_id,confirmation_source,confirmed_at)
-                VALUES (:parcel,'PICKUP',:point,'DEMO',NOW(6))
-                """).param("parcel", id).param("point", point).update();
+        TaskFixtures.synthetic(jdbc, id, "PICKUP", point, null, null, null);
         return Map.of("parcelId", id, "expectedParcelVersion", "0");
     }
 

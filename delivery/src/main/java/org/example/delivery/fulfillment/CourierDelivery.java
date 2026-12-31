@@ -139,9 +139,10 @@ public class CourierDelivery {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "DELIVERY_REVIEW_REQUIRED", "该件需网点核实，请交回网点处理。");
         }
         var agreement = jdbc.sql("""
-                SELECT id, home_address FROM delivery_agreement WHERE active_parcel_id = :parcel AND method = 'HOME'
+                SELECT active_task_event_id AS id, task_home_address AS home_address, task_revision FROM parcel
+                WHERE id=:parcel AND task_method='HOME' AND active_task_event_id IS NOT NULL
                 """).param("parcel", parcelId)
-                .query((row, index) -> new Agreement(row.getLong("id"), row.getString("home_address"))).optional();
+                .query((row, index) -> new Agreement(row.getLong("id"), row.getString("home_address"), row.getLong("task_revision"))).optional();
         if (agreement.isEmpty()) {
             throw stateConflict();
         }
@@ -171,14 +172,14 @@ public class CourierDelivery {
             long agreementId = agreement.orElseThrow().id();
             int attempts = jdbc.sql("""
                     SELECT COUNT(*) FROM delivery_attempt
-                    WHERE parcel_id = :parcel AND agreement_id = :agreement AND counts_as_attempt
+                    WHERE parcel_id = :parcel AND task_event_id = :agreement AND counts_as_attempt
                     """).param("parcel", parcelId).param("agreement", agreementId).query(Integer.class).single();
             jdbc.sql("""
-                    INSERT INTO delivery_attempt (parcel_id, agreement_id, attempt_key, attempt_no,
+                    INSERT INTO delivery_attempt (parcel_id, task_event_id, task_revision, attempt_key, attempt_no,
                                                   attempted_at, result_code, reason_code, counts_as_attempt, event_id)
-                    VALUES (:parcel, :agreement, :key, :number, :now, 'FAILED', :reason, TRUE, :event)
+                    VALUES (:parcel, :agreement, :revision, :key, :number, :now, 'FAILED', :reason, TRUE, :event)
                     """).param("parcel", parcelId).param("agreement", agreementId)
-                    .param("key", Long.toString(operation.id())).param("number", attempts + 1).param("now", now)
+                    .param("revision", agreement.orElseThrow().revision()).param("key", Long.toString(operation.id())).param("number", attempts + 1).param("now", now)
                     .param("reason", reason).param("event", eventId).update();
             // 受阻仍由本人持有，可继续派送；登记未解决问题供回库分流与两岗处理。
             problems.open(employee, parcelId, unit, reason, nextStage, eventId, now);
@@ -252,7 +253,7 @@ public class CourierDelivery {
                                @JsonInclude(JsonInclude.Include.NON_NULL) String proofUrl,
                                @JsonInclude(JsonInclude.Include.NON_NULL) Long receivedEventId) {}
     private record LockedParcel(String waybillNo, String stage, String holderKind, Long workerId, Long pickupEventId) {}
-    private record Agreement(long id, String homeAddress) {}
+    private record Agreement(long id, String homeAddress, long revision) {}
 
     public record Result(String parcelId, String waybillNo, String originUnitId, String workerId,
                          String eventType, String parcelStage, String holderKind, OffsetDateTime occurredAt,

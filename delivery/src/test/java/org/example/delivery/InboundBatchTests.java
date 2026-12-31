@@ -280,12 +280,8 @@ class InboundBatchTests {
 
     /** 合成 HOME 约定夹具：为已预报包裹登记上门约定，供领取/分配/回库测试复用。 */
     static void confirmHome(JdbcClient jdbc, String waybill) {
-        jdbc.sql("""
-                INSERT INTO delivery_agreement
-                    (parcel_id, method, home_address, confirmation_source, confirmed_at)
-                SELECT id, 'HOME', '合成上门地址', 'SYNTHETIC', '2026-11-25 08:0:00'
-                FROM parcel WHERE waybill_no = :waybill
-                """).param("waybill", waybill).update();
+        TaskFixtures.synthetic(jdbc, jdbc.sql("SELECT id FROM parcel WHERE waybill_no=:waybill").param("waybill",waybill).query(Long.class).single(),
+                "HOME", null, null, "合成上门地址", "2026-11-25 08:00:00");
     }
 
     static void activate(int port, String name) throws Exception {

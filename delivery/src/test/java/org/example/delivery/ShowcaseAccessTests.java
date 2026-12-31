@@ -37,8 +37,11 @@ class ShowcaseAccessTests {
             String id = batch.path("id").asText();
             assertEquals(id, expect(200, dispatcher.post(path, request, dispatcher.csrf())).path("id").asText());
             assertEquals(3, jdbc.sql("""
-                    SELECT COUNT(*) FROM inbound_expected e JOIN delivery_agreement a ON a.active_parcel_id=e.parcel_id
-                    WHERE e.batch_id=:id AND a.method='HOME'
+                    SELECT COUNT(*) FROM inbound_expected e JOIN parcel p ON p.id=e.parcel_id
+                    JOIN parcel_event t ON t.id=p.active_task_event_id AND t.parcel_id=p.id
+                    WHERE e.batch_id=:id AND p.task_method='HOME' AND t.event_type='TASK_SNAPSHOT_SYNTHETIC'
+                      AND t.operation_receipt_id IS NULL AND t.task_source_batch_id=e.batch_id
+                      AND p.task_consent_reference IS NULL
                     """).param("id", id).query(Integer.class).single());
             var lines = batch.path("expected");
             String receipts = "/staff/inbound-batches/" + id + "/receipts";

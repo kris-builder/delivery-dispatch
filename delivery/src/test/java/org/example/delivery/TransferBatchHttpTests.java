@@ -237,12 +237,7 @@ class TransferBatchHttpTests {
     private String agree(String waybill, String point) {
         String parcelId = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = :waybill")
                 .param("waybill", waybill).query(String.class).single();
-        jdbc.sql("""
-                INSERT INTO delivery_agreement
-                    (parcel_id, method, pickup_station_id, home_address, confirmation_source, confirmed_at)
-                VALUES (:parcel, :method, :point, :address, 'DEMO', NOW(6))
-                """).param("parcel", parcelId).param("method", point == null ? "HOME" : "PICKUP")
-                .param("point", point).param("address", point == null ? "演示上门地址" : null).update();
+        TaskFixtures.synthetic(jdbc, parcelId, point == null ? "HOME" : "PICKUP", point, null, point == null ? "演示上门地址" : null, null);
         return parcelId;
     }
 

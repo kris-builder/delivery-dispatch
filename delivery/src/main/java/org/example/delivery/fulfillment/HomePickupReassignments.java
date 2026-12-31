@@ -155,7 +155,7 @@ class HomePickupReassignments {
                 continue;
             }
             boolean homeAgreement = jdbc.sql("""
-                    SELECT EXISTS (SELECT 1 FROM delivery_agreement WHERE active_parcel_id = :parcel AND method = 'HOME')
+                    SELECT EXISTS (SELECT 1 FROM parcel WHERE id=:parcel AND active_task_event_id IS NOT NULL AND task_method='HOME')
                     """).param("parcel", parcelId).query(Boolean.class).single();
             if (!homeAgreement) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "NOT_HOME_DELIVERY",

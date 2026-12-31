@@ -383,10 +383,7 @@ class IndustryAlignmentTests {
         String parcel = parcel(waybill, PHONE, "AT_PICKUP_STATION", "JIANGAN-DEMO");
         jdbc.sql("UPDATE parcel SET holder_kind='PICKUP_STATION', holder_station_id=:point WHERE id=:id")
                 .param("point", point).param("id", parcel).update();
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, pickup_station_id, confirmation_source, confirmed_at)
-                VALUES (:id, 'PICKUP', :point, 'TEST', NOW(6))
-                """).param("id", parcel).param("point", point).update();
+        TaskFixtures.synthetic(jdbc, parcel, "PICKUP", point, null, null, null);
         long event = event(parcel, "STATION_TRANSFER_RECEIVED", "station-leader-a");
         jdbc.sql("""
                 INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_station_id, condition_code)

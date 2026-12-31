@@ -119,11 +119,17 @@ class CourierCoreLoopTests {
                     .path("expected").get(0).path("progress").asText());
             assertEquals(1, agreements(parcelId));
             assertEquals(1, jdbc.sql("""
-                    SELECT COUNT(*) FROM delivery_agreement a JOIN parcel p ON p.id=a.parcel_id
-                    JOIN employee e ON e.id=a.confirmed_by
-                    WHERE p.id=:parcel AND a.method='HOME' AND a.home_address=:address
-                      AND a.confirmation_source='NETWORK_DEFAULT' AND e.login_name='operator-xu'
-                      AND a.consent_reference IS NULL AND p.preference_home_only=FALSE
+                    SELECT COUNT(*) FROM parcel p JOIN parcel_event t ON t.id=p.active_task_event_id AND t.parcel_id=p.id
+                    JOIN employee e ON e.id=p.task_confirmed_employee_id
+                    JOIN inbound_receipt r ON r.id=t.source_receipt_id AND r.parcel_id=p.id
+                    JOIN parcel_event scan ON scan.id=r.scan_event_id AND scan.id=t.cause_event_id
+                    WHERE p.id=:parcel AND p.task_method='HOME' AND p.task_home_address=:address
+                      AND p.task_source='NETWORK_DEFAULT' AND e.login_name='operator-xu'
+                      AND p.task_consent_reference IS NULL AND p.preference_home_only=FALSE
+                      AND t.event_type='TASK_RECORDED' AND t.operation_receipt_id=scan.operation_receipt_id
+                      AND t.task_source_batch_id=r.batch_id AND t.task_confirmed_at=p.task_confirmed_at
+                      AND NOT EXISTS(SELECT 1 FROM outbox_event o WHERE o.parcel_id=p.id
+                        AND JSON_UNQUOTE(JSON_EXTRACT(o.payload_json,'$.sourceEventId'))=CAST(t.id AS CHAR))
                     """).param("parcel", parcelId).param("address", address).query(Integer.class).single());
         }
         assertEquals(chenEmployeeId, jdbc.sql("SELECT assigned_employee_id FROM parcel WHERE id=:id")
@@ -225,7 +231,7 @@ class CourierCoreLoopTests {
             assertEquals("DELIVERY_ADDRESS_CONFLICT", bad.path("code").asText());
             assertEquals(1, agreements(parcelId));
             assertEquals("Original accepted address", jdbc.sql(
-                    "SELECT home_address FROM delivery_agreement WHERE active_parcel_id=:parcel")
+                    "SELECT task_home_address FROM parcel WHERE id=:parcel")
                     .param("parcel", parcelId).query(String.class).single());
             assertNull(jdbc.sql("SELECT assigned_employee_id FROM parcel WHERE id=:id").param("id", parcelId)
                     .query(Long.class).optional().orElse(null));
@@ -265,7 +271,7 @@ class CourierCoreLoopTests {
     }
 
     private int agreements(long parcelId) {
-        return jdbc.sql("SELECT COUNT(*) FROM delivery_agreement WHERE parcel_id=:parcel")
+        return jdbc.sql("SELECT COUNT(*) FROM parcel_event WHERE parcel_id=:parcel AND task_revision IS NOT NULL")
                 .param("parcel", parcelId).query(Integer.class).single();
     }
 
@@ -310,6 +316,13 @@ class CourierCoreLoopTests {
             assertEquals("WORKER", jdbc.sql("SELECT holder_kind FROM parcel WHERE id = :id").param("id", id)
                     .query(String.class).single());
             assertEquals(1, openProblems(id));
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM parcel p JOIN delivery_attempt a ON a.parcel_id=p.id
+                    JOIN parcel_event t ON t.id=a.task_event_id AND t.parcel_id=a.parcel_id
+                    WHERE p.id=:id AND a.task_event_id=p.active_task_event_id
+                      AND a.task_revision=t.task_revision AND t.event_type='TASK_RECORDED'
+                      AND a.counts_as_attempt AND a.reason_code='ACCESS_BLOCKED'
+                    """).param("id",id).query(Integer.class).single());
             // 障碍解除后同一配送员直接签收，无需重新领取。
             var done = expect(200, courier.post("/staff/parcels/" + id + "/delivery-results",
                     Map.of("receivedEventId", pickup.path("receivedEventId").asText(), "signType", "SELF"), courier.csrf(), "sign-" + waybill));

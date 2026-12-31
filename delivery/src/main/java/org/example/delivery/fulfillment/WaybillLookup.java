@@ -81,7 +81,8 @@ class WaybillLookup {
                 SELECT 1 FROM org_unit station
                 WHERE station.id = e.actor_unit_id AND station.parent_id = p.network_id
                   AND station.kind = 'PICKUP_STATION'
-            )) AND e.event_type NOT IN ('INTERCEPT_REFUND', 'REROUTE_REQUEST')
+            )) AND e.event_type NOT IN ('INTERCEPT_REFUND', 'REROUTE_REQUEST',
+                'TASK_SNAPSHOT_MIGRATED','TASK_RECORDED','TASK_SNAPSHOT_SYNTHETIC')
             """;
     private static final String LATEST_EVENT = """
             SELECT e.event_type, e.occurred_at FROM parcel_event e FORCE INDEX (ix_parcel_event_timeline)
@@ -135,7 +136,7 @@ class WaybillLookup {
     private static final String UNASSIGNED = """
             p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK' AND p.holder_unit_id = :unit
             AND p.address_area_id IS NOT NULL AND p.assigned_employee_id IS NULL
-            AND EXISTS (SELECT 1 FROM delivery_agreement ag WHERE ag.active_parcel_id=p.id AND ag.method='HOME')
+            AND p.active_task_event_id IS NOT NULL AND p.task_method='HOME'
             AND NOT EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id=p.id AND x.status='OPEN'
                 AND x.kind <> 'HOME_DELIVERY_REQUESTED')
             """;

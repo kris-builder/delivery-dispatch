@@ -54,7 +54,7 @@ class CourierPickupQueries {
         List<PickupItem> items = offset >= total ? List.of() : jdbc.sql("""
                 SELECT p.id AS parcel_id, p.waybill_no, p.version AS parcel_version,
                        area.id AS area_id, area.name AS area_name,
-                       ag.method AS delivery_method, ag.home_address
+                       p.task_method AS delivery_method, p.task_home_address AS home_address
                 """ + CourierPickups.ELIGIBLE_PICKUPS
                 + " ORDER BY area.name, p.waybill_no, p.id LIMIT :limit OFFSET :offset")
                 .param("unit", unitId).param("worker", workerId).param("businessDay", businessDay)
@@ -81,17 +81,16 @@ class CourierPickupQueries {
         var items = jdbc.sql("""
                 SELECT p.id AS parcel_id, p.waybill_no,
                        p.address_area_id, p.address_area_name,
-                       ag.method AS delivery_method, ag.home_address,
+                       p.task_method AS delivery_method, p.task_home_address AS home_address,
                        p.stage, e.occurred_at AS picked_up_at, p.pickup_event_id,
                        p.recipient_phone,
                        (SELECT COUNT(*) FROM delivery_attempt da WHERE da.parcel_id = p.id
-                        AND da.agreement_id = ag.id AND da.counts_as_attempt) AS attempt_count,
+                        AND da.task_event_id = p.active_task_event_id AND da.counts_as_attempt) AS attempt_count,
                        (SELECT a.reason FROM parcel_exception ex JOIN exception_action a ON a.exception_id = ex.id
                         WHERE ex.parcel_id = p.id AND ex.kind = 'DELIVERY_PROBLEM' AND ex.status = 'OPEN'
                         AND a.action_type = 'REPORTED' ORDER BY a.id DESC LIMIT 1) AS last_problem_reason
                 FROM parcel p
                 JOIN parcel_event e ON e.id = p.pickup_event_id
-                LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id
                 WHERE p.network_id = :unit
                   AND p.holder_kind = 'WORKER'
                   AND p.holder_employee_id = :worker
@@ -121,15 +120,14 @@ class CourierPickupQueries {
         var rawProcessed = jdbc.sql("""
                 SELECT p.id AS parcel_id, p.waybill_no,
                        p.address_area_id, p.address_area_name,
-                       ag.method AS delivery_method, ag.home_address,
+                       p.task_method AS delivery_method, p.task_home_address AS home_address,
                        p.stage, e.occurred_at AS processed_at,
                        e.event_type AS outcome, dr.sign_type,
                        JSON_UNQUOTE(JSON_EXTRACT(e.details, '$.receivedEventId')) AS received_event_id,
                        (SELECT COUNT(*) FROM delivery_attempt da WHERE da.parcel_id = p.id
-                        AND da.agreement_id = ag.id AND da.counts_as_attempt) AS attempt_count
+                        AND da.task_event_id = p.active_task_event_id AND da.counts_as_attempt) AS attempt_count
                 FROM parcel_event e
                 JOIN parcel p ON p.id = e.parcel_id
-                LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id
                 LEFT JOIN delivery_result dr ON dr.event_id = e.id AND dr.kind = 'DELIVERED_TO_RECIPIENT'
                 WHERE p.network_id = :unit
                   AND e.event_type IN ('DELIVERED_TO_RECIPIENT', 'STATION_RETURN_RECEIVED', 'COURIER_LOAD_RETURNED')

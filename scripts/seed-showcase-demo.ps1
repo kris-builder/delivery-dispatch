@@ -34,12 +34,11 @@ function Invoke-ShowcaseSeed {
                    WHERE x.parcel_id = p.id AND b.source_batch_no = '$batchNo'),
            EXISTS (SELECT 1 FROM inbound_receipt r JOIN inbound_batch b ON b.id = r.batch_id
                    WHERE r.parcel_id = p.id AND b.source_batch_no = '$batchNo' AND r.voided_at IS NULL),
-           EXISTS (SELECT 1 FROM delivery_agreement a
-                   WHERE a.active_parcel_id = p.id AND a.method = 'HOME' AND a.confirmation_source = 'SYNTHETIC'),
+           (p.active_task_event_id IS NOT NULL AND p.task_method='HOME' AND p.task_source='SYNTHETIC'),
            COALESCE((SELECT w.employee_no FROM employee w WHERE w.id = p.assigned_employee_id), '-'),
            COALESCE((SELECT IF(a.status = 'ACTIVE', 'ACTIVE', 'INACTIVE')
                      FROM parcel_authorization a WHERE a.parcel_id = p.id AND a.kind = 'STATION_TRANSFER'), '-'),
-           COALESCE((SELECT GROUP_CONCAT(e.event_type ORDER BY e.id) FROM parcel_event e WHERE e.parcel_id = p.id), '-'),
+           COALESCE((SELECT GROUP_CONCAT(e.event_type ORDER BY e.id) FROM parcel_event e WHERE e.parcel_id = p.id AND e.task_revision IS NULL), '-'),
            EXISTS (SELECT 1 FROM delivery_result r WHERE r.parcel_id = p.id
                    AND r.proof_url = '/demo-proof/signoff-sample')
     FROM parcel p JOIN org_unit u ON u.id = p.network_id
@@ -211,20 +210,31 @@ function Invoke-ShowcaseSeed {
     $caseLines = ($parcels | ForEach-Object {
         "WHEN '$($_.waybillNo)' THEN $(To-Utf8HexLiteral $_.address)"
     }) -join "`n"
-    $consentRef = To-Utf8HexLiteral '演示上门配送确认'
-
     $agreementSql = @"
-    INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at, consent_reference)
-    SELECT p.id, 'HOME',
+    START TRANSACTION;
+    INSERT INTO parcel_event (parcel_id,event_type,actor_employee_id,actor_unit_id,occurred_at,details,
+                              task_method,task_home_address,task_source,task_confirmed_employee_id,
+                              task_confirmed_at,task_revision,task_source_batch_id,task_network_id)
+    SELECT p.id,'TASK_SNAPSHOT_SYNTHETIC',b.imported_by,p.network_id,'$nowSql',JSON_OBJECT(),
+           'HOME',
            CASE p.waybill_no
     $caseLines
            END,
-           'SYNTHETIC', '$nowSql', $consentRef
-    FROM org_unit u
-    JOIN parcel p ON p.network_id = u.id
-    WHERE u.code = 'JIANGAN-DEMO'
-      AND p.waybill_no IN ($waybillList)
-      AND NOT EXISTS (SELECT 1 FROM delivery_agreement a WHERE a.parcel_id = p.id);
+           'SYNTHETIC',b.imported_by,'$nowSql',0,b.id,p.network_id
+    FROM parcel p JOIN org_unit u ON p.network_id=u.id
+    JOIN inbound_expected x ON x.parcel_id=p.id
+    JOIN inbound_batch b ON b.id=x.batch_id AND b.network_id=p.network_id
+    WHERE u.code='JIANGAN-DEMO' AND b.source_batch_no='$batchNo'
+      AND p.waybill_no IN ($waybillList) AND p.stage='EXPECTED' AND p.active_task_event_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM parcel_event old WHERE old.parcel_id=p.id AND old.task_revision IS NOT NULL);
+    UPDATE parcel p JOIN parcel_event e ON e.parcel_id=p.id AND e.event_type='TASK_SNAPSHOT_SYNTHETIC'
+        JOIN inbound_batch b ON b.id=e.task_source_batch_id AND b.network_id=p.network_id
+    SET p.active_task_event_id=e.id,p.task_revision=e.task_revision,p.task_method=e.task_method,
+        p.task_home_address=e.task_home_address,p.task_source=e.task_source,
+        p.task_confirmed_employee_id=e.task_confirmed_employee_id,p.task_confirmed_at=e.task_confirmed_at
+    WHERE b.source_batch_no='$batchNo' AND p.waybill_no IN ($waybillList)
+      AND p.stage='EXPECTED' AND p.active_task_event_id IS NULL;
+    COMMIT;
 "@
 
     $null = Invoke-ShowcaseSql $agreementSql
