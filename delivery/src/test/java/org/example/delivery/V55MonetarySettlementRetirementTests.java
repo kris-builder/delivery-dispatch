@@ -180,8 +180,9 @@ class V55MonetarySettlementRetirementTests {
             VALUES (5,1,'RETENTION','RETENTION_6H_UNASSIGNED','OPEN',1,1,'DELAY_ALERT',1,1,'2026-12-31 15:00:00.111222')
             """,
             """
-            INSERT INTO issue_action(id,network_id,issue_id,action_type,acted_at,reason)
-            VALUES (6,1,5,'RETENTION_ALERT','2026-12-31 15:00:00.111222','fixture retaining evidence')
+            INSERT INTO issue_action(id,network_id,issue_id,action_type,acted_at,reason,details)
+            VALUES (6,1,5,'RETENTION_ALERT','2026-12-31 15:00:00.111222','fixture retaining evidence',
+                JSON_OBJECT('sourceEventId','2'))
             """
         )) {
             assertEquals(1, j.sql(sql).update());
@@ -205,7 +206,7 @@ class V55MonetarySettlementRetirementTests {
                 UNION ALL
                 SELECT CONCAT_WS(':','issue',id,category,kind,status,reported_parcel_id,discovered_at) FROM issue_case
                 UNION ALL
-                SELECT CONCAT_WS(':','action',id,issue_id,action_type,acted_at,reason) FROM issue_action
+                SELECT CONCAT_WS(':','action',id,issue_id,action_type,acted_at,reason,details) FROM issue_action
                 ORDER BY fact
                 """).query(String.class).list();
     }
