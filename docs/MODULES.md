@@ -1,12 +1,12 @@
 # 模块设计
 
-本页对齐当前 Java 源码包（`delivery/src/main/java/org/example/delivery/*`）与现行 `V1`–`V46` 数据模型。业务范围见[项目手册](PROJECT.md)，事务/锁与取舍见[架构设计](ARCHITECTURE.md)，表结构见[数据库设计](DATABASE.md)，接口契约见[工程规范](ENGINEERING.md)，阶段进度见[路线图](ROADMAP.md#当前阶段与开工入口)。
+本页对齐当前 Java 源码包（`delivery/src/main/java/org/example/delivery/*`）与现行 `V1`–`V47` 数据模型。业务范围见[项目手册](PROJECT.md)，事务/锁与取舍见[架构设计](ARCHITECTURE.md)，表结构见[数据库设计](DATABASE.md)，接口契约见[工程规范](ENGINEERING.md)，阶段进度见[路线图](ROADMAP.md#当前阶段与开工入口)。
 
 ## 业务实体和归属
 
 | 模块包 | 核心职责与写入表 |
 | --- | --- |
-| `station` | 网点、下属驿站、片区、精确街道+小区/楼栋规则（`area_rule`）、常规负责人（`delivery_area.fixed_worker_id`，V46）、请假与替班（`courier_leave`、`area_substitute`）、自取点（`pickup_point`）。 |
+| `station` | 网点、下属驿站、片区、精确街道+小区/楼栋规则（`area_rule`）、常规负责人（`delivery_area.fixed_worker_id`，V46）、请假与替班（`courier_leave`、`area_substitute`）、站点自取配置（并入 `org_unit`，V47）。 |
 | `identity` | 员工账号与岗位权限（`employee_account`）、会话与 CSRF 隔离。 |
 | `fulfillment` | 入站批次/应到/实收/隔离/复核/分拣计件、包裹根表与显式 FSM、投递约定、交接事件（`parcel_event`、`custody_handover`）、异常与跟进（`parcel_exception`、`exception_action`）、电商拦截 Webhook、签收凭证（`delivery_proof`）、批量/离线同步、调度概览与逐票追溯。 |
 | `courier` | 配送员本人待领、当前未处理/今日已处理工作台、扫码领件、本人扫码一次回库（普通/问题）、上门/代收签收、受阻登记与网点问题件核实处理。 |

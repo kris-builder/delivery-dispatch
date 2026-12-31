@@ -1,18 +1,18 @@
 # 数据库设计
 
-本页与现行 Flyway 迁移（`V1`–`V46`，**共 32 张现行业务及工程表（不含 Flyway 历史与可选归档）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
+本页与现行 Flyway 迁移（`V1`–`V47`，**共 31 张现行业务及工程表（不含 Flyway 历史与可选归档）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
 
 ## 快速定位目录
 
 - 字段约定：L17–L27
-- ER 图：L28–L63
-- 表结构：L64–L122
-- 网点、运力、账号：L66–L78
-- 包裹、入站和作业计件：L79–L91
-- 授权、交接与幂等：L92–L100
-- 分拨、投递与凭证：L101–L111
-- 异常、消息、通知与结算：L112–L122
-- 落库与验收要点：L123–L158
+- ER 图：L28–L62
+- 表结构：L63–L120
+- 网点、运力、账号：L65–L76
+- 包裹、入站和作业计件：L77–L89
+- 授权、交接与幂等：L90–L98
+- 分拨、投递与凭证：L99–L109
+- 异常、消息、通知与结算：L110–L120
+- 落库与验收要点：L121–L162
 
 ## 字段约定
 
@@ -38,7 +38,6 @@ erDiagram
     WORKER_PROFILE o|--o{ DELIVERY_AREA : "常规负责"
     DELIVERY_AREA ||--o{ AREA_SUBSTITUTE : "当日替班"
     WORKER_PROFILE ||--o{ COURIER_LEAVE : "请假记录"
-    ORG_UNIT ||--o{ PICKUP_POINT : "自取点"
     ORG_UNIT ||--o{ INBOUND_BATCH : "入站批次"
     INBOUND_BATCH ||--o{ INBOUND_EXPECTED : "应到"
     INBOUND_BATCH ||--o{ INBOUND_RECEIPT : "实收"
@@ -67,27 +66,26 @@ erDiagram
 
 | 表 · 写入模块 | 关键字段 | 核心约束与说明 |
 | --- | --- | --- |
-| `org_unit` · station | `id`, `kind`, `parent_id?`, `code`, `name`, `timezone`, `business_phone?`, `active` | `UQ(code)`；网点无上级，驿站挂派件网点。 |
-| `delivery_area` · station | `id`, `network_id`, `code`, `name`, `active`, `fulfillment_mode`, `contracted_point_id?`, `fixed_worker_id?`, `fixed_owner_updated_at?` | `UQ(network_id, code)`、`UQ(network_id, id)`（V29）；V46 固定负责人字段同空同非空、同网点复合 FK，精确迁入原更新时间作为版本令牌。 |
+| `org_unit` · station | `id`, `kind`, `parent_id?`, `code`, `name`, `timezone`, `business_phone?`, `active`, `station_area_id?`, `station_pickup_name?`, `station_address?`, `station_contact_phone?`, `station_pickup_active`, `legacy_point_id?` | `UQ(code)`、`UQ(parent_id,id)`、`UQ(legacy_point_id)`；V47 一站一点，地点属性不覆盖组织名称/联系/启停，未注册地点不可交接；旧点 alias 保全。 |
+| `delivery_area` · station | `id`, `network_id`, `code`, `name`, `active`, `fulfillment_mode`, `contracted_station_id?`, `fixed_worker_id?`, `fixed_owner_updated_at?` | `UQ(network_id, code)`、`UQ(network_id, id)`（V29）；V46 固定负责人字段同空同非空、同网点复合 FK，精确迁入原更新时间作为版本令牌。 |
 | `area_rule` · station | `id`, `network_id`, `street`, `community`, `area_id`, `active`, `updated_by` | `UQ(network_id, street, community)`；街道+小区/楼栋精确匹配有效片区；只忽略空白，保留期、栋。 |
 | `worker_profile` · station | `id`, `unit_id`, `worker_no`, `kind`, `display_name`, `active` | `UQ(unit_id, worker_no)`；转运司机档案仅历史引用（V38）。 |
 | `courier_leave` · station | `id`, `unit_id`, `worker_id`, `start_date`, `end_date`, `reason?`, `status`, `created_by`, `created_at`, `version` | **V39**：请假 ACTIVE/CANCELLED；`start_date <= end_date`；当天不参与新件自动分配。 |
 | `area_substitute` · station | `id`, `unit_id`, `area_id`, `service_date`, `worker_id`, `created_by`, `created_at` | **V39**：`UQ(area_id, service_date)`；当日生效负责人=替班人(在岗)→固定负责人(在岗)→待分配。 |
-| `pickup_point` · station | `id`, `network_id`, `site_unit_id?`, `area_id`, `kind`, `name`, `address`, `business_phone?`, `active` | **V19/V44**：GEO 最近/围栏 API 已退役，V44 仅在历史经纬度与围栏字段均为空时移除旧列。 |
 | `employee_account` · identity | `id`, `unit_id`, `worker_id?`, `login_name`, `password_hash`, `role_code`, `status`, `must_change_password`, `session_version` | `UQ(login_name)`、`UQ(worker_id)`；转运司机账号 V38 起停用。 |
 
 ### 包裹、入站和作业计件
 
 | 表 · 写入模块 | 关键字段 | 核心约束与说明 |
 | --- | --- | --- |
-| `parcel` · fulfillment | `id`, `network_id`, `waybill_no`, `brand_code?`, `recipient_name?`, `recipient_phone?`, `street?`, `community?`, `address?`, `address_area_id?`, `address_area_name?`, `pending_area_reason?`, `preference_home_only`, `stage`, `holder_kind?`, `holder_unit_id?`, `holder_worker_id?`, `holder_point_id?`, `assigned_worker_id?`, `assigned_event_id?`, `pickup_event_id?`, `version`, `created_at`, `updated_at` | `UQ(network_id, waybill_no)`；V37 删除时间窗/放门口/联系偏好三列，仅保留 `preference_home_only`；V40 新增直记负责人与本次指派/领取事件列（签收/回库清空 `pickup_event_id`）；`brand_code` 只标识来源，V44 安全移除旧三段码列；旧请求指纹仍可核验。 |
+| `parcel` · fulfillment | `id`, `network_id`, `waybill_no`, `brand_code?`, `recipient_name?`, `recipient_phone?`, `street?`, `community?`, `address?`, `address_area_id?`, `address_area_name?`, `pending_area_reason?`, `preference_home_only`, `stage`, `holder_kind?`, `holder_unit_id?`, `holder_worker_id?`, `holder_station_id?`, `assigned_worker_id?`, `assigned_event_id?`, `pickup_event_id?`, `version`, `created_at`, `updated_at` | `UQ(network_id, waybill_no)`；V37 删除时间窗/放门口/联系偏好三列，仅保留 `preference_home_only`；V40 新增直记负责人与本次指派/领取事件列（签收/回库清空 `pickup_event_id`）；`brand_code` 只标识来源，V44 安全移除旧三段码列；旧请求指纹仍可核验。 |
 | `inbound_batch` · fulfillment | `id`, `network_id`, `source_system`, `source_batch_no`, `source_fingerprint`, `imported_by`, `imported_at` | `UQ(network_id, source_system, source_batch_no)`。 |
 | `inbound_expected` · fulfillment | `batch_id`, `parcel_id`, `recipient_name?`, `recipient_phone?`, `street?`, `community?`, `address?`, `imported_at` | `PK(batch_id, parcel_id)`；预报不代表实收。 |
 | `inbound_receipt` · fulfillment | `id`, `batch_id`, `parcel_id`, `scan_event_id`, `received_by`, `received_at`, `matched_area_id?`, `void_event_id?`, `voided_at?`, `active_parcel_id?` | 生成列 `active_parcel_id` 唯一约束未作废实收。 |
 | `inbound_quarantine` · fulfillment | `id`, `batch_id`, `parcel_id?`, `receipt_id?`, `waybill_no?`, `temporary_no?`, `kind`, `status`, `note`, `evidence_ref?`, `reported_by`, `reported_at`, `operation_receipt_id`, `active_parcel_id?` | `UQ(active_parcel_id)`、`UQ(temporary_no)`、`UQ(operation_receipt_id)`。 |
 | `inbound_quarantine_review` · fulfillment | `quarantine_id`, `operation_receipt_id`, `status`, `parcel_id?`, `receipt_id?`, `target_batch_id?`, `waybill_no?`, `evidence`, `verified_at`, `reviewed_at`, `reviewed_by` | `PK(quarantine_id)`、`UQ(operation_receipt_id)`。 |
 | `sort_credit` · fulfillment | `receipt_id`, `unit_id`, `employee_id`, `source_event_id`, `credited_at`, `void_event_id?` | `PK(receipt_id)`；实收命中或首次补分计件，作废同步扣回。 |
-| `delivery_agreement` · fulfillment | `id`, `parcel_id`, `version`, `method`, `target_area_id?`, `pickup_point_id?`, `home_address?`, `confirmation_source`, `confirmed_by?`, `confirmed_at`, `consent_reference?`, `superseded_at?`, `active_parcel_id?` | `UQ(parcel_id, version)`、`UQ(active_parcel_id)`。  首次有效实收从实际批次的详细地址生成 `NETWORK_DEFAULT` 工作任务，非收件人同意；保持既有约定及历史，缺地址不创建。 |
+| `delivery_agreement` · fulfillment | `id`, `parcel_id`, `version`, `method`, `target_area_id?`, `pickup_station_id?`, `home_address?`, `confirmation_source`, `confirmed_by?`, `confirmed_at`, `consent_reference?`, `superseded_at?`, `active_parcel_id?` | `UQ(parcel_id, version)`、`UQ(active_parcel_id)`。  首次有效实收从实际批次的详细地址生成 `NETWORK_DEFAULT` 工作任务，非收件人同意；保持既有约定及历史，缺地址不创建。 |
 
 ### 授权、交接与幂等
 
@@ -95,7 +93,7 @@ erDiagram
 | --- | --- | --- |
 | `parcel_authorization` · fulfillment | `parcel_id`, `kind`, `status`, `unit_id`, `authorized_worker_id?`, `target_unit_id?`, `transfer_item_id?`, `valid_until?`, `earliest_pickup_date?`, `version` | `PK(parcel_id)`；**V41 起仅用于 `STATION_TRANSFER` 驿站分拨**（`authorized_worker_id` 为空）。上门链不再使用本表；V44 清理旧班次、发布、自动授权引用；历史 `HOME_PICKUP` 不作为新分配依据。有效驿站授权与历史事实保留。 |
 | `parcel_event` · fulfillment | `id`, `parcel_id`, `event_type`, `actor_employee_id?`, `actor_unit_id?`, `operation_receipt_id?`, `trace_id?`, `occurred_at`, `details JSON` | 只追加。`V27` 增加 `trace_id` 及索引 `ix_parcel_event_trace_id`。 |
-| `custody_handover` · fulfillment | `event_id`, `from_kind`, `from_unit_id?`, `from_worker_id?`, `from_point_id?`, `to_kind`, `to_unit_id?`, `to_worker_id?`, `to_point_id?`, `condition_code?` | `PK(event_id)`；记录实物保管转移双方。 |
+| `custody_handover` · fulfillment | `event_id`, `from_kind`, `from_unit_id?`, `from_worker_id?`, `from_station_id?`, `to_kind`, `to_unit_id?`, `to_worker_id?`, `to_station_id?`, `condition_code?` | `PK(event_id)`；记录实物保管转移双方。 |
 | `operation_receipt` · 各写入模块 | `id`, `actor_type`, `actor_id`, `command`, `operation_key`, `request_hash`, `result JSON`, `committed_at` | `UQ(actor_type, actor_id, command, operation_key)`；幂等占位与重放。 |
 
 ### 分拨、投递与凭证
@@ -106,7 +104,7 @@ erDiagram
 | `transfer_item` · pickupstation | `id`, `batch_id`, `parcel_id`, `sent_event_id?`, `received_event_id?`, `returned_event_id?` | `UQ(batch_id, parcel_id)`、`UQ(parcel_id, id)`。 |
 | `transfer_check` · pickupstation | `id`, `batch_id`, `item_id?`, `parcel_id?`, `observed_waybill_no?`, `difference_type`, `exception_id`, `operation_receipt_id`, `checked_by`, `checked_at` | `UQ(exception_id)`、`UQ(operation_receipt_id, item_id)`；V38 删除 `driver_confirmed_at`。 |
 | `delivery_attempt` · fulfillment | `id`, `parcel_id`, `agreement_id`, `attempt_key`, `attempt_no`, `attempted_at`, `result_code`, `reason_code?`, `counts_as_attempt`, `event_id` | `UQ(parcel_id, attempt_key)`；V44 在历史趟次引用全空时清理旧列；投递尝试仍关联约定与事件。 |
-| `delivery_result` · fulfillment | `id`, `parcel_id`, `attempt_id?`, `event_id`, `kind`, `actual_point_id?`, `point_name_snapshot?`, `destination_snapshot?`, `pickup_reference?`, `pickup_code?`, `proof_url?`, `completed_at`, `supersedes_result_id?` | `UQ(event_id)`、`IX(actual_point_id, pickup_code)`；确认可取沿用 `STATION_PICKUP_READY` 结果（库存状态 `READY`）与取件码，旧货架 metadata/请求兼容，当前库存不展示货架。 |
+| `delivery_result` · fulfillment | `id`, `parcel_id`, `attempt_id?`, `event_id`, `kind`, `actual_station_id?`, `point_name_snapshot?`, `destination_snapshot?`, `pickup_reference?`, `pickup_code?`, `proof_url?`, `completed_at`, `supersedes_result_id?` | `UQ(event_id)`、`IX(actual_station_id, pickup_code)`；确认可取沿用 `STATION_PICKUP_READY` 结果（库存状态 `READY`）与取件码，旧货架 metadata/请求兼容，当前库存不展示货架。 |
 | `delivery_proof` · fulfillment | `id`, `network_id`, `parcel_id`, `object_key`, `content_type`, `size_bytes`, `sha256_hex`, `uploaded_by`, `uploaded_at`, `expires_at`, `revoked_at?`, `purged_at?` | **V34**：`UK(parcel_id, object_key)`；本地私有卷签收凭证元数据，支持作废与过期清理。 |
 
 ### 异常、消息、通知与结算
@@ -124,7 +122,7 @@ erDiagram
 
 | 场景 | 约束与验证 |
 | --- | --- |
-| 固定加锁顺序（防死锁） | 写事务统一用 `READ_COMMITTED`（员工逐票追溯等一致性只读查询用 `REPEATABLE_READ`）。严格按：`operation_receipt`（`ON DUPLICATE KEY` + `FOR UPDATE`）→ `parcel` → `parcel_authorization`（仅 `STATION_TRANSFER`）→ `inbound_receipt` / `delivery_area` / `delivery_agreement` / `pickup_point`（`FOR SHARE`）→ `parcel_exception`（`FOR UPDATE`）→ `worker_profile` → `transfer_batch`（`FOR UPDATE`）。禁持 `worker_profile` 锁后再反锁 `parcel`。 |
+| 固定加锁顺序（防死锁） | 写事务统一用 `READ_COMMITTED`（员工逐票追溯等一致性只读查询用 `REPEATABLE_READ`）。严格按：`operation_receipt`（`ON DUPLICATE KEY` + `FOR UPDATE`）→ `parcel` → `parcel_authorization`（仅 `STATION_TRANSFER`）→ `inbound_receipt` / `delivery_area` / `delivery_agreement` / `org_unit`（实际驿站）（`FOR SHARE`）→ `parcel_exception`（`FOR UPDATE`）→ `worker_profile` → `transfer_batch`（`FOR UPDATE`）。禁持 `worker_profile` 锁后再反锁 `parcel`。 |
 | 领取、签收与回库 | 领取校验 `assigned_worker_id` 与在岗状态，写入 `pickup_event_id`；签收、受阻、回库均校验当前保管与 `pickup_event_id`（防重领前延迟请求误操作）。普通回库清空 `pickup_event_id` 即可复领；问题回库记开放 `DELIVERY_PROBLEM` 异常待处理。 |
 | 幂等与 MQ 去重 | `operation_receipt` 校验 `request_hash`；`mq_consume_dedup` 用 `INSERT ... ON DUPLICATE KEY UPDATE id = id` + `FOR UPDATE` + `PROPAGATION_NESTED`，禁 `INSERT IGNORE` 后直接 `FOR UPDATE`。 |
 | 不可变派费 | `settlement_ledger` 严禁 `UPDATE`/`DELETE`；申诉通过插正数 `APPEAL_REVERSAL`；Redisson 分布式锁 `settlement:waybill:{waybill}` 须在 `@Transactional` 外层获取与释放。 |
@@ -155,3 +153,9 @@ SELECT EXISTS (SELECT 1 FROM recipient_login_challenge) AS has_login_challenges,
 - 停写并验证 V45 备份；`V46__Merge_area_fixed_owner` 在 DDL 前阻止孤儿/跨网点/错误角色的历史记录及部分执行结构。合法历史未绑定、停用配送员仍保留，不改旧事实；自动分配仍校验当前有效员工。
 - 完整复制旧 `area_duty.worker_id` 和 `updated_at` (DATETIME(6)) 至 `delivery_area.fixed_worker_id` / `fixed_owner_updated_at`，双向逐行校验、同网点复合外键与同空约束后才移除旧表。失败需停写按已验证备份恢复，不盲目修 Flyway 记录。
 - 片区固定负责人维护的 API、权限、条件版本、幂等、锁顺序及历史运单不变；演示重复启动不得覆写已配置负责人。V46 空库现行模型预计 32 张表，真实 MySQL 8.4 CI 尚待验证。
+
+### V47 驿站与自取点合表
+
+- V47 迁移前审核一站一点、同网点、真实点位类型、六处强/弱引用及实际保管状态；孤点、多点、跨网点、缺失来源或非法在站保管一律阻断，不按数字或名称猜测。先逐值映射并校验，再替换约束和索引、退出 `pickup_point`，旧记录的地址、快照、点 ID、回执、事件与原业务时间保持。
+- 当前内部引用为运单/约定/结果/交接/包干的 station_id。旧 v1 `pickupPointId`/`pointId` 数字别名只按实际站点解析，新地点使用不与旧数字相撞的 `station:<id>` 字符串；旧请求及结果 JSON 不改、站点范围鉴权不弱化。码以实际收到后的当前本站唯一为准，不把实收/READY 当妥投。
+- V47 成功后活动模型预计 31 张；MySQL DDL 不能整体回滚，须停写、完整备份、失败时恢复及核验。真实 MySQL8.4 CI仍待验，未迁移用户数据库。
