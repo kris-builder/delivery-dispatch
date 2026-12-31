@@ -268,8 +268,21 @@ class IndustryAlignmentTests {
             assertEquals(2, jdbc.sql("SELECT COUNT(*) FROM parcel WHERE id IN (:ids) AND holder_kind='RECIPIENT'")
                     .param("ids", List.of(a, b)).query(Integer.class).single());
             String date = org.example.delivery.time.BeijingTime.now().toLocalDate().toString();
-            assertEquals(2, expect(200, dispatcher.get(PARCELS + "?q=S9-CODE&activity=DELIVERED&businessDate=" + date))
-                    .path("total").asInt());
+            // Today's delivered activity records actual historical handovers too; the stale fixture has
+            // a proven prior pickup, although its separate current cycle is still at the station.
+            String deliveredActivity = PARCELS + "?q=S9-CODE&activity=DELIVERED&businessDate=" + date;
+            var activity = expect(200, dispatcher.get(deliveredActivity));
+            assertEquals(3, activity.path("total").asInt());
+            assertEquals(java.util.Set.of("S9-CODE-A","S9-CODE-B","S9-CODE-STALE"),
+                    activity.path("items").valueStream().map(row->row.path("waybillNo").asText())
+                        .collect(java.util.stream.Collectors.toSet()));
+            var currentDelivered = expect(200, dispatcher.get(deliveredActivity + "&displayState=DELIVERED"));
+            assertEquals(2, currentDelivered.path("total").asInt());
+            assertEquals(java.util.Set.of("S9-CODE-A","S9-CODE-B"),
+                    currentDelivered.path("items").valueStream().map(row->row.path("waybillNo").asText())
+                        .collect(java.util.stream.Collectors.toSet()));
+            var staleCurrent = expect(200, dispatcher.get(PARCELS + "?waybillNo=S9-CODE-STALE"));
+            assertEquals("AT_PICKUP_STATION", staleCurrent.path("displayState").asText());
             var pickedUp = expect(200, dispatcher.get(PARCELS + "?waybillNo=S9-CODE-A"));
             assertEquals("DELIVERED", pickedUp.path("displayState").asText());
             assertEquals("RECIPIENT", pickedUp.at("/holder/kind").asText());
