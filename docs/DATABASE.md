@@ -88,7 +88,7 @@ erDiagram
 | `inbound_quarantine` · fulfillment | `id`, `batch_id`, `parcel_id?`, `receipt_id?`, `waybill_no?`, `temporary_no?`, `kind`, `status`, `note`, `evidence_ref?`, `reported_by`, `reported_at`, `operation_receipt_id`, `active_parcel_id?` | `UQ(active_parcel_id)`、`UQ(temporary_no)`、`UQ(operation_receipt_id)`。 |
 | `inbound_quarantine_review` · fulfillment | `quarantine_id`, `operation_receipt_id`, `status`, `parcel_id?`, `receipt_id?`, `target_batch_id?`, `waybill_no?`, `evidence`, `verified_at`, `reviewed_at`, `reviewed_by` | `PK(quarantine_id)`、`UQ(operation_receipt_id)`。 |
 | `sort_credit` · fulfillment | `receipt_id`, `unit_id`, `employee_id`, `source_event_id`, `credited_at`, `void_event_id?` | `PK(receipt_id)`；实收命中或首次补分计件，作废同步扣回。 |
-| `delivery_agreement` · fulfillment | `id`, `parcel_id`, `version`, `method`, `target_area_id?`, `pickup_point_id?`, `home_address?`, `confirmation_source`, `confirmed_by?`, `confirmed_at`, `consent_reference?`, `superseded_at?`, `active_parcel_id?` | `UQ(parcel_id, version)`、`UQ(active_parcel_id)`。 |
+| `delivery_agreement` · fulfillment | `id`, `parcel_id`, `version`, `method`, `target_area_id?`, `pickup_point_id?`, `home_address?`, `confirmation_source`, `confirmed_by?`, `confirmed_at`, `consent_reference?`, `superseded_at?`, `active_parcel_id?` | `UQ(parcel_id, version)`、`UQ(active_parcel_id)`。  首次有效实收从实际批次的详细地址生成 `NETWORK_DEFAULT` 工作任务，非收件人同意；保持既有约定及历史，缺地址不创建。 |
 
 ### 授权、交接与幂等
 
