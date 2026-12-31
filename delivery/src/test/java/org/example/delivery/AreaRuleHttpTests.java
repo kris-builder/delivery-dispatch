@@ -249,7 +249,6 @@ class AreaRuleHttpTests {
                     Map.of("waybillNo", "ADDR-MISSING", "brandCode", "SF", "brandPayload", legacyPayload),
                     Map.of("waybillNo", "ADDR-UNKNOWN", "street", "门牌规则路", "community", "海棠小区3期")));
             String batch = expect(201, dispatcher.post(InboundBatchTests.BATCHES, manifest, dispatcher.csrf())).path("id").asText();
-            jdbc.sql("UPDATE parcel SET grid_code = '755A-012-03' WHERE waybill_no IN ('ADDR-EXACT', 'ADDR-MISSING')").update();
             String scans = InboundBatchTests.BATCHES + "/" + batch + "/receipts";
             var csrf = operator.csrf();
             var received = expect(201, operator.post(scans, Map.of("waybillNo", "ADDR-EXACT", "brandCode", "SF",
@@ -268,8 +267,8 @@ class AreaRuleHttpTests {
                           AND stage = 'IN_STATION' AND pending_area_reason = :reason
                         """).param("waybill", expected.getKey()).param("reason", expected.getValue()).query(Integer.class).single());
             }
-            assertEquals("755A-012-03", jdbc.sql("SELECT grid_code FROM parcel WHERE waybill_no = 'ADDR-MISSING'")
-                    .query(String.class).single());
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()"
+                    + " AND table_name = 'parcel' AND column_name = 'grid_code'").query(Integer.class).single());
             String parcelId = jdbc.sql("SELECT id FROM parcel WHERE waybill_no = 'ADDR-UNKNOWN'").query(String.class).single();
             expect(200, operator.post("/staff/parcels/" + parcelId + "/area-assignments",
                     Map.of("areaId", Long.parseLong(west)), operator.csrf(), "address-only-manual"));

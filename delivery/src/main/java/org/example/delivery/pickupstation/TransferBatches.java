@@ -193,7 +193,7 @@ class TransferBatches {
                 VALUES (:parcel, 'STATION_TRANSFER', 'ACTIVE', :unit, NULL, :target, :item)
                 ON DUPLICATE KEY UPDATE kind = 'STATION_TRANSFER', status = 'ACTIVE', unit_id = :unit,
                     authorized_worker_id = NULL, target_unit_id = :target, transfer_item_id = :item,
-                    shift_id = NULL, release_id = NULL, auto_operation_id = NULL, valid_until = NULL,
+                    valid_until = NULL,
                     earliest_pickup_date = NULL, version = parcel_authorization.version + 1
                 """).param("parcel", parcel).param("unit", employee.unitId())
                 .param("target", request.targetUnitId()).param("item", item).update();

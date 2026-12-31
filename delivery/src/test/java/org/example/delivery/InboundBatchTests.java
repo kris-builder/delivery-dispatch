@@ -110,8 +110,8 @@ class InboundBatchTests {
             var legacy = Map.of("waybillNo", "000LEGACY");
             var request = manifest("S4-BRAND", List.of(sf, Map.of("waybillNo", "00ZTO-a"), legacy));
             var batch = expect(201, dispatcher.post(BATCHES, request, dispatcher.csrf()));
-            assertParcel("SF0123456789012", "EXPECTED|SF|-");
-            assertParcel("00ZTO-a", "EXPECTED|-|-");
+            assertParcel("SF0123456789012", "EXPECTED|SF");
+            assertParcel("00ZTO-a", "EXPECTED|-");
             assertEquals("INVALID_REQUEST", expect(400, dispatcher.post(BATCHES,
                     manifest("S4-UNKNOWN", List.of(Map.of("waybillNo", "000UNKNOWN", "brandCode", "UNKNOWN"))),
                     dispatcher.csrf())).path("code").asText());
@@ -126,7 +126,7 @@ class InboundBatchTests {
             assertEquals("WAYBILL_BRAND_CONFLICT", expect(409, operator.post(scans,
                     Map.of("waybillNo", "SF0123456789012", "brandCode", "ZTO"),
                     csrf, "s4-brand-sf")).path("code").asText());
-            assertParcel("SF0123456789012", "EXPECTED|SF|-");
+            assertParcel("SF0123456789012", "EXPECTED|SF");
             var sfScan = Map.of("waybillNo", "SF0123456789012");
             var sfReceipt = expect(201, operator.post(scans, sfScan, csrf, "s4-brand-sf"));
             assertEquals(sfReceipt, expect(201, operator.post(scans, sfScan, csrf, "s4-brand-sf")));
@@ -139,9 +139,9 @@ class InboundBatchTests {
             assertEquals("WAYBILL_BRAND_CONFLICT", expect(409, operator.post(scans,
                     Map.of("waybillNo", "00ZTO-a", "brandCode", "SF"), csrf, "s4-brand-conflict")).path("code").asText());
             expect(201, operator.post(scans, legacy, csrf, "s4-brand-legacy"));
-            assertParcel("SF0123456789012", "IN_STATION|SF|-");
-            assertParcel("00ZTO-a", "IN_STATION|ZTO|-");
-            assertParcel("000LEGACY", "IN_STATION|-|-");
+            assertParcel("SF0123456789012", "IN_STATION|SF");
+            assertParcel("00ZTO-a", "IN_STATION|ZTO");
+            assertParcel("000LEGACY", "IN_STATION|-");
         }
     }
 
@@ -159,10 +159,10 @@ class InboundBatchTests {
             var payloadOnlyScan = Map.of("waybillNo", waybill,
                     "brandPayload", Map.of("routingSegments", List.of("09", "HB", "b2")));
             expect(201, operator.post(scans, payloadOnlyScan, csrf, "scan-stored-payload"));
-            assertParcel(waybill, "IN_STATION|ZTO|-");
+            assertParcel(waybill, "IN_STATION|ZTO");
             assertEquals("ALREADY_RECEIVED", expect(200, operator.post(scans, Map.of("waybillNo", waybill),
                     csrf, "scan-stored-waybill-only")).path("status").asText());
-            assertParcel(waybill, "IN_STATION|ZTO|-");
+            assertParcel(waybill, "IN_STATION|ZTO");
         }
     }
 
@@ -173,7 +173,7 @@ class InboundBatchTests {
             var line = Map.of("waybillNo", waybill,
                     "brandPayload", Map.of("routing", Map.of("threeSegmentCode", "02-HB-C8")));
             expect(201, dispatcher.post(BATCHES, manifest("MANIFEST-INFERRED-BRAND", List.of(line)), dispatcher.csrf()));
-            assertParcel(waybill, "EXPECTED|SF|-");
+            assertParcel(waybill, "EXPECTED|SF");
         }
     }
 
@@ -187,7 +187,7 @@ class InboundBatchTests {
             expect(200, operator.post(path + "/quarantines",
                     Map.of("kind", "UNLISTED", "waybillNo", waybill, "physicalConfirmed", true),
                     operator.csrf(), "unlisted-inferred-brand"));
-            assertParcel(waybill, "QUARANTINED|ZTO|-");
+            assertParcel(waybill, "QUARANTINED|ZTO");
             assertEquals(0, expect(200, operator.get(path)).path("receivedCount").asInt());
         }
     }
@@ -204,7 +204,7 @@ class InboundBatchTests {
                     SELECT COUNT(*) FROM inbound_batch WHERE id = :batch
                       AND source_fingerprint = UNHEX(SHA2(:legacy, 256))
                     """).param("batch", batch.path("id").asText()).param("legacy", oldPayload).query(Integer.class).single());
-            assertParcel("SF3333333333333", "EXPECTED|SF|-");
+            assertParcel("SF3333333333333", "EXPECTED|SF");
         }
     }
 
@@ -248,7 +248,7 @@ class InboundBatchTests {
             assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, operator.post(scans, changed, csrf, key)).path("code").asText());
             assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM inbound_receipt WHERE batch_id = :id")
                     .param("id", batchId).query(Integer.class).single());
-            assertParcel(waybill, "IN_STATION|SF|-");
+            assertParcel(waybill, "IN_STATION|SF");
         }
     }
 
@@ -261,7 +261,7 @@ class InboundBatchTests {
             String scans = BATCHES + "/" + batch.path("id").asText() + "/receipts";
             assertEquals("PARCEL_STATE_CONFLICT", expect(409, operator.post(scans, line, operator.csrf(),
                     "s4-fsm-terminal")).path("code").asText());
-            assertParcel("000S4-DELIVERED", "DELIVERED|-|-");
+            assertParcel("000S4-DELIVERED", "DELIVERED|-");
             assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM inbound_receipt WHERE batch_id = :batch")
                     .param("batch", batch.path("id").asText()).query(Integer.class).single());
         }
@@ -269,7 +269,7 @@ class InboundBatchTests {
 
     private void assertParcel(String waybill, String state) {
         assertEquals(state, jdbc.sql("""
-                SELECT CONCAT(stage, '|', COALESCE(brand_code, '-'), '|', COALESCE(grid_code, '-'))
+                SELECT CONCAT(stage, '|', COALESCE(brand_code, '-'))
                 FROM parcel WHERE waybill_no = :waybill
                 """).param("waybill", waybill).query(String.class).single());
     }

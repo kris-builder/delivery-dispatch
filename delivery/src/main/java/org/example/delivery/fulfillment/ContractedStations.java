@@ -72,7 +72,7 @@ public class ContractedStations {
                 VALUES (:parcel,'STATION_TRANSFER','ACTIVE',:unit,NULL,:station,:item)
                 ON DUPLICATE KEY UPDATE kind='STATION_TRANSFER',status='ACTIVE',unit_id=:unit,
                     authorized_worker_id=NULL,target_unit_id=:station,transfer_item_id=:item,
-                    shift_id=NULL,release_id=NULL,auto_operation_id=NULL,valid_until=NULL,earliest_pickup_date=NULL,version=version+1
+                    valid_until=NULL,earliest_pickup_date=NULL,version=version+1
                 """).param("parcel", parcel).param("unit", actor.unitId())
                 .param("station", target.get().station()).param("item", item).update();
         jdbc.sql("""

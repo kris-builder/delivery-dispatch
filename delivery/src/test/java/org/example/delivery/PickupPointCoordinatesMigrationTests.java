@@ -23,7 +23,7 @@ class PickupPointCoordinatesMigrationTests {
             Flyway.configure().dataSource(db).target("23").load().migrate();
             insertPoint(JdbcClient.create(db));
         }
-        Flyway.configure().dataSource(db).load().migrate();
+        Flyway.configure().dataSource(db).target("24").load().migrate();
         var jdbc = JdbcClient.create(db);
         if (!legacy) {
             insertPoint(jdbc);

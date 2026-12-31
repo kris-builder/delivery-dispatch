@@ -11,7 +11,7 @@ class BrandParcelMigrationTests {
     @Test
     void migratesAnEmptyDatabaseThroughV20() {
         var db = isolatedDatabase();
-        Flyway.configure().dataSource(db).load().migrate();
+        Flyway.configure().dataSource(db).target("20").load().migrate();
         assertV20(JdbcClient.create(db));
     }
 
@@ -29,7 +29,7 @@ class BrandParcelMigrationTests {
                 VALUES (100, '000V20a', 'IN_STATION', 'NETWORK', 100, 3, CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6))
                 """).update();
 
-        Flyway.configure().dataSource(db).load().migrate();
+        Flyway.configure().dataSource(db).target("20").load().migrate();
         assertV20(jdbc);
         assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM parcel WHERE waybill_no = '000V20a' AND stage = 'IN_STATION'
