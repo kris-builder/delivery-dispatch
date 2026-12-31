@@ -17,8 +17,8 @@
 
 | 范围 | 当前决定 |
 | --- | --- |
-| 主线底座 | 模块化单体 + MySQL（`JdbcClient` + Flyway `V1`–`V47` 增量演进，禁用 MyBatis-Plus 推翻重写）。 |
-| 上门分配与回库 | **无草案、无精确班次、无趟次表、无人工关趟**（V41）：按片区负责人、请假与替班（V39）自动分配 `parcel.assigned_worker_id`；调度可逐票/批量改派。配送员扫码领取写入 `pickup_event_id`，普通或问题回库均为本人扫码一次完成交接（免网点二次确认）。 |
+| 主线底座 | 模块化单体 + MySQL（`JdbcClient` + Flyway `V1`–`V49` 增量演进，禁用 MyBatis-Plus 推翻重写）。 |
+| 上门分配与回库 | **无草案、无精确班次、无趟次表、无人工关趟**（V41）：按片区负责人、请假与替班（V39）自动分配 `parcel.assigned_employee_id`；调度可逐票/批量改派。配送员扫码领取写入 `pickup_event_id`，普通或问题回库均为本人扫码一次完成交接（免网点二次确认）。 |
 | 驿站分拨 | **网点直送驿站单交接，无转运司机**（ADR-050，V38）：在途保管归 `NETWORK`，站长实收才转 `PICKUP_STATION`；拒收/错件由网点操作员本人扫码一次收回。 |
 | 身份与业务范围 | 员工按岗位、单位及资源隔离；唯一产品入口是员工工作台。独立收件人 H5、验证码和自助查询/凭证/取件码接口已退役（ADR-051），保留员工授权追溯、凭证、站内核销与真实保管事实。AI 客服已移除（ADR-049）。 |
 | 在途与估时 | **ETA 与在途位置已整体移除（ADR-048，V36）**：不做送达时间承诺，员工读实际交付事实。Redis 承接热点只读缓存、取件码 Lua 防爆破与 Redisson 分布式锁。 |
@@ -31,7 +31,7 @@
 | --- | --- |
 | Web 前端（`web/`） | Vue 3 + TypeScript + Vite，Nginx 同源反代 `/api/v1`；仅提供员工工作台（调度/操作员/配送员/驿站）。 |
 | Spring Boot 单体（`delivery/`） | 业务/支撑包：`station`、`identity`、`fulfillment`、`courier`、`pickupstation`、`messaging`、`settlement`、`redis`、`governance`、`operation`、`time`、`demo`、`web`。 |
-| MySQL 8.4 | 31 张现行业务及工程表（成功应用 V47 后，不含迁移及归档表），以已提交事务为唯一履约与账务真相源。 |
+| MySQL 8.4 | 30 张现行业务及工程表（成功应用 V49 后，不含迁移及归档表），以已提交事务为唯一履约与账务真相源。 |
 | Redis 7 | 片区等热点只读缓存、取件码防爆破 Lua 脚本、Redisson 分布式锁；故障静默回源 MySQL。 |
 
 模块调用关系见[模块依赖](MODULES.md#模块依赖)。
@@ -51,7 +51,7 @@
 
 ## 分配与交接一致性
 
-- **自动分配与改派**：入站命中片区后按当天生效负责人（替班人优先 → 固定负责人 → 待分配）写入 `parcel.assigned_worker_id` 与 `assigned_event_id`。随后登记的请假不回写存量，由调度在「请假未领」中批量/逐票改派。
+- **自动分配与改派**：入站命中片区后按当天生效负责人（替班人优先 → 固定负责人 → 待分配）写入 `parcel.assigned_employee_id` 与 `assigned_event_id`。随后登记的请假不回写存量，由调度在「请假未领」中批量/逐票改派。
 - **扫码领取与本次领取校验**：短事务锁包裹后校验本人负责、当日在岗、在站且无阻断，写入 `COURIER_PICKED_UP` 事件、`custody_handover` 与 `pickup_event_id`。签收、受阻与回库均核对本次 `pickup_event_id`，防止重领前的延迟请求误操作当前手持件。
 - **受阻与一次回库**：登记受阻后包裹仍由配送员本人手持，可恢复联系后直接签收（仅一笔派费）；普通回库清空 `pickup_event_id` 恢复在站可复领；问题回库登记开放 `DELIVERY_PROBLEM` 待网点调度/操作员核实处理。
 - **驿站分拨单交接**：`parcel_authorization` 仅用于 `STATION_TRANSFER`；在途归 `NETWORK`，站长批签正常件转 `PICKUP_STATION`（逐票记缺失/破损/错件差异），拒收由网点操作员本人扫码一次收回；驿站确认可取（历史 `SHELVE` 命令）在站锁下签发同站唯一 6 位 `pickup_code`，核销释放授权；旧货架 metadata 与重试兼容，不再向当前库存投影。新改上门诉求写入口及 GEO 最近驿站/围栏接口退役，历史事件及坐标保留。

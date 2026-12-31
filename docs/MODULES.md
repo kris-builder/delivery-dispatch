@@ -1,13 +1,13 @@
 # 模块设计
 
-本页对齐当前 Java 源码包（`delivery/src/main/java/org/example/delivery/*`）与现行 `V1`–`V47` 数据模型。业务范围见[项目手册](PROJECT.md)，事务/锁与取舍见[架构设计](ARCHITECTURE.md)，表结构见[数据库设计](DATABASE.md)，接口契约见[工程规范](ENGINEERING.md)，阶段进度见[路线图](ROADMAP.md#当前阶段与开工入口)。
+本页对齐当前 Java 源码包（`delivery/src/main/java/org/example/delivery/*`）与现行 `V1`–`V49` 数据模型。业务范围见[项目手册](PROJECT.md)，事务/锁与取舍见[架构设计](ARCHITECTURE.md)，表结构见[数据库设计](DATABASE.md)，接口契约见[工程规范](ENGINEERING.md)，阶段进度见[路线图](ROADMAP.md#当前阶段与开工入口)。
 
 ## 业务实体和归属
 
 | 模块包 | 核心职责与写入表 |
 | --- | --- |
-| `station` | 网点、下属驿站、片区、精确街道+小区/楼栋规则（`area_rule`）、常规负责人（`delivery_area.fixed_worker_id`，V46）、请假与替班（`courier_leave`、`area_substitute`）、站点自取配置（并入 `org_unit`，V47）。 |
-| `identity` | 员工账号与岗位权限（`employee_account`）、会话与 CSRF 隔离。 |
+| `station` | 网点、下属驿站、片区、精确街道+小区/楼栋规则（`area_rule`）、常规负责人（`delivery_area.fixed_employee_id`，V46）、请假与替班（`courier_leave`、`area_substitute`）、站点自取配置（并入 `org_unit`，V47）。 |
+| `identity` | 统一员工、登录与岗位权限（`employee`，V48/V49）、会话与 CSRF 隔离。 |
 | `fulfillment` | 入站批次/应到/实收/隔离/复核/分拣计件、包裹根表与显式 FSM、投递约定、交接事件（`parcel_event`、`custody_handover`）、异常与跟进（`parcel_exception`、`exception_action`）、电商拦截 Webhook、签收凭证（`delivery_proof`）、批量/离线同步、调度概览与逐票追溯。 |
 | `courier` | 配送员本人待领、当前未处理/今日已处理工作台、扫码领件、本人扫码一次回库（普通/问题）、上门/代收签收、受阻登记与网点问题件核实处理。 |
 | `pickupstation` | 网点直送驿站单交接（ADR-050，无转运司机）：分拨批次、实发、站长批签与差异（`transfer_batch`、`transfer_item`、`transfer_check`）、网点操作员收回拒收件、本站实物查询、确认可取（签发 6 位码）、领取核销；历史货架值及改上门诉求保留但不新开诉求。 |
@@ -34,7 +34,7 @@
 
 ### 上门派送核心流转
 
-1. **入站与自动分配**：操作员扫码实收 → 街道+小区/楼栋精确匹配片区（品牌或段码不参与） → 命中当天生效负责人（替班人优先 → 固定负责人 → 待分配）→ 写入 `parcel.assigned_worker_id` 与 `assigned_event_id`。匹配失败保留实收待人工补分。
+1. **入站与自动分配**：操作员扫码实收 → 街道+小区/楼栋精确匹配片区（品牌或段码不参与） → 命中当天生效负责人（替班人优先 → 固定负责人 → 待分配）→ 写入 `parcel.assigned_employee_id` 与 `assigned_event_id`。匹配失败保留实收待人工补分。
    - 普通预报只记录应到快照；首次有效实收以实际批次的详细地址记录 `NETWORK_DEFAULT` 默认派送任务，先于片区自动分配。不代表收件人同意，不改已有约定或必须上门标志；演示 `SYNTHETIC` 共用写入逻辑。缺详细地址或已有历史协议缺少有效任务时不自动派人，批次提示待核对。实收后地址与既有默认任务冲突时如实记实收，不得通过补分/改派绕过；按上游正确批次核对。包干驿站配置及实物保管限制不变。
 2. **请假与改派**：在职默认在岗，仅登记请假（V39）。随后登记的请假不回写存量，调度在「请假未领」中逐票或批量改派未领件；已实领件须由本人先扫码交回网点再改派。
 3. **扫码领件**：负责人扫码领取（核对在岗、归属、无拦截/隔离）→ 写入 `COURIER_PICKED_UP`、`custody_handover` 与 `pickup_event_id` → 保管转给配送员。
