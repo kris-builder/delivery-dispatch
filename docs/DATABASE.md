@@ -1,18 +1,18 @@
 # 数据库设计
 
-本页与现行 Flyway 迁移（`V1`–`V52`，**共 27 张现行业务及工程表（不含 Flyway 历史与可选归档）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
+本页与现行 Flyway 迁移（`V1`–`V53`，**共 26 张现行业务及工程表（不含 Flyway 历史与可选归档）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
 
 ## 快速定位目录
 
 - 字段约定：L17–L27
-- ER 图：L28–L57
-- 表结构：L58–L111
-- 网点、运力、账号：L60–L70
-- 包裹、入站和作业计件：L71–L81
-- 授权、交接与幂等：L82–L90
-- 分拨、投递与凭证：L91–L100
-- 异常、消息、通知与结算：L101–L111
-- 落库与验收要点：L112–L177
+- ER 图：L28–L56
+- 表结构：L57–L109
+- 网点、运力、账号：L59–L69
+- 包裹、入站和作业计件：L70–L80
+- 授权、交接与幂等：L81–L88
+- 分拨、投递与凭证：L89–L98
+- 异常、消息、通知与结算：L99–L109
+- 落库与验收要点：L110–L175
 
 ## 字段约定
 
@@ -43,7 +43,6 @@ erDiagram
     INBOUND_QUARANTINE ||--o| INBOUND_QUARANTINE_REVIEW : "复核"
     PARCEL ||--o{ PARCEL_EVENT : "履约事件"
     PARCEL_EVENT ||--o| CUSTODY_HANDOVER : "实物交接"
-    PARCEL ||--o| PARCEL_AUTHORIZATION : "仅驿站分拨授权"
     PARCEL ||--o{ DELIVERY_ACTION : "投递动作/确认可取/核销"
     PARCEL ||--o{ DELIVERY_PROOF : "签收凭证"
     TRANSFER_BATCH ||--o{ TRANSFER_ITEM : "分拨条目"
@@ -83,7 +82,6 @@ erDiagram
 
 | 表 · 写入模块 | 关键字段 | 核心约束与说明 |
 | --- | --- | --- |
-| `parcel_authorization` · fulfillment | `parcel_id`, `kind`, `status`, `unit_id`, `authorized_employee_id?`, `target_unit_id?`, `transfer_item_id?`, `valid_until?`, `earliest_pickup_date?`, `version` | `PK(parcel_id)`；**V41 起仅用于 `STATION_TRANSFER` 驿站分拨**（`authorized_employee_id` 为空）。上门链不再使用本表；V44 清理旧班次、发布、自动授权引用；历史 `HOME_PICKUP` 不作为新分配依据。有效驿站授权与历史事实保留。 |
 | `parcel_event` · fulfillment | `id`, `parcel_id`, `event_type`, `actor_employee_id?`, `actor_unit_id?`, `operation_receipt_id?`, `trace_id?`, `occurred_at`, `details JSON`, 任务快照 `task_network_id?`, `task_revision?`, `task_*?`, `legacy_source?`, `legacy_pk?`, `migration_recorded_at?`, `cause_event_id?`, `source_receipt_id?`, `task_source_batch_id?` | 只追加；V51 普通事件仍必须有真实操作回执与操作单位，历史任务快照保留原字段、版本及时间；快照不冒充业务动作，网点复合外键保护任务归属。 |
 | `custody_handover` · fulfillment | `event_id`, `from_kind`, `from_unit_id?`, `from_employee_id?`, `from_station_id?`, `to_kind`, `to_unit_id?`, `to_employee_id?`, `to_station_id?`, `condition_code?` | `PK(event_id)`；记录实物保管转移双方。 |
 | `operation_receipt` · 各写入模块 | `id`, `actor_type`, `actor_id`, `command`, `operation_key`, `request_hash`, `result JSON`, `committed_at` | `UQ(actor_type, actor_id, command, operation_key)`；幂等占位与重放。 |
@@ -93,7 +91,7 @@ erDiagram
 | 表 · 写入模块 | 关键字段 | 核心约束与说明 |
 | --- | --- | --- |
 | `transfer_batch` · pickupstation | `id`, `network_id`, `target_unit_id`, `batch_no`, `status`, `published_by`, `published_at`, `version` | `UQ(network_id, batch_no)`；V38 删除 `driver_id`，网点直送驿站。 |
-| `transfer_item` · pickupstation | `id`, `batch_id`, `parcel_id`, `sent_event_id?`, `received_event_id?`, `returned_event_id?` | `UQ(batch_id, parcel_id)`、`UQ(parcel_id, id)`。 |
+| `transfer_item` · pickupstation | `id`, `batch_id`, `network_id`, `parcel_id`, `target_station_id`, `sent_event_id?`, `received_event_id?`, `returned_event_id?`, `authorization_event_id?`, `authorization_status`, `authorization_version?`, `valid_until?`, `earliest_pickup_date?`, `release_event_id?`, `ready_action_id?`, `pickup_action_id?`, `ready_code?`, `code_expires_at?`, `legacy_auth_snapshot_id?`, `active_parcel_id?`, `active_code?` | V53 交接明细即有效驿站授权；同票唯一活动授权、同站唯一活动码（过期未领取仍占用），READY/PICKUP 指向同票同站的真实对应类型动作。历史证据不足时仅只读保留；不因过期、缺件或异常结案伪造释放。 |
 | `transfer_check` · pickupstation | `id`, `batch_id`, `item_id?`, `parcel_id?`, `observed_waybill_no?`, `difference_type`, `exception_id`, `operation_receipt_id`, `checked_by`, `checked_at` | `UQ(exception_id)`、`UQ(operation_receipt_id, item_id)`；V38 删除 `driver_confirmed_at`。 |
 | `delivery_action` · fulfillment | `id`, `network_id`, `parcel_id`, `event_id`, `row_kind`, `action_kind`, `task_event_id?`, `task_revision?`, `pickup_event_id?`, `station_receipt_event_id?`, `attempt_key?`, `attempt_no?`, `counts_as_attempt?`, `reason_code?`, `occurred_at`, `sign_type?`, `actual_station_id?`, `station_name_snapshot?`, `destination_snapshot?`, `pickup_reference?`, `pickup_code?`, `code_expires_at?`, `verification_method?`, `proof_id?`, `legacy_proof_ref?`, `related_attempt_action_id?`, `supersedes_action_id?`, `legacy_source?`, `legacy_id?` | V52 统一尝试/结果，由 `row_kind` 区分；同票同网点和类型外键约束真实关联；两种旧 ID 分别保留来源与别名。当前 READY 必须匹配同票实收证据；历史到期规则兼容，不补造凭证、核销或收费。 |
 | `delivery_proof` · fulfillment | `id`, `network_id`, `parcel_id`, `object_key`, `content_type`, `size_bytes`, `sha256_hex`, `uploaded_by`, `uploaded_at`, `expires_at`, `revoked_at?`, `purged_at?` | **V34**：`UK(parcel_id, object_key)`；本地私有卷签收凭证元数据，支持作废与过期清理。 |
@@ -113,7 +111,7 @@ erDiagram
 
 | 场景 | 约束与验证 |
 | --- | --- |
-| 固定加锁顺序（防死锁） | 写事务统一用 `READ_COMMITTED`（员工逐票追溯等一致性只读查询用 `REPEATABLE_READ`）。严格按：`operation_receipt`（`ON DUPLICATE KEY` + `FOR UPDATE`）→ `parcel` → `parcel_authorization`（仅 `STATION_TRANSFER`）→ `inbound_receipt` / `delivery_area` / `org_unit`（实际驿站）（`FOR SHARE`）→ `parcel_exception`（`FOR UPDATE`）→ `employee` → `transfer_batch`（`FOR UPDATE`）。禁持 `employee` 锁后再反锁 `parcel`。 |
+| 固定加锁顺序（防死锁） | 写事务统一用 `READ_COMMITTED`（员工逐票追溯等一致性只读查询用 `REPEATABLE_READ`）。严格按：`operation_receipt`（`ON DUPLICATE KEY` + `FOR UPDATE`）→ `parcel` → `transfer_item`（同票当前驿站授权）→ `inbound_receipt` / `delivery_area` / `org_unit`（实际驿站）（`FOR SHARE`）→ `parcel_exception`（`FOR UPDATE`）→ `employee` → `transfer_batch`（`FOR UPDATE`）。禁持 `employee` 锁后再反锁 `parcel`。 |
 | 领取、签收与回库 | 领取校验 `assigned_employee_id` 与在岗状态，写入 `pickup_event_id`；签收、受阻、回库均校验当前保管与 `pickup_event_id`（防重领前延迟请求误操作）。普通回库清空 `pickup_event_id` 即可复领；问题回库记开放 `DELIVERY_PROBLEM` 异常待处理。 |
 | 幂等与 MQ 去重 | `operation_receipt` 校验 `request_hash`；`mq_consume_dedup` 用 `INSERT ... ON DUPLICATE KEY UPDATE id = id` + `FOR UPDATE` + `PROPAGATION_NESTED`，禁 `INSERT IGNORE` 后直接 `FOR UPDATE`。 |
 | 不可变派费 | `settlement_ledger` 严禁 `UPDATE`/`DELETE`；申诉通过插正数 `APPEAL_REVERSAL`；Redisson 分布式锁 `settlement:waybill:{waybill}` 须在 `@Transactional` 外层获取与释放。 |
