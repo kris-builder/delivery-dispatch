@@ -215,8 +215,18 @@ class FaultRecoveryAndConsistencyHttpTests {
         long pickedEvent = event(parcelId, "COURIER_PICKED_UP", "dispatcher-zhou");
         jdbc.sql("UPDATE parcel SET pickup_event_id=:e WHERE id=:p")
                 .param("e", pickedEvent).param("p", parcelId).update();
+        String wrongPickupWaybill="AUD-PICKUP-"+shortId();
+        long worker=createCourier(network,"audit-courier-"+shortId()).workerId();
+        long wrongPickupParcel=insert(jdbc.sql("""
+                INSERT INTO parcel(network_id,waybill_no,stage,holder_kind,holder_employee_id,pickup_event_id,created_at,updated_at)
+                VALUES(:n,:w,'OUT_FOR_DELIVERY','WORKER',:worker,:event,:now,:now)
+                """).param("n",network).param("w",wrongPickupWaybill).param("worker",worker)
+                .param("event",pickedEvent).param("now",now));
 
         try (var dispatcher = login(port, "dispatcher-zhou")) {
+            var wrongPickup=expect(200,dispatcher.get("/staff/consistency/audit?waybillNo="+wrongPickupWaybill));
+            assertEquals(List.of("TRIP_CUSTODY_MISMATCH"),wrongPickup.path("anomalies")
+                    .findValues("code").stream().map(tools.jackson.databind.JsonNode::asText).toList(),wrongPickup.toString());
             var report = expect(200, dispatcher.get("/staff/consistency/audit?waybillNo=" + badWaybill));
             assertFalse(report.path("healthy").asBoolean());
             assertEquals(1L, report.path("checkedParcels").asLong());
@@ -239,9 +249,46 @@ class FaultRecoveryAndConsistencyHttpTests {
                     .map(tools.jackson.databind.JsonNode::asText).toList();
             assertTrue(nullUnitCodes.contains("STAGE_HOLDER_MISMATCH"), "Codes: " + nullUnitCodes);
         } finally {
+            jdbc.sql("DELETE FROM parcel WHERE id=:p").param("p",wrongPickupParcel).update();
             jdbc.sql("DELETE FROM parcel_event WHERE parcel_id=:p").param("p", parcelId).update();
             jdbc.sql("DELETE FROM parcel WHERE id IN (:p1, :p2, :p3)")
                     .param("p1", parcelId).param("p2", nullDeliveredId).param("p3", nullUnitInStationId).update();
+        }
+    }
+
+    @Test
+    void auditReportsMissingTransferItemOnlyForCurrentTransferCustodyAndWithinNetwork() throws Exception {
+        activateOnce("dispatcher-zhou");
+        activateOnce("dispatcher-other");
+        long network=jdbc.sql("SELECT id FROM org_unit WHERE code='JIANGAN-DEMO'").query(Long.class).single();
+        long station=jdbc.sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A' AND parent_id=:n")
+                .param("n",network).query(Long.class).single();
+        String transit="AUD-TRANSIT-"+shortId(), atStation="AUD-STATION-"+shortId(), ordinary="AUD-ORD-"+shortId();
+        jdbc.sql("""
+                INSERT INTO parcel(network_id,waybill_no,stage,holder_kind,holder_unit_id,holder_station_id,created_at,updated_at)
+                VALUES(:n,:transit,'IN_TRANSFER','NETWORK',:n,NULL,NOW(6),NOW(6)),
+                      (:n,:stationWaybill,'AT_PICKUP_STATION','PICKUP_STATION',NULL,:station,NOW(6),NOW(6)),
+                      (:n,:ordinary,'IN_STATION','NETWORK',:n,NULL,NOW(6),NOW(6))
+                """).param("n",network).param("transit",transit).param("stationWaybill",atStation)
+                .param("station",station).param("ordinary",ordinary).update();
+        try(var dispatcher=login(port,"dispatcher-zhou");var foreign=login(port,"dispatcher-other")) {
+            for(String waybill:List.of(transit,atStation)) {
+                var audit=expect(200,dispatcher.get("/staff/consistency/audit?waybillNo="+waybill));
+                assertEquals(1,audit.path("checkedParcels").asInt());
+                assertFalse(audit.path("healthy").asBoolean());
+                assertEquals(List.of("AUTHORIZATION_CUSTODY_MISMATCH"),audit.path("anomalies")
+                        .findValues("code").stream().map(tools.jackson.databind.JsonNode::asText).toList(),audit.toString());
+                assertTrue(audit.path("anomalies").get(0).path("detail").asText().contains("authorization_status=MISSING"));
+                var other=expect(200,foreign.get("/staff/consistency/audit?waybillNo="+waybill));
+                assertEquals(0,other.path("checkedParcels").asInt());
+                assertTrue(other.path("anomalies").isEmpty());
+            }
+            var local=expect(200,dispatcher.get("/staff/consistency/audit?waybillNo="+ordinary));
+            assertEquals(1,local.path("checkedParcels").asInt());
+            assertTrue(local.path("healthy").asBoolean(),local.toString());
+        } finally {
+            jdbc.sql("DELETE FROM parcel WHERE network_id=:network AND waybill_no IN(:ways)")
+                    .param("network",network).param("ways",List.of(transit,atStation,ordinary)).update();
         }
     }
 

@@ -17,7 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Read-only cross-domain consistency audit across parcel stage, custody holder,
- * parcel authorizations, delivery trips, delivery results, outbox events, and settlement ledger.
+ * active transfer authority, pickup/task projections, delivery actions, outbox events and settlement ledger.
  */
 @Service
 public class ConsistencyAuditService {
@@ -63,6 +63,8 @@ public class ConsistencyAuditService {
         checkDuplicateDeliveryFees(scope, anomalies);
         checkTripCustodyInvariants(scope, anomalies);
         checkAuthorizationCustodyInvariants(scope, anomalies);
+        checkTaskProjectionInvariants(scope, anomalies);
+        checkReadyProjectionInvariants(scope, anomalies);
 
         int errorCount = (int) anomalies.stream().filter(a -> "ERROR".equals(a.severity())).count();
         int pendingAsyncCount = (int) anomalies.stream().filter(a -> "PENDING_ASYNC".equals(a.severity())).count();
@@ -81,10 +83,10 @@ public class ConsistencyAuditService {
                     (p.stage IN ('EXPECTED', 'RETURNED_UPSTREAM', 'DAMAGED_CLOSED')
                         AND p.holder_kind IS NULL AND p.holder_unit_id IS NULL
                         AND p.holder_employee_id IS NULL AND p.holder_station_id IS NULL)
-                    OR (p.stage IN ('IN_STATION', 'STATION_RETURNED', 'QUARANTINED')
+                    OR (p.stage IN ('IN_STATION', 'STATION_RETURNED', 'QUARANTINED', 'IN_TRANSFER')
                         AND p.holder_kind <=> 'NETWORK' AND p.holder_unit_id <=> p.network_id
                         AND p.holder_employee_id IS NULL AND p.holder_station_id IS NULL)
-                    OR (p.stage IN ('OUT_FOR_DELIVERY', 'PENDING_STATION_RETURN', 'IN_TRANSFER')
+                    OR (p.stage IN ('OUT_FOR_DELIVERY', 'PENDING_STATION_RETURN')
                         AND p.holder_kind <=> 'WORKER' AND p.holder_employee_id IS NOT NULL
                         AND p.holder_unit_id IS NULL AND p.holder_station_id IS NULL)
                     OR (p.stage = 'AT_PICKUP_STATION'
@@ -208,7 +210,9 @@ public class ConsistencyAuditService {
                 WHERE p.network_id = :network
                   AND (:waybill IS NULL OR p.waybill_no = :waybill)
                   AND p.stage = 'OUT_FOR_DELIVERY'
-                  AND (p.pickup_event_id IS NULL OR p.holder_kind <> 'WORKER' OR p.holder_employee_id IS NULL)
+                  AND (p.pickup_event_id IS NULL OR NOT (p.holder_kind <=> 'WORKER') OR p.holder_employee_id IS NULL
+                       OR NOT EXISTS (SELECT 1 FROM parcel_event e
+                           WHERE e.id=p.pickup_event_id AND e.parcel_id=p.id AND BINARY e.event_type='COURIER_PICKED_UP'))
                 ORDER BY p.id DESC LIMIT :limit
                 """).params(scope).query((rs, i) -> new Anomaly(
                 "TRIP_CUSTODY_MISMATCH", "ERROR", rs.getString("id"), rs.getString("waybill_no"),
@@ -224,7 +228,7 @@ public class ConsistencyAuditService {
                   AND (:waybill IS NULL OR p.waybill_no = :waybill)
                   AND p.pickup_event_id IS NOT NULL
                   AND (p.stage NOT IN ('OUT_FOR_DELIVERY', 'PENDING_STATION_RETURN')
-                       OR p.holder_kind <> 'WORKER')
+                       OR NOT (p.holder_kind <=> 'WORKER'))
                 ORDER BY p.id DESC LIMIT :limit
                 """).params(scope).query((rs, i) -> new Anomaly(
                 "TRIP_CUSTODY_MISMATCH", "ERROR", rs.getString("id"), rs.getString("waybill_no"),
@@ -236,11 +240,13 @@ public class ConsistencyAuditService {
     private void checkAuthorizationCustodyInvariants(Map<String, Object> scope, List<Anomaly> out) {
         var rows = jdbc.sql("""
                 SELECT p.id,p.waybill_no,p.stage,p.holder_kind,'STATION_TRANSFER' AS auth_kind,
-                    i.authorization_status AS auth_status
-                FROM transfer_item i JOIN parcel p ON p.id=i.active_parcel_id AND p.network_id=i.network_id
-                WHERE i.network_id=:network AND (:waybill IS NULL OR p.waybill_no=:waybill)
+                    COALESCE(i.authorization_status,'MISSING') AS auth_status
+                FROM parcel p
+                LEFT JOIN transfer_item i ON i.active_parcel_id=p.id AND i.network_id=p.network_id
+                WHERE p.network_id=:network AND (:waybill IS NULL OR p.waybill_no=:waybill)
                   AND (
-                    (i.authorization_status='ACTIVE' AND NOT COALESCE(
+                    (p.stage IN ('IN_TRANSFER','AT_PICKUP_STATION') AND i.id IS NULL)
+                    OR (i.authorization_status='ACTIVE' AND NOT COALESCE(
                         p.stage='IN_STATION' AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id
                           AND p.holder_employee_id IS NULL AND p.holder_station_id IS NULL,FALSE))
                     OR (i.authorization_status='USED' AND NOT COALESCE(
@@ -252,9 +258,52 @@ public class ConsistencyAuditService {
                 ORDER BY p.id DESC LIMIT :limit
                 """).params(scope).query((rs, i) -> new Anomaly(
                 "AUTHORIZATION_CUSTODY_MISMATCH", "ERROR", rs.getString("id"), rs.getString("waybill_no"),
-                "ACTIVE 授权（kind=" + rs.getString("auth_kind") + "）与当前包裹状态冲突（stage="
-                        + rs.getString("stage") + ", holder=" + rs.getString("holder_kind") + "）。"))
+                "驿站交接授权（kind=" + rs.getString("auth_kind") + "）与当前包裹状态冲突（stage="
+                        + rs.getString("stage") + ", authorization_status=" + rs.getString("auth_status")
+                        + ", holder=" + rs.getString("holder_kind") + "）。"))
                 .list();
+        out.addAll(rows);
+    }
+
+    private void checkTaskProjectionInvariants(Map<String, Object> scope, List<Anomaly> out) {
+        var rows = jdbc.sql("""
+                SELECT p.id,p.waybill_no,p.active_task_event_id
+                FROM parcel p LEFT JOIN parcel_event t ON t.id=p.active_task_event_id AND t.parcel_id=p.id
+                WHERE p.network_id=:network AND (:waybill IS NULL OR p.waybill_no=:waybill)
+                  AND p.active_task_event_id IS NOT NULL
+                  AND (t.id IS NULL OR NOT (t.task_network_id <=> p.network_id
+                    AND t.task_revision <=> p.task_revision
+                    AND BINARY t.task_method <=> BINARY p.task_method
+                    AND BINARY t.task_home_address <=> BINARY p.task_home_address
+                    AND t.task_station_id <=> p.task_station_id
+                    AND t.task_target_area_id <=> p.task_target_area_id
+                    AND BINARY t.task_source <=> BINARY p.task_source
+                    AND t.task_confirmed_employee_id <=> p.task_confirmed_employee_id
+                    AND t.task_confirmed_at <=> p.task_confirmed_at
+                    AND BINARY t.task_consent_reference <=> BINARY p.task_consent_reference
+                    AND t.task_superseded_at IS NULL))
+                ORDER BY p.id DESC LIMIT :limit
+                """).params(scope).query((rs,i)->new Anomaly(
+                "TASK_PROJECTION_MISMATCH","ERROR",rs.getString("id"),rs.getString("waybill_no"),
+                "当前投递任务与对应历史版次快照不一致，taskEventId="+rs.getString("active_task_event_id"))).list();
+        out.addAll(rows);
+    }
+
+    private void checkReadyProjectionInvariants(Map<String, Object> scope, List<Anomaly> out) {
+        var rows=jdbc.sql("""
+                SELECT p.id,p.waybill_no,i.ready_action_id
+                FROM parcel p JOIN transfer_item i ON i.parcel_id=p.id AND i.network_id=p.network_id
+                LEFT JOIN delivery_action r ON r.id=i.ready_action_id AND r.parcel_id=p.id
+                    AND r.network_id=p.network_id AND r.actual_station_id=i.target_station_id
+                    AND r.row_kind='RESULT' AND r.action_kind='STATION_PICKUP_READY'
+                WHERE p.network_id=:network AND (:waybill IS NULL OR p.waybill_no=:waybill)
+                  AND i.ready_action_id IS NOT NULL
+                  AND (r.id IS NULL OR NOT (BINARY i.ready_code <=> BINARY r.pickup_code
+                    AND i.code_expires_at <=> r.code_expires_at))
+                ORDER BY p.id DESC LIMIT :limit
+                """).params(scope).query((rs,i)->new Anomaly(
+                "PICKUP_READY_PROJECTION_MISMATCH","ERROR",rs.getString("id"),rs.getString("waybill_no"),
+                "驿站可取投影和原可取动作的取件码或有效期不一致，readyActionId="+rs.getString("ready_action_id"))).list();
         out.addAll(rows);
     }
 

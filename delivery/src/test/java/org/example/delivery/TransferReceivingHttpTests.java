@@ -78,15 +78,52 @@ class TransferReceivingHttpTests {
                     SELECT p.task_method FROM parcel p
                     WHERE p.waybill_no='CONTRACT-HOME-001' AND p.active_task_event_id IS NOT NULL
                     """));
+            assertAuditHealthy(dispatcher, waybill);
+            // The event is immutable; deliberately corrupt only the current projection.
+            try {
+                jdbc.sql("UPDATE parcel SET task_home_address=CONCAT(task_home_address,'!') WHERE waybill_no=:waybill")
+                        .param("waybill",waybill).update();
+                assertAuditCode(dispatcher,waybill,"TASK_PROJECTION_MISMATCH");
+            } finally {
+                jdbc.sql("""
+                        UPDATE parcel p JOIN parcel_event t ON t.id=p.active_task_event_id AND t.parcel_id=p.id
+                        SET p.task_home_address=t.task_home_address WHERE p.waybill_no=:waybill
+                        """).param("waybill",waybill).update();
+            }
+            assertAuditHealthy(dispatcher, waybill);
             String staffPath = BATCHES + "/" + transfer;
             var load = request("0", List.of(line("SEND", waybill)));
             expect(200, operator.post(staffPath + "/loads", load, operator.csrf(), "contract-load"));
+            assertEquals("IN_TRANSFER",value("SELECT stage FROM parcel WHERE waybill_no='CONTRACT-HOME-001'"));
+            assertAuditHealthy(dispatcher, waybill);
             var arrival = request("1", List.of(line("RECEIVE", waybill)));
             expect(200, leader.post(staffPath + "/receipts", arrival, leader.csrf(), "contract-arrival"));
             assertEquals(point, value("SELECT holder_station_id FROM parcel WHERE waybill_no='CONTRACT-HOME-001'"));
+            assertAuditHealthy(dispatcher, waybill);
             String stationPath = "/staff/pickup-stations/" + station;
             var shelving = expect(200, leader.post(stationPath + "/shelvings",
                     Map.of("waybillNo", waybill, "shelf", "A01"), leader.csrf(), "contract-shelve"));
+            assertAuditHealthy(dispatcher, waybill);
+            try {
+                jdbc.sql("""
+                        UPDATE transfer_item i JOIN parcel p ON p.id=i.parcel_id
+                        SET i.ready_code=CONCAT(IF(LEFT(i.ready_code,1)='0','1','0'),SUBSTRING(i.ready_code,2))
+                        WHERE p.waybill_no=:waybill AND i.ready_action_id IS NOT NULL
+                        """).param("waybill",waybill).update();
+                assertAuditCode(dispatcher,waybill,"PICKUP_READY_PROJECTION_MISMATCH");
+            } finally {
+                restoreReadyProjection(waybill);
+            }
+            try {
+                jdbc.sql("""
+                        UPDATE transfer_item i JOIN parcel p ON p.id=i.parcel_id
+                        SET i.code_expires_at=NULL WHERE p.waybill_no=:waybill AND i.ready_action_id IS NOT NULL
+                        """).param("waybill",waybill).update();
+                assertAuditCode(dispatcher,waybill,"PICKUP_READY_PROJECTION_MISMATCH");
+            } finally {
+                restoreReadyProjection(waybill);
+            }
+            assertAuditHealthy(dispatcher, waybill);
             expect(200, leader.post(stationPath + "/pickup-confirmations",
                     Map.of("waybillNo", waybill, "pickupCode", shelving.path("pickupCode").asText()),
                     leader.csrf(), "contract-pickup"));
@@ -315,6 +352,27 @@ class TransferReceivingHttpTests {
                 FROM employee WHERE login_name='operator-xu'
                 """).param("id", id).update();
         return id;
+    }
+
+    private void restoreReadyProjection(String waybill) {
+        jdbc.sql("""
+                UPDATE transfer_item i JOIN parcel p ON p.id=i.parcel_id
+                JOIN delivery_action a ON a.id=i.ready_action_id AND a.parcel_id=p.id
+                SET i.ready_code=a.pickup_code,i.code_expires_at=a.code_expires_at
+                WHERE p.waybill_no=:waybill
+                """).param("waybill",waybill).update();
+    }
+
+    private void assertAuditHealthy(AuthHttpClient dispatcher,String waybill) throws Exception {
+        var audit=expect(200,dispatcher.get("/staff/consistency/audit?waybillNo="+waybill));
+        assertEquals(1,audit.path("checkedParcels").asInt());
+        assertTrue(audit.path("healthy").asBoolean(),audit.toString());
+    }
+
+    private void assertAuditCode(AuthHttpClient dispatcher,String waybill,String code) throws Exception {
+        var audit=expect(200,dispatcher.get("/staff/consistency/audit?waybillNo="+waybill));
+        assertEquals(1,audit.path("checkedParcels").asInt());
+        assertEquals(List.of(code),audit.path("anomalies").findValues("code").stream().map(JsonNode::asText).toList(),audit.toString());
     }
 
     private String value(String query) {
