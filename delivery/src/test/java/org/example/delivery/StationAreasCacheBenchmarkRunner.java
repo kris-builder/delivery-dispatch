@@ -39,8 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "delivery.demo.temporary-password=TempPass!2026",
         "delivery.rocketmq.enabled=false",
-        "delivery.sentinel.inbound-scan.qps=2000",
-        "delivery.sentinel.settlement-query.qps=2000"
+        "delivery.sentinel.inbound-scan.qps=2000"
 })
 class StationAreasCacheBenchmarkRunner {
     private static final String TEMP_PASSWORD = "TempPass!2026";

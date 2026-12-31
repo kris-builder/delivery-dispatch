@@ -1,6 +1,5 @@
 package org.example.delivery;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -11,6 +10,7 @@ import org.example.delivery.time.BeijingTime;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
@@ -18,27 +18,26 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 import static org.example.delivery.AuthHttpClient.expect;
+import static org.example.delivery.InboundBatchTests.BATCHES;
 import static org.example.delivery.InboundBatchTests.activate;
 import static org.example.delivery.InboundBatchTests.login;
+import static org.example.delivery.InboundBatchTests.manifest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * End-to-end real MySQL 8.4.13 verification for Batch 2 (A4 + A5 + A6 + P1-2):
- * - Full interview fault-recovery flow: deliver -> pause relay -> verify backlog & unpaid fee
- *   -> resume relay -> auto-accrue fee -> redeliver same message 3x -> still strictly 1 fee
- * - Intraday settlement reconciliation for lost/missing fee + late message idempotency
- * - Cross-domain consistency audit detecting pending async, missing settlement, and custody/trip/auth mismatches
+ * Real HTTP + MySQL scenarios for relay recovery, idempotent retention case projection,
+ * and cross-domain physical custody consistency.
  */
 @Import(TestcontainersConfiguration.class)
 @ActiveProfiles("identity-demo")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "delivery.demo.temporary-password=Demo-Temporary-001",
         "delivery.ops.fault-demo-enabled=true",
-        "delivery.redis.distributed-lock.enabled=false",
         "delivery.rocketmq.poll-millis=200"
 })
 class FaultRecoveryAndConsistencyHttpTests {
@@ -46,6 +45,9 @@ class FaultRecoveryAndConsistencyHttpTests {
     @Autowired JdbcClient jdbc;
     @Autowired PasswordEncoder passwords;
     @Autowired OutboxRelay outboxRelay;
+    @Autowired
+    @Qualifier("requestMappingHandlerMapping")
+    RequestMappingHandlerMapping mappings;
 
     @AfterEach
     void ensureRelayResumed() {
@@ -55,7 +57,7 @@ class FaultRecoveryAndConsistencyHttpTests {
     }
 
     @Test
-    void fullInterviewFaultRecoveryDemoDeliverPauseResumeAndRedeliverStaysSingleFee() throws Exception {
+    void deliveredFactsStayCommittedWhileLifecycleMessageWaitsForRelay() throws Exception {
         activateOnce("dispatcher-zhou");
         activateOnce("operator-xu");
         long network = jdbc.sql("SELECT id FROM org_unit WHERE code='JIANGAN-DEMO'").query(Long.class).single();
@@ -80,10 +82,10 @@ class FaultRecoveryAndConsistencyHttpTests {
             expect(200, courierClient.post("/staff/parcels/" + parcelId + "/delivery-results",
                     Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, parcelId), "signType", "SELF"), courierClient.csrf(), "fault-del-" + waybill));
 
-            // Delivery succeeded, but settlement fee has NOT arrived yet.
+            // The completed business fact is committed independently of the pending event.
+            assertSingleCourierDelivery(parcelId, courier.workerId());
             assertEquals("DELIVERED", jdbc.sql("SELECT stage FROM parcel WHERE id=:p")
                     .param("p", parcelId).query(String.class).single());
-            assertEquals(0L, feeCount(network, parcelId));
 
             // Step 3: Dispatcher inspects outbox backlog and finds PENDING PARCEL_DELIVERED message.
             var outboxPage = expect(200, dispatcher.get("/staff/mq/outbox?status=PENDING&waybillNo=" + waybill));
@@ -95,32 +97,28 @@ class FaultRecoveryAndConsistencyHttpTests {
             assertEquals("PENDING", pendingEntry.path("status").asText());
             String outboxId = pendingEntry.path("id").asText();
 
-            // Consistency audit classifies this as PENDING_ASYNC (not a hard ERROR).
+            // A pending delivery notification does not make a valid physical handover inconsistent.
             var pendingAudit = expect(200, dispatcher.get("/staff/consistency/audit?waybillNo=" + waybill));
-            assertFalse(pendingAudit.path("healthy").asBoolean());
+            assertTrue(pendingAudit.path("healthy").asBoolean());
             assertEquals(0, pendingAudit.path("errorCount").asInt());
-            assertEquals(1, pendingAudit.path("pendingAsyncCount").asInt());
-            assertEquals("DELIVERED_PENDING_SETTLEMENT_OUTBOX",
-                    pendingAudit.path("anomalies").get(0).path("code").asText());
 
-            // Step 4: Resume consumption -> outbox drains and delivery fee is accrued automatically.
+            // Resume consumption: the local transport acknowledges the committed lifecycle event.
             var resumed = expect(200, dispatcher.post("/staff/mq/relay/resume", Map.of(), dispatcher.csrf()));
             assertFalse(resumed.path("paused").asBoolean());
             assertTrue(resumed.path("relayedCount").asInt() >= 1);
-            assertEquals(1L, feeCount(network, parcelId));
             assertEquals("SENT", jdbc.sql("SELECT status FROM outbox_event WHERE id=:id")
                     .param("id", Long.parseLong(outboxId)).query(String.class).single());
 
-            // Step 5: Redeliver the exact same message 3 times -> still strictly 1 settlement fee and 1 completed consumption.
+            // Redelivery must neither duplicate the facts nor repeat a completed consumption.
             for (int i = 0; i < 3; i++) {
                 var redelivered = expect(200, dispatcher.post("/staff/mq/outbox/" + outboxId + "/redeliver",
                         Map.of(), dispatcher.csrf()));
                 assertEquals("DONE", redelivered.path("consumeResult").asText());
-                assertEquals(1L, redelivered.path("deliveryFeeCount").asLong());
+                assertFalse(redelivered.has("deliveryFeeCount"));
             }
-            assertEquals(1L, feeCount(network, parcelId));
+            assertSingleCourierDelivery(parcelId, courier.workerId());
             assertEquals(1L, jdbc.sql("""
-                    SELECT COUNT(*) FROM mq_consume_dedup WHERE biz_key=:key AND consume_status='DONE'
+                    SELECT COUNT(*) FROM mq_consume_dedup WHERE biz_key=:key AND consume_status='DONE' AND attempt_count=1
                     """).param("key", "outbox:" + outboxId).query(Long.class).single());
             int retiredRoute = dispatcher.get("/staff/notifications?parcelId=" + parcelId).statusCode();
             assertTrue(retiredRoute == 404 || retiredRoute == 403);
@@ -129,59 +127,54 @@ class FaultRecoveryAndConsistencyHttpTests {
             var cleanAudit = expect(200, dispatcher.get("/staff/consistency/audit?waybillNo=" + waybill));
             assertTrue(cleanAudit.path("healthy").asBoolean());
             assertEquals(0, cleanAudit.path("errorCount").asInt());
-            assertEquals(0, cleanAudit.path("pendingAsyncCount").asInt());
         }
     }
 
     @Test
-    void intradayReconcileCompensatesLostFeeAndBlocksFutureDates() throws Exception {
+    void realInboundSchedulesRetentionAndRedeliveryDoesNotDuplicateTheCase() throws Exception {
         activateOnce("dispatcher-zhou");
-        long network = jdbc.sql("SELECT id FROM org_unit WHERE code='JIANGAN-DEMO'").query(Long.class).single();
-        var courier = createCourier(network, "rec-courier-" + shortId());
-        String waybill = "REC-" + shortId();
-        long parcelId = outForDelivery(network, courier.workerId(), waybill);
-
-        try (var dispatcher = login(port, "dispatcher-zhou");
-             var courierClient = loginCourier(courier.loginName())) {
+        activateOnce("operator-xu");
+        String waybill = "RET-" + shortId();
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
             expect(200, dispatcher.post("/staff/mq/relay/pause", Map.of(), dispatcher.csrf()));
-            expect(200, courierClient.post("/staff/parcels/" + parcelId + "/delivery-results",
-                    Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, parcelId), "signType", "SELF"), courierClient.csrf(), "rec-del-" + waybill));
+            String batchId = expect(201, dispatcher.post(BATCHES,
+                    manifest("RET-BATCH-" + shortId(), List.of(Map.of("waybillNo", waybill))), dispatcher.csrf()))
+                    .path("id").asText();
+            expect(201, operator.post(BATCHES + "/" + batchId + "/receipts",
+                    Map.of("waybillNo", waybill), operator.csrf(), "ret-inbound-" + waybill));
 
-            // Simulate lost outbox row (hard failure where message never arrives).
-            long outboxId = jdbc.sql("SELECT id FROM outbox_event WHERE parcel_id=:p AND event_type='PARCEL_DELIVERED'")
-                    .param("p", parcelId).query(Long.class).single();
-            jdbc.sql("UPDATE outbox_event SET status='FAILED', last_error='SIMULATED_LOSS' WHERE id=:id")
-                    .param("id", outboxId).update();
+            var alertEvent = jdbc.sql("""
+                    SELECT id, delay_seconds FROM outbox_event
+                    WHERE waybill_no=:w AND event_type='RETENTION_CHECK_6H' AND status='PENDING'
+                    """).param("w", waybill).query().singleRow();
+            long outboxId = ((Number) alertEvent.get("id")).longValue();
+            assertEquals(21600, ((Number) alertEvent.get("delay_seconds")).intValue());
+            assertEquals(0, retentionCaseCount(waybill));
+            // Advance only this fixture's persisted deadline; no wall-clock wait or fake issue row.
+            jdbc.sql("UPDATE outbox_event SET deliver_after=:due WHERE id=:id")
+                    .param("id", outboxId).param("due", BeijingTime.now().minusSeconds(1)).update();
+            expect(200, dispatcher.post("/staff/mq/relay/resume", Map.of(), dispatcher.csrf()));
+            assertEquals(1, retentionCaseCount(waybill));
 
-            // Consistency audit escalates missing fee without pending outbox to ERROR.
-            var errorAudit = expect(200, dispatcher.get("/staff/consistency/audit?waybillNo=" + waybill));
-            assertFalse(errorAudit.path("healthy").asBoolean());
-            assertEquals(1, errorAudit.path("errorCount").asInt());
-            assertEquals("DELIVERED_MISSING_SETTLEMENT", errorAudit.path("anomalies").get(0).path("code").asText());
-
-            LocalDate today = BeijingTime.now().toLocalDate();
-            // Default allowToday=false keeps strict T+1 validation; future dates are always rejected.
-            expect(400, dispatcher.post("/staff/settlement/reconcile/run",
-                    Map.of("businessDate", today.toString(), "autoCompensate", true), dispatcher.csrf()));
-            expect(400, dispatcher.post("/staff/settlement/reconcile/run",
-                    Map.of("businessDate", today.plusDays(1).toString(), "autoCompensate", true, "allowToday", true),
-                    dispatcher.csrf()));
-
-            // Intraday reconcile with allowToday=true detects and compensates missing delivery fee.
-            var result = expect(200, dispatcher.post("/staff/settlement/reconcile/run",
-                    Map.of("businessDate", today.toString(), "autoCompensate", true, "allowToday", true),
-                    dispatcher.csrf()));
-            assertTrue(result.path("detected").asInt() >= 1);
-            assertTrue(result.path("compensated").asInt() >= 1);
-            assertEquals(1L, feeCount(network, parcelId));
-
-            // Late duplicate message redelivery after compensation must NOT double-pay.
-            expect(200, dispatcher.post("/staff/mq/outbox/" + outboxId + "/redeliver", Map.of(), dispatcher.csrf()));
-            assertEquals(1L, feeCount(network, parcelId));
-
-            var cleanAudit = expect(200, dispatcher.get("/staff/consistency/audit?waybillNo=" + waybill));
-            assertTrue(cleanAudit.path("healthy").asBoolean());
+            for (int i = 0; i < 3; i++) {
+                var response = expect(200, dispatcher.post("/staff/mq/outbox/" + outboxId + "/redeliver",
+                        Map.of(), dispatcher.csrf()));
+                assertEquals("DONE", response.path("consumeResult").asText());
+            }
+            assertEquals(1, retentionCaseCount(waybill));
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM issue_action a JOIN issue_case c ON c.id=a.issue_id
+                    JOIN parcel p ON p.id=c.reported_parcel_id AND p.network_id=c.network_id
+                    WHERE p.waybill_no=:w AND c.category='RETENTION' AND a.action_type='RETENTION_ALERT'
+                    """).param("w", waybill).query(Integer.class).single());
         }
+    }
+
+    private int retentionCaseCount(String waybill) {
+        return jdbc.sql("""
+                SELECT COUNT(*) FROM issue_case c JOIN parcel p ON p.id=c.reported_parcel_id AND p.network_id=c.network_id
+                WHERE p.waybill_no=:w AND c.category='RETENTION' AND c.kind='RETENTION_6H_UNASSIGNED' AND c.status='OPEN'
+                """).param("w", waybill).query(Integer.class).single();
     }
 
     @Test
@@ -293,6 +286,26 @@ class FaultRecoveryAndConsistencyHttpTests {
     }
 
     @Test
+    void retiredAmountRoutesHaveNoMvcMappingOrAuthorizedFallback() throws Exception {
+        var paths = mappings.getHandlerMethods().keySet().stream()
+                .flatMap(mapping -> mapping.getPatternValues().stream()).toList();
+        assertTrue(paths.contains("/api/v1/staff/mq/outbox")); // Positive control for the actual MVC mappings.
+        assertTrue(paths.stream().noneMatch(path -> path.startsWith("/api/v1/staff/settlement")));
+        activateOnce("dispatcher-zhou");
+        try (var dispatcher = login(port, "dispatcher-zhou")) {
+            assertRetired(dispatcher.get("/staff/settlement/ledger").statusCode());
+            assertRetired(dispatcher.post("/staff/settlement/reconcile/run", Map.of(),
+                    dispatcher.csrf()).statusCode());
+            assertRetired(dispatcher.post("/staff/settlement/appeals/42/approve", Map.of(),
+                    dispatcher.csrf(), "retired-approve").statusCode());
+        }
+    }
+
+    private static void assertRetired(int status) {
+        assertTrue(status == 404 || status == 403, "Retired route returned status " + status);
+    }
+
+    @Test
     void manualRelayAndRedeliverStrictlyEnforceNetworkIsolation() throws Exception {
         activateOnce("dispatcher-zhou");
         long network = jdbc.sql("SELECT id FROM org_unit WHERE code='JIANGAN-DEMO'").query(Long.class).single();
@@ -337,11 +350,12 @@ class FaultRecoveryAndConsistencyHttpTests {
         }
     }
 
-    private long feeCount(long network, long parcelId) {
-        return jdbc.sql("""
-                SELECT COUNT(*) FROM settlement_ledger
-                WHERE network_id=:n AND parcel_id=:p AND biz_type IN ('DELIVERY_FEE', 'RECONCILE_COMPENSATION')
-                """).param("n", network).param("p", parcelId).query(Long.class).single();
+    private void assertSingleCourierDelivery(long parcelId, long worker) {
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM delivery_action a JOIN custody_handover h ON h.event_id=a.event_id
+                WHERE a.parcel_id=:p AND a.row_kind='RESULT' AND a.action_kind='DELIVERED_TO_RECIPIENT'
+                  AND h.from_kind='WORKER' AND h.from_employee_id=:worker AND h.to_kind='RECIPIENT'
+                """).param("p", parcelId).param("worker", worker).query(Integer.class).single());
     }
 
     private record CourierFixture(String loginName, long workerId) {}

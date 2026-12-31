@@ -5,7 +5,7 @@ import { ApiError } from './api'
 import { getStaffParcel, type StaffParcel } from './parcelBoard'
 
 const emit = defineEmits<{ sessionExpired: [] }>()
-const props = defineProps<{ initialWaybill?: string; dispatcher?: boolean }>()
+const props = defineProps<{ initialWaybill?: string }>()
 const waybillNo = ref(props.initialWaybill ?? '')
 onMounted(() => { if (props.initialWaybill) void lookup() })
 const result = ref<StaffParcel | null>(null)
@@ -47,9 +47,7 @@ async function lookup() {
       <StaffParcelDetail
         :key="result.parcelId"
         :parcel="result"
-        :can-view-settlement="!!dispatcher"
         :show-barcode-button="true"
-        :active="true"
         @session-expired="emit('sessionExpired')"
       />
     </div>

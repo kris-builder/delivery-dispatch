@@ -23,5 +23,8 @@ test('操作员保留扫码、补分、问题和交接，单票核对折叠在�
   assert.doesNotMatch(operator, /SortCreditsPanel|StationQueryPanel|op-lookup|gotoOperatorTab\('lookup'\)/)
   const courier = templateOf('App.vue').split('v-if="isCourier && employee"')[1]?.split('</PhoneShell>')[0] ?? ''
   assert.match(courier, /<CourierWorkbenchPanel/)
+  for (const mobile of [operator, courier]) {
+    assert.match(mobile, /<details[^>]+@toggle="toggleMyWorkload">[\s\S]*?<summary>我的作业量<\/summary>[\s\S]*?<WorkloadPanel v-if="myWorkloadOpen" @session-expired="sessionExpired"/)
+  }
   assert.doesNotMatch(courier, /SettlementLedgerPanel|本人派费流水/)
 })

@@ -20,7 +20,7 @@
 | 项目 | 约定 |
 | --- | --- |
 | 基础路径 | 浏览器同源访问 `/api/v1`（以下路径省略此前缀）。 |
-| 字段与分页 | JSON 用 `lowerCamelCase`；运单号、`BIGINT` ID 与版本号用十进制字符串；时间带 `+08:00`（ISO 8601），日期 `YYYY-MM-DD`，金额两位小数字符串。列表返回 `{items, page, pageSize, total}`（`page` 从 1 起，默认 20、上限 100）。 |
+| 字段与分页 | JSON 用 `lowerCamelCase`；运单号、`BIGINT` ID 与版本号用十进制字符串；时间带 `+08:00`（ISO 8601），日期 `YYYY-MM-DD`。分页列表返回 `{items, page, pageSize, total}`（`page` 从 1 起，默认 20、上限 100）。 |
 | 状态码 | 查询/结果动作 `200`，创建独立资源 `201` + `Location`，注销/无体更新 `204`。 |
 | 幂等与追踪 | 可重试写请求带 `Idempotency-Key`（批量/离线用逐条 `clientEventId`）；先核权限再查 `operation_receipt`，同键异参返回 `409 IDEMPOTENCY_KEY_REUSED`。每次请求返回 `X-Request-Id` 与 `X-Trace-Id`（支持透传合法 `[A-Za-z0-9_-]{1,64}`）。 |
 | 版本与冲突 | 并发写入口提交 `expectedVersion` 或当前领取事件标识；事务内锁后重查状态与归属，整批冲突返回 `409`，逐条批量接口把失败写入对应明细。 |
@@ -31,7 +31,7 @@
 
 ### 核心接口目录
 
-> 路径均已核对现行 Java Controller（`delivery/src/main/java/org/example/delivery/**`）。已随 V41 / ADR-049 / ADR-050 移除的 `/staff/delivery-plans*`、`/staff/shifts*`、`/staff/me/delivery-trips/current`、`/staff/station-returns*`、`/staff/courier-transfers*`、`/staff/accounts*`、`PUT /recipient/preferences`、`ai` 客服接口均已从目录删除。ADR-051 另外退役独立收件人、段码规则及人工任意派费/新扣减入口，无匿名替代。
+> 路径均已核对现行 Java Controller（`delivery/src/main/java/org/example/delivery/**`）。已随 V41 / ADR-049 / ADR-050 移除的 `/staff/delivery-plans*`、`/staff/shifts*`、`/staff/me/delivery-trips/current`、`/staff/station-returns*`、`/staff/courier-transfers*`、`/staff/accounts*`、`PUT /recipient/preferences`、`ai` 客服接口均已从目录删除。ADR-051 另外退役独立收件人、段码规则及人工任意派费/新扣减入口，无匿名替代。 V55 退役 `/staff/settlement/**`，无替代写入接口。
 
 | 模块 | 方法与路径 | 说明 |
 | --- | --- | --- |
@@ -53,8 +53,8 @@
 | 分拨与驿站作业 | `GET/POST /staff/transfer-batches`、`GET /staff/transfer-batches/candidates`、`GET /staff/transfer-batches/{id}`、`GET /staff/transfer-batches/{id}/handover`、`POST /staff/transfer-batches/{id}/loads`、`POST /staff/transfer-batches/{id}/receipts`、`POST /staff/transfer-batches/{id}/return-receipts` | 网点直送驿站单交接（ADR-050）；候选/发布拦 `409 PREFERENCE_HOME_ONLY`。 |
 | 驿站站内 | `GET /staff/pickup-stations/{stationId}/inventory`、`POST /staff/pickup-stations/{stationId}/shelvings`、`POST /staff/pickup-stations/{stationId}/pickup-confirmations` | 驿站库存（支持 `waybillNo`/`phone`/`status`）、确认可取（保留 `shelvings` 兼容路径与旧货架请求 metadata，不展示货架；签发 6 位码）、领取核销释放授权（码或人工核验）。旧改上门诉求写入口退役。 |
 | 消息与演练 | `GET /staff/retention-alerts`、`GET /staff/mq/outbox`、`POST /staff/mq/outbox/relay`、`POST /staff/mq/relay/pause`、`POST /staff/mq/relay/resume`、`POST /staff/mq/outbox/{outboxId}/redeliver`、`GET /staff/mq/dlq`、`POST /staff/mq/dlq/{dedupId}/replay` | 滞留预警、Outbox 演练（暂停/恢复/重投受 `demo-showcase` 保护）与死信重放。 |
-| 派费与对账 | `POST /staff/settlement/appeals/{penaltyLedgerId}/approve`、`GET /staff/settlement/ledger`、`GET /staff/settlement/summary`、`POST /staff/settlement/reconcile/run`、`GET /staff/settlement/reconcile/diffs` | 妥投按配置费自动入账；此接口组仅查询、按日漏账补差及历史扣减红冲（配送员仅查本人），不接受人工任意费额和新扣减。 |
-| 治理与一致性 | `GET /staff/governance/metrics`、`GET /staff/governance/observability`、`GET /staff/consistency/audit` | 线程池/Sentinel 指标、可观测演练面板、6 维业务一致性巡检。 |
+| 员工作业量 | `GET /staff/workload?businessDate=YYYY-MM-DD` | 缺省北京时间当天，返回 `{businessDate, items:[{employeeId, employeeName, role, sortCount, deliveredCount, openIssueCount}]}`。本网点调度查看本网点，操作员/配送员仅本人，其他岗位拒绝。`sortCount`、`deliveredCount` 为当日有效分拣/实际配送妥投数；`openIssueCount` 为此刻明确归属员工的未结异常，不代表过错、不按日期回放。无金额和持久化副作用。 |
+| 治理与一致性 | `GET /staff/governance/metrics`、`GET /staff/governance/observability`、`GET /staff/consistency/audit` | 线程池/Sentinel 指标、可观测演练面板、履约一致性巡检。 |
 
 > 电商回调签名原文：`幂等键头原值（缺省空）+ "\n" + 原始请求体字节`，以 UTF-8 密钥做 HMAC-SHA256 十六进制放 `X-Webhook-Signature`；请求体 ≤ 8 KiB，非法签名 `401 INVALID_WEBHOOK_SIGNATURE`，未绑定/停用网点 `403 FORBIDDEN`。
 
@@ -66,9 +66,9 @@
 
 | 角色 | 允许范围 |
 | --- | --- |
-| 网点操作员 | 本网点入站实收、补分、分拨出库与拒收收回、问题件核实。 |
-| 网点调度 | 本网点规则、请假替班、改派、分拨批次、入站作废、问题件核实、派费/对账/DLQ 与演练（配置受限）。 |
-| 网点配送员 | 本人待领与实持件领取、签收、受阻、一次回库、批量/离线同步、拦截提醒与本人派费查询。 |
+| 网点操作员 | 本网点入站实收、补分、分拨出库与拒收收回、问题件核实、本人作业量。 |
+| 网点调度 | 本网点规则、请假替班、改派、分拨批次、入站作废、问题件核实、本网点员工作业量、DLQ 与演练（配置受限）。 |
+| 网点配送员 | 本人待领与实持件领取、签收、受阻、一次回库、批量/离线同步、拦截提醒与本人作业量。 |
 | 驿站站长 | 本站分拨验收、差异登记、本站实物清单、确认可取、自取核销。 |
 | 驿站分拣员 | 仅本站已实收且本站保管件的确认可取。 |
 
@@ -93,8 +93,8 @@
 | --- | --- | --- |
 | 单元测试 | FSM 跃迁、精确地址匹配及历史指纹核验、失败原因、脱敏与时间边界 | JUnit / `node --test` |
 | HTTP 与 MySQL 集成 | 权限、CSRF、幂等重放、行锁并发、回滚、空库与升级迁移 | Spring Boot Test + Testcontainers `mysql:8.4.13`（JVM 单例容器，集成测试必须命名 `*Tests.java`） |
-| 依赖与压测 | Redis 缓存/Lua/锁、Outbox/MQ 去重与 DLQ、派费红冲与 T+1 对账、Sentinel 限流 | 真实 MySQL/Redis + `perf/` 脚本 |
-| 端到端回归 | 现场新预报→分拣补分→领件签收/凭证→员工授权核验→异常回库→对账 | `web/tests/*.e2e.mjs`（Playwright） |
+| 依赖与压测 | Redis 缓存/Lua、Outbox/MQ 去重与 DLQ、延迟滞留检查与作业量查询、Sentinel 限流 | 真实 MySQL/Redis + `perf/` 脚本 |
+| 端到端回归 | 现场新预报→分拣补分→领件签收/凭证→员工授权核验→异常回库→只读作业量核对 | `web/tests/*.e2e.mjs`（Playwright） |
 
 ### 开发验证与自检
 

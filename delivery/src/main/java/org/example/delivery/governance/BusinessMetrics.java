@@ -92,9 +92,6 @@ public class BusinessMetrics {
         Gauge.builder("delivery_outbox_dlq_messages", this, m -> m.globalGauges().dlqCount())
                 .description("Dead-letter messages awaiting operator replay")
                 .register(registry);
-        Gauge.builder("delivery_settlement_open_diffs", this, m -> m.globalGauges().openSettlementDiffs())
-                .description("Unresolved settlement reconciliation differences")
-                .register(registry);
         Gauge.builder("delivery_pickup_guard_fallbacks", this, BusinessMetrics::pickupFallbackCount)
                 .description("Pickup-code guard fallbacks from Redis to local memory")
                 .register(registry);
@@ -189,11 +186,6 @@ public class BusinessMetrics {
                 FROM outbox_event
                 WHERE network_id = :network AND status = 'PENDING' AND deliver_after <= :now
                 """).param("network", networkId).param("now", now).query(Long.class).single();
-        long openSettlementDiffs = jdbc.sql("""
-                SELECT COUNT(*) FROM settlement_reconcile_diff
-                WHERE network_id = :network AND status = 'OPEN'
-                """).param("network", networkId).query(Long.class).single();
-
         NetworkCounters scoped = perNetwork.get(networkId);
         long scanSuccess = scoped == null ? 0L : scoped.inboundSuccess.sum();
         long scanDup = scoped == null ? 0L : scoped.inboundDuplicate.sum();
@@ -219,7 +211,6 @@ public class BusinessMetrics {
                 pendingReturn,
                 outboxPending, outboxFailed, dlqCount, relayPaused, faultDemoEnabled,
                 outboxAvgLagMs, maxPendingAgeSeconds,
-                openSettlementDiffs,
                 apiP95Ms,
                 pickupFallbackCount(),
                 BeijingTime.fromDatabase(now));
@@ -333,11 +324,8 @@ public class BusinessMetrics {
                 long dlqCount = jdbc.sql(
                         "SELECT COUNT(*) FROM mq_consume_dedup WHERE consume_status = 'DLQ'")
                         .query(Long.class).single();
-                long openDiffs = jdbc.sql(
-                        "SELECT COUNT(*) FROM settlement_reconcile_diff WHERE status = 'OPEN'")
-                        .query(Long.class).single();
                 CachedGauges fresh = new CachedGauges(true, nowNanos,
-                        pendingArea, pendingReturn, outboxPending, dlqCount, openDiffs);
+                        pendingArea, pendingReturn, outboxPending, dlqCount);
                 cachedGauges = fresh;
                 return fresh;
             } catch (DataAccessException unavailable) {
@@ -380,8 +368,8 @@ public class BusinessMetrics {
     }
 
     private record CachedGauges(boolean initialized, long fetchedAtNanos, long pendingArea, long pendingReturn,
-                                long outboxPending, long dlqCount, long openSettlementDiffs) {
-        static final CachedGauges EMPTY = new CachedGauges(false, 0L, 0L, 0L, 0L, 0L, 0L);
+                                long outboxPending, long dlqCount) {
+        static final CachedGauges EMPTY = new CachedGauges(false, 0L, 0L, 0L, 0L, 0L);
 
         boolean isFresh(long nowNanos) {
             return initialized && (nowNanos - fetchedAtNanos) < GLOBAL_GAUGE_CACHE_NANOS;
@@ -389,12 +377,12 @@ public class BusinessMetrics {
 
         CachedGauges expired() {
             return new CachedGauges(false, fetchedAtNanos, pendingArea, pendingReturn,
-                    outboxPending, dlqCount, openSettlementDiffs);
+                    outboxPending, dlqCount);
         }
 
         CachedGauges backoffUntil(long nowNanos) {
             return new CachedGauges(true, nowNanos, pendingArea, pendingReturn,
-                    outboxPending, dlqCount, openSettlementDiffs);
+                    outboxPending, dlqCount);
         }
     }
 
@@ -417,7 +405,6 @@ public class BusinessMetrics {
             boolean faultDemoEnabled,
             double outboxAvgLagMs,
             long outboxMaxPendingAgeSeconds,
-            long openSettlementDiffCount,
             double apiP95Ms,
             long pickupGuardFallbackCount,
             OffsetDateTime checkedAt) {}

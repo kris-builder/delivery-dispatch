@@ -2,7 +2,6 @@
 import { computed, ref } from 'vue'
 import DeliveryOutcomePanel from './DeliveryOutcomePanel.vue'
 import ParcelTracePanel from './ParcelTracePanel.vue'
-import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
 import WaybillBarcodeModal from './WaybillBarcodeModal.vue'
 import { pendingAreaReasons } from './inboundAreaReasons'
 import { actorLabel, displayMeta, eventTitle, holderLabel, type StaffParcel } from './parcelBoard'
@@ -10,35 +9,17 @@ import { createStationTime } from './stationTime'
 
 const props = withDefaults(defineProps<{
   parcel: StaffParcel
-  canViewSettlement?: boolean
   showBarcodeButton?: boolean
-  active?: boolean
-  settlementExpanded?: boolean
-  hideSettlementToggle?: boolean
 }>(), {
-  canViewSettlement: false,
   showBarcodeButton: false,
-  active: true,
-  settlementExpanded: undefined,
-  hideSettlementToggle: false,
 })
 
 const emit = defineEmits<{
   sessionExpired: []
-  'update:settlementExpanded': [expanded: boolean]
 }>()
 
 const stationTime = createStationTime()
 const showBarcode = ref(false)
-const internalSettlement = ref(false)
-
-const isSettlementOpen = computed({
-  get: () => props.settlementExpanded !== undefined ? props.settlementExpanded : internalSettlement.value,
-  set: value => {
-    if (props.settlementExpanded !== undefined) emit('update:settlementExpanded', value)
-    else internalSettlement.value = value
-  },
-})
 
 const INBOUND_LABEL: Record<string, string> = {
   EXPECTED: '仅应到',
@@ -61,7 +42,7 @@ const nextActionHint = computed(() => {
     case 'AT_PICKUP_STATION': return '驿站已实收，等待确认可取'
     case 'AWAITING_PICKUP': return '驿站已备好，等待收件人取件核销'
     case 'QUARANTINED': return '异常隔离待核，请调度核对放行、退回或报损'
-    case 'DELIVERED': return '已签收完结，可核对签收凭证与每票派费流水'
+    case 'DELIVERED': return '已签收完结，可核对交付结果和签收凭证'
     case 'RETURNED_UPSTREAM': return '已交回上游完结'
     case 'DAMAGED_CLOSED': return '已报损结案'
     default: return '请核对保管与履约记录'
@@ -122,18 +103,6 @@ const showOutcome = computed(() => props.parcel.displayState === 'DELIVERED')
       </template>
     </dl>
 
-    <div v-if="canViewSettlement && !hideSettlementToggle" class="settlement-toggle">
-      <button type="button" :aria-expanded="isSettlementOpen" @click="isSettlementOpen = !isSettlementOpen">
-        {{ isSettlementOpen ? '收起派费流水' : '查看派费流水' }}
-      </button>
-      <SettlementLedgerPanel
-        v-if="isSettlementOpen"
-        :key="'settle-' + parcel.parcelId"
-        :waybill-no="parcel.waybillNo"
-        @session-expired="emit('sessionExpired')"
-      />
-    </div>
-
     <DeliveryOutcomePanel
       v-if="showOutcome"
       :key="'outcome-' + parcel.parcelId"
@@ -180,8 +149,6 @@ const showOutcome = computed(() => props.parcel.displayState === 'DELIVERED')
 .detail-facts dt { color: var(--c-muted); }
 .detail-facts dd { margin: 0; overflow-wrap: anywhere; }
 .next-action-text { font-weight: 600; color: var(--c-ink-1); }
-.settlement-toggle { display: grid; gap: 8px; }
-.settlement-toggle > button { justify-self: start; }
 .raw-events {
   padding: 8px 10px;
   border: 1px solid var(--c-border);

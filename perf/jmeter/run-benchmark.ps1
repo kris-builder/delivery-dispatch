@@ -118,7 +118,7 @@ try {
 if ($exitCode -ne 0) { throw "JMeter exited with code $exitCode. See $runDir." }
 
 $rows = @(Import-Csv -LiteralPath $jtl -Delimiter ',')
-$labels = @(if ($RateLimit) { 'settlement' } else { 'inbound', 'staff-parcels', 'settlement' })
+$labels = @(if ($RateLimit) { 'workload' } else { 'inbound', 'staff-parcels', 'workload' })
 $work = @($rows | Where-Object { $_.label -in $labels })
 $expected = [long]$Threads * $Loops
 $summary = foreach ($label in $labels) {

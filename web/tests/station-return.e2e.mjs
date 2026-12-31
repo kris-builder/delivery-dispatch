@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 
 // 任务书 §177：旧「操作员扫码收回 / 待返站」两段式已清退。本脚本验证新模型——
 // 配送员本人扫码一次回库（受阻件按真实原因问题回库），网点两岗处理问题件，
-// 无趟次、无 PENDING_STATION_RETURN 新写入；保留合成三票、重复键、越权、落库与派费断言。
+// 无趟次、无 PENDING_STATION_RETURN 新写入；保留合成三票、重复键、越权、落库与妥投事实断言。
 const project = process.env.E_RETURN_PROJECT ?? 'delivery-interview-e'
 const envFile = process.env.E_RETURN_ENV ?? '.env.demo'
 const output = resolve(process.env.E_RETURN_OUTPUT ?? 'logs/interview-e')
@@ -163,15 +163,10 @@ async function scanReturn(tab, waybill) {
   await tab.getByTestId('pickup-scan-submit').click()
 }
 
-// 派费流水独立视图：核验指定运单无派费流水（问题回库不结算）后返回调度概览。
-async function assertNoLedger(tab, waybill) {
-  const consoleNav = tab.getByRole('navigation', { name: '控制台模块导航', exact: true })
-  await button(consoleNav, '派费结算').click()
-  const settle = tab.getByRole('region', { name: '派费流水与对账' })
-  await field(settle, '运单号').fill(waybill)
-  await button(settle, '查询流水').click()
-  await settle.getByText('筛选范围内暂无派费流水。', { exact: true }).waitFor()
-  await button(consoleNav, '调度概览').click()
+// Problem return transfers custody back to the network without creating a delivery result.
+function assertNoDeliveryFact(waybill) {
+  assert.equal(sql(`SELECT COUNT(*) FROM delivery_action d JOIN parcel p ON p.id=d.parcel_id
+    WHERE p.waybill_no='${waybill}' AND d.row_kind='RESULT' AND d.action_kind='DELIVERED_TO_RECIPIENT'`), '0')
 }
 
 try {
@@ -283,7 +278,7 @@ try {
   await problems.getByTestId('problems-empty').waitFor()
   await capture(operator, '03-operator-problems-390', problems)
 
-  // 调度详情：在站待领新文案，追溯含交回与受阻节点，问题回库不结算。
+  // 调度详情：在站待领新文案，追溯含交回与受阻节点，问题回库不计为妥投。
   await dispatcher.setViewportSize({ width: 1366, height: 768 })
   await assertPending(0)
   await field(overview, '完整运单号').fill(target)
@@ -297,7 +292,8 @@ try {
   const trace = overview.getByRole('region', { name: '保管与异常追溯' })
   await trace.getByRole('heading', { name: '交接记录' }).waitFor()
   await trace.getByText('第 1 次 · 联系不上收件人', { exact: true }).waitFor()
-  await assertNoLedger(dispatcher, target)
+  assertNoDeliveryFact(target)
+  assertNoDeliveryFact(other)
   await capture(dispatcher, '04-dispatch-returned-1366')
 
   // 配送员已处理列表显示已回库；无待处理包裹。

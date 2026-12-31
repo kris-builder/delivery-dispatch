@@ -37,7 +37,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "delivery.demo.temporary-password=Demo-Temporary-001",
         "delivery.ops.fault-demo-enabled=true",
-        "delivery.redis.distributed-lock.enabled=false",
         "delivery.rocketmq.poll-millis=200"
 })
 class ObservabilityMetricsHttpTests {
@@ -158,7 +157,7 @@ class ObservabilityMetricsHttpTests {
             assertEquals(0L, foreignBiz.path("outboxFailedCount").asLong());
             assertEquals(0L, foreignBiz.path("dlqCount").asLong());
             assertEquals(0.0, foreignBiz.path("outboxAvgLagMs").asDouble());
-            assertEquals(0L, foreignBiz.path("openSettlementDiffCount").asLong());
+            assertFalse(foreignBiz.has("openSettlementDiffCount"));
 
             // 4. Verify Prometheus scrape endpoint exposes real non-zero custom business metrics & HTTP histogram buckets.
             businessMetrics.invalidateGaugeCache();
@@ -174,7 +173,7 @@ class ObservabilityMetricsHttpTests {
             assertTrue(metricValue(prom, "delivery_pending_return_parcels") >= 1.0);
             assertTrue(metricValue(prom, "delivery_outbox_pending_messages") >= 1.0);
             assertTrue(metricValue(prom, "delivery_outbox_dlq_messages") >= 0.0);
-            assertTrue(metricValue(prom, "delivery_settlement_open_diffs") >= 0.0);
+            assertFalse(prom.contains("delivery_settlement_open_diffs"));
             assertTrue(metricValue(prom, "delivery_pickup_guard_fallbacks") >= 0.0);
             assertTrue(prom.contains("http_server_requests_seconds_bucket{"),
                     "missing http_server_requests_seconds_bucket histogram");

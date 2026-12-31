@@ -69,7 +69,7 @@ delivery:
       time-window-seconds: 10
     webhook-intercept:
       <<: *sentinel-defaults
-    settlement-query:
+    workload-query:
       <<: *sentinel-defaults
     pickup-verify:
       <<: *sentinel-defaults

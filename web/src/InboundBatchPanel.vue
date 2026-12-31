@@ -546,7 +546,7 @@ async function saveQuarantine() {
       <p v-if="dispatcher && countStage('IN_STATION')" class="muted">
         本批有 {{ countStage('IN_STATION') }} 票在站待处理（问题件或待分配）。问题件走问题件入口，待分配件由调度分配或改派。
       </p>
-      <WaybillLookupPanel v-if="dispatcher && traced" :key="traced" :initial-waybill="traced" :dispatcher="true"
+      <WaybillLookupPanel v-if="dispatcher && traced" :key="traced" :initial-waybill="traced"
                           @session-expired="emit('sessionExpired')" />
       <WaybillBarcodeModal
         v-if="showBarcodeSheet && detail"

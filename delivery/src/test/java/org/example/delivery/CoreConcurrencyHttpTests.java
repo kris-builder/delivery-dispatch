@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * End-to-end concurrency and multi-instance shared state verification on real MySQL 8.4.13 and Redis 7:
  * - A1: Multi-instance Redis Lua pickup-code brute-force guard + restart persistence
- * - A3: Multi-courier concurrent pickup, concurrent duplicate delivery (+ settlement fee), concurrent pickup-code redemption
+ * - A3: Multi-courier concurrent pickup, concurrent duplicate delivery (+ custody handover), concurrent pickup-code redemption
  */
 @Import(TestcontainersConfiguration.class)
 @ActiveProfiles("identity-demo")
@@ -225,7 +225,7 @@ class CoreConcurrencyHttpTests {
     }
 
     @Test
-    void concurrentDuplicateDeliveriesCommitOnceAndAccrueSingleFee() throws Exception {
+    void concurrentDuplicateDeliveriesCommitOnceAndAcknowledgeOneOutboxEvent() throws Exception {
         long network = jdbc.sql("SELECT id FROM org_unit WHERE code='JIANGAN-DEMO'").query(Long.class).single();
         var courier = createCourier(network, "conc-del-" + shortId());
         String waybill = "CDL-" + shortId();
@@ -276,11 +276,18 @@ class CoreConcurrencyHttpTests {
         assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM outbox_event WHERE parcel_id=:p AND event_type='PARCEL_DELIVERED'")
                 .param("p", parcelId).query(Long.class).single());
 
-        // Relay outbox and verify strictly one settlement ledger fee row.
+        assertEquals(1L, jdbc.sql("""
+                SELECT COUNT(*) FROM custody_handover h
+                JOIN delivery_action a ON a.event_id=h.event_id AND a.network_id=:n AND a.parcel_id=:p
+                WHERE a.row_kind='RESULT' AND a.action_kind='DELIVERED_TO_RECIPIENT'
+                  AND h.from_kind='WORKER' AND h.from_employee_id=:worker AND h.to_kind='RECIPIENT'
+                """).param("n", network).param("p", parcelId).param("worker", courier.workerId())
+                .query(Long.class).single());
         outboxRelay.relayPending(BeijingTime.now().plusSeconds(1));
         assertEquals(1L, jdbc.sql("""
-                SELECT COUNT(*) FROM settlement_ledger
-                WHERE network_id=:n AND parcel_id=:p AND biz_type='DELIVERY_FEE'
+                SELECT COUNT(*) FROM outbox_event o
+                JOIN mq_consume_dedup d ON d.biz_key=CONCAT('outbox:',o.id) AND d.consume_status='DONE'
+                WHERE o.network_id=:n AND o.parcel_id=:p AND o.event_type='PARCEL_DELIVERED' AND o.status='SENT'
                 """).param("n", network).param("p", parcelId).query(Long.class).single());
     }
 

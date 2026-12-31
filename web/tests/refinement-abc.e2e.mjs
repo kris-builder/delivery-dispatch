@@ -165,6 +165,15 @@ async function courierPickupAll(courier, bills) {
   await courier.getByTestId('stop-scan-btn').click()
 }
 
+function deliveredFacts(billList) {
+  return sql(`SELECT COUNT(*), COUNT(DISTINCT p.waybill_no)
+    FROM delivery_action d JOIN parcel p ON p.id=d.parcel_id
+    JOIN custody_handover h ON h.event_id=d.event_id
+    WHERE p.waybill_no IN (${billList}) AND d.row_kind='RESULT' AND d.action_kind='DELIVERED_TO_RECIPIENT'
+      AND h.from_kind='WORKER' AND h.from_employee_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM delivery_action n WHERE n.row_kind='RESULT' AND n.supersedes_action_id=d.id)`)
+}
+
 const evidence = { scenarioA: {}, scenarioB: {}, scenarioC: {} }
 
 try {
@@ -209,7 +218,7 @@ try {
   assert.equal(signA3.signType, 'FAMILY')
   const parcelA3Id = signA3.parcelId
   await courier.getByTestId('trip-empty').waitFor()
-  evidence.scenarioA.autoSettled = true
+  evidence.scenarioA.courierQueueCleared = true
 
   // Dispatcher verifies 3/3 and cross-role trace
   await button(dispatcher, '刷新批次').click()
@@ -244,22 +253,19 @@ try {
   assert.equal((await anonymous.request.get('/recipient.html')).status(), 404)
   await anonymous.context().close()
 
-  // Verify SQL: 3 valid sort credits & 3 DELIVERY_FEE entries totaling 4.50
+  // Verify physical results: 3 valid sort credits and 3 distinct courier deliveries.
   const billListA = batchA.bills.map(b => `'${b}'`).join(',')
   const creditsA = sql(`SELECT COUNT(*) FROM inbound_receipt r JOIN parcel p ON p.id=r.parcel_id
     WHERE r.credited_employee_id IS NOT NULL AND r.credit_void_event_id IS NULL AND p.waybill_no IN (${billListA}) AND r.voided_at IS NULL`)
   assert.equal(creditsA, '3')
-  const ledgerA = await pollUntil(() => {
-    const val = sql(`SELECT COUNT(*), COUNT(DISTINCT waybill_no), SUM(amount) FROM settlement_ledger
-      WHERE waybill_no IN (${billListA}) AND biz_type='DELIVERY_FEE'`)
-    return { ok: val === '3\t3\t4.50', value: val }
-  }, 15000, 'Scenario A 3 delivery fees')
+  const deliveriesA = deliveredFacts(billListA)
+  assert.equal(deliveriesA, '3\t3')
   evidence.scenarioA.sortCreditsSql = creditsA
-  evidence.scenarioA.ledgerSql = ledgerA
+  evidence.scenarioA.deliveryFactsSql = deliveriesA
   console.log('SCENARIO A PASSED:', JSON.stringify(evidence.scenarioA))
 
   // =========================================================================
-  // SCENARIO B: Delivery failure -> Station return -> 2/3 stats & 2 fees only
+  // SCENARIO B: Delivery failure -> Station return -> 2/3 delivery facts only
   // =========================================================================
   const batchB = await createAndScanLiveBatch(dispatcher, operator)
   evidence.scenarioB.batchNo = batchB.batch.sourceBatchNo
@@ -291,14 +297,9 @@ try {
   assert.equal(failB3.holderKind, 'WORKER')
   evidence.scenarioB.afterFailStage = `${failB3.parcelStage}/${failB3.holderKind}`
 
-  // Wait briefly & verify NO 3rd fee exists
+  // A blocked item is not a completed delivery.
   const billListB = batchB.bills.map(b => `'${b}'`).join(',')
-  const ledgerBBeforeReturn = await pollUntil(() => {
-    const val = sql(`SELECT COUNT(*), COUNT(DISTINCT waybill_no), COALESCE(SUM(amount), 0) FROM settlement_ledger
-      WHERE waybill_no IN (${billListB}) AND biz_type='DELIVERY_FEE'`)
-    return { ok: val === '2\t2\t3.00', value: val }
-  }, 15000, 'Scenario B 2 fees before return')
-  assert.equal(ledgerBBeforeReturn, '2\t2\t3.00')
+  assert.equal(deliveredFacts(billListB), '2\t2')
 
   // Courier self-scan problem return for 3rd parcel (one-step load return, no operator station-returns).
   await courier.getByTestId('start-load-return-btn').click()
@@ -341,11 +342,10 @@ try {
   await button(courier, '刷新').click()
   await courier.getByTestId('trip-empty').waitFor()
 
-  // Confirm still ONLY 2 delivery fees for Batch B (problem return does not settle)
-  const ledgerBAfterReturn = sql(`SELECT COUNT(*), COUNT(DISTINCT waybill_no), SUM(amount) FROM settlement_ledger
-    WHERE waybill_no IN (${billListB}) AND biz_type='DELIVERY_FEE'`)
-  assert.equal(ledgerBAfterReturn, '2\t2\t3.00')
-  evidence.scenarioB.ledgerSql = ledgerBAfterReturn
+  // The return changes custody, not the completed delivery count.
+  const deliveriesBAfterReturn = deliveredFacts(billListB)
+  assert.equal(deliveriesBAfterReturn, '2\t2')
+  evidence.scenarioB.deliveryFactsSql = deliveriesBAfterReturn
   console.log('SCENARIO B PASSED:', JSON.stringify(evidence.scenarioB))
 
   // =========================================================================
@@ -370,15 +370,16 @@ try {
     const itemC1 = row(courier, billC1)
     await waitPost(courier, '/delivery-results', () => button(itemC1, '确认送达').click(), 200)
 
-    // Verify fulfillment committed, outbox_event PENDING, and 0 delivery fees so far
+    // Verify the delivery fact commits with the queued event, independently of consumption.
     const outboxRow = sql(`SELECT id, status FROM outbox_event WHERE waybill_no='${billC1}' AND event_type='PARCEL_DELIVERED' ORDER BY id DESC LIMIT 1`)
     const [outboxId, outboxStatus] = outboxRow.split('\t')
     assert.ok(outboxId, 'Expected outbox_event row for ' + billC1)
     assert.equal(outboxStatus, 'PENDING')
-    const feeWhilePaused = sql(`SELECT COUNT(*) FROM settlement_ledger WHERE waybill_no='${billC1}' AND biz_type='DELIVERY_FEE'`)
-    assert.equal(feeWhilePaused, '0')
+    const deliveryWhilePaused = deliveredFacts(`'${billC1}'`)
+    assert.equal(deliveryWhilePaused, '1\t1')
+    assert.equal(sql(`SELECT COUNT(*) FROM mq_consume_dedup WHERE biz_key='outbox:${outboxId}'`), '0')
     evidence.scenarioC.outboxId = outboxId
-    evidence.scenarioC.whilePaused = { outboxStatus, feeCount: feeWhilePaused }
+    evidence.scenarioC.whilePaused = { outboxStatus, deliveryFacts: deliveryWhilePaused }
 
     // Resume Outbox relay via UI button
     const resumeBtn = button(dispatcher, '恢复投递')
@@ -386,13 +387,12 @@ try {
     const resumed = await waitPost(dispatcher, '/mq/relay/resume', () => resumeBtn.click(), 200)
     assert.equal(resumed.paused, false)
 
-    // Poll until 1 fee is accrued
-    const feeAfterResume = await pollUntil(() => {
-      const val = sql(`SELECT COUNT(*), SUM(amount) FROM settlement_ledger WHERE waybill_no='${billC1}' AND biz_type='DELIVERY_FEE'`)
-      return { ok: val === '1\t1.50', value: val }
-    }, 15000, 'Scenario C fee after resume')
-    evidence.scenarioC.afterResume = { relayedCount: resumed.relayedCount, feeSql: feeAfterResume }
-    assert.equal(sql(`SELECT status FROM outbox_event WHERE id=${outboxId}`), 'SENT')
+    const outboxAfterResume = await pollUntil(() => {
+      const val = sql(`SELECT o.status, m.consume_status, m.attempt_count
+        FROM outbox_event o JOIN mq_consume_dedup m ON m.biz_key=CONCAT('outbox:', o.id) WHERE o.id=${outboxId}`)
+      return { ok: val === 'SENT\tDONE\t1', value: val }
+    }, 15000, 'Scenario C outbox acknowledged once')
+    evidence.scenarioC.afterResume = { relayedCount: resumed.relayedCount, outboxSql: outboxAfterResume }
 
     // Controlled redelivery of the exact same outbox event via UI button
     await button(dispatcher, '立即刷新').click()
@@ -400,14 +400,16 @@ try {
     await outboxTr.waitFor()
     const redelivered = await waitPost(dispatcher, `/mq/outbox/${outboxId}/redeliver`,
       () => button(outboxTr, '重复投递验幂等').click(), 200)
-    assert.equal(redelivered.deliveryFeeCount, 1)
     assert.equal(redelivered.consumeResult, 'DONE')
 
     const dedupStatus = sql(`SELECT consume_status, attempt_count FROM mq_consume_dedup WHERE biz_key='outbox:${outboxId}'`)
     assert.equal(dedupStatus, 'DONE\t1')
-    const feeAfterRedeliver = sql(`SELECT COUNT(*), SUM(amount) FROM settlement_ledger WHERE waybill_no='${billC1}' AND biz_type='DELIVERY_FEE'`)
-    assert.equal(feeAfterRedeliver, '1\t1.50')
-    evidence.scenarioC.afterRedeliver = { consumeResult: redelivered.consumeResult, dedupSql: dedupStatus, feeSql: feeAfterRedeliver }
+    const deliveryAfterRedeliver = deliveredFacts(`'${billC1}'`)
+    assert.equal(deliveryAfterRedeliver, deliveryWhilePaused)
+    const retention = sql(`SELECT event_type, status FROM outbox_event WHERE waybill_no='${billC1}'
+      AND event_type IN ('RETENTION_CHECK_6H','RETENTION_CHECK_24H') ORDER BY delay_seconds`)
+    assert.equal(retention, 'RETENTION_CHECK_6H\tPENDING\nRETENTION_CHECK_24H\tPENDING', '延期检查不得提前消费')
+    evidence.scenarioC.afterRedeliver = { consumeResult: redelivered.consumeResult, dedupSql: dedupStatus, deliveryFacts: deliveryAfterRedeliver, retention }
     await dispatcher.screenshot({ path: output + '/scenario-c-outbox-recovery.png' })
   } finally {
     // Always ensure Outbox relay is resumed before exit
@@ -417,7 +419,7 @@ try {
     }
   }
 
-  // Courier workbench is already auto-settled after billC1 signoff.
+  // Courier workbench no longer holds the signed parcel.
   await button(courier, '刷新').click()
   await courier.getByTestId('trip-empty').waitFor()
 

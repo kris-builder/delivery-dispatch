@@ -113,6 +113,31 @@ class S6OutboxTests {
     }
 
     @Test
+    void replaysHistoricalDeliveryDeadLetterWithoutAProjectionOrNewConsumptionRow() {
+        stage(1, "DELIVERED");
+        append(1, "PARCEL_DELIVERED", 0);
+        long outboxId = jdbc.sql("SELECT id FROM outbox_event").query(Long.class).single();
+        jdbc.sql("UPDATE outbox_event SET status='FAILED', retry_count=3, last_error='DLQ' WHERE id=:id")
+                .param("id", outboxId).update();
+        jdbc.sql("""
+                INSERT INTO mq_consume_dedup (biz_key,consumer_group,topic,waybill_no,consume_status,attempt_count,
+                                              payload_json,last_error,created_at,updated_at)
+                VALUES (:key,'delivery-projections','fulfillment-events','000001','DLQ',3,
+                        JSON_OBJECT(),'HistoricalProjectionFailure',:now,:now)
+                """).param("key", "outbox:" + outboxId).param("now", BeijingTime.now()).update();
+        var dispatcher = employee(1L, "NETWORK_DISPATCHER");
+        long dedupId = Long.parseLong(controller.deadLetters(dispatcher, 1, 20).items().getFirst().id());
+        assertEquals("DONE", controller.replay(dispatcher, dedupId).status());
+        assertEquals("DELIVERED", value("SELECT stage FROM parcel"));
+        assertEquals("SENT", value("SELECT status FROM outbox_event"));
+        assertEquals(1, count("mq_consume_dedup"));
+        assertEquals(4, jdbc.sql("SELECT attempt_count FROM mq_consume_dedup WHERE id=:id AND consume_status='DONE'")
+                .param("id", dedupId).query(Integer.class).single());
+        assertEquals(0, count("issue_case"));
+        assertEquals(0, count("issue_action"));
+    }
+
+    @Test
     void projectsAndFiltersDueAlertsAndSuppressesAdvancedParcels() {
         parcel(2, "PENDING_STATION_RETURN");
         parcel(3, "OUT_FOR_DELIVERY");

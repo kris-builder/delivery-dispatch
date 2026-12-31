@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ActiveProfiles("identity-demo")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"delivery.demo.temporary-password=Demo-Temporary-001",
-                "delivery.rocketmq.enabled=false", "delivery.redis.distributed-lock.enabled=false"})
+                "delivery.rocketmq.enabled=false"})
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CourierCoreLoopTests {
     private static final String PICKUP_ITEMS = "/staff/me/pickup-items";
@@ -179,11 +179,11 @@ class CourierCoreLoopTests {
         }
         assertEquals("SENT", jdbc.sql("SELECT status FROM outbox_event WHERE parcel_id=:parcel AND event_type='PARCEL_DELIVERED'")
                 .param("parcel", parcelId).query(String.class).single());
-        assertEquals("1.50", jdbc.sql("""
-                SELECT l.amount FROM settlement_ledger l JOIN delivery_action d ON d.event_id=l.source_event_id
-                WHERE l.parcel_id=:parcel AND d.row_kind='RESULT' AND d.action_kind='DELIVERED_TO_RECIPIENT' AND l.biz_type='DELIVERY_FEE' AND l.beneficiary_employee_id=:worker
-                """).param("parcel", parcelId).param("worker", chenEmployeeId)
-                .query(java.math.BigDecimal.class).single().toPlainString());
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM outbox_event o
+                JOIN mq_consume_dedup d ON d.biz_key=CONCAT('outbox:',o.id) AND d.consume_status='DONE'
+                WHERE o.parcel_id=:parcel AND o.event_type='PARCEL_DELIVERED'
+                """).param("parcel", parcelId).query(Integer.class).single());
     }
 
     @Test

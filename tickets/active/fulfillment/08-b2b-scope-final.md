@@ -1,8 +1,12 @@
 # 08 — B2B 共配网点范围收口（2026-12-30）
 
-Status: dev-complete (整批真实数据库/Compose/浏览器验收待完成)
+Status: merged（PR #60，main `6b737e9`；完整真实浏览器闭环仍待验，后续 V54 基线见 STATE.md）
 Base: 09a7745 (main / PR #59, V42)
 Integration Branch: scope-20261230/integration
+
+PR: [#60](https://github.com/kris-builder/delivery-dispatch/pull/60)
+Merge Commit: `6b737e9`
+Final Integration Tests: [第三轮 CI](https://github.com/kris-builder/delivery-dispatch/actions/runs/52769893942)，后端 177/177、前端 63/63、Linux Compose smoke 通过。下方过程记录均为历史中间状态，不能作为当前未合并/CI 未通过的依据。
 
 ## 已确认目标和禁止扩展
 - 唯一核心客户：多品牌共配网点老板。上游仅应到运单/地址数据来源，当前为模拟导入；不实现运输、寄件或总部系统。
@@ -35,4 +39,4 @@ Integration Branch: scope-20261230/integration
 - Review: A 独审对原空格假设纠正后，727b3e0 复核通过；B 两项 E2E 脚本修复后复审通过；C1 两处证据缺口修复并复审通过；C2 独审通过，补真实 OPEN 拦截负例。以上均为独立源码/定向证据，未达到 batch-verified。
 - PR / CI / Merge: PR #60 首轮 CI（集成 SHA `cdb2d897`）Frontend、Docker Compose smoke 通过；Backend 报告 170 tests、0 failures、1 error，唯一错误是 `AreaRuleHttpTests.initializationError`：Spring 同时提供 `requestMappingHandlerMapping` 与 `controllerEndpointHandlerMapping`，测试字段 `mappings` 缺少限定器。返修显式注入 MVC `@Qualifier("requestMappingHandlerMapping")`，与既有 Settlement 测试一致，并加入现行 `/api/v1/staff/area-rules` 正向控制，避免空映射误判退役入口不存在；不修改业务代码。已检查其他注入：Settlement 已有限定器，Showcase 与 RecipientSecurity 测试字段名与 MVC bean 同名。返修后 Corretto 21 / Maven 3.9.16 离线 `mvn -B -o -Daether.enhancedLocalRepository.trackingFilename=_address_offline.repositories -f delivery/pom.xml clean test-compile` 退出 0，99 主源码、62 测试源码编译通过；未启动容器、未执行本地 HTTP 测试，待 CI 重跑，未合并。Docker 本机关闭，避免启动重负载容器。
 - PR #60 第二轮 CI（run 52768448353，SHA `965410c`）：Frontend、Docker Compose smoke 再次通过；Backend 177 tests、1 failure、0 errors，首次注入错误消失。唯一失败在 `AreaRuleHttpTests.scansByExactAddressAndLeavesMissingOrUnknownAddressesForManualAssignment`：已退役 `GET /staff/area-grid-rules` 原断言 404，实际 403 `FORBIDDEN`。核对无 MVC controller；员工安全配置允许 staff 路径而未放行默认 error redispatch，故现行拒绝为 403。返修将旧路径检查移至专门退役入口测试，保持活跃地址规则映射正向控制并明确断言旧规则前缀无映射及 HTTP 403/FORBIDDEN，不开放生产权限。后续地址分区与人工补分的现行 HTTP 断言保持 201/200；相关网点调度导入/建规则及操作员收件/补分岗位、历史表约束及 ID 字段已逐项核对；返修以同一 Corretto 21 / Maven 3.9.16 离线 clean test-compile 命令重新编译（99 主源码、62 测试源码），退出 0；未运行容器或真实 HTTP 测试，真库实际断言仍等 CI。
-- Unverified Items / Blockers: 第二轮 Backend 尚未整体通过，地址端到端场景早停于退役路径断言，需第三轮完整 CI 重跑。Compose smoke 已连续两轮通过；浏览器真实后端闭环（合成 API 页面单独验证不等于真实 E2E）；外部承运商、真实扫码枪、外部 MQ/调度器、生产部署仍未联调。禁止跳过这些门禁后宣称完成。
+- Unverified Items / Blockers（最终）：第三轮 CI 已通过，前两轮失败已解决；仍待浏览器真实后端闭环（合成 API 页面单独验证不等于真实 E2E）；外部承运商、真实扫码枪、外部 MQ/调度器、生产部署仍未联调。禁止跳过这些门禁后宣称完成。

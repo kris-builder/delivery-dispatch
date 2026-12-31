@@ -14,7 +14,7 @@ import DeliveryProblemsPanel from './DeliveryProblemsPanel.vue'
 import NetworkTransferPanel from './NetworkTransferPanel.vue'
 import TransferHandoverPanel from './TransferHandoverPanel.vue'
 import AreaAssignmentPanel from './AreaAssignmentPanel.vue'
-import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
+import WorkloadPanel from './WorkloadPanel.vue'
 import DispatchOverviewPanel from './DispatchOverviewPanel.vue'
 import ObservabilityPanel from './ObservabilityPanel.vue'
 import ParcelBoardPanel from './ParcelBoardPanel.vue'
@@ -52,8 +52,12 @@ const passwordInput = ref<HTMLInputElement | null>(null)
 const temporaryPassword = ref('')
 const newPassword = ref('')
 
-const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'problems' | 'transfers' | 'settlement' | 'station' | 'observability'>('overview')
+const consoleView = ref<'overview' | 'parcels' | 'inbound' | 'problems' | 'transfers' | 'workload' | 'station' | 'observability'>('overview')
 const boardFilter = ref<ParcelFilter>()
+const myWorkloadOpen = ref(false)
+function toggleMyWorkload(event: Event) {
+  myWorkloadOpen.value = (event.currentTarget as HTMLDetailsElement).open
+}
 function gotoConsole(view: typeof consoleView.value, filter?: ParcelFilter) {
   boardFilter.value = filter
   consoleView.value = view
@@ -64,6 +68,7 @@ function openParcels(filter: ParcelFilter) {
 watch(() => employee.value?.employeeId, () => {
   gotoConsole(new URLSearchParams(globalThis.location?.search).get('view') === 'observability' ? 'observability' : 'overview')
   operatorHandoverPending.value = 0
+  myWorkloadOpen.value = false
 })
 
 // 角色端分离：调度员走 PC 宽屏控制台；网点操作员与配送员一样走手机端极简作业页
@@ -226,6 +231,10 @@ async function logout() {
       :account-scope="`${employee.unitId}:${employee.employeeId}:${employee.workerId}`"
       @session-expired="sessionExpired"
     />
+    <details :key="`courier-workload-${employee.employeeId}`" class="panel my-workload" @toggle="toggleMyWorkload">
+      <summary>我的作业量</summary>
+      <WorkloadPanel v-if="myWorkloadOpen" @session-expired="sessionExpired" />
+    </details>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </PhoneShell>
 
@@ -267,6 +276,10 @@ async function logout() {
           @session-expired="sessionExpired"
         />
       </div>
+    </details>
+    <details :key="`operator-workload-${employee.employeeId}`" class="panel my-workload" @toggle="toggleMyWorkload">
+      <summary>我的作业量</summary>
+      <WorkloadPanel v-if="myWorkloadOpen" @session-expired="sessionExpired" />
     </details>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <template #footer>
@@ -374,7 +387,7 @@ async function logout() {
                 <div class="side-subnav">
                   <button type="button" :aria-current="consoleView === 'problems' ? 'page' : undefined" @click="gotoConsole('problems')">问题件</button>
                   <button type="button" :aria-current="consoleView === 'transfers' ? 'page' : undefined" @click="gotoConsole('transfers')">驿站交接</button>
-                  <button type="button" :aria-current="consoleView === 'settlement' ? 'page' : undefined" @click="gotoConsole('settlement')">派费结算</button>
+                  <button type="button" :aria-current="consoleView === 'workload' ? 'page' : undefined" @click="gotoConsole('workload')">人员作业量</button>
                 </div>
               </div>
               <div class="side-group">
@@ -454,19 +467,15 @@ async function logout() {
                                     @session-expired="sessionExpired" />
             </section>
 
-            <section v-else-if="consoleView === 'settlement'" class="console-group" id="console-settlement">
-              <header class="group-head">
-                <h2>派费结算</h2>
-                <p class="muted">核对妥投派费与漏账补记</p>
-              </header>
-              <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" :can-reconcile="true" :unit-name="employee.unitName" @session-expired="sessionExpired" />
+            <section v-else-if="consoleView === 'workload'" class="console-group" id="console-workload">
+              <WorkloadPanel :key="`workload-${employee.employeeId}`" team @session-expired="sessionExpired" />
             </section>
 
             <section v-else-if="consoleView === 'observability'" class="console-group" id="console-observability">
               <header class="group-head">
                 <h2>{{ showcase ? '技术监控与故障演练' : '技术监控与巡检' }}</h2>
                 <p class="muted">
-                  {{ showcase ? '核心业务指标、Outbox/DLQ 故障恢复演练、6 维一致性巡检与治理状态' : '核心业务指标、Outbox 队列观测、6 维一致性巡检与治理状态' }}
+                  {{ showcase ? '核心业务指标、Outbox/DLQ 故障恢复演练、一致性巡检与治理状态' : '核心业务指标、Outbox 队列观测、一致性巡检与治理状态' }}
                 </p>
               </header>
               <ObservabilityPanel :key="`obs-${employee.employeeId}`" :showcase="showcase"
@@ -599,6 +608,9 @@ main.desktop { width: min(calc(100% - 32px), 1280px); }
   font-weight: 600;
 }
 .cta-btn:hover { background: var(--c-brand-strong); color: #fff; }
+
+.my-workload > summary { cursor: pointer; font-weight: 600; }
+.my-workload[open] > summary { margin-bottom: 12px; }
 
 /* PC 控制台壳：左侧固定模块导航 + 右侧模块组（调研报告模块四 IA） */
 .console-shell {
