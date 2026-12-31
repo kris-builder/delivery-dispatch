@@ -14,7 +14,6 @@ import DeliveryProblemsPanel from './DeliveryProblemsPanel.vue'
 import NetworkTransferPanel from './NetworkTransferPanel.vue'
 import TransferHandoverPanel from './TransferHandoverPanel.vue'
 import AreaAssignmentPanel from './AreaAssignmentPanel.vue'
-import SortCreditsPanel from './SortCreditsPanel.vue'
 import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
 import DispatchOverviewPanel from './DispatchOverviewPanel.vue'
 import ObservabilityPanel from './ObservabilityPanel.vue'
@@ -43,7 +42,6 @@ const roleNames = {
 
 const employee = ref<EmployeeSession | null>(null)
 const courierWorkbench = ref<InstanceType<typeof CourierWorkbenchPanel> | null>(null)
-const showCourierLedger = ref(false)
 const loading = ref(true)
 const working = ref(false)
 const error = ref('')
@@ -65,7 +63,6 @@ function openParcels(filter: ParcelFilter) {
 }
 watch(() => employee.value?.employeeId, () => {
   gotoConsole(new URLSearchParams(globalThis.location?.search).get('view') === 'observability' ? 'observability' : 'overview')
-  showCourierLedger.value = false
   operatorHandoverPending.value = 0
 })
 
@@ -78,16 +75,14 @@ const isOperator = computed(() =>
 )
 const isCourier = computed(() => employee.value?.role === 'NETWORK_COURIER' && !employee.value.mustChangePassword)
 
-// 操作员手机端：今日计件 + 扫码分拣 + 补分与问题处理默认可见；交接有待办时突出提示，查件按需展开
-const operatorCredits = ref(0)
+// 操作员手机端：扫码、补分与问题、实物交接；单票核对按需展开
 const operatorHandoverPending = ref(0)
-const operatorTab = ref<'scan' | 'aux' | 'handover' | 'lookup'>('scan')
+const operatorTab = ref<'scan' | 'aux' | 'handover'>('scan')
 const operatorInbound = ref<InstanceType<typeof InboundBatchPanel> | null>(null)
 function operatorAssigned() {
-  operatorCredits.value++
   void operatorInbound.value?.refresh()
 }
-function gotoOperatorTab(tab: 'scan' | 'aux' | 'handover' | 'lookup') {
+function gotoOperatorTab(tab: 'scan' | 'aux' | 'handover') {
   operatorTab.value = tab
   const target = document.getElementById(`op-${tab}`)
   if (target instanceof HTMLDetailsElement) target.open = true
@@ -231,16 +226,10 @@ async function logout() {
       :account-scope="`${employee.unitId}:${employee.employeeId}:${employee.workerId}`"
       @session-expired="sessionExpired"
     />
-    <details class="panel op-details" :open="showCourierLedger" @toggle="e => { showCourierLedger = (e.target as HTMLDetailsElement).open }">
-      <summary>本人派费流水</summary>
-      <div v-if="showCourierLedger" class="op-details-body">
-        <SettlementLedgerPanel :key="`cu-ledger-${employee.employeeId}`" @session-expired="sessionExpired" />
-      </div>
-    </details>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </PhoneShell>
 
-  <!-- 网点操作员手机作业页：顶部计件 + 大字扫码 + 交接常显 + 补分/返站/查询折叠，底部 Tab 锚点切换 -->
+  <!-- 网点操作员手机作业页：扫码、补分与问题、实物交接，底部 Tab 锚点切换 -->
   <PhoneShell v-else-if="isOperator && employee" title="网点操作员" :subtitle="`${employee.unitName} · 分拣作业`">
     <template #actions>
       <select v-if="showcase" class="role-switch" aria-label="演示切换角色" :disabled="working"
@@ -250,16 +239,19 @@ async function logout() {
       </select>
       <button type="button" :disabled="working" @click="logout">退出</button>
     </template>
-    <SortCreditsPanel :key="`credits-${employee.employeeId}`" :revision="operatorCredits" @session-expired="sessionExpired" />
     <div id="op-scan">
       <InboundBatchPanel ref="operatorInbound" :key="`inbound-${employee.employeeId}`" :dispatcher="false" :showcase="showcase" mobile
-                         @credited="operatorCredits++" @session-expired="sessionExpired" />
+                         @session-expired="sessionExpired" />
     </div>
     <details id="op-aux" class="panel op-details" open>
       <summary>补分与问题处理</summary>
       <div class="op-details-body">
         <AreaAssignmentPanel :scanning="false" @assigned="operatorAssigned" @session-expired="sessionExpired" />
         <DeliveryProblemsPanel :key="`problems-${employee.employeeId}`" @session-expired="sessionExpired" />
+        <details class="op-check">
+          <summary>按运单核对异常或凭证</summary>
+          <WaybillLookupPanel :key="employee.employeeId" @session-expired="sessionExpired" />
+        </details>
       </div>
     </details>
     <details id="op-handover" class="panel op-details" :class="{ 'op-handover-alert': operatorHandoverPending > 0 }" :open="operatorHandoverPending > 0">
@@ -276,23 +268,11 @@ async function logout() {
         />
       </div>
     </details>
-    <details id="op-lookup" class="panel op-details">
-      <summary>查件与片区</summary>
-      <div class="op-details-body">
-        <WaybillLookupPanel :key="`lookup-${employee.employeeId}`" @session-expired="sessionExpired" />
-        <StationQueryPanel
-          :key="`station-${employee.employeeId}`"
-          :dispatcher="false"
-          @session-expired="sessionExpired"
-        />
-      </div>
-    </details>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <template #footer>
       <button type="button" :aria-pressed="operatorTab === 'scan'" @click="gotoOperatorTab('scan')">扫码</button>
       <button type="button" :aria-pressed="operatorTab === 'aux'" @click="gotoOperatorTab('aux')">补分·问题</button>
       <button type="button" :aria-pressed="operatorTab === 'handover'" @click="gotoOperatorTab('handover')">交接</button>
-      <button type="button" :aria-pressed="operatorTab === 'lookup'" @click="gotoOperatorTab('lookup')">查询</button>
     </template>
   </PhoneShell>
 
@@ -468,7 +448,7 @@ async function logout() {
             <section v-else-if="consoleView === 'settlement'" class="console-group" id="console-settlement">
               <header class="group-head">
                 <h2>派费结算</h2>
-                <p class="muted">每票派费流水、人工对账差异与申诉冲正追溯</p>
+                <p class="muted">核对妥投派费与漏账补记</p>
               </header>
               <SettlementLedgerPanel :key="`settle-${employee.employeeId}`" :can-reconcile="true" :unit-name="employee.unitName" @session-expired="sessionExpired" />
             </section>
@@ -649,6 +629,7 @@ main.desktop { width: min(calc(100% - 32px), 1280px); }
 .side-group { border-top: 1px solid var(--c-border); padding-top: 6px; margin-top: 4px; }
 .side-group summary { cursor: pointer; padding: 6px 8px; font-size: 12px; font-weight: 600; color: var(--c-muted); list-style: none; }
 .side-subnav { display: grid; gap: 3px; padding-left: 6px; }
+.op-check summary { cursor: pointer; padding: 8px 0; color: var(--c-muted); font-size: 13px; }
 .op-handover-alert { border-left: 3px solid var(--c-orange); }
 .side-actions { display: grid; gap: 8px; }
 .console-main { display: grid; gap: 20px; min-width: 0; }

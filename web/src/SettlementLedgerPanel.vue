@@ -158,14 +158,14 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
   <section class="panel settlement" aria-label="派费流水与对账">
     <h2 v-if="waybillNo === undefined">派费流水与对账</h2>
     <form v-if="waybillNo === undefined" class="settle-filters" @submit.prevent="applyLedgerFilters">
-      <label>运单号<input v-model="draft.waybillNo" maxlength="64" placeholder="精确匹配本批运单号" /></label>
-      <label>配送员 ID<input v-model="draft.workerId" inputmode="numeric" pattern="[0-9]+" /></label>
+      <label>运单号<input v-model="draft.waybillNo" maxlength="64" placeholder="输入完整运单号" /></label>
+      <label>配送员系统编号<input v-model="draft.workerId" inputmode="numeric" pattern="[0-9]+" /></label>
       <label>开始日期<input v-model="draft.startDate" type="date" /></label>
       <label>结束日期<input v-model="draft.endDate" type="date" /></label>
       <button type="submit">查询流水</button>
     </form>
     <p v-if="waybillNo === undefined" class="muted">
-      业务日期按北京时间；仅统计每票派费流水与对账，不代表实发工资。现场演示请按本批运单号查询，预置扣减与冲正仅用于独立回放。日期留空时，按运单查全部历史，总览查当天。
+      业务日期按北京时间；仅统计每票派费流水与对账，不代表实发工资。日期留空时，按运单查全部历史，总览查当天。
     </p>
 
     <section aria-label="派费汇总">
@@ -202,16 +202,20 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
         <div v-else class="table-wrap">
           <table class="settle-table">
             <thead>
-              <tr><th scope="col">业务日期</th><th scope="col">运单号</th><th scope="col">配送员 ID</th>
-                <th scope="col">流水类型</th><th scope="col">金额</th><th scope="col">流水 ID</th>
-                <th scope="col">原流水 ID</th><th scope="col">来源事件 ID</th><th scope="col">备注</th></tr>
+              <tr><th scope="col">业务日期</th><th scope="col">运单号</th><th scope="col">配送员系统编号</th>
+                <th scope="col">流水类型</th><th scope="col">金额</th><th scope="col">核对记录</th></tr>
             </thead>
             <tbody>
               <tr v-for="row in ledger.items" :key="row.id">
                 <td>{{ row.businessDate }}</td><td class="mono">{{ row.waybillNo }}</td><td>{{ row.accountId }}</td>
                 <td>{{ name(row.bizType) }}</td><td class="mono">{{ money(row.amount, row.currency) }}</td>
-                <td class="mono">{{ row.id }}</td><td class="mono">{{ row.refLedgerId ?? '—' }}</td>
-                <td>{{ row.sourceEventId ?? '—' }}</td><td>{{ row.remark ?? '—' }}</td>
+                <td><details class="audit-record">
+                  <summary>查看</summary>
+                  <div>流水编号：<code>{{ row.id }}</code></div>
+                  <div v-if="row.refLedgerId">原流水：<code>{{ row.refLedgerId }}</code></div>
+                  <div v-if="row.sourceEventId">来源事件：<code>{{ row.sourceEventId }}</code></div>
+                  <div v-if="row.remark">{{ row.remark }}</div>
+                </details></td>
               </tr>
             </tbody>
           </table>
@@ -237,16 +241,18 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
         <div v-else class="table-wrap">
           <table class="settle-table">
             <thead>
-              <tr><th scope="col">业务日期</th><th scope="col">运单号</th><th scope="col">配送员 ID</th>
+              <tr><th scope="col">业务日期</th><th scope="col">运单号</th><th scope="col">配送员系统编号</th>
                 <th scope="col">差异类型</th><th scope="col">应计</th><th scope="col">实计</th>
-                <th scope="col">状态</th><th scope="col">补记流水 ID</th></tr>
+                <th scope="col">状态</th><th scope="col">补记记录</th></tr>
             </thead>
             <tbody>
               <tr v-for="row in diffs.items" :key="row.id">
                 <td>{{ row.businessDate }}</td><td class="mono">{{ row.waybillNo }}</td><td>{{ row.accountId }}</td>
                 <td>{{ name(row.diffType) }}</td><td class="mono">{{ money(row.expectedAmount, row.currency) }}</td>
                 <td class="mono">{{ money(row.actualAmount, row.currency) }}</td><td>{{ name(row.status) }}</td>
-                <td class="mono">{{ row.compensatedLedgerId ?? '—' }}</td>
+                <td><details v-if="row.compensatedLedgerId" class="audit-record">
+                  <summary>查看</summary><code>{{ row.compensatedLedgerId }}</code>
+                </details><span v-else>—</span></td>
               </tr>
             </tbody>
           </table>
@@ -261,7 +267,7 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
       <div v-if="canReconcile" class="reconcile-box" data-testid="manual-reconcile-panel">
         <h4>人工对账与漏记补差</h4>
         <p class="muted">
-          作用网点：<strong>{{ unitName || '当前网点' }}</strong> · 定时任务当前由 Spring <code>@Scheduled</code> 进程内执行（默认关闭，目标架构接入 XXL-JOB）。普通查询不会触发补偿。
+          作用网点：<strong>{{ unitName || '当前网点' }}</strong>。查询只核对差异；确认补差后才会追加缺失派费。
         </p>
         <div class="settle-filters">
           <label>
@@ -283,7 +289,7 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
           <p>
             <strong>确认执行漏记补差：</strong>
             网点「{{ unitName || '当前网点' }}」 · 日期 <code>{{ reconcileDate }}</code> · 范围：该日全部已签收但缺派费运单。
-            影响：仅追加不可变 <code>RECONCILE_COMPENSATION</code> 流水，不改删历史记录。
+            影响：仅追加对账补记流水，不改删历史记录。
           </p>
           <div class="confirm-actions">
             <button type="button" class="primary" :disabled="reconcileBusy || (isReconcilingToday && !reconcileAllowToday)"
@@ -316,6 +322,8 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
 .parcel-ledger li { padding: 10px; border: 1px solid var(--c-border); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
 .parcel-entry-head { display: flex; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; }
 .table-wrap { overflow-x: auto; }
+.audit-record summary { cursor: pointer; color: var(--c-brand-strong); }
+.audit-record div { white-space: normal; overflow-wrap: anywhere; }
 .settle-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .settle-table th, .settle-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--c-border); white-space: nowrap; }
 .settle-table th { font-size: 12px; color: var(--c-muted); font-weight: 600; background: var(--c-surface-2); }

@@ -170,44 +170,15 @@ onUnmounted(() => {
         最近成功读取于 <time :datetime="overview.asOf">{{ stationTime.format(overview.asOf) }}</time>（北京时间）
       </p>
       <h2>待安排</h2>
-      <div class="overview-metrics">
-        <button type="button" @click="emit('open-parcels', { status: 'PENDING_AREA', scopeLabel: '待补分' })">
+      <div class="overview-metrics action-metrics">
+        <button :class="{ attention: overview.pendingAreaCount > 0 }" type="button" @click="emit('open-parcels', { status: 'PENDING_AREA', scopeLabel: '待补分' })">
           待补分 <strong>{{ overview.pendingAreaCount }}</strong>
         </button>
-        <button type="button" @click="emit('open-parcels', { status: 'UNASSIGNED', scopeLabel: '待分配' })">
+        <button :class="{ attention: overview.unassignedCount > 0 }" type="button" @click="emit('open-parcels', { status: 'UNASSIGNED', scopeLabel: '待分配' })">
           待分配 <strong>{{ overview.unassignedCount }}</strong>
         </button>
-        <button type="button" @click="emit('open-parcels', { onLeaveUncollected: true })">
+        <button :class="{ attention: overview.onLeaveUncollectedCount > 0 }" type="button" @click="emit('open-parcels', { onLeaveUncollected: true })">
           请假未领 <strong>{{ overview.onLeaveUncollectedCount }}</strong>
-        </button>
-      </div>
-      <h2>配送安排</h2>
-      <div class="queue-scroll">
-        <table>
-          <thead><tr>
-            <th>配送员</th><th>片区</th><th>出勤</th>
-            <th v-for="col in loadColumns" :key="col.key">{{ col.label }}</th>
-          </tr></thead>
-          <tbody>
-            <tr v-for="worker in overview.workers" :key="worker.workerId">
-              <th scope="row">{{ worker.name }}</th><td>{{ worker.areas || '—' }}</td>
-              <td>{{ worker.onLeave ? '请假' : '在岗' }}</td>
-              <td v-for="col in loadColumns" :key="col.key">
-                <button type="button" class="waybill-button" :aria-label="worker.name + col.label + worker[col.key] + '票'"
-                  @click="emit('open-parcels', { workerId: worker.workerId, workload: col.workload, scopeLabel: worker.name + ' · ' + col.label })">
-                  {{ worker[col.key] }}
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <h2>当前在途与待处理</h2>
-      <div class="overview-metrics">
-        <button v-for="metric in overview.current" :key="metric.filter.displayState" type="button"
-          @click="emit('open-parcels', metric.filter)">
-          {{ displayMeta(metric.filter.displayState).label }}
-          <strong>{{ metric.count }}</strong>
         </button>
       </div>
       <h2>今日发生量 <small>{{ overview.businessDate }}</small></h2>
@@ -218,11 +189,24 @@ onUnmounted(() => {
           <strong>{{ metric.count }}</strong>
         </button>
       </div>
+      <details class="secondary-metrics">
+        <summary>查看各状态数量</summary>
+        <div class="overview-metrics">
+          <button v-for="metric in overview.current" :key="metric.filter.displayState" type="button"
+            @click="emit('open-parcels', metric.filter)">
+            {{ displayMeta(metric.filter.displayState).label }}
+            <strong>{{ metric.count }}</strong>
+          </button>
+        </div>
+      </details>
     </template>
 
     <div class="overview-layout" :class="{ 'with-detail': overview && selectedWaybill }">
       <div v-if="overview" class="queue">
-        <h2>返站与隔离待办</h2>
+        <header class="overview-header">
+          <h2>异常待办 <span v-if="overview.workQueue.length" class="badge badge--orange">{{ overview.workQueue.length }} 条近期记录</span></h2>
+          <button type="button" class="inline-jump" @click="emit('open-view', 'problems')">处理问题件 →</button>
+        </header>
         <p v-if="!overview.workQueue.length" class="muted">暂无返站或隔离待办。</p>
         <div v-else class="queue-scroll">
           <table>
@@ -283,11 +267,34 @@ onUnmounted(() => {
         </template>
       </aside>
     </div>
+    <template v-if="overview">
+      <h2>配送安排</h2>
+      <div class="queue-scroll">
+        <table>
+          <thead><tr>
+            <th>配送员</th><th>片区</th><th>出勤</th>
+            <th v-for="col in loadColumns" :key="col.key">{{ col.label }}</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="worker in overview.workers" :key="worker.workerId">
+              <th scope="row">{{ worker.name }}</th><td>{{ worker.areas || '—' }}</td>
+              <td>{{ worker.onLeave ? '请假' : '在岗' }}</td>
+              <td v-for="col in loadColumns" :key="col.key">
+                <button type="button" class="waybill-button" :aria-label="worker.name + col.label + worker[col.key] + '票'"
+                  @click="emit('open-parcels', { workerId: worker.workerId, workload: col.workload, scopeLabel: worker.name + ' · ' + col.label })">
+                  {{ worker[col.key] }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
   </section>
 </template>
 
 <style scoped>
-.dispatch-overview { display: grid; gap: 12px; }
+.dispatch-overview { display: grid; gap: 10px; }
 .dispatch-overview :is(h1, h2, h3, p) { margin: 0; }
 .dispatch-overview h2 { font-size: 1.05rem; }
 .dispatch-overview small { color: var(--c-muted); font-weight: 400; }
@@ -296,23 +303,24 @@ onUnmounted(() => {
 .header-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .sync-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--c-muted); cursor: pointer; }
 .inline-jump { margin-left: 8px; font-size: 12px; padding: 2px 8px; }
-.waybill-search input { width: min(100%, 22rem); }
+.waybill-search input { width: min(100%, 22rem); flex: 0 1 22rem; }
+.sync-toggle input { margin: 0; }
+.secondary-metrics summary { cursor: pointer; font-size: 13px; color: var(--c-muted); padding: 4px 0; }
+.secondary-metrics .overview-metrics { margin-top: 8px; }
+.action-metrics button.attention { border-color: var(--c-orange-line); background: var(--c-orange-soft); color: var(--c-orange); }
 .overview-metrics { display: flex; flex-wrap: wrap; gap: 8px; }
 .overview-metrics button {
-  display: grid;
-  gap: 4px;
-  min-width: 7rem;
-  padding: 8px 12px;
-  text-align: left;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-width: 8rem; min-height: 36px; padding: 6px 10px; text-align: left;
 }
 .overview-metrics strong { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
 .overview-layout { display: grid; gap: 16px; align-items: start; }
 .overview-layout.with-detail { grid-template-columns: minmax(0, 1fr) minmax(16rem, 20rem); }
 .queue, .overview-detail { min-width: 0; display: grid; gap: 8px; }
 .queue-scroll { overflow-x: auto; }
-.queue table { width: 100%; border-collapse: collapse; }
-.queue :is(th, td) { padding: 8px; border-bottom: 1px solid var(--c-hair); text-align: left; }
-.waybill-button { font-variant-numeric: tabular-nums; }
+.queue-scroll table { width: 100%; border-collapse: collapse; }
+.queue-scroll :is(th, td) { padding: 8px; border-bottom: 1px solid var(--c-hair); text-align: left; }
+.waybill-button { font-variant-numeric: tabular-nums; min-height: 28px; padding: 3px 8px; }
 .overview-detail {
   padding: 12px;
   max-height: 34rem;

@@ -241,7 +241,7 @@ onUnmounted(() => {
     <header class="board-head">
       <div>
         <h2>运单</h2>
-        <p class="muted">按状态、片区和关键词查询运单，点击行查看履约轨迹</p>
+        <p class="muted">点击运单查看收件信息、保管历史与凭证；勾选在站件可改派。</p>
       </div>
       <button type="button" :disabled="loading" @click="load()">{{ loading ? '同步中…' : '刷新' }}</button>
     </header>
@@ -255,25 +255,34 @@ onUnmounted(() => {
         aria-label="搜索运单号或收件地址"
         placeholder="运单号 / 收件人 / 手机尾号 / 地址"
       />
-      <input v-model="area" aria-label="片区 ID 或名称" placeholder="片区 ID 或名称" />
-      <select v-model="activity" aria-label="履约发生量">
-        <option value="">全部日期</option>
-        <option value="RECEIVED">有效入站</option>
-        <option value="DELIVERED">实际签收</option>
+      <select :value="bucket" aria-label="运单状态" @change="selectState(($event.target as HTMLSelectElement).value as StateSelection)">
+        <option v-for="item in buckets" :key="item.key" :value="item.key">{{ item.label }}</option>
       </select>
-      <input v-if="activity" v-model="businessDate" type="date" aria-label="发生日期（北京时间）" required />
+      <button type="submit">搜索</button>
+      <span v-if="!loading && !error" class="muted board-count">共 {{ total }} 票</span>
+      <details class="extra-filters" :open="!!activity || !!area || onLeaveUncollected">
+        <summary>其他筛选</summary>
+        <div class="extra-filter-fields">
+          <input v-model="area" aria-label="片区 ID 或名称" placeholder="片区名称或编号" />
+          <select v-model="activity" aria-label="履约发生量">
+            <option value="">全部日期</option>
+            <option value="RECEIVED">有效入站</option>
+            <option value="DELIVERED">实际签收</option>
+          </select>
+          <input v-if="activity" v-model="businessDate" type="date" aria-label="发生日期（北京时间）" required />
+          <label class="leave-toggle">
+            <input v-model="onLeaveUncollected" type="checkbox" @change="applyFilters" />
+            仅看请假未领件
+          </label>
+        <button type="submit">应用筛选</button>
+        </div>
+      </details>
       <button v-if="scope?.scopeLabel" type="button" @click="scope = undefined; applyFilters()">
         {{ scope.scopeLabel }} ×
       </button>
-      <label class="leave-toggle">
-        <input v-model="onLeaveUncollected" type="checkbox" @change="applyFilters" />
-        仅看请假未领件
-      </label>
-      <button type="submit">搜索</button>
-      <span v-if="!loading && !error" class="muted board-count">共 {{ total }} 票</span>
     </form>
 
-    <div v-if="couriers.length" class="reassign-bar" data-testid="reassign-bar">
+    <div v-if="couriers.length && selectedIds.size" class="reassign-bar" data-testid="reassign-bar">
       <span>已选 <strong>{{ selectedIds.size }}</strong> 票</span>
       <select v-model="targetWorkerId" aria-label="改派目标配送员" :disabled="reassigning">
         <option disabled value="">选择目标配送员</option>
@@ -293,18 +302,6 @@ onUnmounted(() => {
     </p>
 
     <div class="board-layout" :class="{ 'with-detail': detail }">
-      <aside class="board-buckets" aria-label="运单状态桶">
-        <button
-          v-for="item in buckets"
-          :key="item.key"
-          type="button"
-          :aria-current="bucket === item.key ? 'true' : undefined"
-          @click="selectState(item.key)"
-        >
-          <span>{{ item.label }}</span>
-        </button>
-      </aside>
-
       <div class="board-table-wrap">
         <div v-if="loading" class="skeleton-stack" role="status" aria-label="正在读取运单">
           <div class="skeleton skeleton-line" v-for="n in 5" :key="n" />
@@ -315,13 +312,9 @@ onUnmounted(() => {
             <tr>
               <th v-if="couriers.length" scope="col">选</th>
               <th scope="col">运单号</th>
-              <th scope="col">收件人</th>
-              <th scope="col">收件地址</th>
               <th scope="col">状态</th>
-              <th scope="col">负责人</th>
+              <th scope="col">片区 / 负责人</th>
               <th scope="col">当前保管方</th>
-              <th scope="col">最新进度</th>
-              <th scope="col">片区</th>
               <th scope="col" :aria-sort="sortDir === 'desc' ? 'descending' : 'ascending'">
                 <button type="button" class="th-sort" title="排序当前页" @click="toggleSort">
                   更新时间<span aria-hidden="true">{{ sortDir === 'desc' ? ' ↓' : ' ↑' }}</span>
@@ -347,14 +340,10 @@ onUnmounted(() => {
                   @change="toggleSelect(row.parcelId)"
                 />
               </td>
-              <td><code class="waybill-code" translate="no">{{ row.waybillNo }}</code></td>
-              <td>{{ row.parcel.recipientName || '—' }}<br v-if="row.parcel.maskedPhone" />{{ row.parcel.maskedPhone }}</td>
-              <td class="cell-addr" :title="row.address">{{ row.address }}</td>
+              <td><code class="waybill-code" translate="no">{{ row.waybillNo }}</code><small v-if="row.parcel.recipientName" class="row-note">{{ row.parcel.recipientName }}</small></td>
               <td><span class="badge" :class="`badge--${row.tone}`">{{ row.stageLabel }}</span></td>
-              <td>{{ assigneeLabel(row) }}</td>
+              <td>{{ row.areaName }}<small class="row-note">{{ assigneeLabel(row) }}</small></td>
               <td>{{ holderLabel(row.parcel.holder) }}</td>
-              <td>{{ row.latestTitle }}</td>
-              <td>{{ row.areaName }}</td>
               <td>
                 <time v-if="row.latestAt" :datetime="row.latestAt">{{ stationTime.format(row.latestAt) }}</time>
                 <span v-else class="muted">—</span>
@@ -407,8 +396,16 @@ onUnmounted(() => {
 .board-toolbar, .board-pagination, .reassign-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 10px 0; }
 .leave-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 .reassign-bar { padding: 8px 12px; border: 1px solid var(--c-hair); border-radius: var(--radius-sm); background: var(--c-surface-2); font-size: 13px; }
+.reassign-bar select { width: auto; max-width: 100%; }
+.reassign-bar input { flex: 1 1 180px; width: auto; min-width: 0; }
 .board-pagination { justify-content: center; }
 .board-toolbar input[type="search"] { flex: 0 1 320px; min-height: 36px; }
+.board-toolbar select { width: auto; max-width: 100%; }
+.extra-filters { flex: 1 1 100%; color: var(--c-muted); font-size: 13px; }
+.extra-filters summary { cursor: pointer; }
+.extra-filter-fields { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.extra-filter-fields input:not([type=checkbox]), .extra-filter-fields select { width: auto; max-width: 100%; }
+.row-note { display: block; margin-top: 3px; color: var(--c-muted); font-size: 12px; }
 .board-count { font-size: 12px; white-space: nowrap; }
 .skeleton-stack { display: grid; gap: 6px; padding: 8px 0; }
 .v-timeline { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 12px; }
@@ -426,29 +423,10 @@ onUnmounted(() => {
 .v-content time { font-size: 12px; color: var(--c-muted); font-variant-numeric: tabular-nums; }
 .tz-note { font-size: 12px; color: var(--c-muted); }
 .board-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.board-layout { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 14px; align-items: start; }
-.board-layout.with-detail { grid-template-columns: 168px minmax(0, 1fr) 360px; }
+.board-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+.board-layout.with-detail { grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); }
 /* 宽屏：详情作为第三列侧栏，不遮罩主表（ShipStation 式） */
 .drawer-overlay { display: contents; }
-.board-buckets { display: grid; gap: 4px; }
-.board-buckets button {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 36px;
-  padding: 6px 10px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  font-size: 13px;
-  text-align: left;
-}
-.board-buckets button[aria-current="true"] {
-  border-color: var(--c-hair);
-  background: var(--c-surface-2);
-  font-weight: 600;
-}
 .board-table-wrap { min-width: 0; max-height: 560px; overflow: auto; }
 .board-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .board-table th {
@@ -465,7 +443,6 @@ onUnmounted(() => {
 }
 .th-sort { padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
 .th-sort:hover { color: var(--c-brand-strong); }
-.cell-addr { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-table td { padding: 9px 10px; border-bottom: 1px solid var(--c-hair); vertical-align: top; }
 .board-table tbody tr { cursor: pointer; transition: background var(--motion-state, 200ms) ease-out; }
 .board-table tbody tr:hover, .board-table tbody tr:focus-visible { background: var(--c-surface-2); }
@@ -491,7 +468,6 @@ onUnmounted(() => {
 }
 @media (max-width: 920px) {
   .board-layout, .board-layout.with-detail { grid-template-columns: 1fr; }
-  .board-buckets { grid-auto-flow: column; grid-auto-columns: max-content; overflow-x: auto; }
   .drawer-overlay {
     display: block;
     position: fixed;

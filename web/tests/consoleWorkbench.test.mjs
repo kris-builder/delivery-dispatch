@@ -148,9 +148,12 @@ test('节点标题人话化且未知类型兜底', () => {
   assert.equal(eventTitle(null), '暂无履约事件')
 })
 
-test('运单视图为状态桶 + 主表 + 侧滑详情结构', () => {
+test('运单视图为紧凑状态筛选、主表和侧栏详情结构', () => {
   const template = templateOf('ParcelBoardPanel.vue')
+  assert.match(template, /aria-label="运单状态"/)
   assert.match(template, /v-for="item in buckets"/)
+  assert.doesNotMatch(template, /class="board-buckets"/)
+  assert.match(template, /其他筛选/)
   assert.match(template, /class="board-table"/)
   assert.match(template, /role="dialog"/)
   assert.match(template, /aria-label="关闭详情"/)
@@ -181,8 +184,10 @@ test('运单工作台使用服务端分页并显示真实字段', () => {
   const detailTemplate = templateOf('StaffParcelDetail.vue')
   assert.match(source, /listStaffParcels/)
   assert.doesNotMatch(source, /inbound-batches|DEMO_ROWS|demoRows/)
-  for (const field of ['recipientName', 'maskedPhone', 'address']) {
-    assert.ok(template.includes(field), field)
+  assert.ok(template.includes('recipientName'))
+  assert.doesNotMatch(template, /row\.parcel\.maskedPhone|row\.address|row\.latestTitle/)
+  for (const field of ['recipientName', 'maskedPhone', 'address', 'assignee']) {
+    assert.ok(detailTemplate.includes(field), field)
   }
   for (const field of ['actorName', 'actorRole']) {
     assert.ok(detailTemplate.includes(field), field)
@@ -267,6 +272,8 @@ test('驿站只提供确认可取及核销，确认可取发送纯运单号', as
   assert.doesNotMatch(template, /货架|改上门|homeRequested|shelf/)
   assert.match(template, /本站实物运单/)
   assert.match(template, /<TransferHandoverPanel/)
+  assert.match(template, /<details class="panel station-lookup"/)
+  assert.ok(template.indexOf('驿站扫码作业') < template.indexOf('按需核对本站包裹'))
   const stationApi = loadModule('stationApi', { './api': api, vue })
   const panel = setupPanel('PickupStationWorkbench.vue', {
     vue: { ...vue, onMounted: () => {} }, './api': api, './stationApi': stationApi,
@@ -372,9 +379,34 @@ test('运单台请求翻页并防止过期筛选响应覆盖当前结果', async
   assert.equal(fetch.mock.callCount(), 2)
 })
 
+test('紧凑运单表仍可筛选所有历史状态并选择在站件改派', async () => {
+  const panel = setupPanel('ParcelBoardPanel.vue', {
+    vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
+    './api': api, './StaffParcelDetail.vue': {}, './SettlementLedgerPanel.vue': {},
+    './stationTime': loadModule('stationTime'), './parcelBoard': loadModule('parcelBoard', { './api': api }),
+  })
+  panel.loading.value = false
+  panel.couriers.value = [{ id: '8', displayName: '代班配送员' }]
+  panel.rows.value = [{ ...row('0001', 'IN_STATION'), parcel: {
+    area: { id: '1', name: '东片区' }, holder: { kind: 'NETWORK', name: '网点' },
+    recipientName: '测试收件人', maskedPhone: '100****0037', address: '测试地址',
+  } }]
+  const render = () => renderTemplate('ParcelBoardPanel.vue', panel)
+  const clean = await render()
+  assert.match(clean, /option value="PENDING_STATION_RETURN"/)
+  assert.match(clean, /option value="DAMAGED_CLOSED"/)
+  assert.match(clean, /选择运单 0001/)
+  assert.doesNotMatch(clean, /data-testid="reassign-bar"|测试地址|100\*\*\*\*0037/)
+  panel.toggleSelect('0001')
+  assert.match(await render(), /data-testid="reassign-bar"/)
+  panel.toggleSelect('0001')
+  assert.doesNotMatch(await render(), /data-testid="reassign-bar"/)
+})
+
 test('概览每次刷新只发一次请求并保留最近成功的结果', async t => {
   const overviewData = {
     asOf: '2026-12-12T11:30:00+08:00', businessDate: '2026-12-12',
+    pendingAreaCount: 2, unassignedCount: 0, onLeaveUncollectedCount: 0, workers: [],
     current: [{ count: 2, filter: { displayState: 'PENDING_STATION_RETURN' } }],
     today: [{ count: 0, filter: { activity: 'DELIVERED', businessDate: '2026-12-12' } }],
     workQueue: [{ waybillNo: '0007', displayState: 'PENDING_STATION_RETURN', holder: { kind: 'WORKER', name: '陈立' },
@@ -401,6 +433,9 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
   const success = await renderTemplate('DispatchOverviewPanel.vue', panel, detailPanels)
   assert.match(success, /待返站\s*<strong>2<\/strong>/)
   assert.match(success, /实际签收\s*<strong>0<\/strong>/)
+  assert.match(success, /class="attention"/)
+  assert.match(success, /<details class="secondary-metrics">/)
+  assert.ok(success.indexOf('异常待办') < success.indexOf('配送安排'))
   assert.match(success, /1 天 2 小时/)
   assert.match(success, /0007/)
   assert.match(success, /陈立/)

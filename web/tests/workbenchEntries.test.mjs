@@ -13,10 +13,15 @@ test('待送件的成功操作直接调用现有投递登记入口', () => {
   assert.match(button ?? '', /@click="startDelivery\(item, null\)"/)
 })
 
-test('操作员查询入口挂载真实片区查询并透传会话失效', () => {
-  const operator = templateOf('App.vue').split('v-else-if="isOperator && employee"')[1]?.split('</PhoneShell>')[0]
-  const query = operator?.match(/<details id="op-lookup"[^>]*>([\s\S]*?)<\/details>/)?.[1]
-  const panel = query?.match(/<StationQueryPanel\b[\s\S]*?\/>/)?.[0]
-  assert.match(panel ?? '', /:dispatcher="false"/)
-  assert.match(panel, /@session-expired="sessionExpired"/)
+test('操作员保留扫码、补分、问题和交接，单票核对折叠在异常作业内', () => {
+  const operator = templateOf('App.vue').split('v-else-if="isOperator && employee"')[1]?.split('</PhoneShell>')[0] ?? ''
+  for (const panel of ['InboundBatchPanel', 'AreaAssignmentPanel', 'DeliveryProblemsPanel', 'TransferHandoverPanel']) {
+    assert.ok(operator.includes('<' + panel), panel)
+  }
+  assert.match(operator, /<details class="op-check">[\s\S]*?<WaybillLookupPanel[^>]*@session-expired="sessionExpired"/)
+  assert.match(operator, /<WaybillLookupPanel[^>]*:key="employee.employeeId"/)
+  assert.doesNotMatch(operator, /SortCreditsPanel|StationQueryPanel|op-lookup|gotoOperatorTab\('lookup'\)/)
+  const courier = templateOf('App.vue').split('v-if="isCourier && employee"')[1]?.split('</PhoneShell>')[0] ?? ''
+  assert.match(courier, /<CourierWorkbenchPanel/)
+  assert.doesNotMatch(courier, /SettlementLedgerPanel|本人派费流水/)
 })

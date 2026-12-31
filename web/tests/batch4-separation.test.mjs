@@ -131,11 +131,13 @@ test('4.2 人工对账移入结算上下文：区分查差异与补差，补偿�
   scope.stop()
 })
 
-test('4.3 定时对账如实说明当前由 Spring @Scheduled 执行，区分目标架构 XXL-JOB', () => {
+test('4.3 技术对账说明保留在权威文档，不混入普通派费页面', () => {
   const jobSrc = readFileSync(new URL('../../delivery/src/main/java/org/example/delivery/settlement/SettlementReconcileJob.java', import.meta.url), 'utf8')
   assert.match(jobSrc, /delivery\.settlement\.reconcile-schedule\.enabled/)
   assert.match(jobSrc, /delivery\.xxl-job\.enabled/)
   const ledgerSrc = readFileSync(new URL('../src/SettlementLedgerPanel.vue', import.meta.url), 'utf8')
-  assert.match(ledgerSrc, /Spring.*@Scheduled/)
-  assert.match(ledgerSrc, /目标架构接入 XXL-JOB/)
+  assert.doesNotMatch(ledgerSrc, /Spring|@Scheduled|XXL-JOB|现场演示请按本批运单号/)
+  const architecture = readFileSync(new URL('../../docs/ARCHITECTURE.md', import.meta.url), 'utf8')
+  assert.match(architecture, /Spring.*@Scheduled.*默认关闭.*XXL-JOB/)
+  assert.match(ledgerSrc, /确认补差后才会追加缺失派费/)
 })

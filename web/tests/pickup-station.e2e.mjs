@@ -123,7 +123,8 @@ try {
   await open(operator)
   await shown(otherLeader.getByText('当前没有待交接批次。'))
   assert.equal(await button(otherLeader, label).count(), 0)
-  await shown(sorter.getByRole('heading', { name: '本站库存' }))
+  await shown(sorter.getByText('按需核对本站包裹'))
+  await sorter.getByText('按需核对本站包裹').click()
   assert.equal(await sorter.getByRole('region', { name: '驿站交接' }).count(), 0)
   assert.equal(await sorter.getByRole('tablist', { name: '驿站扫码操作' }).count(), 0)
 
@@ -160,7 +161,7 @@ try {
   const received = await operation(leader, '/receipts', () => button(leader, '提交驿站验收').click())
   assert.equal(received.items.filter(item => item.status === 'RECEIVED').length, 18)
   assert.deepEqual(received.differences.map(row => row.type).sort(), ['DAMAGED', 'MISSING'])
-  await shown(leader.getByText('本站库存 18 件'))
+  await shown(leader.getByText('本站包裹 18 件'))
   console.log('站长一次批签 18 件并逐票登记破损与缺件各 1 件；乙站无批次，分拣员页面无验收入口且后端返回 403')
 
   const damageId = received.differences.find(row => row.type === 'DAMAGED').id
@@ -201,7 +202,7 @@ try {
   await field(leader, '本站实物运单').fill(pickup)
   await field(leader, '取件码').fill(codeText)
   await operation(leader, '/pickup-confirmations', () => button(leader, '核销自取').click())
-  await shown(leader.getByText('本站库存 17 件'))
+  await shown(leader.getByText('本站包裹 17 件'))
   // 重复核销同一取件码不再产生新交接（包裹已离站，本站库存查无此件返回 404）。
   await field(leader, '本站实物运单').fill(pickup)
   await field(leader, '取件码').fill(codeText)
@@ -224,7 +225,7 @@ try {
   await field(leader, '本站实物运单').fill(manual)
   await leader.getByRole('checkbox', { name: '已当面核验运单和收件人手机号' }).check()
   await operation(leader, '/pickup-confirmations', () => button(leader, '核销自取').click())
-  await shown(leader.getByText('本站库存 16 件'))
+  await shown(leader.getByText('本站包裹 16 件'))
   assert.equal(sql(`SELECT verificationMethod FROM (SELECT details->>'$.verificationMethod' AS verificationMethod
     FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id WHERE p.waybill_no='${manual}' AND e.event_type='STATION_PICKED_UP'
     ORDER BY e.id DESC LIMIT 1) t;`), 'MANUAL_WAYBILL_PHONE')
