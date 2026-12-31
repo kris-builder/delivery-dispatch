@@ -173,10 +173,10 @@ public class CourierDelivery {
                     WHERE parcel_id = :parcel AND row_kind='ATTEMPT' AND task_event_id = :agreement AND counts_as_attempt
                     """).param("parcel", parcelId).param("agreement", agreementId).query(Integer.class).single();
             jdbc.sql("""
-                    INSERT INTO delivery_action (parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,
+                    INSERT INTO delivery_action (network_id,parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,
                         pickup_event_id,attempt_key,attempt_no,occurred_at,reason_code,counts_as_attempt)
-                    VALUES (:parcel,:event,'ATTEMPT','FAILED',:agreement,:revision,:pickup,:key,:number,:now,:reason,TRUE)
-                    """).param("parcel", parcelId).param("agreement", agreementId)
+                    VALUES (:network,:parcel,:event,'ATTEMPT','FAILED',:agreement,:revision,:pickup,:key,:number,:now,:reason,TRUE)
+                    """).param("network", unit).param("parcel", parcelId).param("agreement", agreementId)
                     .param("revision", agreement.orElseThrow().revision()).param("pickup", parcel.pickupEventId()).param("key", Long.toString(operation.id())).param("number", attempts + 1).param("now", now)
                     .param("reason", reason).param("event", eventId).update();
             // 受阻仍由本人持有，可继续派送；登记未解决问题供回库分流与两岗处理。
@@ -184,10 +184,10 @@ public class CourierDelivery {
         } else {
             problems.resolveOpenForParcel(employee, parcelId, operation.id(), now, "签收完成，自动关闭配送问题。");
             jdbc.sql("""
-                    INSERT INTO delivery_action (parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,
+                    INSERT INTO delivery_action (network_id,parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,
                         pickup_event_id,destination_snapshot,occurred_at,sign_type,proof_id,legacy_proof_ref)
-                    VALUES (:parcel,:event,'RESULT',:kind,:task,:revision,:pickup,:address,:now,:signType,:proofId,:proof)
-                    """).param("parcel", parcelId).param("event", eventId).param("kind", action.eventType)
+                    VALUES (:network,:parcel,:event,'RESULT',:kind,:task,:revision,:pickup,:address,:now,:signType,:proofId,:proof)
+                    """).param("network", unit).param("parcel", parcelId).param("event", eventId).param("kind", action.eventType)
                     .param("task", agreement.orElseThrow().id()).param("revision", agreement.orElseThrow().revision())
                     .param("pickup", parcel.pickupEventId()).param("address", agreement.orElseThrow().homeAddress()).param("now", now)
                     .param("signType", reason).param("proofId", proofId).param("proof", proofUrl).update();

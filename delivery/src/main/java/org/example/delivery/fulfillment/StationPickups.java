@@ -208,11 +208,11 @@ public class StationPickups {
         if (detail != null) details.put("shelf", detail);
         long fact = events.writeEvent(actor, parcel.id(), operation.id(), now, action.command, details);
         jdbc.sql("""
-                INSERT INTO delivery_action (parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,
+                INSERT INTO delivery_action (network_id,parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,
                     station_receipt_event_id,actual_station_id,station_name_snapshot,destination_snapshot,
                     pickup_reference,pickup_code,occurred_at,code_expires_at,verification_method)
-                VALUES (:parcel,:event,'RESULT',:kind,:task,:revision,:receipt,:point,:name,:address,:shelf,:code,:now,:expiry,:verification)
-                """).param("parcel", parcel.id()).param("event", fact).param("kind", action.command)
+                VALUES (:network,:parcel,:event,'RESULT',:kind,:task,:revision,:receipt,:point,:name,:address,:shelf,:code,:now,:expiry,:verification)
+                """).param("network", actor.networkId()).param("parcel", parcel.id()).param("event", fact).param("kind", action.command)
                 .param("point", parcel.station()).param("name", receipt.name()).param("address", receipt.address())
                 .param("task", parcel.taskEventId()).param("revision", parcel.taskRevision()).param("receipt", receipt.event())
                 .param("shelf", detail).param("code", issuedCode).param("now", now)

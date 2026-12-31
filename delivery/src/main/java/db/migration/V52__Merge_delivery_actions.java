@@ -72,9 +72,13 @@ public class V52__Merge_delivery_actions extends BaseJavaMigration {
                                    (column_name='parcel_id' AND seq_in_index=1) OR (column_name='id' AND seq_in_index=2))) OR
                               (index_name='uq_event_task_pointer' AND (
                                    (column_name='parcel_id' AND seq_in_index=1) OR (column_name='id' AND seq_in_index=2) OR
-                                   (column_name='task_revision' AND seq_in_index=3)))))))<>9
+                                   (column_name='task_revision' AND seq_in_index=3)))))
+                          OR (table_name='parcel' AND index_name='uq_parcel_network_id'
+                               AND ((column_name='network_id' AND seq_in_index=1) OR (column_name='id' AND seq_in_index=2)))
+                          OR (table_name='org_unit' AND index_name='uq_org_parent_id'
+                               AND ((column_name='parent_id' AND seq_in_index=1) OR (column_name='id' AND seq_in_index=2)))))<>13
             OR EXISTS (SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE()
-                         AND table_name='delivery_proof' AND index_name='uq_delivery_proof_parcel_id')
+                         AND table_name='delivery_proof' AND index_name='uq_delivery_proof_network_parcel_id')
         """;
 
     private static final List<String> GUARDS = List.of(
@@ -119,6 +123,7 @@ public class V52__Merge_delivery_actions extends BaseJavaMigration {
     private static final String CREATE_ACTION = """
         CREATE TABLE delivery_action (
             id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            network_id BIGINT NOT NULL,
             parcel_id BIGINT NOT NULL,
             event_id BIGINT NOT NULL,
             row_kind VARCHAR(8) NOT NULL,
@@ -143,26 +148,38 @@ public class V52__Merge_delivery_actions extends BaseJavaMigration {
             proof_id BIGINT NULL,
             legacy_proof_ref VARCHAR(255) NULL,
             related_attempt_action_id BIGINT NULL,
+            related_attempt_row_kind VARCHAR(8) NULL,
             supersedes_action_id BIGINT NULL,
+            supersedes_row_kind VARCHAR(8) NULL,
             legacy_source VARCHAR(32) NULL,
             legacy_id BIGINT NULL,
             CONSTRAINT uq_action_event_row UNIQUE(event_id,row_kind),
             CONSTRAINT uq_action_attempt_key UNIQUE(parcel_id,attempt_key),
             CONSTRAINT uq_action_legacy UNIQUE(legacy_source,legacy_id),
             CONSTRAINT uq_action_parcel_id UNIQUE(parcel_id,id),
-            CONSTRAINT fk_action_parcel FOREIGN KEY(parcel_id) REFERENCES parcel(id),
+            CONSTRAINT uq_action_parcel_row UNIQUE(parcel_id,id,row_kind),
+            CONSTRAINT fk_action_parcel FOREIGN KEY(network_id,parcel_id) REFERENCES parcel(network_id,id),
             CONSTRAINT fk_action_event FOREIGN KEY(parcel_id,event_id) REFERENCES parcel_event(parcel_id,id),
             CONSTRAINT fk_action_task FOREIGN KEY(parcel_id,task_event_id,task_revision)
                 REFERENCES parcel_event(parcel_id,id,task_revision),
             CONSTRAINT fk_action_pickup FOREIGN KEY(parcel_id,pickup_event_id) REFERENCES parcel_event(parcel_id,id),
             CONSTRAINT fk_action_station_receipt FOREIGN KEY(parcel_id,station_receipt_event_id)
                 REFERENCES parcel_event(parcel_id,id),
-            CONSTRAINT fk_action_station FOREIGN KEY(actual_station_id) REFERENCES org_unit(id),
-            CONSTRAINT fk_action_proof FOREIGN KEY(parcel_id,proof_id) REFERENCES delivery_proof(parcel_id,id),
-            CONSTRAINT fk_action_related_attempt FOREIGN KEY(parcel_id,related_attempt_action_id)
-                REFERENCES delivery_action(parcel_id,id),
-            CONSTRAINT fk_action_supersedes FOREIGN KEY(parcel_id,supersedes_action_id)
-                REFERENCES delivery_action(parcel_id,id),
+            CONSTRAINT fk_action_station FOREIGN KEY(network_id,actual_station_id) REFERENCES org_unit(parent_id,id),
+            CONSTRAINT fk_action_proof FOREIGN KEY(network_id,parcel_id,proof_id)
+                REFERENCES delivery_proof(network_id,parcel_id,id),
+            CONSTRAINT fk_action_related_attempt FOREIGN KEY(parcel_id,related_attempt_action_id,related_attempt_row_kind)
+                REFERENCES delivery_action(parcel_id,id,row_kind),
+            CONSTRAINT fk_action_supersedes FOREIGN KEY(parcel_id,supersedes_action_id,supersedes_row_kind)
+                REFERENCES delivery_action(parcel_id,id,row_kind),
+            CONSTRAINT ck_action_related_type CHECK (
+                (related_attempt_action_id IS NULL AND related_attempt_row_kind IS NULL)
+                OR (related_attempt_action_id IS NOT NULL AND related_attempt_row_kind IS NOT NULL
+                    AND related_attempt_row_kind='ATTEMPT')),
+            CONSTRAINT ck_action_supersedes_type CHECK (
+                (supersedes_action_id IS NULL AND supersedes_row_kind IS NULL)
+                OR (supersedes_action_id IS NOT NULL AND supersedes_row_kind IS NOT NULL
+                    AND supersedes_row_kind='RESULT')),
             CONSTRAINT ck_action_legacy CHECK (
                 (legacy_source IS NULL AND legacy_id IS NULL)
                 OR (legacy_id IS NOT NULL AND legacy_id>0 AND legacy_source IS NOT NULL AND
@@ -197,11 +214,11 @@ public class V52__Merge_delivery_actions extends BaseJavaMigration {
           AND BINARY CAST(pe.id AS CHAR)=BINARY JSON_UNQUOTE(JSON_EXTRACT(e.details,'$.receivedEventId'))
         """;
     private static final String COPY_ATTEMPT = """
-        INSERT INTO delivery_action(id,parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,pickup_event_id,
+        INSERT INTO delivery_action(id,network_id,parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,pickup_event_id,
             attempt_key,attempt_no,counts_as_attempt,reason_code,occurred_at,legacy_source,legacy_id)
-        SELECT a.id,a.parcel_id,a.event_id,'ATTEMPT',a.result_code,a.task_event_id,a.task_revision,pe.id,
+        SELECT a.id,p.network_id,a.parcel_id,a.event_id,'ATTEMPT',a.result_code,a.task_event_id,a.task_revision,pe.id,
             a.attempt_key,a.attempt_no,a.counts_as_attempt,a.reason_code,a.attempted_at,'DELIVERY_ATTEMPT',a.id
-        FROM delivery_attempt a JOIN parcel_event e ON e.id=a.event_id
+        FROM delivery_attempt a JOIN parcel p ON p.id=a.parcel_id JOIN parcel_event e ON e.id=a.event_id
         """ + PICKUP_JOIN + " ORDER BY a.id";
 
     // An old result lacks an agreement FK: an explicitly linked attempt is the only source
@@ -238,11 +255,11 @@ public class V52__Merge_delivery_actions extends BaseJavaMigration {
              THEN JSON_UNQUOTE(JSON_EXTRACT(e.details,'$.verificationMethod')) END
         """;
     private static final String COPY_RESULT = """
-        INSERT INTO delivery_action(id,parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,pickup_event_id,
+        INSERT INTO delivery_action(id,network_id,parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,pickup_event_id,
             station_receipt_event_id,occurred_at,sign_type,actual_station_id,station_name_snapshot,
             destination_snapshot,pickup_reference,pickup_code,verification_method,proof_id,legacy_proof_ref,
             legacy_source,legacy_id)
-        SELECT CAST(?+ROW_NUMBER() OVER(ORDER BY r.id) AS SIGNED),r.parcel_id,r.event_id,'RESULT',
+        SELECT CAST(?+ROW_NUMBER() OVER(ORDER BY r.id) AS SIGNED),p.network_id,r.parcel_id,r.event_id,'RESULT',
             r.kind,a.task_event_id,a.task_revision,pe.id,
         """ + STATION_RECEIPT + """
             ,r.completed_at,r.sign_type,r.actual_station_id,r.point_name_snapshot,r.destination_snapshot,
@@ -254,13 +271,14 @@ public class V52__Merge_delivery_actions extends BaseJavaMigration {
         UPDATE delivery_action d JOIN delivery_result r ON d.legacy_source='DELIVERY_RESULT' AND d.legacy_id=r.id
         LEFT JOIN delivery_action a ON a.legacy_source='DELIVERY_ATTEMPT' AND a.legacy_id=r.attempt_id
         LEFT JOIN delivery_action s ON s.legacy_source='DELIVERY_RESULT' AND s.legacy_id=r.supersedes_result_id
-        SET d.related_attempt_action_id=a.id,d.supersedes_action_id=s.id
+        SET d.related_attempt_action_id=a.id,d.related_attempt_row_kind=a.row_kind,
+            d.supersedes_action_id=s.id,d.supersedes_row_kind=s.row_kind
         """;
     private static final String VERIFY_ATTEMPTS = """
-        SELECT EXISTS(SELECT 1 FROM delivery_attempt a JOIN parcel_event e ON e.id=a.event_id
+        SELECT EXISTS(SELECT 1 FROM delivery_attempt a JOIN parcel p ON p.id=a.parcel_id JOIN parcel_event e ON e.id=a.event_id
         """ + PICKUP_JOIN + """
         LEFT JOIN delivery_action d ON d.legacy_source='DELIVERY_ATTEMPT' AND d.legacy_id=a.id
-        WHERE d.id IS NULL OR NOT(d.id=a.id AND d.parcel_id=a.parcel_id AND d.event_id=a.event_id
+        WHERE d.id IS NULL OR NOT(d.id=a.id AND d.network_id=p.network_id AND d.parcel_id=a.parcel_id AND d.event_id=a.event_id
             AND d.row_kind='ATTEMPT' AND BINARY d.action_kind=BINARY a.result_code
             AND d.task_event_id<=>a.task_event_id AND d.task_revision<=>a.task_revision AND d.pickup_event_id<=>pe.id
             AND BINARY d.attempt_key=BINARY a.attempt_key AND d.attempt_no=a.attempt_no
@@ -273,12 +291,12 @@ public class V52__Merge_delivery_actions extends BaseJavaMigration {
         LEFT JOIN delivery_action d ON d.legacy_source='DELIVERY_RESULT' AND d.legacy_id=r.id
         LEFT JOIN delivery_action ra ON ra.id=d.related_attempt_action_id
         LEFT JOIN delivery_action rs ON rs.id=d.supersedes_action_id
-        WHERE d.id IS NULL OR NOT(d.parcel_id=r.parcel_id AND d.event_id=r.event_id
+        WHERE d.id IS NULL OR NOT(d.network_id=p.network_id AND d.parcel_id=r.parcel_id AND d.event_id=r.event_id
             AND d.row_kind='RESULT' AND BINARY d.action_kind=BINARY r.kind
             AND d.task_event_id<=>a.task_event_id AND d.task_revision<=>a.task_revision AND d.pickup_event_id<=>pe.id
             AND d.station_receipt_event_id<=>
         """ + STATION_RECEIPT + """
-            AND d.occurred_at=r.completed_at AND BINARY d.sign_type=BINARY r.sign_type
+            AND d.occurred_at=r.completed_at AND BINARY d.sign_type<=>BINARY r.sign_type
             AND d.actual_station_id<=>r.actual_station_id
             AND BINARY d.station_name_snapshot<=>BINARY r.point_name_snapshot
             AND BINARY d.destination_snapshot<=>BINARY r.destination_snapshot
@@ -288,6 +306,7 @@ public class V52__Merge_delivery_actions extends BaseJavaMigration {
         """ + VERIFICATION + """
             ) AND d.proof_id<=>pf.id AND BINARY d.legacy_proof_ref<=>BINARY r.proof_url
             AND ra.legacy_id<=>r.attempt_id AND rs.legacy_id<=>r.supersedes_result_id
+            AND d.related_attempt_row_kind<=>ra.row_kind AND d.supersedes_row_kind<=>rs.row_kind
             AND (r.attempt_id IS NULL OR ra.legacy_source='DELIVERY_ATTEMPT')
             AND (r.supersedes_result_id IS NULL OR rs.legacy_source='DELIVERY_RESULT')))
         """;
@@ -318,7 +337,7 @@ public class V52__Merge_delivery_actions extends BaseJavaMigration {
         return new SQLException("V52 preflight blocked: "+detail+". No V52 DDL executed.");
     }
     private static boolean failed(Statement s,String query) throws SQLException {
-        try(var rows=s.executeQuery(query)) { return rows.next() && rows.getBoolean(1); }
+        try(var rows=s.executeQuery(query)) { return !rows.next() || rows.getBoolean(1) || rows.wasNull(); }
     }
 
     @Override public Integer getChecksum() {
@@ -349,7 +368,7 @@ public class V52__Merge_delivery_actions extends BaseJavaMigration {
             BigInteger last=high.add(count);
             if(high.signum()<0 || last.compareTo(BigInteger.valueOf(Long.MAX_VALUE))>=0) throw blocked("action ID allocation overflows");
             long next=last.longValueExact()+1;
-            s.execute("ALTER TABLE delivery_proof ADD CONSTRAINT uq_delivery_proof_parcel_id UNIQUE(parcel_id,id)");
+            s.execute("ALTER TABLE delivery_proof ADD CONSTRAINT uq_delivery_proof_network_parcel_id UNIQUE(network_id,parcel_id,id)");
             s.execute(CREATE_ACTION);
             s.executeUpdate(COPY_ATTEMPT);
             try(var insert=context.getConnection().prepareStatement(COPY_RESULT)) {

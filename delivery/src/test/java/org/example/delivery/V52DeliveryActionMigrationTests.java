@@ -43,7 +43,7 @@ class V52DeliveryActionMigrationTests {
         assertEquals(1,count(j,"""
             SELECT COUNT(*) FROM delivery_action a
             WHERE a.legacy_source='DELIVERY_RESULT' AND a.legacy_id=1 AND a.id>9
-              AND a.related_attempt_action_id=9 AND a.pickup_event_id=10 AND a.task_revision=1
+              AND a.related_attempt_action_id=9 AND a.related_attempt_row_kind='ATTEMPT' AND a.pickup_event_id=10 AND a.task_revision=1
               AND a.proof_id=1 AND BINARY a.legacy_proof_ref='proof-key'
               AND a.sign_type='GUARD' AND a.destination_snapshot='doorstep'
               AND a.occurred_at='2026-12-01 08:31:01.654321'
@@ -51,7 +51,7 @@ class V52DeliveryActionMigrationTests {
         assertEquals(1,count(j,"""
             SELECT COUNT(*) FROM delivery_action a JOIN delivery_action prior ON prior.id=a.supersedes_action_id
             WHERE a.legacy_source='DELIVERY_RESULT' AND a.legacy_id=2 AND prior.legacy_source='DELIVERY_RESULT'
-              AND prior.legacy_id=1 AND a.task_event_id IS NULL AND a.task_revision IS NULL
+              AND prior.legacy_id=1 AND a.supersedes_row_kind='RESULT' AND a.task_event_id IS NULL AND a.task_revision IS NULL
               AND a.pickup_event_id IS NULL AND a.related_attempt_action_id IS NULL
               AND a.proof_id IS NULL AND a.legacy_proof_ref='/legacy/sample.jpg'
             """));
@@ -77,18 +77,22 @@ class V52DeliveryActionMigrationTests {
             """));
         // New rows need not pretend to have old IDs. Same-event opposite row_kind is permitted,
         // but duplicate same-kind, a cross-ticket reference, or a non-task pointer is rejected.
+        long oldResultAction=j.sql("SELECT id FROM delivery_action WHERE legacy_source='DELIVERY_RESULT' AND legacy_id=1").query(Long.class).single();
         for(String invalid:List.of(
             "UPDATE delivery_action SET event_id=12 WHERE id=1",
             "UPDATE delivery_action SET task_event_id=10 WHERE id=1",
             "UPDATE delivery_action SET task_revision=NULL WHERE id=1",
             "UPDATE delivery_action SET proof_id=1 WHERE legacy_source='DELIVERY_RESULT' AND legacy_id=6",
-            "UPDATE delivery_action SET supersedes_action_id=1 WHERE legacy_source='DELIVERY_RESULT' AND legacy_id=5",
+            "UPDATE delivery_action SET supersedes_action_id=1,supersedes_row_kind='RESULT' WHERE legacy_source='DELIVERY_RESULT' AND legacy_id=2",
+            "UPDATE delivery_action SET related_attempt_action_id="+oldResultAction+",related_attempt_row_kind='ATTEMPT' WHERE legacy_source='DELIVERY_RESULT' AND legacy_id=2",
+            "UPDATE delivery_action SET actual_station_id=4 WHERE legacy_source='DELIVERY_RESULT' AND legacy_id=5",
+            "UPDATE delivery_action SET network_id=3 WHERE legacy_source='DELIVERY_RESULT' AND legacy_id=5",
             "UPDATE delivery_action SET station_receipt_event_id=20 WHERE legacy_source='DELIVERY_RESULT' AND legacy_id=5"
         )) assertThrows(RuntimeException.class,()->j.sql(invalid).update(),invalid);
         long last=j.sql("SELECT MAX(id) FROM delivery_action").query(Long.class).single();
         j.sql("""
-            INSERT INTO delivery_action(parcel_id,event_id,row_kind,action_kind,occurred_at)
-            VALUES(3,32,'RESULT','STATION_PICKUP_READY',NOW(6))
+            INSERT INTO delivery_action(network_id,parcel_id,event_id,row_kind,action_kind,occurred_at)
+            VALUES(1,3,32,'RESULT','STATION_PICKUP_READY',NOW(6))
             """).update();
         assertTrue(j.sql("SELECT id FROM delivery_action WHERE event_id=32").query(Long.class).single()>last);
     }
@@ -115,7 +119,7 @@ class V52DeliveryActionMigrationTests {
         for(Throwable cause=failure;cause!=null;cause=cause.getCause()) messages.append(cause.getMessage()).append('\n');
         assertTrue(messages.toString().contains("No V52 DDL executed"),messages.toString());
         assertEquals(0,count(j,"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='delivery_action'"));
-        assertEquals(0,count(j,"SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='delivery_proof' AND index_name='uq_delivery_proof_parcel_id'"));
+        assertEquals(0,count(j,"SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='delivery_proof' AND index_name='uq_delivery_proof_network_parcel_id'"));
         assertEquals(2,count(j,"SELECT COUNT(*) FROM delivery_attempt"));
         assertEquals(6,count(j,"SELECT COUNT(*) FROM delivery_result"));
     }
@@ -127,7 +131,7 @@ class V52DeliveryActionMigrationTests {
         var j=JdbcClient.create(db);
         j.sql("CREATE TABLE delivery_action(id BIGINT PRIMARY KEY)").update();
         assertThrows(FlywayException.class,()->migrate(db,"52"));
-        assertEquals(0,count(j,"SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='delivery_proof' AND index_name='uq_delivery_proof_parcel_id'"));
+        assertEquals(0,count(j,"SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='delivery_proof' AND index_name='uq_delivery_proof_network_parcel_id'"));
         assertEquals(2,count(j,"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('delivery_attempt','delivery_result')"));
         assertEquals(1,count(j,"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='delivery_action'"));
     }
@@ -151,7 +155,7 @@ class V52DeliveryActionMigrationTests {
             """,
             """
             INSERT INTO employee(id,network_id,unit_id,role_code,login_status)
-            VALUES (11,1,1,'NETWORK_OPERATOR','NO_LOGIN'),(12,1,2,'PICKUP_STATION_LEADER','NO_LOGIN')
+            VALUES (11,1,1,'NETWORK_OPERATOR','NO_LOGIN'),(12,1,2,'PICKUP_STATION_LEADER','NO_LOGIN'),(13,3,3,'NETWORK_OPERATOR','NO_LOGIN')
             """,
             """
             INSERT INTO parcel(id,network_id,waybill_no,stage,holder_kind,holder_station_id,created_at,updated_at)
@@ -169,7 +173,8 @@ class V52DeliveryActionMigrationTests {
             """,
             """
             INSERT INTO operation_receipt(id,actor_type,actor_id,command,operation_key,request_hash,result,committed_at)
-            VALUES(1,'EMPLOYEE',11,'COURIER_DELIVERY','v52-historical',UNHEX(REPEAT('ab',32)),JSON_OBJECT('workerId','555'),NOW(6))
+            VALUES(1,'EMPLOYEE',11,'COURIER_DELIVERY','v52-historical',UNHEX(REPEAT('ab',32)),JSON_OBJECT('workerId','555'),NOW(6)),
+                  (2,'EMPLOYEE',13,'COURIER_DELIVERY','v52-other-historical',UNHEX(REPEAT('ac',32)),JSON_OBJECT('workerId','556'),NOW(6))
             """,
             """
             INSERT INTO parcel_event(id,parcel_id,event_type,actor_employee_id,actor_unit_id,operation_receipt_id,occurred_at,details)
@@ -183,7 +188,7 @@ class V52DeliveryActionMigrationTests {
                   (30,3,'COURIER_PICKED_UP',11,1,1,'2026-12-01 09:00:00',JSON_OBJECT()),
                   (31,3,'STATION_PICKUP_READY',12,2,1,'2026-12-01 09:03:00',JSON_OBJECT()),
                   (32,3,'STATION_PICKUP_READY',12,2,1,'2026-12-01 09:04:00',JSON_OBJECT()),
-                  (41,4,'DELIVERED_TO_RECIPIENT',NULL,3,1,'2026-12-01 09:05:00',JSON_OBJECT())
+                  (41,4,'DELIVERED_TO_RECIPIENT',13,3,2,'2026-12-01 09:05:00',JSON_OBJECT())
             """,
             """
             INSERT INTO custody_handover(event_id,from_kind,from_unit_id,from_station_id,to_kind,to_unit_id,to_station_id)
