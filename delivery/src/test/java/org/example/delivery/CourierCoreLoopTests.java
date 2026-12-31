@@ -320,7 +320,8 @@ class CourierCoreLoopTests {
                     SELECT COUNT(*) FROM parcel p JOIN delivery_attempt a ON a.parcel_id=p.id
                     JOIN parcel_event t ON t.id=a.task_event_id AND t.parcel_id=a.parcel_id
                     WHERE p.id=:id AND a.task_event_id=p.active_task_event_id
-                      AND a.task_revision=t.task_revision AND t.event_type='TASK_RECORDED'
+                      AND a.task_revision=t.task_revision AND t.event_type='TASK_SNAPSHOT_SYNTHETIC'
+                      AND t.task_source='SYNTHETIC' AND t.operation_receipt_id IS NULL
                       AND a.counts_as_attempt AND a.reason_code='ACCESS_BLOCKED'
                     """).param("id",id).query(Integer.class).single());
             // 障碍解除后同一配送员直接签收，无需重新领取。
