@@ -395,12 +395,40 @@ test('紧凑运单表仍可筛选所有历史状态并选择在站件改派', as
   const clean = await render()
   assert.match(clean, /option value="PENDING_STATION_RETURN"/)
   assert.match(clean, /option value="DAMAGED_CLOSED"/)
-  assert.match(clean, /选择运单 0001/)
+  assert.match(clean, /<label class="reassign-select">[\s\S]*?选择运单 0001[\s\S]*?<\/label>/)
   assert.doesNotMatch(clean, /data-testid="reassign-bar"|测试地址|100\*\*\*\*0037/)
   panel.toggleSelect('0001')
   assert.match(await render(), /data-testid="reassign-bar"/)
   panel.toggleSelect('0001')
   assert.doesNotMatch(await render(), /data-testid="reassign-bar"/)
+})
+
+test('发生日期始终在主筛选栏可见，折叠高级筛选不会隐藏必填输入', async t => {
+  const panel = setupPanel('ParcelBoardPanel.vue', {
+    vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} },
+    './api': api, './StaffParcelDetail.vue': {}, './SettlementLedgerPanel.vue': {},
+    './stationTime': loadModule('stationTime'), './parcelBoard': loadModule('parcelBoard', { './api': api }),
+  })
+  const fetch = t.mock.method(globalThis, 'fetch', async () => json({ items: [], page: 1, pageSize: 20, total: 0 }))
+  panel.activity.value = 'DELIVERED'
+  const html = await renderTemplate('ParcelBoardPanel.vue', panel, { StaffParcelDetail: {}, SettlementLedgerPanel: {} })
+  assert.match(html, /实际签收日期/)
+  const advanced = html.indexOf('<details class="extra-filters"')
+  const date = html.indexOf('aria-label="发生日期（北京时间）"')
+  assert.ok(date >= 0 && advanced > date, 'required date is outside the collapsible details')
+  assert.doesNotMatch(html.slice(advanced, html.indexOf('</details>', advanced)), /type="date"/)
+  panel.businessDate.value = ''
+  panel.applyFilters()
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.match(panel.filterError.value, /请选择发生日期/)
+  panel.businessDate.value = '2026-12-31'
+  panel.applyFilters()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(panel.filterError.value, '')
+  const url = new URL(fetch.mock.calls[0].arguments[0], 'http://test.local')
+  assert.equal(url.searchParams.get('activity'), 'DELIVERED')
+  assert.equal(url.searchParams.get('businessDate'), '2026-12-31')
 })
 
 test('概览每次刷新只发一次请求并保留最近成功的结果', async t => {

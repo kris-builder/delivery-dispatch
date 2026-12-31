@@ -20,3 +20,10 @@
 - **Changed Files**：`web/src/{App,DispatchOverviewPanel,ParcelBoardPanel,PickupStationWorkbench,SettlementLedgerPanel,StaffParcelDetail}.vue`、`theme.css`；`web/tests/{batch4-separation,consoleWorkbench,settlementLedgerPanel,workbenchEntries}.test.mjs`、`pickup-station.e2e.mjs`；本票。
 - **Tests / Test Results**：`npm ci --offline --no-audit --fund=false --fetch-retries=0` 退出 0；完整 `node --test tests/*.test.*`（PowerShell 展开路径）最终 64 通过、0 失败/跳过；`npm run build`（Vue TypeScript/Vite）退出 0；`node --check tests/pickup-station.e2e.mjs` 退出 0；`git diff --check` 退出 0。覆盖原子业务操作以及新增状态筛选、选择后改派、异常重排、角色限制/折叠、历史账目编号精度。初次旧测试按连续文本匹配编号失败，已改为核对默认折叠详情中两个独立精确值，最终全通过。
 - **Unverified Items / Blockers**：未启 Docker、未执行真实 E2E/数据库或新截图实测；仅编译与 Node/SSR/模拟请求断言。继续由协调者单独渲染与实际浏览器验收。应用后端、权限、历史数据无差异，本票不宣称生产。无 push/merge。
+
+## 独立审查返修
+
+- 审查发现：`其他筛选` 折叠时，已选发生量但未录日期会把 required 日期输入藏住，原生验证阻止搜索且无法定位输入。将发生日期（有效入站/实际签收）放回主筛选栏：只要启用发生量便始终可见、可填，保持北京时间和业务日期请求契约；程序触发筛选也拦截空日期并显示提示，避免静默丢失筛选。
+- 保留紧凑 16px checkbox 图标，通过 36px 标签扩大点击范围，并维持原授权/禁用与行点击隔离。
+- 返修回归验证：SSR 确认 required 日期在折叠区之外；空日期无请求，填入日期后真实请求参数匹配 `activity=DELIVERED&businessDate=2026-12-31`。已有历史状态、选择改派等回归仍通过。
+- 同一完整 frontend Node 命令最终 65/65，0 失败、0 跳过；`npm run build` 与驿站 E2E 脚本语法、`git diff --check` 均退出 0。未启动 Docker/真实 E2E，待协调者独立复审。本次返修提交同时包含记录，不修改后端或权限。

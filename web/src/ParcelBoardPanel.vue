@@ -25,6 +25,7 @@ const INBOUND_LABEL: Record<string, string> = {
 const rows = ref<BoardRow[]>([])
 const loading = ref(true)
 const error = ref('')
+const filterError = ref('')
 type StateSelection = DisplayState | 'all'
 const bucket = ref<StateSelection>(props.initialFilter?.displayState ?? 'all')
 const detail = ref<BoardRow | null>(null)
@@ -64,6 +65,11 @@ function toggleSort() {
 }
 
 function applyFilters() {
+  if (activity.value && !businessDate.value) {
+    filterError.value = '请选择发生日期后再查询。'
+    return
+  }
+  filterError.value = ''
   filters.value = {
     q: query.value, area: area.value, activity: activity.value,
     businessDate: businessDate.value, onLeaveUncollected: onLeaveUncollected.value,
@@ -258,6 +264,10 @@ onUnmounted(() => {
       <select :value="bucket" aria-label="运单状态" @change="selectState(($event.target as HTMLSelectElement).value as StateSelection)">
         <option v-for="item in buckets" :key="item.key" :value="item.key">{{ item.label }}</option>
       </select>
+      <label v-if="activity" class="business-date-filter">
+        {{ activity === 'RECEIVED' ? '有效入站日期' : '实际签收日期' }}
+        <input v-model="businessDate" type="date" aria-label="发生日期（北京时间）" required />
+      </label>
       <button type="submit">搜索</button>
       <span v-if="!loading && !error" class="muted board-count">共 {{ total }} 票</span>
       <details class="extra-filters" :open="!!activity || !!area || onLeaveUncollected">
@@ -269,7 +279,6 @@ onUnmounted(() => {
             <option value="RECEIVED">有效入站</option>
             <option value="DELIVERED">实际签收</option>
           </select>
-          <input v-if="activity" v-model="businessDate" type="date" aria-label="发生日期（北京时间）" required />
           <label class="leave-toggle">
             <input v-model="onLeaveUncollected" type="checkbox" @change="applyFilters" />
             仅看请假未领件
@@ -281,6 +290,7 @@ onUnmounted(() => {
         {{ scope.scopeLabel }} ×
       </button>
     </form>
+    <p v-if="filterError" role="alert" class="error">{{ filterError }}</p>
 
     <div v-if="couriers.length && selectedIds.size" class="reassign-bar" data-testid="reassign-bar">
       <span>已选 <strong>{{ selectedIds.size }}</strong> 票</span>
@@ -332,13 +342,15 @@ onUnmounted(() => {
               @keydown.enter.prevent="openDetail(row)"
             >
               <td v-if="couriers.length" @click.stop>
-                <input
-                  type="checkbox"
-                  :disabled="!canReassign(row)"
-                  :checked="selectedIds.has(row.parcelId)"
-                  :aria-label="`选择运单 ${row.waybillNo}`"
-                  @change="toggleSelect(row.parcelId)"
-                />
+                <label class="reassign-select">
+                  <input
+                    type="checkbox"
+                    :disabled="!canReassign(row)"
+                    :checked="selectedIds.has(row.parcelId)"
+                    :aria-label="`选择运单 ${row.waybillNo}`"
+                    @change="toggleSelect(row.parcelId)"
+                  />
+                </label>
               </td>
               <td><code class="waybill-code" translate="no">{{ row.waybillNo }}</code><small v-if="row.parcel.recipientName" class="row-note">{{ row.parcel.recipientName }}</small></td>
               <td><span class="badge" :class="`badge--${row.tone}`">{{ row.stageLabel }}</span></td>
@@ -400,6 +412,10 @@ onUnmounted(() => {
 .reassign-bar input { flex: 1 1 180px; width: auto; min-width: 0; }
 .board-pagination { justify-content: center; }
 .board-toolbar input[type="search"] { flex: 0 1 320px; min-height: 36px; }
+.business-date-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.business-date-filter input { width: auto; min-height: 36px; }
+.reassign-select { display: inline-grid; place-items: center; vertical-align: middle; min-width: 36px; min-height: 36px; cursor: pointer; }
+.reassign-select:has(input:disabled) { cursor: default; }
 .board-toolbar select { width: auto; max-width: 100%; }
 .extra-filters { flex: 1 1 100%; color: var(--c-muted); font-size: 13px; }
 .extra-filters summary { cursor: pointer; }
