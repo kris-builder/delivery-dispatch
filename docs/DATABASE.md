@@ -1,18 +1,18 @@
 # 数据库设计
 
-本页与现行 Flyway 迁移（`V1`–`V51`，**共 28 张现行业务及工程表（不含 Flyway 历史与可选归档）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
+本页与现行 Flyway 迁移（`V1`–`V52`，**共 27 张现行业务及工程表（不含 Flyway 历史与可选归档）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
 
 ## 快速定位目录
 
 - 字段约定：L17–L27
-- ER 图：L28–L58
-- 表结构：L59–L113
-- 网点、运力、账号：L61–L71
-- 包裹、入站和作业计件：L72–L82
-- 授权、交接与幂等：L83–L91
-- 分拨、投递与凭证：L92–L102
-- 异常、消息、通知与结算：L103–L113
-- 落库与验收要点：L114–L173
+- ER 图：L28–L57
+- 表结构：L58–L111
+- 网点、运力、账号：L60–L70
+- 包裹、入站和作业计件：L71–L81
+- 授权、交接与幂等：L82–L90
+- 分拨、投递与凭证：L91–L100
+- 异常、消息、通知与结算：L101–L111
+- 落库与验收要点：L112–L177
 
 ## 字段约定
 
@@ -44,8 +44,7 @@ erDiagram
     PARCEL ||--o{ PARCEL_EVENT : "履约事件"
     PARCEL_EVENT ||--o| CUSTODY_HANDOVER : "实物交接"
     PARCEL ||--o| PARCEL_AUTHORIZATION : "仅驿站分拨授权"
-    PARCEL ||--o{ DELIVERY_ATTEMPT : "投递尝试"
-    PARCEL ||--o{ DELIVERY_RESULT : "投递/核销结果"
+    PARCEL ||--o{ DELIVERY_ACTION : "投递动作/确认可取/核销"
     PARCEL ||--o{ DELIVERY_PROOF : "签收凭证"
     TRANSFER_BATCH ||--o{ TRANSFER_ITEM : "分拨条目"
     TRANSFER_BATCH ||--o{ TRANSFER_CHECK : "验收差异"
@@ -96,8 +95,7 @@ erDiagram
 | `transfer_batch` · pickupstation | `id`, `network_id`, `target_unit_id`, `batch_no`, `status`, `published_by`, `published_at`, `version` | `UQ(network_id, batch_no)`；V38 删除 `driver_id`，网点直送驿站。 |
 | `transfer_item` · pickupstation | `id`, `batch_id`, `parcel_id`, `sent_event_id?`, `received_event_id?`, `returned_event_id?` | `UQ(batch_id, parcel_id)`、`UQ(parcel_id, id)`。 |
 | `transfer_check` · pickupstation | `id`, `batch_id`, `item_id?`, `parcel_id?`, `observed_waybill_no?`, `difference_type`, `exception_id`, `operation_receipt_id`, `checked_by`, `checked_at` | `UQ(exception_id)`、`UQ(operation_receipt_id, item_id)`；V38 删除 `driver_confirmed_at`。 |
-| `delivery_attempt` · fulfillment | `id`, `parcel_id`, `task_event_id`, `task_revision`, `attempt_key`, `attempt_no`, `attempted_at`, `result_code`, `reason_code?`, `counts_as_attempt`, `event_id` | `UQ(parcel_id, attempt_key)`；V44 在历史趟次引用全空时清理旧列；投递尝试关联本次同票任务快照版次与真实事件。 |
-| `delivery_result` · fulfillment | `id`, `parcel_id`, `attempt_id?`, `event_id`, `kind`, `actual_station_id?`, `point_name_snapshot?`, `destination_snapshot?`, `pickup_reference?`, `pickup_code?`, `proof_url?`, `completed_at`, `supersedes_result_id?` | `UQ(event_id)`、`IX(actual_station_id, pickup_code)`；确认可取沿用 `STATION_PICKUP_READY` 结果（库存状态 `READY`）与取件码，旧货架 metadata/请求兼容，当前库存不展示货架。 |
+| `delivery_action` · fulfillment | `id`, `network_id`, `parcel_id`, `event_id`, `row_kind`, `action_kind`, `task_event_id?`, `task_revision?`, `pickup_event_id?`, `station_receipt_event_id?`, `attempt_key?`, `attempt_no?`, `counts_as_attempt?`, `reason_code?`, `occurred_at`, `sign_type?`, `actual_station_id?`, `station_name_snapshot?`, `destination_snapshot?`, `pickup_reference?`, `pickup_code?`, `code_expires_at?`, `verification_method?`, `proof_id?`, `legacy_proof_ref?`, `related_attempt_action_id?`, `supersedes_action_id?`, `legacy_source?`, `legacy_id?` | V52 统一尝试/结果，由 `row_kind` 区分；同票同网点和类型外键约束真实关联；两种旧 ID 分别保留来源与别名。当前 READY 必须匹配同票实收证据；历史到期规则兼容，不补造凭证、核销或收费。 |
 | `delivery_proof` · fulfillment | `id`, `network_id`, `parcel_id`, `object_key`, `content_type`, `size_bytes`, `sha256_hex`, `uploaded_by`, `uploaded_at`, `expires_at`, `revoked_at?`, `purged_at?` | **V34**：`UK(parcel_id, object_key)`；本地私有卷签收凭证元数据，支持作废与过期清理。 |
 
 ### 异常、消息、通知与结算
@@ -170,3 +168,9 @@ SELECT EXISTS (SELECT 1 FROM recipient_login_challenge) AS has_login_challenges,
 - 停写并验证 V50 备份，先核查旧协议、投递尝试、所属网点和版本、真实事件及部分执行结构；一条旧记录对应一条明确历史来源的不可变快照，保留原协议 ID、确认来源及时间、失效时间，不修改旧事件 JSON、回执或派费。
 - 运单只保留当前有效任务字段和同票版本指针；首次真实实收产生的网点默认任务有原扫码、实收和操作回执证据，合成示例及历史迁移快照单独标识，不冒充收件人同意、物理交接或签收。原投递尝试仍指向原任务版本。
 - 隔离 MySQL 8.4 新库为 28 张活动表，V51 专项迁移 7/7、关键 HTTP 等 60/60 通过。正式库未迁移；MySQL DDL 中断后须依已验证备份恢复，不盲目 repair。
+
+### V52 投递尝试与结果合并
+
+- 停写并备份 V51，先核查旧尝试、结果、同票事件、任务版次、替代链和凭证；尝试旧 ID 保留，结果使用高水位后的 canonical ID，并以 `legacy_source` 和 `legacy_id` 精确记录历史别名。原操作回执、事件 JSON 和实际派费不重写。
+- `row_kind` 区分尝试与结果，相关尝试/替代结果必须同票且类型正确；复合外键保护网点、站点、凭证和实际任务版本。取件码旧记录仅在能验证实收归属的情况下建立事件关系，不猜测缺失的旧发码期限或凭证；新记录明确绑定实际时间和证据。
+- 隔离 MySQL 8.4 新库为 27 张活动表。V52 专项迁移 10/10、投递/凭证/取件/派费/追溯 HTTP 等 21/21 通过；正式库未迁移。MySQL 非事务 DDL 中断后须按已验证备份恢复，不盲目继续。

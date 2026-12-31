@@ -8,3 +8,7 @@ Implementation is staged with V52; do not deploy the migration separately from t
 - New action writes use current locked parcel task version, actual pickup/received event, typed proof/verification when present. READY is not custody transfer or terminal delivery. Old idempotency fingerprints/results, public worker aliases, proof access, outbox delivery, settlement identity, and locks remain. Result queries are explicitly RESULT, attempt counts explicitly ATTEMPT; old trace attempt ids are unchanged.
 - V52 dedicated synthetic fixtures cover overlapping old ids, two rows for one event, related/superseded facts, version pointers, proof metadata boundaries, code format, historical custody and preflight failures. Current fixtures and browser scripts are separately committed for the same contract.
 - Static checks only in this worktree. Parent performs coordinated Java compile, MySQL 8.4 V52 migration and HTTP regressions, frontend/Compose verification. No local concurrent DB/Docker, no real data, no push.
+
+## Executed verification (2026-12-31)
+
+31/31 targeted real MySQL 8.4 tests passed (10 V52 fresh/legacy/guard cases plus 21 core delivery, proof, station, code TTL, trace, industry alignment and automatic settlement HTTP/integration tests). Source and fixtures compiled. Fresh current schema 27 tables. One shared isolated MySQL test session; its containers stopped. Existing GitHub MCP service unaffected. No user database migration, remote push or full CI performed.
