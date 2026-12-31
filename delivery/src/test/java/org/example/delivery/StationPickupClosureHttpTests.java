@@ -143,8 +143,8 @@ class StationPickupClosureHttpTests {
                 assertEquals(1, filtered.path("total").asInt());
                 assertFalse(filtered.at("/items/0").has("shelf"));
                 assertFalse(filtered.at("/items/0").has("homeRequested"));
-                assertEquals("A-01", value("SELECT r.pickup_reference FROM delivery_result r JOIN parcel p ON p.id=r.parcel_id "
-                        + "WHERE p.waybill_no='000A' AND r.kind='STATION_PICKUP_READY'"));
+                assertEquals("A-01", value("SELECT r.pickup_reference FROM delivery_action r JOIN parcel p ON p.id=r.parcel_id "
+                        + "WHERE p.waybill_no='000A' AND r.row_kind='RESULT' AND r.action_kind='STATION_PICKUP_READY'"));
                 expect(403, sorter.post(site + "/pickup-confirmations", Map.of("waybillNo", "000A"), sorter.csrf(), "deny"));
                 expect(404, otherLeader.post(otherSite + "/pickup-confirmations", Map.of("waybillNo", "000A"),
                         otherLeader.csrf(), "deny"));
@@ -205,17 +205,28 @@ class StationPickupClosureHttpTests {
                 assertEquals("1", value("SELECT COUNT(*) FROM exception_action WHERE exception_id=" + legacy.path("id").asText()
                         + " AND action_type='HOME_DELIVERY_REQUESTED'"));
                 assertEquals("0", value("SELECT COUNT(*) FROM parcel_authorization WHERE parcel_id=" + parcel));
+                // READY and PICKED_UP are distinct actions with the same physical station receipt and task.
+                assertEquals(1, jdbc.sql("""
+                        SELECT COUNT(*) FROM delivery_action ready JOIN delivery_action picked
+                         ON picked.parcel_id=ready.parcel_id AND picked.station_receipt_event_id=ready.station_receipt_event_id
+                          AND picked.task_event_id=ready.task_event_id AND picked.task_revision=ready.task_revision
+                        JOIN transfer_item i ON i.parcel_id=ready.parcel_id AND i.received_event_id=ready.station_receipt_event_id
+                        WHERE ready.parcel_id=:parcel AND ready.row_kind='RESULT' AND ready.action_kind='STATION_PICKUP_READY'
+                          AND picked.row_kind='RESULT' AND picked.action_kind='STATION_PICKED_UP'
+                          AND picked.verification_method='MANUAL_WAYBILL_PHONE'
+                          AND ready.pickup_code IS NOT NULL AND ready.code_expires_at IS NOT NULL
+                        """).param("parcel", parcel).query(Integer.class).single());
                 assertEquals("1", value("""
-                        SELECT COUNT(*) FROM delivery_result r JOIN custody_handover h ON h.event_id=r.event_id
-                        WHERE r.kind='STATION_PICKED_UP' AND r.completed_at IS NOT NULL AND h.to_kind='RECIPIENT'
+                        SELECT COUNT(*) FROM delivery_action r JOIN custody_handover h ON h.event_id=r.event_id
+                        WHERE r.row_kind='RESULT' AND r.action_kind='STATION_PICKED_UP' AND r.occurred_at IS NOT NULL AND h.to_kind='RECIPIENT'
                           AND h.from_kind='PICKUP_STATION' AND h.from_station_id=
                         """ + point));
                 assertEquals(1, expect(200, leader.get(site + "/inventory")).path("total").asInt());
                 var outcome = expect(200, dispatcher.get("/staff/parcels/" + parcel + "/delivery-outcome"));
                 assertEquals("STATION_PICKED_UP", outcome.at("/actualDelivery/kind").asText());
                 assertEquals(value("SELECT station_pickup_name FROM org_unit WHERE id=" + point), outcome.at("/actualDelivery/destination").asText());
-                assertEquals("驿站取件测试地址", value("SELECT destination_snapshot FROM delivery_result "
-                        + "WHERE parcel_id=" + parcel + " AND kind='STATION_PICKED_UP'"));
+                assertEquals("驿站取件测试地址", value("SELECT destination_snapshot FROM delivery_action "
+                        + "WHERE parcel_id=" + parcel + " AND row_kind='RESULT' AND action_kind='STATION_PICKED_UP'"));
             }
         }
     }

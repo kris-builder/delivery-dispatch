@@ -248,8 +248,8 @@ class DispatchOverviewTests {
         String kind = "DELIVERED_TO_RECIPIENT";
         long event = event(parcel, kind, "operator-xu", when, key);
         jdbc.sql("""
-                INSERT INTO delivery_result (parcel_id, event_id, kind, completed_at)
-                VALUES (:parcel, :event, :kind, :when)
+                INSERT INTO delivery_action (parcel_id, event_id, row_kind, action_kind, occurred_at)
+                VALUES (:parcel, :event, 'RESULT', :kind, :when)
                 """).param("parcel", parcel).param("event", event).param("kind", kind).param("when", when).update();
     }
 

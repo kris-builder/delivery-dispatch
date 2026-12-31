@@ -64,10 +64,16 @@ class PickupCodeTtlAndProofTests {
             var shelved = expect(200, leader.post(base + "/shelvings",
                     Map.of("waybillNo", waybill, "shelf", "A-1"), leader.csrf(), "ttl-shelve-" + waybill));
             String code = shelved.path("pickupCode").asText();
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM delivery_action a JOIN transfer_item i ON i.parcel_id=a.parcel_id
+                    WHERE a.parcel_id=:parcel AND a.row_kind='RESULT' AND a.action_kind='STATION_PICKUP_READY'
+                      AND a.pickup_code=:code AND a.station_receipt_event_id=i.received_event_id
+                      AND a.code_expires_at=DATE_ADD(a.occurred_at, INTERVAL 72 HOUR)
+                    """).param("parcel", parcelId).param("code", code).query(Integer.class).single());
 
             // Age the ready record past the 72h pickup TTL.
             LocalDateTime expiredAt = BeijingTime.now().minusHours(73);
-            jdbc.sql("UPDATE delivery_result SET completed_at=:at WHERE parcel_id=:parcel AND kind='STATION_PICKUP_READY'")
+            jdbc.sql("UPDATE delivery_action SET occurred_at=:at, code_expires_at=DATE_ADD(:at, INTERVAL 72 HOUR) WHERE parcel_id=:parcel AND row_kind='RESULT' AND action_kind='STATION_PICKUP_READY'")
                     .param("at", expiredAt).param("parcel", parcelId).update();
 
             // Both code-only and waybillNo+code pickup must reject the expired code.
@@ -139,7 +145,7 @@ class PickupCodeTtlAndProofTests {
                 expect(400, courier.post("/staff/parcels/" + invalidParcelId + "/delivery-results",
                         Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, invalidParcelId), "signType", "SELF", "proofUrl", path), courier.csrf(), "proof-path-" + waybill));
             }
-            assertNull(jdbc.sql("SELECT proof_url FROM delivery_result WHERE parcel_id=:p")
+            assertNull(jdbc.sql("SELECT legacy_proof_ref FROM delivery_action WHERE row_kind='RESULT' AND parcel_id=:p")
                     .param("p", invalidParcelId).query(String.class).optional().orElse(null));
 
             var delivered = expect(200, courier.post("/staff/parcels/" + parcelId + "/delivery-results",
@@ -147,8 +153,13 @@ class PickupCodeTtlAndProofTests {
                     courier.csrf(), "proof-ok-" + waybill));
             assertEquals("FAMILY", delivered.path("signType").asText());
             assertEquals("proof/2026/12/sign-001.jpg",
-                    jdbc.sql("SELECT proof_url FROM delivery_result WHERE parcel_id=:p AND kind='DELIVERED_TO_RECIPIENT'")
+                    jdbc.sql("SELECT legacy_proof_ref FROM delivery_action WHERE row_kind='RESULT' AND parcel_id=:p AND action_kind='DELIVERED_TO_RECIPIENT'")
                             .param("p", parcelId).query(String.class).single());
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM delivery_action WHERE parcel_id=:p AND row_kind='RESULT'
+                      AND action_kind='DELIVERED_TO_RECIPIENT' AND proof_id IS NULL
+                      AND legacy_proof_ref='proof/2026/12/sign-001.jpg' AND sign_type='FAMILY'
+                    """).param("p", parcelId).query(Integer.class).single());
             assertEquals("IDEMPOTENCY_KEY_REUSED",
                     expect(409, courier.post("/staff/parcels/" + parcelId + "/delivery-results",
                             Map.of("receivedEventId", eventId, "signType", "FAMILY", "proofUrl", "proof/2026/12/other.jpg"),

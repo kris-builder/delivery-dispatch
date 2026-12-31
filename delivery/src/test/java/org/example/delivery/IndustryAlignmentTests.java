@@ -163,8 +163,8 @@ class IndustryAlignmentTests {
         update("UPDATE parcel SET recipient_name='赵女士', address='测试门牌 8 号', holder_kind='RECIPIENT' WHERE id=:id", own);
         long event = event(own, "DELIVERED_TO_RECIPIENT", "courier-chen");
         jdbc.sql("""
-                INSERT INTO delivery_result (parcel_id, event_id, kind, proof_url, completed_at)
-                VALUES (:id, :event, 'DELIVERED_TO_RECIPIENT', 'photos/sign.jpg', NOW(6))
+                INSERT INTO delivery_action (parcel_id, event_id, row_kind, action_kind, legacy_proof_ref, occurred_at)
+                VALUES (:id, :event, 'RESULT', 'DELIVERED_TO_RECIPIENT', 'photos/sign.jpg', NOW(6))
                 """).param("id", own).param("event", event).update();
         try (var employee = showcaseLogin("operator-xu"); var foreign = login(port, "dispatcher-other")) {
             var detail = expect(200, employee.get(PARCELS + "?waybillNo=S9-PREF"));
@@ -202,8 +202,9 @@ class IndustryAlignmentTests {
             String stale = atStation("S9-CODE-STALE", point, station);
             long priorReady = event(stale, "STATION_PICKUP_READY", "station-leader-a");
             jdbc.sql("""
-                    INSERT INTO delivery_result (parcel_id, event_id, kind, actual_station_id, completed_at)
-                    VALUES (:id, :event, 'STATION_PICKUP_READY', :point, NOW(6))
+                    INSERT INTO delivery_action (parcel_id, event_id, row_kind, action_kind, actual_station_id, occurred_at,
+                                                 legacy_source, legacy_id)
+                    VALUES (:id, :event, 'RESULT', 'STATION_PICKUP_READY', :point, NOW(6), 'DELIVERY_RESULT', :event)
                     """).param("id", stale).param("event", priorReady).param("point", point).update();
             long currentReceipt = event(stale, "STATION_TRANSFER_RECEIVED", "dispatcher-zhou");
             jdbc.sql("UPDATE transfer_item SET received_event_id=:event WHERE parcel_id=:id")
@@ -275,8 +276,9 @@ class IndustryAlignmentTests {
             String legacy = atStation("S9-LEGACY-READY", point, station);
             long ready = event(legacy, "STATION_PICKUP_READY", "station-leader-a");
             jdbc.sql("""
-                    INSERT INTO delivery_result (parcel_id, event_id, kind, actual_station_id, completed_at)
-                    VALUES (:id, :event, 'STATION_PICKUP_READY', :point, NOW(6))
+                    INSERT INTO delivery_action (parcel_id, event_id, row_kind, action_kind, actual_station_id, occurred_at,
+                                                 legacy_source, legacy_id)
+                    VALUES (:id, :event, 'RESULT', 'STATION_PICKUP_READY', :point, NOW(6), 'DELIVERY_RESULT', :event)
                     """).param("id", legacy).param("event", ready).param("point", point).update();
             String inventory = base + "/inventory?waybillNo=S9-LEGACY-READY";
             assertTrue(expect(200, leader.get(inventory)).at("/items/0/pickupCode").isNull());
@@ -297,15 +299,15 @@ class IndustryAlignmentTests {
         long foreignDelivery = event(foreign, "DELIVERED_TO_RECIPIENT", "dispatcher-other");
         for (long id : List.of(delivery, foreignDelivery)) {
             jdbc.sql("""
-                    INSERT INTO delivery_result (parcel_id, event_id, kind, completed_at)
-                    SELECT parcel_id, id, event_type, occurred_at FROM parcel_event WHERE id=:event
+                    INSERT INTO delivery_action (parcel_id, event_id, row_kind, action_kind, occurred_at)
+                    SELECT parcel_id, id, 'RESULT', event_type, occurred_at FROM parcel_event WHERE id=:event
                     """).param("event", id).update();
         }
         var showcase = context.getBean("demoShowcaseData");
         ReflectionTestUtils.invokeMethod(showcase, "prepareShowcase");
         assertEquals("张先生", jdbc.sql("SELECT recipient_name FROM parcel WHERE id=:id").param("id", mine)
                 .query(String.class).single());
-        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM delivery_result WHERE event_id=:event AND proof_url IS NULL")
+        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM delivery_action WHERE row_kind='RESULT' AND event_id=:event AND legacy_proof_ref IS NULL AND proof_id IS NULL")
                 .param("event", delivery).query(Integer.class).single());
         update("UPDATE parcel SET recipient_name='既有演示姓名' WHERE id=:id", mine);
         ReflectionTestUtils.invokeMethod(showcase, "prepareShowcase");
@@ -313,7 +315,7 @@ class IndustryAlignmentTests {
                 .query(String.class).single());
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM parcel WHERE id=:id AND recipient_name IS NULL")
                 .param("id", foreign).query(Integer.class).single());
-        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM delivery_result WHERE event_id=:event AND proof_url IS NULL")
+        assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM delivery_action WHERE row_kind='RESULT' AND event_id=:event AND legacy_proof_ref IS NULL AND proof_id IS NULL")
                 .param("event", foreignDelivery).query(Integer.class).single());
         assertEquals("2h", context.getEnvironment().getProperty("delivery.employee.session-timeout"));
     }

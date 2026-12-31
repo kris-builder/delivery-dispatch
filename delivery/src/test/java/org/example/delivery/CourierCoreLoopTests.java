@@ -167,9 +167,10 @@ class CourierCoreLoopTests {
                     .query(Long.class).optional().orElse(null));
         }
         assertEquals(1, jdbc.sql("""
-                SELECT COUNT(*) FROM delivery_result d JOIN custody_handover h ON h.event_id=d.event_id
-                WHERE d.parcel_id=:parcel AND d.kind='DELIVERED_TO_RECIPIENT' AND d.destination_snapshot=:address
-                  AND h.from_kind='WORKER' AND h.from_employee_id=:worker AND h.to_kind='RECIPIENT'
+                SELECT COUNT(*) FROM delivery_action d JOIN custody_handover h ON h.event_id=d.event_id
+                WHERE d.parcel_id=:parcel AND d.row_kind='RESULT' AND d.action_kind='DELIVERED_TO_RECIPIENT' AND d.destination_snapshot=:address
+                  AND d.task_event_id IS NOT NULL AND d.task_revision IS NOT NULL
+                  AND d.pickup_event_id IS NOT NULL AND h.from_kind='WORKER' AND h.from_employee_id=:worker AND h.to_kind='RECIPIENT'
                 """).param("parcel", parcelId).param("address", address).param("worker", chenEmployeeId)
                 .query(Integer.class).single());
         // The relay sends no more than one ready event per waybill per pass to preserve order.
@@ -179,8 +180,8 @@ class CourierCoreLoopTests {
         assertEquals("SENT", jdbc.sql("SELECT status FROM outbox_event WHERE parcel_id=:parcel AND event_type='PARCEL_DELIVERED'")
                 .param("parcel", parcelId).query(String.class).single());
         assertEquals("1.50", jdbc.sql("""
-                SELECT l.amount FROM settlement_ledger l JOIN delivery_result d ON d.event_id=l.source_event_id
-                WHERE l.parcel_id=:parcel AND l.biz_type='DELIVERY_FEE' AND l.beneficiary_employee_id=:worker
+                SELECT l.amount FROM settlement_ledger l JOIN delivery_action d ON d.event_id=l.source_event_id
+                WHERE l.parcel_id=:parcel AND d.row_kind='RESULT' AND d.action_kind='DELIVERED_TO_RECIPIENT' AND l.biz_type='DELIVERY_FEE' AND l.beneficiary_employee_id=:worker
                 """).param("parcel", parcelId).param("worker", chenEmployeeId)
                 .query(java.math.BigDecimal.class).single().toPlainString());
     }
@@ -312,23 +313,34 @@ class CourierCoreLoopTests {
             var pickup = expect(201, courier.post(PICKUPS, Map.of("waybillNo", waybill), courier.csrf(), "pick-" + waybill));
             var fail = expect(200, courier.post("/staff/parcels/" + id + "/delivery-attempts",
                     Map.of("receivedEventId", pickup.path("receivedEventId").asText(), "reasonCode", "ACCESS_BLOCKED"), courier.csrf(), "fail-" + waybill));
+            assertEquals(fail, expect(200, courier.post("/staff/parcels/" + id + "/delivery-attempts",
+                    Map.of("receivedEventId", pickup.path("receivedEventId").asText(), "reasonCode", "ACCESS_BLOCKED"),
+                    courier.csrf(), "fail-" + waybill)));
             assertEquals("OUT_FOR_DELIVERY", fail.path("parcelStage").asText(), "受阻仍手持，不强制回库");
             assertEquals("WORKER", jdbc.sql("SELECT holder_kind FROM parcel WHERE id = :id").param("id", id)
                     .query(String.class).single());
             assertEquals(1, openProblems(id));
             assertEquals(1, jdbc.sql("""
-                    SELECT COUNT(*) FROM parcel p JOIN delivery_attempt a ON a.parcel_id=p.id
+                    SELECT COUNT(*) FROM parcel p JOIN delivery_action a ON a.parcel_id=p.id
                     JOIN parcel_event t ON t.id=a.task_event_id AND t.parcel_id=a.parcel_id
                     WHERE p.id=:id AND a.task_event_id=p.active_task_event_id
                       AND a.task_revision=t.task_revision AND t.event_type='TASK_SNAPSHOT_SYNTHETIC'
                       AND t.task_source='SYNTHETIC' AND t.operation_receipt_id IS NULL
-                      AND a.counts_as_attempt AND a.reason_code='ACCESS_BLOCKED'
+                      AND a.row_kind='ATTEMPT' AND a.action_kind='FAILED'
+                      AND a.pickup_event_id=p.pickup_event_id AND a.counts_as_attempt AND a.reason_code='ACCESS_BLOCKED'
                     """).param("id",id).query(Integer.class).single());
             // 障碍解除后同一配送员直接签收，无需重新领取。
             var done = expect(200, courier.post("/staff/parcels/" + id + "/delivery-results",
                     Map.of("receivedEventId", pickup.path("receivedEventId").asText(), "signType", "SELF"), courier.csrf(), "sign-" + waybill));
             assertEquals("DELIVERED", done.path("parcelStage").asText());
             assertEquals(0, openProblems(id), "签收应自动关闭配送问题");
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM delivery_action a JOIN delivery_action r
+                      ON a.parcel_id=r.parcel_id AND a.task_event_id=r.task_event_id
+                        AND a.task_revision=r.task_revision AND a.pickup_event_id=r.pickup_event_id
+                    WHERE a.parcel_id=:id AND a.row_kind='ATTEMPT' AND a.action_kind='FAILED' AND a.attempt_no=1
+                      AND r.row_kind='RESULT' AND r.action_kind='DELIVERED_TO_RECIPIENT'
+                    """).param("id", id).query(Integer.class).single());
         }
     }
 

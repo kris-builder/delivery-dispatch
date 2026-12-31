@@ -139,6 +139,14 @@ class DeliveryProofHttpTests {
             expect(200, clientA.post("/staff/parcels/" + parcelA + "/delivery-results",
                     Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, parcelA), "signType", "SELF", "proofUrl", objectKey), clientA.csrf(), "del-proof-" + waybillA));
 
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM delivery_action a JOIN delivery_proof proof
+                      ON proof.id=a.proof_id AND proof.parcel_id=a.parcel_id
+                    WHERE a.parcel_id=:p AND a.row_kind='RESULT' AND a.action_kind='DELIVERED_TO_RECIPIENT'
+                      AND a.legacy_proof_ref=:key AND proof.object_key=:key AND a.pickup_event_id IS NOT NULL
+                      AND a.task_event_id IS NOT NULL AND a.task_revision IS NOT NULL
+                    """).param("p", parcelA).param("key", objectKey).query(Integer.class).single());
+
             // Staff single & batch delivery-outcome expose staff proof download URL; staff can download inline or attachment.
             var staffOutcome = expect(200, dispatcher.get("/staff/parcels/" + parcelA + "/delivery-outcome"));
             assertEquals("/api/v1/staff/parcels/" + parcelA + "/proof",

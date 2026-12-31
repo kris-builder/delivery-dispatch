@@ -195,7 +195,7 @@ class CourierLoadReturnHttpTests {
                         SELECT COUNT(*) FROM parcel_exception x JOIN parcel p ON p.id=x.parcel_id
                         WHERE p.waybill_no=:w AND x.kind='DELIVERY_PROBLEM' AND x.status='OPEN'
                         """, wb));
-                assertEquals(0, count("SELECT COUNT(*) FROM delivery_result d JOIN parcel p ON p.id=d.parcel_id WHERE p.waybill_no=:w", wb));
+                assertEquals(0, count("SELECT COUNT(*) FROM delivery_action d JOIN parcel p ON p.id=d.parcel_id WHERE d.row_kind='RESULT' AND p.waybill_no=:w", wb));
             }
         }
     }

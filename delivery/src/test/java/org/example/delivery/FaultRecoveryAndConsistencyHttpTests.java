@@ -191,7 +191,7 @@ class FaultRecoveryAndConsistencyHttpTests {
         String badWaybill = "AUD-" + shortId();
         LocalDateTime now = BeijingTime.now();
 
-        // Construct a parcel with broken invariants: DELIVERED stage but NETWORK holder, no delivery_result,
+        // Construct a parcel with broken invariants: DELIVERED stage but NETWORK holder, no delivery_action RESULT,
         // dangling ACTIVE HOME_PICKUP authorization, and unclosed trip_parcel.
         long parcelId = insert(jdbc.sql("""
                 INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage,

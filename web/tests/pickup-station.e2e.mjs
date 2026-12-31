@@ -216,12 +216,12 @@ try {
   await field(leader, '本站实物运单').fill(pickup)
   await field(leader, '取件码').fill(codeText)
   await operation(leader, '/pickup-confirmations', () => button(leader, '核销自取').click(), 404)
-  assert.equal(sql(`SELECT COUNT(*) FROM custody_handover ch JOIN delivery_result r ON r.event_id=ch.event_id
-    JOIN parcel p ON p.id=r.parcel_id WHERE p.waybill_no='${pickup}' AND r.kind='STATION_PICKED_UP';`), '1')
+  assert.equal(sql(`SELECT COUNT(*) FROM custody_handover ch JOIN delivery_action r ON r.event_id=ch.event_id
+    JOIN parcel p ON p.id=r.parcel_id WHERE p.waybill_no='${pickup}' AND r.row_kind='RESULT' AND r.action_kind='STATION_PICKED_UP';`), '1')
   assert.equal(sql(`
-    SELECT p.holder_kind,ch.to_kind,COUNT(*) FROM parcel p JOIN delivery_result r ON r.parcel_id=p.id
+    SELECT p.holder_kind,ch.to_kind,COUNT(*) FROM parcel p JOIN delivery_action r ON r.parcel_id=p.id
     JOIN custody_handover ch ON ch.event_id=r.event_id AND ch.from_station_id=${site.id}
-    WHERE p.waybill_no='${pickup}' AND r.kind='STATION_PICKED_UP' GROUP BY p.holder_kind,ch.to_kind;
+    WHERE p.waybill_no='${pickup}' AND r.row_kind='RESULT' AND r.action_kind='STATION_PICKED_UP' GROUP BY p.holder_kind,ch.to_kind;
     SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON a.parcel_id=p.id WHERE p.waybill_no='${pickup}';
   `), 'RECIPIENT\tRECIPIENT\t1\n0')
   console.log('分拣员扫码确认可取取得六位取件码；站长核销后库存减一、保管转收件人并释放授权，重复核销拒绝且仅一条交接')

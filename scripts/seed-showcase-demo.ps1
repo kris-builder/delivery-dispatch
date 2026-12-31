@@ -1,4 +1,4 @@
-﻿# Loaded by demo.ps1 after validating the isolated Compose project, database and Web port.
+# Loaded by demo.ps1 after validating the isolated Compose project, database and Web port.
 if ($MyInvocation.InvocationName -ne '.') {
     throw '请运行 scripts/demo.ps1，先校验演示项目和数据库，再装载合成场景。'
 }
@@ -39,8 +39,9 @@ function Invoke-ShowcaseSeed {
            COALESCE((SELECT IF(a.status = 'ACTIVE', 'ACTIVE', 'INACTIVE')
                      FROM parcel_authorization a WHERE a.parcel_id = p.id AND a.kind = 'STATION_TRANSFER'), '-'),
            COALESCE((SELECT GROUP_CONCAT(e.event_type ORDER BY e.id) FROM parcel_event e WHERE e.parcel_id = p.id AND e.task_revision IS NULL), '-'),
-           EXISTS (SELECT 1 FROM delivery_result r WHERE r.parcel_id = p.id
-                   AND r.proof_url = '/demo-proof/signoff-sample')
+           EXISTS (SELECT 1 FROM delivery_action r WHERE r.parcel_id = p.id
+                   AND r.row_kind='RESULT' AND r.action_kind='DELIVERED_TO_RECIPIENT'
+                    AND r.legacy_proof_ref = '/demo-proof/signoff-sample')
     FROM parcel p JOIN org_unit u ON u.id = p.network_id
     WHERE u.code = 'JIANGAN-DEMO' AND p.waybill_no IN ($waybillList)
     ORDER BY p.waybill_no;
@@ -276,15 +277,15 @@ function Invoke-ShowcaseSeed {
 
     # The sample URL is attached only to the real result created by this exact synthetic operation.
     $null = Invoke-ShowcaseSql @"
-    UPDATE delivery_result r
+    UPDATE delivery_action r
     JOIN parcel p ON p.id = r.parcel_id
     JOIN org_unit u ON u.id = p.network_id AND u.code = 'JIANGAN-DEMO'
     JOIN parcel_event e ON e.id = r.event_id
     JOIN operation_receipt o ON o.id = e.operation_receipt_id
-    SET r.proof_url = '/demo-proof/signoff-sample'
+    SET r.legacy_proof_ref = '/demo-proof/signoff-sample'
     WHERE p.waybill_no = '000726080001' AND p.recipient_phone = '+8610000000101'
-      AND r.kind = 'DELIVERED_TO_RECIPIENT' AND o.operation_key = 'showcase-deliver-000726080001'
-      AND NULLIF(TRIM(r.proof_url), '') IS NULL;
+      AND r.row_kind='RESULT' AND r.action_kind = 'DELIVERED_TO_RECIPIENT' AND o.operation_key = 'showcase-deliver-000726080001'
+      AND r.proof_id IS NULL AND NULLIF(TRIM(r.legacy_proof_ref), '') IS NULL;
 "@
 
     if ((Get-ShowcaseState) -ne 'Ready') {

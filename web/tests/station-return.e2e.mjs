@@ -51,7 +51,7 @@ function snapshot(label) {
   const facts = sql(`
     SELECT p.waybill_no,p.stage,p.holder_kind,COALESCE(u.code,'-'),COALESCE(w.employee_no,'-'),
            p.version,
-           (SELECT COUNT(*) FROM delivery_attempt a WHERE a.parcel_id=p.id AND a.counts_as_attempt),
+           (SELECT COUNT(*) FROM delivery_action a WHERE a.parcel_id=p.id AND a.row_kind='ATTEMPT' AND a.counts_as_attempt),
            (SELECT COUNT(*) FROM parcel_event e WHERE e.parcel_id=p.id AND e.event_type='COURIER_LOAD_RETURNED')
     FROM parcel p
     LEFT JOIN org_unit u ON u.id=p.holder_unit_id LEFT JOIN employee w ON w.id=p.holder_employee_id
@@ -86,10 +86,10 @@ assert.match(checks.mysql.server, new RegExp(`^delivery_demo_${instance}\\t8\\.4
 assert.equal(sql(`SELECT COUNT(*) FROM parcel; SELECT COUNT(*) FROM parcel WHERE
   (waybill_no='${signed}' AND stage='OUT_FOR_DELIVERY') OR
   (waybill_no IN ('${target}','${other}') AND stage='OUT_FOR_DELIVERY');`), '8\n3', 'Run against a fresh seeded scenario')
-assert.equal(sql(`SELECT reason_code FROM delivery_attempt a JOIN parcel p ON p.id=a.parcel_id
-  WHERE p.waybill_no='${target}' AND a.counts_as_attempt;`), 'RECIPIENT_UNREACHABLE')
-assert.equal(sql(`SELECT reason_code FROM delivery_attempt a JOIN parcel p ON p.id=a.parcel_id
-  WHERE p.waybill_no='${other}' AND a.counts_as_attempt;`), 'ACCESS_BLOCKED')
+assert.equal(sql(`SELECT reason_code FROM delivery_action a JOIN parcel p ON p.id=a.parcel_id
+  WHERE p.waybill_no='${target}' AND a.row_kind='ATTEMPT' AND a.counts_as_attempt;`), 'RECIPIENT_UNREACHABLE')
+assert.equal(sql(`SELECT reason_code FROM delivery_action a JOIN parcel p ON p.id=a.parcel_id
+  WHERE p.waybill_no='${other}' AND a.row_kind='ATTEMPT' AND a.counts_as_attempt;`), 'ACCESS_BLOCKED')
 assert.equal(sql(`SELECT COUNT(*) FROM parcel WHERE stage='PENDING_STATION_RETURN';`), '0', '新模型不再产生待返站')
 snapshot('seed')
 

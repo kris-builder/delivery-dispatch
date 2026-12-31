@@ -269,7 +269,7 @@ class CoreConcurrencyHttpTests {
         assertEquals(1, succeeded, "Statuses: " + statuses);
         assertEquals(7, rejected, "Statuses: " + statuses);
 
-        assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM delivery_result WHERE parcel_id=:p AND kind='DELIVERED_TO_RECIPIENT'")
+        assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM delivery_action WHERE row_kind='RESULT' AND parcel_id=:p AND action_kind='DELIVERED_TO_RECIPIENT'")
                 .param("p", parcelId).query(Long.class).single());
         assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM parcel_event WHERE parcel_id=:p AND event_type='DELIVERED_TO_RECIPIENT'")
                 .param("p", parcelId).query(Long.class).single());
@@ -350,7 +350,7 @@ class CoreConcurrencyHttpTests {
             assertEquals(1, succeeded, "Statuses: " + statuses);
             assertEquals(7, rejected, "Statuses: " + statuses);
 
-            assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM delivery_result WHERE parcel_id=:p AND kind='STATION_PICKED_UP'")
+            assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM delivery_action WHERE row_kind='RESULT' AND parcel_id=:p AND action_kind='STATION_PICKED_UP'")
                     .param("p", parcelId).query(Long.class).single());
             assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM parcel_event WHERE parcel_id=:p AND event_type='STATION_PICKED_UP'")
                     .param("p", parcelId).query(Long.class).single());
