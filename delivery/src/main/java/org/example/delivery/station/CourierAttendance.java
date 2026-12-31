@@ -146,7 +146,9 @@ public class CourierAttendance {
     }
 
     private void requireArea(StaffContext staff, long areaId) {
-        jdbc.sql("SELECT id FROM delivery_area WHERE id = :areaId AND network_id = :unitId")
+        // Fixed-owner updates lock the area before a worker. Keep the same order here;
+        // inserting a substitute also needs a shared area FK lock.
+        jdbc.sql("SELECT id FROM delivery_area WHERE id = :areaId AND network_id = :unitId FOR SHARE")
                 .param("areaId", areaId).param("unitId", staff.unitId())
                 .query(Long.class).optional()
                 .orElseThrow(() -> new SecurityException("An area from this network is required"));

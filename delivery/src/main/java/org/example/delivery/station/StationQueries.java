@@ -42,6 +42,8 @@ public class StationQueries {
     private static final String COURIER_FILTER = """
             FROM worker_profile w
             WHERE w.unit_id = :unitId AND w.kind = 'NETWORK_COURIER' AND w.active = TRUE
+              AND EXISTS (SELECT 1 FROM employee_account a WHERE a.worker_id=w.id AND a.unit_id=w.unit_id
+                          AND a.role_code='NETWORK_COURIER' AND a.status='ACTIVE')
             """;
 
     private final JdbcClient jdbc;
