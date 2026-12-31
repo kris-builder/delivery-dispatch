@@ -8,7 +8,7 @@ import { createStationTime } from './stationTime'
 
 const emit = defineEmits<{
   'open-parcels': [filter: ParcelFilter]
-  'open-view': [view: 'inbound' | 'settlement' | 'problems']
+  'open-view': [view: 'inbound' | 'problems']
   'session-expired': []
 }>()
 const stationTime = createStationTime()
@@ -21,7 +21,6 @@ const selectedWaybill = ref('')
 const detailLoading = ref(false)
 const detailError = ref('')
 const detail = ref<StaffParcel | null>(null)
-const showSettlement = ref(false)
 const closeButton = ref<HTMLButtonElement | null>(null)
 let overviewRequest: AbortController | undefined
 let detailRequest: AbortController | undefined
@@ -88,7 +87,6 @@ function openDetail(value: string) {
   if (!selectedWaybill.value && document.activeElement instanceof HTMLElement) {
     detailTrigger = document.activeElement
   }
-  if (selectedWaybill.value !== trimmed) showSettlement.value = false
   selectedWaybill.value = trimmed
   void nextTick(() => closeButton.value?.focus())
   return loadDetail(trimmed)
@@ -279,9 +277,6 @@ onUnmounted(() => {
           <StaffParcelDetail
             :key="detail.parcelId"
             :parcel="detail"
-            :can-view-settlement="true"
-            :active="!!selectedWaybill"
-            v-model:settlement-expanded="showSettlement"
             @session-expired="sessionExpired"
           />
         </template>

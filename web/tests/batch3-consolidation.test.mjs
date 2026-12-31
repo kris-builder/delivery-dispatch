@@ -63,12 +63,13 @@ test('3.1 调度导航去除重复规划/分拨入口，按核心履约、更多
   assert.match(sideNav, /更多业务/)
   assert.doesNotMatch(sideNav, /人工调度（配送草案）/, '配送草案已退役')
   assert.match(sideNav, /驿站交接/)
-  assert.match(sideNav, /派费结算/)
+  assert.match(sideNav, /人员作业量/)
+  assert.doesNotMatch(sideNav, /派费结算/)
   assert.match(sideNav, /基础管理/)
   assert.match(sideNav, /片区负责人与请假/)
 })
 
-test('3.2 三个员工入口统一复用 StaffParcelDetail，默认折叠原始事件并按权限展示派费', async () => {
+test('3.2 三个员工入口统一复用 StaffParcelDetail，默认折叠原始事件并保留保管与交付事实', async () => {
   for (const file of ['DispatchOverviewPanel.vue', 'ParcelBoardPanel.vue', 'WaybillLookupPanel.vue']) {
     const src = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
     assert.match(src, /import StaffParcelDetail from '\.\/StaffParcelDetail\.vue'/, `${file} 应复用 StaffParcelDetail`)
@@ -95,28 +96,20 @@ test('3.2 三个员工入口统一复用 StaffParcelDetail，默认折叠原始�
     vue,
     './DeliveryOutcomePanel.vue': { default: stub },
     './ParcelTracePanel.vue': { default: stub },
-    './SettlementLedgerPanel.vue': { default: stub },
     './WaybillBarcodeModal.vue': { default: stub },
     './inboundAreaReasons': { pendingAreaReasons: {} },
     './parcelBoard': parcelBoard,
     './stationTime': stationTime,
   }
-  const dispatcherDetail = setupPanel('StaffParcelDetail.vue', deps, { parcel, canViewSettlement: true, active: true })
-  const dispatcherHtml = await renderTemplate('StaffParcelDetail.vue', {
-    ...dispatcherDetail, parcel, canViewSettlement: true, hideSettlementToggle: false, showBarcodeButton: false, active: true,
-  }, { DeliveryOutcomePanel: stub, ParcelTracePanel: stub, SettlementLedgerPanel: stub, WaybillBarcodeModal: stub })
-  assert.match(dispatcherHtml, /已收回/)
-  assert.match(dispatcherHtml, /江岸网点/)
-  assert.match(dispatcherHtml, /不会自动重新授权/)
-  assert.match(dispatcherHtml, /查看派费流水/)
-  // Raw events collapsed by default (<details ...> without open attribute)
-  assert.match(dispatcherHtml, /<details class="raw-events" data-testid="raw-events-details">/)
-
-  const operatorDetail = setupPanel('StaffParcelDetail.vue', deps, { parcel, canViewSettlement: false, active: true })
-  const operatorHtml = await renderTemplate('StaffParcelDetail.vue', {
-    ...operatorDetail, parcel, canViewSettlement: false, hideSettlementToggle: false, showBarcodeButton: false, active: true,
-  }, { DeliveryOutcomePanel: stub, ParcelTracePanel: stub, SettlementLedgerPanel: stub, WaybillBarcodeModal: stub })
-  assert.doesNotMatch(operatorHtml, /查看派费流水/, '操作员详情不应展示派费入口')
+  const detail = setupPanel('StaffParcelDetail.vue', deps, { parcel })
+  const html = await renderTemplate('StaffParcelDetail.vue', {
+    ...detail, parcel, showBarcodeButton: false,
+  }, { DeliveryOutcomePanel: stub, ParcelTracePanel: stub, WaybillBarcodeModal: stub })
+  assert.match(html, /已收回/)
+  assert.match(html, /江岸网点/)
+  assert.match(html, /不会自动重新授权/)
+  assert.match(html, /<details class="raw-events" data-testid="raw-events-details">/)
+  assert.doesNotMatch(html, /派费流水/)
 })
 
 test('3.3 DeliveryOutcomePanel 按运单请求实际交付，签收后停止轮询', async () => {
@@ -143,13 +136,9 @@ test('3.3 DeliveryOutcomePanel 按运单请求实际交付，签收后停止轮�
   scope.stop()
 })
 
-test('3.5 统一使用“每票派费”“派费流水”“有效分拣件数”文案', () => {
-  const ledgerSrc = readFileSync(new URL('../src/SettlementLedgerPanel.vue', import.meta.url), 'utf8')
+test('3.5 保留分拣明细、有效件数和作废信息', () => {
   const creditsSrc = readFileSync(new URL('../src/SortCreditsPanel.vue', import.meta.url), 'utf8')
   const inboundSrc = readFileSync(new URL('../src/InboundBatchPanel.vue', import.meta.url), 'utf8')
-  assert.match(ledgerSrc, /DELIVERY_FEE: '每票派费'/)
-  assert.match(ledgerSrc, /派费流水/)
-  assert.match(ledgerSrc, /不代表实发工资/)
   assert.match(creditsSrc, /有效分拣件数/)
   assert.match(creditsSrc, /不代表实发工资/)
   assert.match(inboundSrc, /有效分拣件数/)

@@ -24,7 +24,6 @@ interface BusinessSnapshot {
   faultDemoEnabled: boolean
   outboxAvgLagMs: number
   outboxMaxPendingAgeSeconds: number
-  openSettlementDiffCount: number
   apiP95Ms: number
   pickupGuardFallbackCount: number
   checkedAt: string
@@ -102,7 +101,6 @@ interface AuditReport {
   waybillNo: string | null
   checkedParcels: number
   errorCount: number
-  pendingAsyncCount: number
   healthy: boolean
   checkedAt: string
   anomalies: ConsistencyAnomaly[]
@@ -111,7 +109,7 @@ interface AuditReport {
 const props = withDefaults(defineProps<{ showcase?: boolean }>(), { showcase: false })
 const emit = defineEmits<{
   sessionExpired: []
-  navigate: [view: 'parcels' | 'inbound' | 'settlement' | 'overview', filter?: ParcelFilter]
+  navigate: [view: 'parcels' | 'inbound' | 'overview', filter?: ParcelFilter]
 }>()
 const stationTime = createStationTime()
 
@@ -218,11 +216,11 @@ function triggerRelay() {
 
 function redeliverOutbox(entry: OutboxEntry) {
   void runAction(async () => {
-    const res = await postJson<{ consumeResult: string; deliveryFeeCount: number }>(
+    const res = await postJson<{ consumeResult: string }>(
       `/staff/mq/outbox/${encodeURIComponent(entry.id)}/redeliver`,
       {},
     )
-    return `运单 ${entry.waybillNo} 重复投递完成（结果 ${res.consumeResult}），该运单当前有效派费仍为 ${res.deliveryFeeCount} 笔。`
+    return `运单 ${entry.waybillNo} 重复投递完成（结果 ${res.consumeResult}）。`
   })
 }
 
@@ -238,8 +236,8 @@ function runConsistencyAudit() {
     const report = await requestJson<AuditReport>('/staff/consistency/audit?limit=100')
     auditReport.value = report
     return report.healthy
-      ? `6 维一致性巡检通过：已核对 ${report.checkedParcels} 票，0 项异常。`
-      : `巡检发现 ${report.errorCount} 项异常、${report.pendingAsyncCount} 项异步待落账（共核对 ${report.checkedParcels} 票）。`
+      ? `履约一致性巡检通过：已核对 ${report.checkedParcels} 票，0 项异常。`
+      : `巡检发现 ${report.errorCount} 项异常（共核对 ${report.checkedParcels} 票）。`
   })
 }
 
@@ -337,13 +335,6 @@ onUnmounted(() => {
         <strong class="kpi-val">{{ snapshot.business.outboxAvgLagMs }} ms</strong>
         <small>当前最长积压 {{ snapshot.business.outboxMaxPendingAgeSeconds }} s</small>
       </article>
-      <article class="kpi-card" :class="{ 'kpi-card--danger': snapshot.business.openSettlementDiffCount > 0 }">
-        <span class="kpi-label">结算差异数量</span>
-        <strong class="kpi-val">{{ snapshot.business.openSettlementDiffCount }}</strong>
-        <small>未闭环对账差异（OPEN）</small>
-        <button v-if="snapshot.business.openSettlementDiffCount > 0" type="button" class="kpi-jump"
-          @click="emit('navigate', 'settlement')">前往结算对账 →</button>
-      </article>
       <article class="kpi-card" :class="{ 'kpi-card--warn': snapshot.business.apiP95Ms > 500 }">
         <span class="kpi-label">API P95 响应时间（实例级）</span>
         <strong class="kpi-val">{{ snapshot.business.apiP95Ms }} ms</strong>
@@ -358,7 +349,7 @@ onUnmounted(() => {
         <span v-else class="badge badge--green">本实例 Outbox 投递运行中</span>
       </div>
       <p v-if="!props.showcase || !snapshot?.business.faultDemoEnabled" class="muted">
-        当前为常规运行模式，故障演练注入已关闭；人工对账请在「派费结算」中操作。
+        当前为常规运行模式，故障演练注入已关闭。
       </p>
       <div class="drill-actions">
         <button v-if="props.showcase && snapshot?.business.faultDemoEnabled && !snapshot.business.relayPaused"
@@ -373,7 +364,7 @@ onUnmounted(() => {
           手动触发本网点 Outbox 投递
         </button>
         <button type="button" :disabled="actionBusy" @click="runConsistencyAudit">
-          执行 6 维业务一致性巡检
+          执行履约一致性巡检
         </button>
       </div>
 
@@ -381,7 +372,7 @@ onUnmounted(() => {
         <p>
           <strong>巡检结论：</strong>
           <span :class="auditReport.healthy ? 'ok-text' : 'warn-text'">
-            {{ auditReport.healthy ? '全部一致（healthy）' : `异常 ${auditReport.errorCount} 项 / 异步待落账 ${auditReport.pendingAsyncCount} 项` }}
+            {{ auditReport.healthy ? '全部一致（healthy）' : `异常 ${auditReport.errorCount} 项` }}
           </span>
           · 共核对 {{ auditReport.checkedParcels }} 票
         </p>

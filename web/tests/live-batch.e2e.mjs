@@ -81,7 +81,16 @@ async function staff(account, viewport) {
   return tab
 }
 
+async function workload(tab, businessDate) {
+  const response = await tab.request.get('/api/v1/staff/workload?businessDate=' + businessDate)
+  assert.equal(response.status(), 200)
+  const data = await response.json()
+  assert.equal(data.businessDate, businessDate)
+  return data.items
+}
+
 async function runBatch(simulateLostResponse) {
+  const businessDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
   const dispatcher = await staff('dispatcher-zhou', desktop)
   await button(dispatcher, '入站批次').click()
   let committedId
@@ -106,6 +115,8 @@ async function runBatch(simulateLostResponse) {
   for (const bill of bills) assert.match(bill, /^00[0-9]{13}$/)
   console.log(batch.sourceBatchNo, 'new manifest, zero receipts')
   const operator = await staff('operator-xu', mobile)
+  const operatorBefore = await workload(operator, businessDate)
+  assert.equal(operatorBefore.length, 1, '操作员只能读取本人作业量')
   await operator.locator('.inbound > label select').selectOption({ label: batch.sourceBatchNo })
   const lines = operator.locator('.batch-lines li')
   await lines.filter({ hasText: bills[0] }).waitFor()
@@ -129,6 +140,8 @@ async function runBatch(simulateLostResponse) {
   await lines.nth(2).getByText('待领件').waitFor()
   console.log('duplicate scan ignored, manual assignment complete')
   const courier = await staff('courier-chen', mobile)
+  const courierBefore = await workload(courier, businessDate)
+  assert.equal(courierBefore.length, 1, '配送员只能读取本人作业量')
   await courier.getByTestId('start-scan-btn').click()
   for (const bill of bills) {
     const input = courier.getByTestId('pickup-scan-input')
@@ -168,17 +181,26 @@ async function runBatch(simulateLostResponse) {
   const billList = bills.map(bill => "'" + bill + "'").join(',')
   assert.equal(sql(`SELECT COUNT(*) FROM inbound_receipt r JOIN parcel p ON p.id=r.parcel_id
     WHERE r.credited_employee_id IS NOT NULL AND r.credit_void_event_id IS NULL AND p.waybill_no IN (${billList}) AND r.voided_at IS NULL`), '3')
-  const fees = () => sql(`SELECT COUNT(*), COUNT(DISTINCT waybill_no), SUM(amount) FROM settlement_ledger
-    WHERE waybill_no IN (${billList}) AND biz_type='DELIVERY_FEE'`)
-  const deadline = Date.now() + 15000
-  let ledger = fees()
-  while (Number(ledger.split('\t')[0]) < 3 && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 300))
-    ledger = fees()
-  }
-  assert.equal(ledger, '3\t3\t4.50')
+  assert.equal(sql(`SELECT COUNT(*), COUNT(DISTINCT p.waybill_no)
+    FROM delivery_action d JOIN parcel p ON p.id=d.parcel_id
+    JOIN custody_handover h ON h.event_id=d.event_id
+    WHERE p.waybill_no IN (${billList}) AND d.row_kind='RESULT' AND d.action_kind='DELIVERED_TO_RECIPIENT'
+      AND h.from_kind='WORKER' AND h.from_employee_id=${courierBefore[0].employeeId}`), '3\t3')
+  const team = await workload(dispatcher, businessDate)
+  const operatorRow = team.find(item => item.employeeId === operatorBefore[0].employeeId)
+  const courierRow = team.find(item => item.employeeId === courierBefore[0].employeeId)
+  assert.equal(operatorRow?.sortCount, operatorBefore[0].sortCount + 3)
+  assert.equal(courierRow?.deliveredCount, courierBefore[0].deliveredCount + 3)
+  await button(dispatcher, '人员作业量').click()
+  await field(dispatcher, '作业日期（北京时间）').fill(businessDate)
+  await button(dispatcher, '查询作业量').click()
+  const visibleTeam = dispatcher.getByRole('region', { name: '人员作业量' })
+  assert.equal(await visibleTeam.locator(`[data-workload-employee="${courierRow.employeeId}"] [data-workload-delivered]`).textContent(),
+    String(courierRow.deliveredCount))
+  assert.equal(await visibleTeam.locator(`[data-workload-employee="${operatorRow.employeeId}"] [data-workload-sort]`).textContent(),
+    String(operatorRow.sortCount))
   assert.deepEqual(pageErrors, [])
-  console.log(batch.sourceBatchNo, 'signed 3/3, family handover visible, 3 credits, 3 fees')
+  console.log(batch.sourceBatchNo, 'signed 3/3, family handover visible, workload +3 sort and +3 delivery')
   for (const tab of [dispatcher, operator, courier]) await tab.context().close()
   return batch.id
 }

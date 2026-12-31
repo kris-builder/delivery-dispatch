@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ApiError, requestJson } from './api'
-import SettlementLedgerPanel from './SettlementLedgerPanel.vue'
 import StaffParcelDetail from './StaffParcelDetail.vue'
 import { createStationTime } from './stationTime'
 import {
@@ -29,7 +28,6 @@ const filterError = ref('')
 type StateSelection = DisplayState | 'all'
 const bucket = ref<StateSelection>(props.initialFilter?.displayState ?? 'all')
 const detail = ref<BoardRow | null>(null)
-const detailView = ref<'tracking' | 'settlement'>('tracking')
 const query = ref(props.initialFilter?.q ?? '')
 const area = ref('')
 const activity = ref<ParcelActivity | ''>(props.initialFilter?.activity ?? '')
@@ -223,7 +221,6 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 async function openDetail(row: BoardRow) {
-  detailView.value = 'tracking'
   detail.value = row
   await nextTick()
   closeBtn.value?.focus()
@@ -374,22 +371,11 @@ onUnmounted(() => {
             <strong translate="no">{{ detail.waybillNo }}</strong>
             <button type="button" ref="closeBtn" aria-label="关闭详情" @click="closeDetail">✕</button>
           </header>
-          <div class="drawer-views" role="group" aria-label="运单详情内容">
-            <button type="button" :aria-pressed="detailView === 'tracking'" @click="detailView = 'tracking'">履约详情</button>
-            <button type="button" :aria-pressed="detailView === 'settlement'" @click="detailView = 'settlement'">派费流水</button>
-          </div>
-          <template v-if="detailView === 'tracking'">
-            <StaffParcelDetail
-              :key="detail.parcelId"
-              :parcel="detail.parcel"
-              :can-view-settlement="true"
-              :hide-settlement-toggle="true"
-              :active="detailView === 'tracking'"
-              @session-expired="emit('session-expired')"
-            />
-          </template>
-          <SettlementLedgerPanel v-else :key="detail.parcelId" :waybill-no="detail.waybillNo"
-            @session-expired="emit('session-expired')" />
+          <StaffParcelDetail
+            :key="detail.parcelId"
+            :parcel="detail.parcel"
+            @session-expired="emit('session-expired')"
+          />
         </aside>
       </div>
     </div>
@@ -479,12 +465,6 @@ onUnmounted(() => {
   animation: board-fade var(--dur-enter, 240ms) var(--ease-out, ease-out);
 }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-.drawer-views { display: flex; gap: 8px; margin-bottom: 12px; }
-.drawer-views button[aria-pressed="true"] {
-  background: var(--c-blue-soft);
-  color: var(--c-brand-strong);
-  font-weight: 600;
-}
 @media (max-width: 920px) {
   .board-layout, .board-layout.with-detail { grid-template-columns: 1fr; }
   .drawer-overlay {
