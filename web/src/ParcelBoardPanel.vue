@@ -52,7 +52,7 @@ const reassignResult = ref<ReassignResult | null>(null)
 let pending: AbortController | undefined
 
 // 宽屏详情为不遮罩的右侧栏（ShipStation 式），窄屏才回落底部 sheet
-const narrowQuery = typeof matchMedia === 'function' ? matchMedia('(max-width: 920px)') : null
+const narrowQuery = typeof matchMedia === 'function' ? matchMedia('(max-width: 1250px)') : null
 const narrow = ref(narrowQuery?.matches ?? false)
 function syncNarrow() { narrow.value = narrowQuery?.matches ?? false }
 narrowQuery?.addEventListener('change', syncNarrow)
@@ -504,4 +504,47 @@ onUnmounted(() => {
     animation: board-slide var(--dur-enter, 240ms) var(--ease-out, ease-out);
   }
 }
+
+/* Parcel workspace: one calm table surface, compact filter bar and an uncluttered detail pane. */
+.board { display: grid; gap: 13px; min-width: 0; padding: 20px; border-radius: 10px; }
+.board-head { align-items: center; }
+.board-head h2 { font-size: 23px; margin-bottom: 3px; }
+.board-head .muted { font-size: 13px; }
+.board-toolbar { margin: 0; gap: 8px; padding: 12px; background: var(--c-surface-2); border: 1px solid var(--c-border); border-radius: 8px; }
+.board-toolbar input[type="search"] { flex: 1 1 260px; min-width: 0; width: auto; max-width: 420px; }
+.board-toolbar select, .board-toolbar button, .board-toolbar input:not([type=checkbox]) { min-height: 36px; }
+.board-toolbar .board-count { margin-left: auto; }
+.extra-filters { flex: 1 1 100%; padding-top: 6px; border-top: 1px solid var(--c-border); }
+.extra-filters summary { font-size: 12px; }
+.extra-filter-fields { margin-top: 10px; }
+.board-layout { gap: 13px; }
+.board-table-wrap { max-height: min(67vh, 660px); border: 1px solid var(--c-border); border-radius: 8px; }
+.board-table { min-width: 620px; }
+.board-table th { background: var(--c-surface-2); padding: 10px 11px; color: var(--c-muted); border-bottom: 1px solid var(--c-border); font-family: inherit; font-weight: 600; letter-spacing: 0; }
+.board-table td { padding: 10px 11px; border-color: var(--c-border); vertical-align: middle; }
+.board-table tr:last-child td { border-bottom: 0; }
+.board-table th:first-child, .board-table td:first-child { padding-left: 9px; }
+.board-table .waybill-code { color: var(--c-brand-strong); font-size: 13px; font-weight: 650; white-space: nowrap; }
+.board-table time { color: var(--c-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.th-sort { min-height: 0; }
+.board-table tbody tr.selected { box-shadow: inset 3px 0 var(--c-brand); }
+.reassign-bar { margin: 0; }
+.board-pagination { margin: 0; justify-content: flex-end; font-size: 13px; }
+.board-pagination button { min-height: 34px; }
+.board-drawer { border-radius: 9px; border-color: var(--c-border); max-height: min(75vh, 760px); }
+@media (max-width: 1250px) {
+  .board-layout.with-detail { grid-template-columns: 1fr; }
+  .drawer-overlay { display: block; position: fixed; inset: 0; z-index: 80; background: rgb(15 23 42 / .30); }
+  .board-drawer { position: fixed; inset: 0 0 0 auto; width: min(100%, 440px); max-height: 100%; border-radius: 0; border: 0; box-shadow: var(--shadow-lg); }
+}
+@media (max-width: 600px) {
+  .board { padding: 13px; gap: 11px; }
+  .board-head h2 { font-size: 20px; }
+  .board-toolbar { padding: 9px; }
+  .board-toolbar input[type=search] { flex-basis: 100%; max-width: none; }
+  .board-toolbar .board-count { margin-left: 0; }
+  .board-table-wrap { max-height: 62vh; }
+  .board-drawer { inset: auto 0 0; max-height: 86dvh; width: 100%; border-radius: 12px 12px 0 0; }
+}
+
 </style>

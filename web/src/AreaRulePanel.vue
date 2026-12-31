@@ -192,4 +192,22 @@ label { display: grid; gap: 4px; font-size: 14px; font-weight: 500; }
 select { min-height: 40px; font: inherit; }
 .actions, .toggle { display: flex; align-items: center; gap: 8px; }
 .toggle input { width: auto; min-height: 0; }
+
+.area-rules { container-type: inline-size; padding: 17px; gap: 12px; border-radius: 10px; }
+.area-rules .muted { font-size: 12px; }
+.rules { grid-template-columns: 1fr; gap: 0; border: 1px solid var(--c-border); border-radius: 8px; overflow: hidden; }
+.rules li { background: var(--c-surface); border: 0; border-bottom: 1px solid var(--c-border); border-radius: 0; padding: 10px; gap: 8px; }
+.rules li:last-child { border-bottom: 0; }
+.rules li > div { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
+.rules li > div > strong { font-size: 13px; font-weight: 600; }
+.rules li button { font-size: 12px; min-height: 32px; padding: 4px 8px; color: var(--c-brand-strong); white-space: nowrap; }
+.rule-form fieldset { grid-template-columns: 1fr 1fr; align-items: end; border: 1px solid var(--c-border); border-radius: 9px; background: var(--c-surface-2); }
+.rule-form fieldset > label:nth-of-type(3) { grid-column: 1 / -1; }
+.rule-form fieldset > label.toggle { grid-column: 1 / -1; }
+.rule-form fieldset > .actions, .rule-form fieldset > .error, .rule-form fieldset > button { grid-column: 1 / -1; }
+.rule-form label { font-size: 12px; }
+.rule-form :is(input,select) { min-width: 0; min-height: 36px; max-width: 100%; }
+.rule-form input[type=checkbox] { min-height: 0; }
+@container (max-width: 310px) { .rule-form fieldset { grid-template-columns: 1fr; } }
+
 </style>

@@ -242,4 +242,28 @@ tbody th { font-weight: 500; }
 @media (max-width: 560px) {
   .station-results.dispatcher { grid-template-columns: minmax(0, 1fr); }
 }
+
+.station { container-type: inline-size; padding: 17px; gap: 15px; border-radius: 10px; }
+.station-results.dispatcher { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.station-results > section { min-width: 0; }
+.station-results > section + section { border-top: 1px solid var(--c-border); padding-top: 14px; }
+.station-results table { font-size: 13px; }
+.station-results caption { margin-bottom: 9px; }
+.station-results thead th { font-family: inherit; letter-spacing: 0; background: var(--c-surface-2); border-bottom: 1px solid var(--c-border); font-weight: 600; }
+.station-results :is(th,td) { padding: 9px 6px; }
+.station-results td button { white-space: nowrap; min-height: 31px; font-size: 12px; padding: 4px 8px; color: var(--c-brand-strong); }
+.owner-editor { background: var(--c-surface-2); padding: 13px; border-radius: 9px; }
+.owner-editor label { font-size: 13px; }
+.owner-editor select { max-width: 100%; }
+.roster .query { align-items: end; }
+.roster .query label { flex: 1 1 140px; font-size: 12px; }
+.roster .query input { width: 100%; min-height: 36px; }
+.roster .query button { min-height: 36px; font-size: 12px; padding: 5px 10px; }
+.roster ul { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 12px; }
+.roster ul li { padding: 3px 8px; border-radius: 5px; background: var(--c-green-soft); color: var(--c-green-strong); }
+@container (min-width: 550px) {
+  .station-results.dispatcher { grid-template-columns: minmax(0, 1.12fr) minmax(0, .88fr); }
+  .station-results > section + section { border-top: 0; border-left: 1px solid var(--c-border); padding: 0 0 0 13px; }
+}
+
 </style>

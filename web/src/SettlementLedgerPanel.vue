@@ -353,4 +353,34 @@ const { data: diffs, status: diffStatus } = useQuery(signal => {
 .confirm-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .danger-btn { color: var(--c-red-strong); border-color: var(--c-red-line); background: var(--c-red-soft); font-weight: 600; }
 .ok-note { margin: 0; font-size: 13px; color: var(--c-green-strong); font-weight: 600; }
+
+/* Business ledger shares the parcel board's visual density; audit detail remains available. */
+.settlement { border-top: 1px solid var(--c-border); border-radius: 10px; gap: 16px; padding: 18px; container-type: inline-size; }
+.settlement h2 { font-size: 19px; margin-bottom: 0; }
+.settlement h3 { font-size: 15px; margin-bottom: 10px; }
+.settlement > section { min-width: 0; }
+.settlement > section + section { border-top: 1px solid var(--c-border); padding-top: 16px; }
+.settlement > form.settle-filters { display: grid; grid-template-columns: repeat(4, minmax(100px, 1fr)) auto; gap: 10px; align-items: end; }
+.settle-filters label { font-size: 12px; font-weight: 550; color: var(--c-muted); }
+.settle-filters input, .settle-filters button { min-height: 36px; font-size: 13px; }
+.settle-filters button { white-space: nowrap; }
+.settle-metrics { grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); }
+.settle-metric { padding: 13px; border-radius: 9px; background: var(--c-surface-2); }
+.settle-metric strong { font-family: inherit; font-variant-numeric: tabular-nums; font-size: clamp(17px, 1.8vw, 25px); letter-spacing: -.02em; color: var(--c-text); overflow-wrap: anywhere; }
+.settle-metric:first-child strong { color: var(--c-green-strong); }
+.table-wrap { border: 1px solid var(--c-border); border-radius: 8px; }
+.settle-table { font-size: 13px; min-width: 600px; }
+.settle-table th { font-family: inherit; font-weight: 600; letter-spacing: 0; }
+.settle-table th, .settle-table td { padding: 10px; }
+.settle-table tbody tr:last-child td { border-bottom: 0; }
+.reconcile-box { border-radius: 9px; padding: 13px; }
+@container (max-width: 680px) {
+  .settlement > form.settle-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settlement > form.settle-filters > button { grid-column: 1 / -1; }
+}
+@media (max-width: 600px) {
+  .settlement { padding: 12px; gap: 12px; }
+  .settle-filters input { min-width: 0; }
+}
+
 </style>

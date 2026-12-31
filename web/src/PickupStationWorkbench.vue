@@ -66,7 +66,7 @@ async function submit() {
 </script>
 
 <template>
-  <div class="transfer-stack">
+  <div class="transfer-stack station-workbench">
     <h1>驿站工作台</h1>
     <TransferHandoverPanel v-if="leader" role="leader" @changed="refresh()"
                            @session-expired="emit('session-expired')" />
@@ -148,4 +148,13 @@ button[type='submit'] { min-height: 46px; font-size: 15px; }
   background: var(--c-surface-2); color: var(--c-muted);
 }
 .action-tabs button.active { border-color: var(--c-brand); background: var(--c-brand-soft); color: var(--c-brand-strong); }
+
+.station-workbench { gap: 12px; }
+.station-workbench > h1 { font-size: 22px; margin: 3px 0; }
+.station-workbench .panel { border-radius: 10px; }
+.station-workbench .action-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.station-workbench .action-tabs button { min-height: 44px; }
+.station-workbench .station-lookup summary { display: flex; justify-content: space-between; align-items: center; gap: 5px; flex-wrap: wrap; }
+@media (max-width: 600px) { .station-workbench > h1 { font-size: 20px; } .station-workbench .panel { padding: 13px; } }
+
 </style>

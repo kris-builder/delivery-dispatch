@@ -277,9 +277,14 @@ async function logout() {
   </PhoneShell>
 
   <template v-else>
-    <header class="top">
+    <header class="top" :class="{ 'console-top': isDispatcher }">
       <div class="top-inner">
-        <div class="brand">
+        <div v-if="isDispatcher && employee" class="console-context">
+          <span class="context-label">网点运营</span><span class="context-divider">/</span>
+          <strong>{{ employee.unitName }}</strong>
+          <p v-if="showcase" class="demo-banner">合成演示环境</p>
+        </div>
+        <div v-else class="brand">
           <span class="brand-mark" aria-hidden="true">配</span>
           <div>
             <strong>江岸末端配送</strong>
@@ -356,31 +361,35 @@ async function logout() {
         <div class="console-shell">
           <aside class="console-side">
             <div class="side-head">
-              <span class="badge badge--blue">{{ roleNames[employee.role] }}</span>
-              <strong>{{ employee.unitName }} · 运营工作台</strong>
+              <span class="brand-mark" aria-hidden="true">配</span>
+              <div><strong>共配运营</strong><small>末端网点工作台</small></div>
             </div>
             <nav class="side-nav" aria-label="控制台模块导航">
+              <span class="side-label">履约工作台</span>
               <button type="button" :aria-current="consoleView === 'overview' ? 'page' : undefined" @click="gotoConsole('overview')">调度概览</button>
               <button type="button" :aria-current="consoleView === 'inbound' ? 'page' : undefined" @click="gotoConsole('inbound')">入站批次</button>
               <button type="button" :aria-current="consoleView === 'parcels' ? 'page' : undefined" @click="gotoConsole('parcels')">运单</button>
-              <details class="side-group" :open="consoleView === 'problems' || consoleView === 'transfers' || consoleView === 'settlement'">
-                <summary>更多业务</summary>
+              <div class="side-group">
+                <span class="side-label">更多业务</span>
                 <div class="side-subnav">
                   <button type="button" :aria-current="consoleView === 'problems' ? 'page' : undefined" @click="gotoConsole('problems')">问题件</button>
                   <button type="button" :aria-current="consoleView === 'transfers' ? 'page' : undefined" @click="gotoConsole('transfers')">驿站交接</button>
                   <button type="button" :aria-current="consoleView === 'settlement' ? 'page' : undefined" @click="gotoConsole('settlement')">派费结算</button>
                 </div>
-              </details>
-              <details class="side-group" :open="consoleView === 'station'">
-                <summary>基础管理</summary>
+              </div>
+              <div class="side-group">
+                <span class="side-label">基础管理</span>
                 <div class="side-subnav">
                   <button type="button" :aria-current="consoleView === 'station' ? 'page' : undefined" @click="gotoConsole('station')">片区负责人与请假</button>
                 </div>
-              </details>
+              </div>
             </nav>
+            <footer class="side-footer">
+              <span class="side-user-mark" aria-hidden="true">调</span>
+              <div><strong>{{ roleNames[employee.role] }}</strong><small>{{ employee.unitName }}</small></div>
+            </footer>
           </aside>
           <div class="console-main">
-            <p v-if="showcase" class="demo-banner">合成演示环境</p>
             <section v-if="consoleView === 'overview'" class="console-group" id="console-overview">
               <DispatchOverviewPanel :key="`overview-${employee.employeeId}`"
                 @open-parcels="openParcels" @open-view="view => gotoConsole(view)" @session-expired="sessionExpired" />
@@ -411,7 +420,7 @@ async function logout() {
             <section v-else-if="consoleView === 'station'" class="console-group" id="console-station">
               <header class="group-head">
                 <h2>片区负责人与请假</h2>
-                <p class="muted">查看在岗人员，登记请假、临时替班和片区地址规则。</p>
+                <p class="muted">设置固定负责人，登记请假、临时替班和地址规则。</p>
               </header>
               <div class="group-grid group-grid--ops">
                 <StationQueryPanel
@@ -665,4 +674,83 @@ main.desktop { width: min(calc(100% - 32px), 1280px); }
 @media (max-width: 920px) {
   .workspace-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Product shell: quiet app bar and full-height navigation; layout adapts before the data cards get cramped. */
+.console-top { background: var(--c-surface); color: var(--c-text); border-bottom: 1px solid var(--c-border); box-shadow: none; }
+.console-top .top-inner { width: 100%; min-height: 58px; padding: 8px 24px; gap: 8px 20px; }
+.console-context { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; font-size: 14px; }
+.console-context strong { font-weight: 600; }
+.context-label, .context-divider { color: var(--c-muted); font-size: 13px; }
+.console-context .demo-banner { display: inline-flex; align-items: center; margin: 0 0 0 8px; padding: 2px 9px; background: var(--c-orange-soft); color: var(--c-orange); border: 1px solid var(--c-orange-line); border-radius: 999px; font-size: 11px; font-weight: 600; }
+.console-top .top-nav { flex-wrap: nowrap; gap: 8px; }
+.console-top .role-switch-top { width: auto; min-height: 34px; max-width: 210px; padding: 5px 8px; color: var(--c-muted); background: var(--c-surface); border: 1px solid var(--c-border); }
+.console-top .nav-logout { color: var(--c-muted); background: var(--c-surface); border: 1px solid var(--c-border); white-space: nowrap; }
+.console-top .nav-logout:hover { background: var(--c-surface-2); color: var(--c-text); }
+main.desktop { display: block; width: auto; margin: 0; padding: 22px 24px 36px; }
+.console-shell { display: block; }
+.console-side { display: flex; flex-direction: column; gap: 22px; padding: 22px 14px 16px; border: 0; border-radius: 0; background: #142338; color: #edf3fb; }
+.side-head { display: flex; align-items: center; gap: 11px; padding: 0 8px; }
+.side-head .brand-mark { flex: 0 0 38px; width: 38px; height: 38px; border-radius: 10px; font-size: 17px; background: #3376f4; }
+.side-head strong { display: block; font-size: 17px; letter-spacing: .025em; color: white; }
+.side-head small { display: block; font-size: 11px; color: #a6b5c8; padding-top: 2px; }
+.side-nav { gap: 3px; }
+.side-label { display: block; padding: 5px 10px 4px; color: #a6b5c8; font-size: 11px; font-weight: 600; letter-spacing: .05em; }
+.side-nav button { min-height: 40px; padding: 10px 12px; border: 0; border-radius: 7px; color: #d6e0ed; font-size: 13px; display: flex; gap: 10px; align-items: center; white-space: nowrap; }
+.side-nav button::before { content: ''; width: 13px; height: 13px; flex: 0 0 13px; border: 1.5px solid currentColor; border-radius: 4px; opacity: .75; }
+.side-nav button:hover { color: white; background: #223650; }
+.side-nav button[aria-current="page"] { color: #fff; background: #245bba; box-shadow: inset 3px 0 #71a5ff; border: 0; }
+.side-nav button[aria-current="page"]::before { background: #fff; border-color: #fff; box-shadow: inset 0 0 0 3px #245bba; }
+.side-group { border: 0; border-top: 1px solid #32455c; padding-top: 12px; margin-top: 11px; }
+.side-subnav { display: grid; gap: 3px; padding-left: 0; }
+.side-footer { display: flex; align-items: center; gap: 9px; min-width: 0; margin-top: auto; padding: 12px 5px 0; border-top: 1px solid #32455c; }
+.side-user-mark { display: grid; place-items: center; width: 31px; height: 31px; flex: 0 0 31px; background: #304765; border-radius: 7px; font-size: 13px; }
+.side-footer strong, .side-footer small { display: block; font-size: 12px; overflow-wrap: anywhere; }
+.side-footer small { color: #a6b5c8; font-size: 11px; }
+.console-main { display: grid; gap: 16px; min-width: 0; }
+.console-group { gap: 15px; }
+.group-head { border-bottom: 0; padding-bottom: 0; gap: 4px; }
+.group-head h2 { font-size: 23px; font-weight: 650; letter-spacing: -.02em; }
+.group-head p { font-size: 13px; }
+.group-grid--ops { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+@media (min-width: 1050px) {
+  .console-top { margin-left: 216px; }
+  main.desktop { margin-left: 216px; }
+  .console-side { position: fixed; z-index: 60; inset: 0 auto 0 0; width: 216px; overflow-y: auto; }
+}
+@media (max-width: 1049px) {
+  .console-side { position: static; margin-bottom: 16px; padding: 11px 12px; gap: 10px; border-radius: 9px; }
+  .side-head { padding: 0 4px; }
+  .side-footer, .side-label { display: none; }
+  .side-nav { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 4px; align-items: center; }
+  .side-group { display: flex; flex: 0 0 auto; margin: 0; padding: 0; border: 0; }
+  .side-subnav { display: flex; }
+  .side-nav button { min-height: 36px; }
+  .side-nav button::before { display: none; }
+}
+@media (max-width: 600px) {
+  main.desktop { padding: 12px; }
+  .console-top .top-inner { padding: 8px 12px; min-height: 56px; gap: 5px 10px; }
+  .console-top .top-nav { margin-left: auto; }
+  .console-top .role-switch-top { max-width: 122px; font-size: 12px; }
+  .console-context .demo-banner { margin-left: 0; }
+  .context-divider, .context-label { display: none; }
+  .group-head h2 { font-size: 20px; }
+}
+
+/* Role-specific management cards use available content width, not the browser viewport alone. */
+@media (min-width: 1320px) {
+  .group-grid--ops { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  main:not(.desktop) { width: calc(100% - 24px); margin: 12px auto 28px; }
+  .top:not(.console-top) .top-inner { width: calc(100% - 24px); gap: 8px; min-height: 60px; padding: 8px 0; }
+  .top:not(.console-top) .brand { gap: 8px; }
+  .top:not(.console-top) .brand-mark { width: 31px; height: 31px; }
+  .top:not(.console-top) .brand strong { font-size: 14px; }
+  .top:not(.console-top) .brand small { font-size: 11px; }
+  .top:not(.console-top) .top-nav { gap: 6px; flex-wrap: nowrap; }
+  .top:not(.console-top) .role-switch-top { max-width: 120px; }
+  .top:not(.console-top) .nav-logout { padding: 4px 8px; }
+}
+
 </style>

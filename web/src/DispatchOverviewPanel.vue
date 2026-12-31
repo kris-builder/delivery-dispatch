@@ -149,101 +149,114 @@ onUnmounted(() => {
 
 <template>
   <section class="panel dispatch-overview" aria-label="调度概览">
-    <header class="overview-header">
-      <h1>调度概览</h1>
+    <header class="overview-heading">
+      <div>
+        <h1>调度概览</h1>
+        <p class="muted" v-if="overview">业务日 {{ overview.businessDate }} · 北京时间</p>
+      </div>
       <div class="header-tools">
-        <label class="sync-toggle">
-          <input v-model="autoSync" type="checkbox">
-          每 10 秒自动同步
-        </label>
+        <form class="waybill-search" @submit.prevent="openDetail(waybill)">
+          <input v-model="waybill" type="search" aria-label="完整运单号" maxlength="64" placeholder="输入完整运单号" required />
+          <button type="submit">查件</button>
+        </form>
         <button type="button" :disabled="loading" @click="refreshOverview">刷新</button>
       </div>
     </header>
-    <form class="waybill-search" @submit.prevent="openDetail(waybill)">
-      <input v-model="waybill" type="search" aria-label="完整运单号" maxlength="64" placeholder="输入完整运单号" required />
-      <button type="submit">查件</button>
-    </form>
-    <p v-if="loading" role="status">正在读取概览…</p>
-    <p v-if="error" class="error" role="alert">刷新概览失败。{{ error }}</p>
-    <template v-if="overview">
-      <p class="muted" aria-live="polite">
-        最近成功读取于 <time :datetime="overview.asOf">{{ stationTime.format(overview.asOf) }}</time>（北京时间）
+    <div class="overview-meta">
+      <p v-if="overview" class="muted" aria-live="polite">
+        最近成功读取于 <time :datetime="overview.asOf">{{ stationTime.format(overview.asOf) }}</time>
       </p>
-      <h2>待安排</h2>
-      <div class="overview-metrics action-metrics">
+      <p v-else-if="loading" role="status">正在读取概览…</p>
+      <label class="sync-toggle"><input v-model="autoSync" type="checkbox"> 每 10 秒自动同步</label>
+    </div>
+    <p v-if="error" class="error overview-error" role="alert">刷新概览失败。{{ error }}</p>
+    <template v-if="overview">
+      <header class="metrics-caption">
+        <div><h2>今日工作</h2><small>待安排 · 今日发生量</small></div>
+        <span class="muted">点击数字查看运单</span>
+      </header>
+      <div class="key-metrics" aria-label="待安排与今日发生量">
         <button :class="{ attention: overview.pendingAreaCount > 0 }" type="button" @click="emit('open-parcels', { status: 'PENDING_AREA', scopeLabel: '待补分' })">
           待补分 <strong>{{ overview.pendingAreaCount }}</strong>
+          <small>需确认片区</small>
         </button>
         <button :class="{ attention: overview.unassignedCount > 0 }" type="button" @click="emit('open-parcels', { status: 'UNASSIGNED', scopeLabel: '待分配' })">
           待分配 <strong>{{ overview.unassignedCount }}</strong>
+          <small>需安排负责人</small>
         </button>
         <button :class="{ attention: overview.onLeaveUncollectedCount > 0 }" type="button" @click="emit('open-parcels', { onLeaveUncollected: true })">
           请假未领 <strong>{{ overview.onLeaveUncollectedCount }}</strong>
+          <small>需核对改派</small>
         </button>
-      </div>
-      <h2>今日发生量 <small>{{ overview.businessDate }}</small></h2>
-      <div class="overview-metrics">
         <button v-for="metric in overview.today" :key="metric.filter.activity" type="button"
+          :class="{ completed: metric.filter.activity === 'DELIVERED' }"
           @click="emit('open-parcels', metric.filter)">
           {{ activityLabel(metric.filter.activity) }}
           <strong>{{ metric.count }}</strong>
+          <small>今日已登记</small>
         </button>
       </div>
-      <details class="secondary-metrics">
-        <summary>查看各状态数量</summary>
-        <div class="overview-metrics">
-          <button v-for="metric in overview.current" :key="metric.filter.displayState" type="button"
-            @click="emit('open-parcels', metric.filter)">
-            {{ displayMeta(metric.filter.displayState).label }}
-            <strong>{{ metric.count }}</strong>
-          </button>
-        </div>
-      </details>
     </template>
 
     <div class="overview-layout" :class="{ 'with-detail': overview && selectedWaybill }">
-      <div v-if="overview" class="queue">
-        <header class="overview-header">
-          <h2>异常待办 <span v-if="overview.workQueue.length" class="badge badge--orange">{{ overview.workQueue.length }} 条近期记录</span></h2>
-          <button type="button" class="inline-jump" @click="emit('open-view', 'problems')">处理问题件 →</button>
-        </header>
-        <p v-if="!overview.workQueue.length" class="muted">暂无返站或隔离待办。</p>
-        <div v-else class="queue-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">运单号</th>
-                <th scope="col">当前保管方</th>
-                <th scope="col">最近动作</th>
-                <th scope="col">距最近动作</th>
-                <th scope="col">下一步</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="item in overview.workQueue" :key="item.waybillNo">
-                <td><button type="button" class="waybill-button" @click="openDetail(item.waybillNo)">{{ item.waybillNo }}</button></td>
-                <td>{{ holderLabel(item.holder) }}</td>
-                <td>{{ eventTitle(item.lastEventType) }}</td>
-                <td>{{ elapsedLabel(item.lastEventAt, overview.asOf) }}</td>
-                <td>
-                  <span>{{ nextAction[item.displayState] }}</span>
-                  <button
-                    v-if="item.displayState === 'QUARANTINED'"
-                    type="button"
-                    class="inline-jump"
-                    @click="emit('open-view', 'inbound')"
-                  >去入站核对 →</button>
-                  <button
-                    v-else
-                    type="button"
-                    class="inline-jump"
-                    @click="emit('open-view', 'problems')"
-                  >去问题件处理 →</button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+      <div v-if="overview" class="overview-operational">
+        <section class="operations-card queue" aria-label="异常待办">
+          <header class="card-heading">
+            <div><h2>异常待办</h2><small>近期返站及隔离记录</small></div>
+            <button type="button" class="text-action" @click="emit('open-view', 'problems')">处理问题件 →</button>
+          </header>
+          <div v-if="!overview.workQueue.length" class="quiet-state">
+            <span class="quiet-mark" aria-hidden="true">✓</span>
+            <div><strong>暂无返站或隔离待办。</strong><p>其他问题件仍可进入问题件页面核对。</p></div>
+          </div>
+          <ul v-else class="exception-list">
+            <li v-for="item in overview.workQueue" :key="item.waybillNo" class="exception-item">
+              <div class="exception-main">
+                <span class="badge badge--orange">{{ displayMeta(item.displayState).label }}</span>
+                <button type="button" class="waybill-button" @click="openDetail(item.waybillNo)">{{ item.waybillNo }}</button>
+                <p>{{ eventTitle(item.lastEventType) }} · {{ elapsedLabel(item.lastEventAt, overview.asOf) }}</p>
+                <small>保管方：{{ holderLabel(item.holder) }}</small>
+              </div>
+              <div class="exception-action">
+                <small>{{ nextAction[item.displayState] }}</small>
+                <button v-if="item.displayState === 'QUARANTINED'" type="button" class="inline-jump"
+                  @click="emit('open-view', 'inbound')">去入站核对 →</button>
+                <button v-else type="button" class="inline-jump"
+                  @click="emit('open-view', 'problems')">去问题件处理 →</button>
+              </div>
+            </li>
+          </ul>
+        </section>
+        <section class="operations-card load-card" aria-label="配送安排">
+          <header class="card-heading">
+            <div><h2>配送安排</h2><small>配送员在岗与当前任务</small></div>
+          </header>
+          <div class="queue-scroll">
+            <table>
+              <thead><tr>
+                <th scope="col">配送员</th>
+                <th v-for="col in loadColumns" :key="col.key" scope="col">{{ col.label }}</th>
+              </tr></thead>
+              <tbody>
+                <tr v-for="worker in overview.workers" :key="worker.workerId">
+                  <th scope="row" class="worker-identity">
+                    <div><span class="worker-name">{{ worker.name }}</span>
+                      <span class="duty-status" :class="{ leave: worker.onLeave }">{{ worker.onLeave ? '请假' : '在岗' }}</span>
+                    </div>
+                    <small>{{ worker.areas || '—' }}</small>
+                  </th>
+                  <td v-for="col in loadColumns" :key="col.key">
+                    <button type="button" class="load-number" :class="{ 'blocked-number': col.key === 'blocked' && worker[col.key] > 0 }" :aria-label="worker.name + col.label + worker[col.key] + '票'"
+                      @click="emit('open-parcels', { workerId: worker.workerId, workload: col.workload, scopeLabel: worker.name + ' · ' + col.label })">
+                      {{ worker[col.key] }}
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="overview.workers && !overview.workers.length" class="muted quiet-line">暂无可展示的配送员。</p>
+          </div>
+        </section>
       </div>
       <aside v-if="selectedWaybill" class="overview-detail" aria-label="运单详情" @keydown.esc="closeDetail">
         <header class="overview-header">
@@ -267,71 +280,114 @@ onUnmounted(() => {
         </template>
       </aside>
     </div>
-    <template v-if="overview">
-      <h2>配送安排</h2>
-      <div class="queue-scroll">
-        <table>
-          <thead><tr>
-            <th>配送员</th><th>片区</th><th>出勤</th>
-            <th v-for="col in loadColumns" :key="col.key">{{ col.label }}</th>
-          </tr></thead>
-          <tbody>
-            <tr v-for="worker in overview.workers" :key="worker.workerId">
-              <th scope="row">{{ worker.name }}</th><td>{{ worker.areas || '—' }}</td>
-              <td>{{ worker.onLeave ? '请假' : '在岗' }}</td>
-              <td v-for="col in loadColumns" :key="col.key">
-                <button type="button" class="waybill-button" :aria-label="worker.name + col.label + worker[col.key] + '票'"
-                  @click="emit('open-parcels', { workerId: worker.workerId, workload: col.workload, scopeLabel: worker.name + ' · ' + col.label })">
-                  {{ worker[col.key] }}
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+    <details v-if="overview" class="secondary-metrics">
+      <summary>查看各状态数量</summary>
+      <div class="overview-metrics">
+        <button v-for="metric in overview.current" :key="metric.filter.displayState" type="button"
+          @click="emit('open-parcels', metric.filter)">
+          {{ displayMeta(metric.filter.displayState).label }}
+          <strong>{{ metric.count }}</strong>
+        </button>
       </div>
-    </template>
+    </details>
   </section>
 </template>
 
 <style scoped>
-.dispatch-overview { display: grid; gap: 10px; }
+.dispatch-overview { display: grid; gap: 14px; min-width: 0; padding: 0; background: transparent; border: 0; box-shadow: none; }
 .dispatch-overview :is(h1, h2, h3, p) { margin: 0; }
-.dispatch-overview h2 { font-size: 1.05rem; }
-.dispatch-overview small { color: var(--c-muted); font-weight: 400; }
-.overview-header, .waybill-search { display: flex; align-items: center; gap: 10px; }
-.overview-header { justify-content: space-between; }
-.header-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.sync-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--c-muted); cursor: pointer; }
-.inline-jump { margin-left: 8px; font-size: 12px; padding: 2px 8px; }
-.waybill-search input { width: min(100%, 22rem); flex: 0 1 22rem; }
+.dispatch-overview h1 { font-size: 25px; font-weight: 700; letter-spacing: -.02em; }
+.dispatch-overview h2 { font-size: 16px; }
+.dispatch-overview small { display: block; color: var(--c-muted); font-weight: 400; font-size: 12px; }
+.overview-heading, .overview-header, .waybill-search, .overview-meta, .metrics-caption, .card-heading { display: flex; align-items: center; gap: 12px; }
+.overview-heading, .overview-header, .overview-meta, .metrics-caption, .card-heading { justify-content: space-between; }
+.overview-heading { margin-bottom: 0; flex-wrap: wrap; }
+.overview-heading .muted { margin-top: 3px; }
+.overview-meta { font-size: 12px; color: var(--c-muted); min-height: 20px; justify-content: flex-end; margin-top: -5px; }
+.overview-meta p { margin-right: auto; }
+.header-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.waybill-search { gap: 5px; }
+.waybill-search input { width: min(22vw, 245px); min-width: 160px; min-height: 36px; }
+.overview-heading button, .overview-detail button { min-height: 36px; }
+.sync-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--c-muted); cursor: pointer; white-space: nowrap; }
 .sync-toggle input { margin: 0; }
-.secondary-metrics summary { cursor: pointer; font-size: 13px; color: var(--c-muted); padding: 4px 0; }
-.secondary-metrics .overview-metrics { margin-top: 8px; }
-.action-metrics button.attention { border-color: var(--c-orange-line); background: var(--c-orange-soft); color: var(--c-orange); }
-.overview-metrics { display: flex; flex-wrap: wrap; gap: 8px; }
-.overview-metrics button {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  min-width: 8rem; min-height: 36px; padding: 6px 10px; text-align: left;
+.overview-error { background: var(--c-red-soft); border: 1px solid var(--c-red-line); border-radius: 8px; padding: 9px 12px; }
+.metrics-caption { margin-top: 4px; }
+.metrics-caption div { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.metrics-caption .muted { font-size: 12px; }
+.key-metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.key-metrics button {
+  position: relative; min-width: 0; min-height: 113px; display: flex; flex-direction: column; align-items: flex-start;
+  gap: 4px; padding: 13px 15px; text-align: left; background: var(--c-surface); border: 1px solid var(--c-border); border-radius: 10px;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%); font-size: 13px; color: var(--c-muted);
 }
-.overview-metrics strong { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
-.overview-layout { display: grid; gap: 16px; align-items: start; }
-.overview-layout.with-detail { grid-template-columns: minmax(0, 1fr) minmax(16rem, 20rem); }
-.queue, .overview-detail { min-width: 0; display: grid; gap: 8px; }
+.key-metrics button::after { content: '↗'; position: absolute; top: 12px; right: 12px; font-size: 15px; color: #94a3b8; }
+.key-metrics strong { font-size: 31px; font-weight: 700; color: var(--c-text); line-height: 1.15; font-variant-numeric: tabular-nums; letter-spacing: -.035em; }
+.key-metrics button.attention { border-color: var(--c-orange-line); background: #fffdfa; color: var(--c-orange); }
+.key-metrics button.attention strong { color: var(--c-orange); }
+.key-metrics button.completed strong { color: var(--c-green-strong); }
+.key-metrics button:hover { border-color: var(--c-blue-line); background: var(--c-blue-soft); }
+.key-metrics button small { margin-top: 2px; }
+.overview-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+.overview-operational { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.overview-layout.with-detail { grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); }
+.overview-layout.with-detail .overview-operational { grid-template-columns: 1fr; }
+.operations-card, .overview-detail, .secondary-metrics { border: 1px solid var(--c-border); border-radius: 10px; background: var(--c-surface); padding: 16px; min-width: 0; display: grid; gap: 13px; }
+.card-heading { align-items: flex-start; min-width: 0; }
+.card-heading h2 { margin-bottom: 3px; }
+.text-action, .inline-jump { min-height: 30px; padding: 4px 8px; color: var(--c-brand-strong); font-size: 12px; border-color: var(--c-blue-line); white-space: nowrap; }
+.quiet-state { display: flex; align-items: center; gap: 12px; background: var(--c-surface-2); border: 1px solid var(--c-border); border-radius: 8px; padding: 18px 12px; }
+.quiet-state strong { font-size: 14px; }
+.quiet-state p { font-size: 12px; color: var(--c-muted); margin-top: 3px; }
+.quiet-mark { display: grid; place-items: center; flex: 0 0 30px; height: 30px; border-radius: 50%; color: var(--c-green-strong); background: var(--c-green-soft); font-weight: 700; }
+.exception-list { display: grid; list-style: none; padding: 0; margin: 0; }
+.exception-item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, auto); gap: 12px; align-items: center; border-top: 1px solid var(--c-border); padding: 11px 0; }
+.exception-main { min-width: 0; }
+.exception-main .badge { margin-right: 5px; }
+.exception-main p { margin-top: 5px; font-size: 13px; color: var(--c-muted); }
+.exception-action { display: grid; justify-items: end; text-align: right; gap: 5px; max-width: 155px; }
+.waybill-button { font-family: var(--font-mono); min-height: 28px; padding: 2px 4px; border: 0; color: var(--c-brand-strong); max-width: 100%; overflow-wrap: anywhere; }
 .queue-scroll { overflow-x: auto; }
-.queue-scroll table { width: 100%; border-collapse: collapse; }
-.queue-scroll :is(th, td) { padding: 8px; border-bottom: 1px solid var(--c-hair); text-align: left; }
-.waybill-button { font-variant-numeric: tabular-nums; min-height: 28px; padding: 3px 8px; }
-.overview-detail {
-  padding: 12px;
-  max-height: 34rem;
-  overflow-y: auto;
-  border: 1px solid var(--c-hair);
-  border-radius: var(--radius-sm);
-  background: var(--c-surface);
-}
+.queue-scroll table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.queue-scroll :is(th, td) { padding: 9px 5px; border-bottom: 1px solid var(--c-border); text-align: center; }
+.queue-scroll thead th { background: var(--c-surface-2); font-family: inherit; letter-spacing: 0; font-weight: 600; border-bottom: 1px solid var(--c-border); }
+.queue-scroll th:first-child { text-align: left; }
+.worker-identity { min-width: 110px; }
+.worker-identity div { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.worker-name { font-size: 13px; font-weight: 650; color: var(--c-text); }
+.worker-identity small { margin-top: 2px; }
+.duty-status { display: inline-block; font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 999px; color: var(--c-green-strong); background: var(--c-green-soft); white-space: nowrap; }
+.duty-status.leave { color: var(--c-orange); background: var(--c-orange-soft); }
+.load-number { color: var(--c-brand-strong); font-weight: 650; font-variant-numeric: tabular-nums; min-width: 28px; min-height: 29px; border-color: transparent; background: var(--c-surface-2); padding: 3px 6px; }
+.load-number.blocked-number { color: var(--c-red-strong); background: var(--c-red-soft); }
+.quiet-line { padding-top: 10px; }
+.overview-detail { max-height: 42rem; overflow-y: auto; }
 .overview-detail time { display: block; }
+.secondary-metrics { gap: 8px; padding: 12px 16px; }
+.secondary-metrics summary { font-size: 13px; color: var(--c-muted); }
+.overview-metrics { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.overview-metrics button { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 4px 8px; font-size: 12px; }
+.overview-metrics strong { font-variant-numeric: tabular-nums; font-size: 16px; }
+@media (max-width: 1250px) {
+  .overview-operational { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 920px) {
   .overview-layout.with-detail { grid-template-columns: 1fr; }
   .overview-detail { grid-row: 1; }
+  .key-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .dispatch-overview { gap: 10px; }
+  .overview-heading h1 { font-size: 21px; }
+  .header-tools { width: 100%; }
+  .waybill-search { flex: 1; min-width: 0; }
+  .waybill-search input { flex: 1; width: 100%; min-width: 0; }
+  .key-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .key-metrics button { min-height: 100px; padding: 12px; }
+  .key-metrics strong { font-size: 28px; }
+  .overview-meta { flex-wrap: wrap; justify-content: space-between; gap: 4px; margin-top: 0; }
+  .operations-card { padding: 13px; }
+  .exception-item { grid-template-columns: 1fr; gap: 6px; }
+  .exception-action { max-width: none; display: flex; justify-content: space-between; text-align: left; align-items: center; }
 }
 </style>
