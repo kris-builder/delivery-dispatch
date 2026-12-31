@@ -20,7 +20,7 @@ class RecipientMigrationTests {
     @Autowired JdbcClient jdbc;
 
     @Test
-    @Sql({"/demo/identity-demo.sql", "/identity-legacy-account-seed.sql", "/recipient-tracking-fixtures.sql"})
+    @Sql({"/demo/identity-demo.sql", "/identity-legacy-worker-seed.sql", "/identity-legacy-account-seed.sql", "/recipient-tracking-fixtures.sql"})
     void upgradesExistingFulfillmentDataAndValidatesRecipientMigrations() {
         var flyway = Flyway.configure().dataSource(dataSource).target("22").load();
         flyway.migrate();

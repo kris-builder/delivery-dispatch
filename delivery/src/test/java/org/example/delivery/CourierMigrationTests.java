@@ -21,7 +21,7 @@ class CourierMigrationTests {
     @Autowired JdbcClient jdbc;
 
     @Test
-    @Sql({"/demo/identity-demo.sql", "/identity-legacy-account-seed.sql"})
+    @Sql({"/demo/identity-demo.sql", "/identity-legacy-worker-seed.sql", "/identity-legacy-account-seed.sql"})
     void upgradesThroughV19WithExistingParcelsResultsAndAuthorizations() {
         long unitId = jdbc.sql("SELECT id FROM org_unit WHERE code = 'JIANGAN-DEMO'").query(Long.class).single();
         long dispatcherId = jdbc.sql("SELECT id FROM employee_account WHERE login_name = 'dispatcher-zhou'")

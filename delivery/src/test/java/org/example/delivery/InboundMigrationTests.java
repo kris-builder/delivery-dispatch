@@ -21,7 +21,7 @@ class InboundMigrationTests {
     @Autowired JdbcClient jdbc;
 
     @Test
-    @Sql({"/demo/identity-demo.sql", "/identity-legacy-account-seed.sql", "/identity-legacy-area-owner-seed.sql"})
+    @Sql({"/demo/identity-demo.sql", "/identity-legacy-worker-seed.sql", "/identity-legacy-account-seed.sql", "/identity-legacy-area-owner-seed.sql"})
     void preservesExpectedAndReceivedParcelsWhenUpgradingLegacyTimestamps() {
         long operatorId = jdbc.sql("SELECT id FROM employee_account WHERE login_name = 'operator-xu'").query(Long.class).single();
         long areaId = jdbc.sql("""
