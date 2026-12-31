@@ -24,3 +24,7 @@
 ## 恢复 / 风险
 
 MySQL DDL 自动提交，必须停写、停 relay，先验证 pre-V51 备份可恢复；部分失败不能使用 Flyway repair 后盲重试，恢复原备份，对照旧表/事件/回执/金额，排查后重新执行。此工作未使用任何真实数据库或数据，未推送、未合 main，未改变 V1–50。
+
+## Executed verification (2026-12-31)
+
+Real isolated MySQL 8.4: 67 distinct tests passed, including 7 V51 fresh/legacy/guard tests and 60 additional HTTP/integration tests. Initial CourierCoreLoop assertion used TASK_RECORDED for an explicitly synthetic preloaded task; test-only fix 5a63e96 corrected source expectations and all 6 cases passed on rerun. CoreConcurrency used one temporary Redis alongside MySQL; it stopped during its own test lifecycle, and only this test session's containers were stopped. No user database migration, remote push or full CI performed.
