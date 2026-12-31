@@ -1,4 +1,4 @@
-# Loaded by demo.ps1 after validating the isolated Compose project, database and Web port.
+﻿# Loaded by demo.ps1 after validating the isolated Compose project, database and Web port.
 if ($MyInvocation.InvocationName -ne '.') {
     throw '请运行 scripts/demo.ps1，先校验演示项目和数据库，再装载合成场景。'
 }
