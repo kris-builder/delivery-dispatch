@@ -1,18 +1,18 @@
 # 数据库设计
 
-本页与现行 Flyway 迁移（`V1`–`V49`，**共 30 张现行业务及工程表（不含 Flyway 历史与可选归档）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
+本页与现行 Flyway 迁移（`V1`–`V50`，**共 29 张现行业务及工程表（不含 Flyway 历史与可选归档）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
 
 ## 快速定位目录
 
 - 字段约定：L17–L27
-- ER 图：L28–L60
-- 表结构：L61–L117
-- 网点、运力、账号：L63–L73
-- 包裹、入站和作业计件：L74–L86
-- 授权、交接与幂等：L87–L95
-- 分拨、投递与凭证：L96–L106
-- 异常、消息、通知与结算：L107–L117
-- 落库与验收要点：L118–L165
+- ER 图：L28–L59
+- 表结构：L60–L115
+- 网点、运力、账号：L62–L72
+- 包裹、入站和作业计件：L73–L84
+- 授权、交接与幂等：L85–L93
+- 分拨、投递与凭证：L94–L104
+- 异常、消息、通知与结算：L105–L115
+- 落库与验收要点：L116–L169
 
 ## 字段约定
 
@@ -41,7 +41,6 @@ erDiagram
     INBOUND_BATCH ||--o{ INBOUND_RECEIPT : "实收"
     INBOUND_BATCH ||--o{ INBOUND_QUARANTINE : "入站隔离"
     INBOUND_QUARANTINE ||--o| INBOUND_QUARANTINE_REVIEW : "复核"
-    INBOUND_RECEIPT ||--o| SORT_CREDIT : "分拣计件"
     PARCEL ||--o{ PARCEL_EVENT : "履约事件"
     PARCEL_EVENT ||--o| CUSTODY_HANDOVER : "实物交接"
     PARCEL ||--o| PARCEL_AUTHORIZATION : "仅驿站分拨授权"
@@ -77,11 +76,10 @@ erDiagram
 | --- | --- | --- |
 | `parcel` · fulfillment | `id`, `network_id`, `waybill_no`, `brand_code?`, `recipient_name?`, `recipient_phone?`, `street?`, `community?`, `address?`, `address_area_id?`, `address_area_name?`, `pending_area_reason?`, `preference_home_only`, `stage`, `holder_kind?`, `holder_unit_id?`, `holder_employee_id?`, `holder_station_id?`, `assigned_employee_id?`, `assigned_event_id?`, `pickup_event_id?`, `version`, `created_at`, `updated_at` | `UQ(network_id, waybill_no)`；V37 删除时间窗/放门口/联系偏好三列，仅保留 `preference_home_only`；V40 新增直记负责人与本次指派/领取事件列（签收/回库清空 `pickup_event_id`）；`brand_code` 只标识来源，V44 安全移除旧三段码列；旧请求指纹仍可核验。 |
 | `inbound_batch` · fulfillment | `id`, `network_id`, `source_system`, `source_batch_no`, `source_fingerprint`, `imported_by`, `imported_at` | `UQ(network_id, source_system, source_batch_no)`。 |
-| `inbound_expected` · fulfillment | `batch_id`, `parcel_id`, `recipient_name?`, `recipient_phone?`, `street?`, `community?`, `address?`, `imported_at` | `PK(batch_id, parcel_id)`；预报不代表实收。 |
-| `inbound_receipt` · fulfillment | `id`, `batch_id`, `parcel_id`, `scan_event_id`, `received_by`, `received_at`, `matched_area_id?`, `void_event_id?`, `voided_at?`, `active_parcel_id?` | 生成列 `active_parcel_id` 唯一约束未作废实收。 |
+| `inbound_expected` · fulfillment | `batch_id`, `network_id`, `parcel_id`, `recipient_name?`, `recipient_phone?`, `street?`, `community?`, `address?`, `imported_at` | `PK(batch_id, parcel_id)`；预报不代表实收。 |
+| `inbound_receipt` · fulfillment | `id`, `batch_id`, `network_id`, `parcel_id`, `scan_event_id`, `received_by_employee_id`, `received_at`, `matched_area_id?`, `void_event_id?`, `voided_at?`, `active_parcel_id?`, `credited_employee_id?`, `credit_event_id?`, `credited_at?`, `credit_void_event_id?` | 生成列 `active_parcel_id` 唯一约束未作废实收；计件仅首次有效分拣写入，实收作废同步扣回。实收人与计件归属可不同。 |
 | `inbound_quarantine` · fulfillment | `id`, `batch_id`, `parcel_id?`, `receipt_id?`, `waybill_no?`, `temporary_no?`, `kind`, `status`, `note`, `evidence_ref?`, `reported_by`, `reported_at`, `operation_receipt_id`, `active_parcel_id?` | `UQ(active_parcel_id)`、`UQ(temporary_no)`、`UQ(operation_receipt_id)`。 |
 | `inbound_quarantine_review` · fulfillment | `quarantine_id`, `operation_receipt_id`, `status`, `parcel_id?`, `receipt_id?`, `target_batch_id?`, `waybill_no?`, `evidence`, `verified_at`, `reviewed_at`, `reviewed_by` | `PK(quarantine_id)`、`UQ(operation_receipt_id)`。 |
-| `sort_credit` · fulfillment | `receipt_id`, `unit_id`, `employee_id`, `source_event_id`, `credited_at`, `void_event_id?` | `PK(receipt_id)`；实收命中或首次补分计件，作废同步扣回。 |
 | `delivery_agreement` · fulfillment | `id`, `parcel_id`, `version`, `method`, `target_area_id?`, `pickup_station_id?`, `home_address?`, `confirmation_source`, `confirmed_by?`, `confirmed_at`, `consent_reference?`, `superseded_at?`, `active_parcel_id?` | `UQ(parcel_id, version)`、`UQ(active_parcel_id)`。  首次有效实收从实际批次的详细地址生成 `NETWORK_DEFAULT` 工作任务，非收件人同意；保持既有约定及历史，缺地址不创建。 |
 
 ### 授权、交接与幂等
@@ -162,3 +160,9 @@ SELECT EXISTS (SELECT 1 FROM recipient_login_challenge) AS has_login_challenges,
 - V48 仅增量建立 employee 与明确旧 alias 映射，不能单独部署；V49 停写+预检，旧账号 ID 原值作为统一主体 ID，仅按显式绑定关联旧 worker，未关联档案按高水位分配新主体。所有身份值、原哈希、登录/就业状态、角色、历史ID、27外部引用及金额逐字段核验后才退旧两表；WEBHOOK actor 独立网点命名空间不改。
 - 结构化外键统一 employee.id；v1 API/session/事件和历史幂等回执中的 workerId 等仍为明确 legacy_worker_id 别名，外部别名只按本网点显式解析，禁止数字 fallback。旧 JSON 与 request hash 不重写，历史实际责任与费用受益人不会因 ID 碰撞而改归属。
 - V49 新空库 30 张活动表已通过真实 MySQL 8.4 迁移测试；停写+可验证完整备份才可规划现有库切换，严禁手工清空历史或盲目修迁移记录。用户本机业务数据库未迁移。
+
+### V50 实收与分拣计件合并
+
+- 停写并验证 V49 备份；迁移先检查来源表、外键和部分执行结构，再核对批次/运单/网点、实收与作废事件、计件来源、员工及归属；保留归属人与扫码人不同的合法记录，不推测或补造历史。
+- 完整复制计件归属、来源事件、时间及扣回指针后再退出旧 `sort_credit`，增加同网点约束；现行首次计件、错录作废及重放与原权责一致。MySQL DDL 非事务性，若出错需停止写入并恢复已验证备份，不盲目继续迁移。
+- 隔离 MySQL 8.4 新库为 29 张活动表；V50 迁移测试 13/13 及入站/配送相关集成测试 42/42 通过。真实业务数据库、main 与远程 CI 未改变。

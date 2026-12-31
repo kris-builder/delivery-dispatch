@@ -1,6 +1,6 @@
 # 模块设计
 
-本页对齐当前 Java 源码包（`delivery/src/main/java/org/example/delivery/*`）与现行 `V1`–`V49` 数据模型。业务范围见[项目手册](PROJECT.md)，事务/锁与取舍见[架构设计](ARCHITECTURE.md)，表结构见[数据库设计](DATABASE.md)，接口契约见[工程规范](ENGINEERING.md)，阶段进度见[路线图](ROADMAP.md#当前阶段与开工入口)。
+本页对齐当前 Java 源码包（`delivery/src/main/java/org/example/delivery/*`）与现行 `V1`–`V50` 数据模型。业务范围见[项目手册](PROJECT.md)，事务/锁与取舍见[架构设计](ARCHITECTURE.md)，表结构见[数据库设计](DATABASE.md)，接口契约见[工程规范](ENGINEERING.md)，阶段进度见[路线图](ROADMAP.md#当前阶段与开工入口)。
 
 ## 业务实体和归属
 

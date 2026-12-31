@@ -20,3 +20,8 @@ Runtime updates the receipt credit once while holding the existing parcel lock, 
 Migration regression fixtures cover fresh 29-business-table schema, V49→50 synthetic automatic/manual/release credit and disabled historic beneficiary, credited void and rescan, uncredited receipt and uncredited void, byte-preserving event/result and hash, and fail-closed corrupt history. Five partial-schema fixtures exercise an interrupted initial index, expected or receipt expansion, scanner FK removal, and source table removal without executing further DDL. Existing inbound HTTP tests retain competing scans/manual assignment, overnight boundary, release attribution, rejected cross-network access, failed partial commit and replay scenarios. Updated browser SQL fixtures check the merged table.
 
 Verification at author handoff: static source review, git diff --check, Node syntax checks for both changed E2E scripts passed. Java compilation and true MySQL migration/HTTP execution are pending root-coordinated isolated verification; no local DB, Docker, user records, remote push, or main checkout touched.
+
+## Verification (2026-12-31)
+
+Isolated MySQL 8.4: 55/55 passed (V50 migration 13, InboundBatch 10, InboundReceipt 24, InboundMigration 1, CourierCoreLoop 6, DispatchOverview 1). One test database container and its cleanup helper were used then stopped; pre-existing Docker services were left intact. Fresh schema: 29 active tables. No production migration, remote push or full CI performed.
+Additional offline verification: 44/44 backend tests, 66/66 frontend tests, TypeScript/Vite build, document TOC and git diff checks passed.
