@@ -103,7 +103,7 @@ class ParcelTraceHttpTests {
             var action = caseRecord.path("actions").get(0);
             assertEquals("WEBHOOK_RECEIVED", action.path("actionType").asText());
             assertEquals(3, action.size());
-            assertTime(action, "actedAt", "SELECT acted_at FROM exception_action WHERE id=:id", action.path("id").asText());
+            assertTime(action, "actedAt", "SELECT acted_at FROM issue_action WHERE id=:id", action.path("id").asText());
             assertFalse(response.body().contains(PRIVATE_ADDRESS));
             for (String key : List.of("details", "reason", "recipientName", "recipientPhone", "pickupCode",
                     "requestHash", "newAddress", "evidence")) {

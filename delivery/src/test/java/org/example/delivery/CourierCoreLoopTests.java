@@ -345,7 +345,7 @@ class CourierCoreLoopTests {
     }
 
     private int openProblems(long parcelId) {
-        return jdbc.sql("SELECT COUNT(*) FROM parcel_exception WHERE parcel_id = :id "
+        return jdbc.sql("SELECT COUNT(*) FROM issue_case WHERE reported_parcel_id = :id "
                 + "AND kind = 'DELIVERY_PROBLEM' AND status = 'OPEN'").param("id", parcelId)
                 .query(Integer.class).single();
     }

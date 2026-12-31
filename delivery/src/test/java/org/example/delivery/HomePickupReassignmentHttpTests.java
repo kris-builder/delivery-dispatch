@@ -114,9 +114,9 @@ class HomePickupReassignmentHttpTests {
                     .param("wb", unassigned).query(Boolean.class).single());
             // Historic station home request is audit-only; it must not hide an otherwise unassigned parcel.
             jdbc.sql("""
-                    INSERT INTO parcel_exception (network_id,parcel_id,kind,discovered_phase,discovered_unit_id,
+                    INSERT INTO issue_case (network_id,category,reported_parcel_id,linked_parcel_id,kind,discovered_phase,discovered_unit_id,
                         handling_unit_id,status,discovered_at)
-                    SELECT network_id,id,'HOME_DELIVERY_REQUESTED','STATION_PICKUP',network_id,network_id,'OPEN',NOW(6)
+                    SELECT network_id,'LEGACY',id,id,'HOME_DELIVERY_REQUESTED','STATION_PICKUP',network_id,network_id,'OPEN',NOW(6)
                     FROM parcel WHERE waybill_no=:waybill
                     """).param("waybill", unassigned).update();
             String unassignedPath = "/staff/parcels?status=UNASSIGNED";
@@ -128,9 +128,9 @@ class HomePickupReassignmentHttpTests {
 
             // A real OPEN upstream intercept must still block eligibility despite the coexisting legacy request.
             jdbc.sql("""
-                    INSERT INTO parcel_exception (network_id,parcel_id,kind,discovered_phase,discovered_unit_id,
+                    INSERT INTO issue_case (network_id,category,reported_parcel_id,linked_parcel_id,kind,discovered_phase,discovered_unit_id,
                         handling_unit_id,status,discovered_at)
-                    SELECT network_id,id,'INTERCEPT_REFUND','IN_STATION',network_id,network_id,'OPEN',NOW(6)
+                    SELECT network_id,'INTERCEPT',id,id,'INTERCEPT_REFUND','IN_STATION',network_id,network_id,'OPEN',NOW(6)
                     FROM parcel WHERE waybill_no=:waybill
                     """).param("waybill", unassigned).update();
             var withIntercept = expect(200, dispatcher.get(unassignedPath));
@@ -142,7 +142,7 @@ class HomePickupReassignmentHttpTests {
 
             // Simulate resolution in this test fixture only; the real signed-intercept lifecycle is unchanged.
             assertEquals(1, jdbc.sql("""
-                    UPDATE parcel_exception x JOIN parcel p ON p.id=x.parcel_id
+                    UPDATE issue_case x JOIN parcel p ON p.id=x.reported_parcel_id
                     SET x.status='RESOLVED' WHERE p.waybill_no=:waybill AND x.kind='INTERCEPT_REFUND' AND x.status='OPEN'
                     """).param("waybill", unassigned).update());
             assertTrue(expect(200, dispatcher.get(unassignedPath)).path("items").valueStream()

@@ -273,9 +273,9 @@ class DispatchOverviewTests {
 
     private void addProblem(String parcel, String status, LocalDateTime when) {
         jdbc.sql("""
-                INSERT INTO parcel_exception (network_id, parcel_id, kind, discovered_phase, discovered_unit_id,
+                INSERT INTO issue_case (network_id,category,reported_parcel_id,linked_parcel_id,kind, discovered_phase, discovered_unit_id,
                                               handling_unit_id, status, discovered_at)
-                SELECT network_id, id, 'DELIVERY_PROBLEM', 'HOME_DELIVERY', network_id, network_id, :status, :when
+                SELECT network_id,'DELIVERY',id,id,'DELIVERY_PROBLEM', 'HOME_DELIVERY', network_id, network_id, :status, :when
                 FROM parcel WHERE id=:parcel
                 """).param("parcel", parcel).param("status", status).param("when", when).update();
     }

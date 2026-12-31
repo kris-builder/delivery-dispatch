@@ -40,7 +40,7 @@ class S6OutboxTests {
 
     @BeforeEach
     void fixtures() {
-        for (String table : List.of("exception_action", "parcel_exception",
+        for (String table : List.of("issue_action", "issue_case",
                 "mq_consume_dedup", "outbox_event", "parcel", "org_unit")) {
             jdbc.sql("DELETE FROM " + table).update();
         }
@@ -95,8 +95,8 @@ class S6OutboxTests {
                 assertEquals(Result.DONE, result.get(20, TimeUnit.SECONDS));
             }
         }
-        assertEquals(1, count("parcel_exception"));
-        assertEquals(1, count("exception_action"));
+        assertEquals(1, count("issue_case"));
+        assertEquals(1, count("issue_action"));
         assertEquals(1, count("mq_consume_dedup"));
         assertEquals("DONE", value("SELECT consume_status FROM mq_consume_dedup"));
     }
@@ -106,7 +106,7 @@ class S6OutboxTests {
         stage(1, "DELIVERED");
         append(1, "PARCEL_PICKED_UP", 0);
         relay.relayPending(BeijingTime.now());
-        assertEquals(0, count("parcel_exception"));
+        assertEquals(0, count("issue_case"));
         assertEquals("SENT", value("SELECT status FROM outbox_event"));
         assertEquals("DELIVERED", value("SELECT stage FROM parcel WHERE id = 1"));
         assertEquals("DONE", value("SELECT consume_status FROM mq_consume_dedup"));
@@ -125,9 +125,9 @@ class S6OutboxTests {
         var now = BeijingTime.now();
         assertEquals(0, relay.relayPending(now));
         assertEquals(3, relay.relayPending(now.plusHours(7)));
-        assertEquals(1, count("parcel_exception"));
+        assertEquals(1, count("issue_case"));
         assertEquals(2, relay.relayPending(now.plusHours(25)));
-        assertEquals(2, count("exception_action"));
+        assertEquals(2, count("issue_action"));
         assertEquals(5, jdbc.sql("SELECT COUNT(*) FROM mq_consume_dedup WHERE consume_status = 'DONE'")
                 .query(Integer.class).single());
         var employee = employee(1L, "NETWORK_OPERATOR");
@@ -140,7 +140,7 @@ class S6OutboxTests {
     void retriesThreeTimesAndReplaysOnlyForOwningDispatcher() {
         append(1, "RETENTION_CHECK_6H", 21600);
         jdbc.sql("""
-                ALTER TABLE exception_action ADD CONSTRAINT s6_retention_failure
+                ALTER TABLE issue_action ADD CONSTRAINT s6_retention_failure
                 CHECK (action_type <> 'RETENTION_ALERT')
                 """).update();
         try {
@@ -153,10 +153,10 @@ class S6OutboxTests {
             assertEquals(0, relay.relayPending(now.plusSeconds(4)));
             // Attempt 3 at +5s reaches DLQ threshold.
             assertEquals(1, relay.relayPending(now.plusSeconds(5)));
-            assertEquals(0, count("parcel_exception"));
-            assertEquals(0, count("exception_action"));
+            assertEquals(0, count("issue_case"));
+            assertEquals(0, count("issue_action"));
         } finally {
-            jdbc.sql("ALTER TABLE exception_action DROP CHECK s6_retention_failure").update();
+            jdbc.sql("ALTER TABLE issue_action DROP CHECK s6_retention_failure").update();
         }
         var dispatcher = employee(1L, "NETWORK_DISPATCHER");
         var letter = controller.deadLetters(dispatcher, 1, 20).items().getFirst();
@@ -166,8 +166,8 @@ class S6OutboxTests {
         assertThrows(ApiProblems.Failure.class, () -> controller.replay(employee(2L, "NETWORK_DISPATCHER"), id));
         assertEquals("DONE", controller.replay(dispatcher, id).status());
         assertThrows(ApiProblems.Failure.class, () -> controller.replay(dispatcher, id));
-        assertEquals(1, count("parcel_exception"));
-        assertEquals(1, count("exception_action"));
+        assertEquals(1, count("issue_case"));
+        assertEquals(1, count("issue_action"));
         assertEquals(0, controller.deadLetters(dispatcher, 1, 20).total());
         assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM mq_consume_dedup WHERE consume_status = 'DONE' AND completed_at IS NOT NULL

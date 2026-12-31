@@ -102,20 +102,34 @@ class StationPickupClosureHttpTests {
                         SELECT COUNT(*) FROM transfer_item i JOIN parcel p ON p.id=i.parcel_id
                         WHERE p.waybill_no='000WrongIn' AND i.returned_event_id IS NOT NULL
                         """));
+                assertEquals("1", value("""
+                        SELECT COUNT(*) FROM issue_case c JOIN parcel expected ON expected.id=c.reported_parcel_id
+                        JOIN issue_action a ON a.issue_id=c.id AND a.action_type='TRANSFER_RETURN_RECEIVED'
+                        JOIN parcel observed ON observed.id=a.resolved_parcel_id
+                        JOIN transfer_item i ON i.id=a.resolved_transfer_item_id AND i.parcel_id=observed.id
+                        WHERE c.category='TRANSFER' AND c.kind='WRONG' AND c.status='OPEN'
+                          AND expected.waybill_no='000Expected' AND observed.waybill_no='000WrongIn'
+                          AND c.linked_parcel_id=expected.id AND a.event_id=i.returned_event_id
+                        """));
                 expect(409, operator.post(staff + "/return-receipts", returned(4, wrong, "000Missing"),
                         operator.csrf(), "wrong-scan"));
                 var done = expect(200, operator.post(staff + "/return-receipts", returned(4, wrong, "000Unlisted"),
                         operator.csrf(), "receive-wrong"));
                 assertEquals("CLOSED", done.at("/batch/status").asText());
                 assertEquals("RETURNED", observed(done, "000Unlisted").path("returnStatus").asText());
+                assertEquals("1",value("""
+                        SELECT COUNT(*) FROM issue_action a JOIN issue_case c ON c.id=a.issue_id
+                        WHERE c.category='TRANSFER' AND c.observed_waybill_no='000Unlisted'
+                          AND a.action_type='TRANSFER_RETURN_RECEIVED' AND a.operation_receipt_id IS NOT NULL
+                          AND a.resolved_parcel_id IS NULL AND a.resolved_transfer_item_id IS NULL AND a.event_id IS NULL
+                        """));
                 assertEquals(received, expect(200, operator.post(staff + "/return-receipts", receive,
                         operator.csrf(), "receive")));
                 assertEquals("2", value("SELECT COUNT(*) FROM transfer_item WHERE returned_event_id IS NOT NULL"));
-                assertEquals("OPEN", value("SELECT status FROM parcel_exception WHERE id=" + missing.path("exceptionId").asText()));
+                assertEquals("OPEN", value("SELECT status FROM issue_case WHERE id=" + missing.path("exceptionId").asText()));
                 assertEquals("1", value("""
-                        SELECT COUNT(*) FROM parcel_exception x JOIN transfer_check c ON c.exception_id=x.id
-                        JOIN transfer_item i ON i.id=c.item_id
-                        WHERE c.difference_type='MISSING' AND x.last_handover_event_id=i.sent_event_id
+                        SELECT COUNT(*) FROM issue_case c JOIN transfer_item i ON i.id=c.transfer_item_id
+                        WHERE c.category='TRANSFER' AND c.kind='MISSING' AND c.last_handover_event_id=i.sent_event_id
                           AND i.returned_event_id IS NULL
                         """));
                 assertEquals("1", value("""
@@ -124,8 +138,8 @@ class StationPickupClosureHttpTests {
                             ('STATION_TRANSFER_SENT','TRANSFER_RETURN_RECEIVED')
                         """));
 
-                assertEquals("0", value("SELECT COUNT(*) FROM exception_action WHERE action_type LIKE 'TRANSFER_RETURN_%'"
-                        + " AND exception_id=" + missing.path("exceptionId").asText()));
+                assertEquals("0", value("SELECT COUNT(*) FROM issue_action WHERE action_type LIKE 'TRANSFER_RETURN_%'"
+                        + " AND issue_id=" + missing.path("exceptionId").asText()));
                 assertEquals(2, expect(200, sorter.get(site + "/inventory?pageSize=1&status=RECEIVED")).path("total").asInt());
                 assertEquals(1, expect(200, leader.get(site + "/inventory?page=2&pageSize=1")).path("items").size());
                 expect(404, leader.get(otherSite + "/inventory"));
@@ -163,22 +177,22 @@ class StationPickupClosureHttpTests {
                 var requestHome = Map.of("waybillNo", "000A", "reason", "收件人来电希望改上门");
                 int removed = leader.post(site + "/home-delivery-requests", requestHome, leader.csrf(), "request-home").statusCode();
                 assertTrue(removed == 404 || removed == 403, "retired path must not admit a write");
-                assertEquals("0", value("SELECT COUNT(*) FROM parcel_exception WHERE kind='HOME_DELIVERY_REQUESTED'"));
+                assertEquals("0", value("SELECT COUNT(*) FROM issue_case WHERE kind='HOME_DELIVERY_REQUESTED'"));
                 assertEquals(agreement, value(agreementSql));
                 assertEquals(authorization, value(authSql));
 
                 // Legacy request remains in the authorized staff trace, not an operational blocker.
                 jdbc.sql("""
-                        INSERT INTO parcel_exception (network_id,parcel_id,kind,discovered_phase,discovered_unit_id,
+                        INSERT INTO issue_case (network_id,category,reported_parcel_id,linked_parcel_id,kind,discovered_phase,discovered_unit_id,
                             last_handover_event_id,responsible_unit_id,handling_unit_id,status,discovered_at)
-                        SELECT :network,i.parcel_id,'HOME_DELIVERY_REQUESTED','STATION_PICKUP',:station,
+                        SELECT :network,'LEGACY',i.parcel_id,i.parcel_id,'HOME_DELIVERY_REQUESTED','STATION_PICKUP',:station,
                             i.received_event_id,:station,:network,'OPEN',NOW(6) FROM transfer_item i WHERE i.parcel_id=:parcel
                         """).param("network", network).param("station", station).param("parcel", parcel).update();
                 jdbc.sql("""
-                        INSERT INTO exception_action (exception_id,action_type,actor_id,acted_at,reason,details)
-                        SELECT x.id,'HOME_DELIVERY_REQUESTED',a.id,NOW(6),'历史诉求',JSON_OBJECT()
-                        FROM parcel_exception x JOIN employee a ON a.login_name='station-leader-a'
-                        WHERE x.parcel_id=:parcel AND x.kind='HOME_DELIVERY_REQUESTED'
+                        INSERT INTO issue_action (network_id,issue_id,action_type,actor_employee_id,acted_at,reason,details)
+                        SELECT x.network_id,x.id,'HOME_DELIVERY_REQUESTED',a.id,NOW(6),'历史诉求',JSON_OBJECT()
+                        FROM issue_case x JOIN employee a ON a.login_name='station-leader-a'
+                        WHERE x.reported_parcel_id=:parcel AND x.kind='HOME_DELIVERY_REQUESTED'
                         """).param("parcel", parcel).update();
                 var trace = expect(200, dispatcher.get("/staff/parcels/" + parcel + "/trace"));
                 var legacy = trace.path("exceptions").valueStream()
@@ -200,9 +214,9 @@ class StationPickupClosureHttpTests {
                 assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, leader.post(site + "/pickup-confirmations",
                         Map.of("waybillNo", "000B"), leader.csrf(), "pickup")).path("code").asText());
                 assertEquals("RECIPIENT", value("SELECT holder_kind FROM parcel WHERE id=" + parcel));
-                assertEquals("OPEN", value("SELECT status FROM parcel_exception WHERE parcel_id=" + parcel
+                assertEquals("OPEN", value("SELECT status FROM issue_case WHERE reported_parcel_id=" + parcel
                         + " AND kind='HOME_DELIVERY_REQUESTED'"));
-                assertEquals("1", value("SELECT COUNT(*) FROM exception_action WHERE exception_id=" + legacy.path("id").asText()
+                assertEquals("1", value("SELECT COUNT(*) FROM issue_action WHERE issue_id=" + legacy.path("id").asText()
                         + " AND action_type='HOME_DELIVERY_REQUESTED'"));
                 assertEquals("0", value("SELECT COUNT(*) FROM transfer_item WHERE active_parcel_id=" + parcel));
                 assertEquals("1",value("SELECT COUNT(*) FROM transfer_item WHERE parcel_id="+parcel+

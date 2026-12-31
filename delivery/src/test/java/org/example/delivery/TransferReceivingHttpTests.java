@@ -174,17 +174,17 @@ class TransferReceivingHttpTests {
                 expect(409, leader.post(staff + "/receipts",
                         request("0", lines), leader.csrf(), "mismatch"));
                 jdbc.sql("""
-                        ALTER TABLE exception_action ADD CONSTRAINT fail_transfer_receipt
+                        ALTER TABLE issue_action ADD CONSTRAINT fail_transfer_receipt
                         CHECK (reason <> '错件标签照片 B')
                         """).update();
                 try {
                     expect(500, leader.post(staff + "/receipts", arrival, leader.csrf(), "receive"));
                     assertEquals("0", value("SELECT COUNT(*) FROM transfer_item WHERE received_event_id IS NOT NULL"));
-                    assertEquals("0", value("SELECT COUNT(*) FROM transfer_check"));
-                    assertEquals("0", value("SELECT COUNT(*) FROM parcel_exception WHERE transfer_batch_id=" + batch));
+                    assertEquals("0", value("SELECT COUNT(*) FROM issue_case WHERE category='TRANSFER'"));
+                    assertEquals("0", value("SELECT COUNT(*) FROM issue_case WHERE transfer_batch_id=" + batch));
                     assertEquals("20", value("SELECT COUNT(*) FROM custody_handover"));
                 } finally {
-                    jdbc.sql("ALTER TABLE exception_action DROP CHECK fail_transfer_receipt").update();
+                    jdbc.sql("ALTER TABLE issue_action DROP CHECK fail_transfer_receipt").update();
                 }
                 var result = concurrentReplay(leader, staff + "/receipts", arrival, "receive", 200);
                 assertEquals(result, expect(200, leader.post(staff + "/receipts", arrival, leader.csrf(), "receive")));
@@ -198,15 +198,14 @@ class TransferReceivingHttpTests {
                           AND p.holder_employee_id IS NULL AND pp.id=
                         """ + station));
                 assertEquals("2", value("""
-                        SELECT COUNT(*) FROM transfer_check c JOIN transfer_item i ON i.id=c.item_id
-                        JOIN parcel_exception e ON e.id=c.exception_id AND e.last_handover_event_id=i.sent_event_id
+                        SELECT COUNT(*) FROM issue_case c JOIN transfer_item i ON i.id=c.transfer_item_id AND c.last_handover_event_id=i.sent_event_id
                         JOIN parcel p ON p.id=i.parcel_id AND p.holder_kind='NETWORK'
-                        WHERE c.difference_type IN ('MISSING','DAMAGED') AND i.received_event_id IS NULL
+                        WHERE c.category='TRANSFER' AND c.kind IN ('MISSING','DAMAGED') AND i.received_event_id IS NULL
                         """));
                 assertEquals("1", value("""
-                        SELECT COUNT(*) FROM transfer_check c JOIN parcel_exception e ON e.id=c.exception_id
-                        WHERE c.item_id IS NULL AND c.parcel_id IS NULL AND c.observed_waybill_no='000Unlisted'
-                          AND c.difference_type='WRONG' AND e.last_handover_event_id IS NULL
+                        SELECT COUNT(*) FROM issue_case c
+                        WHERE c.category='TRANSFER' AND c.transfer_item_id IS NULL AND c.reported_parcel_id IS NULL AND c.observed_waybill_no='000Unlisted'
+                          AND c.kind='WRONG' AND c.last_handover_event_id IS NULL
                         """));
                 assertEquals("0", value("SELECT COUNT(*) FROM transfer_item WHERE returned_event_id IS NOT NULL"));
                 assertEquals("0", value("SELECT COUNT(*) FROM custody_handover WHERE to_kind='PICKUP_STATION' AND from_kind='NETWORK' AND to_station_id IS NULL"));
@@ -304,14 +303,14 @@ class TransferReceivingHttpTests {
 
     private String approval(String network, String parcel) {
         jdbc.sql("""
-                INSERT INTO parcel_exception (network_id, parcel_id, kind, discovered_phase, discovered_unit_id,
+                INSERT INTO issue_case (network_id,category,reported_parcel_id,linked_parcel_id,kind, discovered_phase, discovered_unit_id,
                     handling_unit_id, status, discovered_at)
-                VALUES (:unit, :parcel, 'DAMAGED', 'INBOUND', :unit, :unit, 'APPROVED_CONTINUE', NOW(6))
+                VALUES (:unit,'LEGACY',:parcel,:parcel,'DAMAGED', 'INBOUND', :unit, :unit, 'APPROVED_CONTINUE', NOW(6))
                 """).param("unit", network).param("parcel", parcel).update();
-        String id = value("SELECT id FROM parcel_exception WHERE parcel_id=" + parcel);
+        String id = value("SELECT id FROM issue_case WHERE reported_parcel_id=" + parcel);
         jdbc.sql("""
-                INSERT INTO exception_action (exception_id, action_type, actor_id, acted_at, reason, details)
-                SELECT :id, 'RECIPIENT_APPROVED_CONTINUE', id, NOW(6), '收件人同意继续配送',
+                INSERT INTO issue_action (network_id,issue_id,action_type,actor_employee_id,acted_at,reason,details)
+                SELECT network_id,:id,'RECIPIENT_APPROVED_CONTINUE', id, NOW(6), '收件人同意继续配送',
                        JSON_OBJECT('evidenceRef', '照片 A', 'damageScope', 'OUTER_PACKAGING')
                 FROM employee WHERE login_name='operator-xu'
                 """).param("id", id).update();

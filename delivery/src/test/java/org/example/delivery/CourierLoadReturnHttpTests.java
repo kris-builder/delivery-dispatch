@@ -80,7 +80,7 @@ class CourierLoadReturnHttpTests {
             assertFalse(result.path("restorable").asBoolean());
             assertEquals("PARCEL_HAS_OPEN_PROBLEM", expect(409,
                     courier.post(PICKUPS, Map.of("waybillNo", wb), courier.csrf(), "lr-pk-4")).path("code").asText());
-            long problemId = jdbc.sql("SELECT id FROM parcel_exception WHERE parcel_id="
+            long problemId = jdbc.sql("SELECT id FROM issue_case WHERE reported_parcel_id="
                     + "(SELECT id FROM parcel WHERE waybill_no=:w) AND kind='DELIVERY_PROBLEM' AND status='OPEN'")
                     .param("w", wb).query(Long.class).single();
             expect(200, dispatcher.post("/staff/delivery-problems/" + problemId + "/resolve",
@@ -133,7 +133,7 @@ class CourierLoadReturnHttpTests {
                     courier.csrf(), "lr-no-sign"));
             assertEquals("OUT_FOR_DELIVERY", stage(wb));
             try (var operator = login(port, "operator-xu")) {
-                long problem = jdbc.sql("SELECT id FROM parcel_exception WHERE parcel_id=:id AND kind='DELIVERY_PROBLEM'")
+                long problem = jdbc.sql("SELECT id FROM issue_case WHERE reported_parcel_id=:id AND kind='DELIVERY_PROBLEM'")
                         .param("id", parcelId(wb)).query(Long.class).single();
                 assertFalse(expect(200, operator.get("/staff/delivery-problems")).toString().contains(wb));
                 expect(404, operator.post("/staff/delivery-problems/" + problem + "/resolve",
@@ -192,7 +192,7 @@ class CourierLoadReturnHttpTests {
                 assertEquals(i < 2, result.path("restorable").asBoolean());
                 assertEquals("IN_STATION", stage(wb));
                 assertEquals(i < 2 ? 0 : 1, count("""
-                        SELECT COUNT(*) FROM parcel_exception x JOIN parcel p ON p.id=x.parcel_id
+                        SELECT COUNT(*) FROM issue_case x JOIN parcel p ON p.id=x.reported_parcel_id
                         WHERE p.waybill_no=:w AND x.kind='DELIVERY_PROBLEM' AND x.status='OPEN'
                         """, wb));
                 assertEquals(0, count("SELECT COUNT(*) FROM delivery_action d JOIN parcel p ON p.id=d.parcel_id WHERE d.row_kind='RESULT' AND p.waybill_no=:w", wb));
@@ -236,7 +236,7 @@ class CourierLoadReturnHttpTests {
              var operator = login(port, "operator-xu"); var pool = Executors.newFixedThreadPool(2)) {
             expect(200, courier.post(LOAD_RETURNS, Map.of("waybillNo", wb, "receivedEventId", received,
                     "reasonCode", "WRONG_PHONE"), courier.csrf(), "lr-race-issue"));
-            long id = jdbc.sql("SELECT id FROM parcel_exception WHERE parcel_id=:p AND kind='DELIVERY_PROBLEM'")
+            long id = jdbc.sql("SELECT id FROM issue_case WHERE reported_parcel_id=:p AND kind='DELIVERY_PROBLEM'")
                     .param("p", parcelId(wb)).query(Long.class).single();
             String path = "/staff/delivery-problems/" + id + "/resolve";
             var start = new CyclicBarrier(2);
@@ -251,8 +251,8 @@ class CourierLoadReturnHttpTests {
             var outcomes = List.of(first.get(30, TimeUnit.SECONDS), second.get(30, TimeUnit.SECONDS));
             assertTrue(outcomes.containsAll(List.of(200, 409)), outcomes.toString());
             assertEquals(1, jdbc.sql("""
-                    SELECT COUNT(*) FROM exception_action a JOIN parcel_event e ON e.id=a.event_id
-                    WHERE a.exception_id=:id AND a.action_type='RESOLVED' AND a.actor_id=e.actor_employee_id
+                    SELECT COUNT(*) FROM issue_action a JOIN parcel_event e ON e.id=a.event_id
+                    WHERE a.issue_id=:id AND a.action_type='RESOLVED' AND a.actor_employee_id=e.actor_employee_id
                     """).param("id", id).query(Integer.class).single());
         }
     }

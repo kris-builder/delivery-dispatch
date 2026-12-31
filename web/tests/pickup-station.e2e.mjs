@@ -166,7 +166,7 @@ try {
     return response.status
   }, { batch: batch.id, missing })
   assert.equal(forbidden, 403)
-  assert.equal(sql('SELECT COUNT(*) FROM transfer_check;'), '0')
+  assert.equal(sql("SELECT COUNT(*) FROM issue_case WHERE category='TRANSFER';"), '0')
   const received = await operation(leader, '/receipts', () => button(leader, '提交驿站验收').click())
   assert.equal(received.items.filter(item => item.status === 'RECEIVED').length, 18)
   assert.deepEqual(received.differences.map(row => row.type).sort(), ['DAMAGED', 'MISSING'])
@@ -191,8 +191,8 @@ try {
     SELECT p.holder_kind,ch.to_kind FROM transfer_item i JOIN parcel p ON p.id=i.parcel_id
       JOIN custody_handover ch ON ch.event_id=i.returned_event_id WHERE p.waybill_no='${damaged}';
     SELECT x.status,p.holder_kind,i.returned_event_id IS NULL,x.last_handover_event_id=i.sent_event_id
-    FROM transfer_check c JOIN parcel_exception x ON x.id=c.exception_id JOIN transfer_item i ON i.id=c.item_id
-      JOIN parcel p ON p.id=i.parcel_id WHERE p.waybill_no='${missing}' AND c.difference_type='MISSING';
+    FROM issue_case x JOIN transfer_item i ON i.id=x.transfer_item_id
+      JOIN parcel p ON p.id=i.parcel_id WHERE p.waybill_no='${missing}' AND x.category='TRANSFER' AND x.kind='MISSING';
     SELECT COUNT(*) FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id
     WHERE p.waybill_no='${missing}' AND e.event_type LIKE 'TRANSFER_RETURN_%';
   `), 'CLOSED\t20\t20\t18\t1\nNETWORK\tNETWORK\nOPEN\tNETWORK\t1\t1\n0')
@@ -265,7 +265,7 @@ try {
   })
   assert.ok([403, 404].includes(removed.status()), '已退役的接口应拒绝写入')
   assert.equal(sql(snapshot), before)
-  assert.equal(sql(`SELECT COUNT(*) FROM parcel_exception x JOIN parcel p ON p.id=x.parcel_id
+  assert.equal(sql(`SELECT COUNT(*) FROM issue_case x JOIN parcel p ON p.id=x.reported_parcel_id
     WHERE p.waybill_no='${home}' AND x.kind='HOME_DELIVERY_REQUESTED';`), '0')
   console.log('旧改上门入口不可达，未改变约定、保管、授权或创建异常待办')
 

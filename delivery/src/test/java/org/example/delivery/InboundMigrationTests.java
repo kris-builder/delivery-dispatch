@@ -130,5 +130,11 @@ class InboundMigrationTests {
                 WHERE r.id=9001 AND r.received_by_employee_id=:actor AND r.credited_employee_id=:actor
                   AND r.credit_event_id=9001 AND r.credited_at=:at AND r.matched_area_id IS NULL
                 """).param("actor", operatorId).param("at", beijing).query(Integer.class).single());
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM issue_case WHERE category='INBOUND' AND temp_no='IN-LEGACY'
+                  AND status='UPSTREAM_REVIEW' AND reported_at=:at AND legacy_quarantine_id=quarantine_id
+                  AND reported_parcel_id IS NULL AND linked_parcel_id IS NULL
+                """).param("at",beijing).query(Integer.class).single());
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM issue_action WHERE action_type='INBOUND_REVIEW'").query(Integer.class).single());
     }
 }

@@ -234,7 +234,7 @@ class InboundReceiptTests {
                     .noneMatch(node -> "000726030002".equals(node.asText())));
             var time = OffsetDateTime.parse(registered.path("reportedAt").asText());
             assertEquals(ZoneOffset.ofHours(8), time.getOffset());
-            assertEquals(time.toLocalDateTime(), jdbc.sql("SELECT reported_at FROM inbound_quarantine WHERE id = :id")
+            assertEquals(time.toLocalDateTime(), jdbc.sql("SELECT reported_at FROM issue_case WHERE quarantine_id = :id")
                     .param("id", registered.path("id").asText())
                     .query((row, i) -> row.getObject(1, LocalDateTime.class)).single());
         }
@@ -282,7 +282,7 @@ class InboundReceiptTests {
             assertTrue(List.of(firstId, secondId).contains(original.path("reportedBy").asText()));
             var reportedAt = OffsetDateTime.parse(original.path("reportedAt").asText());
             assertEquals(ZoneOffset.ofHours(8), reportedAt.getOffset());
-            assertEquals(reportedAt.toLocalDateTime(), jdbc.sql("SELECT reported_at FROM inbound_quarantine WHERE id = :id")
+            assertEquals(reportedAt.toLocalDateTime(), jdbc.sql("SELECT reported_at FROM issue_case WHERE quarantine_id = :id")
                     .param("id", original.path("id").asText())
                     .query((row, index) -> row.getObject(1, LocalDateTime.class)).single());
             assertEquals("WAYBILL_QUARANTINED", expect(409, first.post(scan(batch), body("00094003"), a,
@@ -304,8 +304,8 @@ class InboundReceiptTests {
             var csrf = operator.csrf();
             var damage = Map.of("kind", "DAMAGED", "waybillNo", "00095001", "note", "故障注入");
             jdbc.sql("""
-                    ALTER TABLE inbound_quarantine ADD CONSTRAINT fail_quarantine
-                    CHECK (note <> '故障注入')
+                    ALTER TABLE issue_case ADD CONSTRAINT fail_quarantine
+                    CHECK (report_note <> '故障注入')
                     """).update();
             try {
                 expect(500, operator.post(quarantine(batch), damage, csrf, "quarantine-rollback"));
@@ -314,7 +314,7 @@ class InboundReceiptTests {
                 assertEquals("EXPECTED", expect(200, operator.get(lookup("00095001"))).path("status").asText());
                 assertTrue(expect(200, operator.get(BATCHES + "/" + batch)).path("quarantines").isEmpty());
             } finally {
-                jdbc.sql("ALTER TABLE inbound_quarantine DROP CHECK fail_quarantine").update();
+                jdbc.sql("ALTER TABLE issue_case DROP CHECK fail_quarantine").update();
             }
             expect(200, operator.post(quarantine(batch), damage, csrf, "quarantine-rollback"));
             assertEquals(1, countForBatch("inbound_receipt", batch));
@@ -357,7 +357,7 @@ class InboundReceiptTests {
             assertEquals(OffsetDateTime.parse("2026-11-27T08:00:00+08:00"),
                     OffsetDateTime.parse(released.path("verifiedAt").asText()));
             assertEquals(LocalDateTime.parse("2026-11-27T08:00:00"), jdbc.sql("""
-                    SELECT verified_at FROM inbound_quarantine_review WHERE quarantine_id = :id
+                    SELECT a.verified_at FROM issue_action a JOIN issue_case q ON q.id=a.issue_id WHERE q.quarantine_id=:id AND a.action_type='INBOUND_REVIEW'
                     """).param("id", q.path("id").asText()).query((row, i) -> row.getObject(1, LocalDateTime.class)).single());
             var original = expect(200, dispatcher.get(BATCHES + "/" + originBatch));
             assertEquals(q.path("reportedBy"), original.path("quarantines").get(0).path("reportedBy"));
@@ -434,7 +434,7 @@ class InboundReceiptTests {
                     Map.of("kind", "DAMAGED", "waybillNo", waybill, "note", "物品破损"),
                     operator.csrf(), "report-" + waybill));
             String id = q.path("id").asText();
-            String originalReceipt = jdbc.sql("SELECT receipt_id FROM inbound_quarantine WHERE id = :id")
+            String originalReceipt = jdbc.sql("SELECT initial_receipt_id FROM issue_case WHERE quarantine_id = :id")
                     .param("id", id).query(String.class).single();
             String path = review(batch, id);
             var csrf = dispatcher.csrf();
@@ -470,14 +470,14 @@ class InboundReceiptTests {
             assertEquals(1, countForBatch("inbound_receipt", batch));
             assertEquals(0, countForBatch("credit", batch));
             assertEquals(1, jdbc.sql("""
-                    SELECT COUNT(*) FROM inbound_quarantine_review r
-                    JOIN inbound_quarantine q ON q.id = r.quarantine_id
-                    JOIN parcel p ON p.id = r.parcel_id
+                    SELECT COUNT(*) FROM issue_action r
+                    JOIN issue_case q ON q.id=r.issue_id
+                    JOIN parcel p ON p.id=r.resolved_parcel_id
                     JOIN parcel_event e ON e.parcel_id = p.id AND e.operation_receipt_id = r.operation_receipt_id
-                    WHERE q.id = :id AND q.active_parcel_id IS NULL AND p.stage = :stage
+                    WHERE q.quarantine_id=:id AND r.action_type='INBOUND_REVIEW' AND q.active_quarantine_parcel_id IS NULL AND p.stage = :stage
                       AND p.holder_kind IS NULL AND p.holder_unit_id IS NULL
-                      AND e.event_type = :event AND e.actor_employee_id = r.reviewed_by
-                      AND e.occurred_at = r.reviewed_at AND e.details ->> '$.quarantineId' = :id
+                      AND e.event_type = :event AND e.actor_employee_id=r.actor_employee_id
+                      AND e.occurred_at=r.acted_at AND e.details ->> '$.quarantineId' = :id
                     """).param("id", id).param("stage", stage).param("event", event).query(Integer.class).single());
         }
     }
@@ -491,7 +491,7 @@ class InboundReceiptTests {
             var input = Map.of("decision", "RELEASE", "identityConfirmed", true, "evidence", "故障注入",
                     "targetBatchId", batch, "street", "测试街道", "community", "东");
             var csrf = dispatcher.csrf();
-            jdbc.sql("ALTER TABLE inbound_quarantine_review ADD CONSTRAINT fail_review CHECK (evidence <> '故障注入')").update();
+            jdbc.sql("ALTER TABLE issue_action ADD CONSTRAINT fail_review CHECK (review_evidence <> '故障注入')").update();
             try {
                 expect(500, dispatcher.post(path, input, csrf, "review-fault"));
                 var after = expect(200, operator.get(BATCHES + "/" + batch));
@@ -502,7 +502,7 @@ class InboundReceiptTests {
                 assertTrue(after.path("quarantineReviews").isEmpty());
                 assertEquals(0, countForBatch("parcel_event", batch));
             } finally {
-                jdbc.sql("ALTER TABLE inbound_quarantine_review DROP CHECK fail_review").update();
+                jdbc.sql("ALTER TABLE issue_action DROP CHECK fail_review").update();
             }
             expect(200, dispatcher.post(path, input, csrf, "review-fault"));
             assertEquals(1, countForBatch("inbound_receipt", batch));
