@@ -39,7 +39,7 @@ class V38ToV42UpgradeTests {
                 """).update();
         jdbc.sql("INSERT INTO delivery_trip(id,origin_unit_id,worker_id,shift_id,opened_at) VALUES(1,1,1,1,NOW())").update();
         jdbc.sql("INSERT INTO trip_parcel(trip_id,parcel_id,received_event_id) VALUES(1,1,11)").update();
-        Flyway.configure().dataSource(db).load().migrate();
+        Flyway.configure().dataSource(db).target("48").load().migrate();
         assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM parcel p JOIN parcel_exception x ON x.parcel_id=p.id
                 JOIN exception_action a ON a.exception_id=x.id
