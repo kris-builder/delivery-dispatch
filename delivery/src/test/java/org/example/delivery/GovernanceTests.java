@@ -40,7 +40,7 @@ import static org.mockito.Mockito.doAnswer;
         "delivery.rocketmq.enabled=false",
         "delivery.sentinel.inbound-scan.min-requests=2",
         "delivery.sentinel.inbound-scan.error-ratio=0.2",
-        "delivery.sentinel.settlement-query.qps=0.5"
+        "delivery.sentinel.workload-query.qps=0.5"
 })
 class GovernanceTests {
     @LocalServerPort int port;
@@ -63,7 +63,9 @@ class GovernanceTests {
             var metrics = expect(200, operator.get("/staff/governance/metrics"));
             assertEquals(3, metrics.path("threadPools").size());
             assertEquals(4, metrics.path("sentinelResources").size());
-            var limited = operator.get("/staff/settlement/ledger");
+            assertTrue(metrics.path("sentinelResources").findValues("resource").stream()
+                    .anyMatch(resource -> "workload:query".equals(resource.asText())));
+            var limited = operator.get("/staff/workload");
             assertEquals("RATE_LIMITED", expect(429, limited).path("code").asText());
             assertTrue(limited.headers().firstValue("Content-Type").orElseThrow().startsWith("application/problem+json"));
             String waybill = "00070001";

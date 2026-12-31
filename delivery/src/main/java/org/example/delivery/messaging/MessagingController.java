@@ -134,14 +134,8 @@ public class MessagingController {
     public RedeliverResponse redeliver(@AuthenticationPrincipal EmployeePrincipal employee, @PathVariable long outboxId) {
         requireNetwork(employee, true);
         var outcome = outboxRelay.redeliver(employee.unitId(), outboxId);
-        long feeCount = jdbc.sql("""
-                SELECT COUNT(*) FROM settlement_ledger
-                WHERE network_id = :network AND waybill_no = :waybill
-                  AND biz_type IN ('DELIVERY_FEE', 'RECONCILE_COMPENSATION')
-                """).param("network", employee.unitId()).param("waybill", outcome.waybillNo())
-                .query(Long.class).single();
         return new RedeliverResponse(Long.toString(outcome.outboxId()), outcome.waybillNo(),
-                outcome.eventType(), outcome.result(), feeCount);
+                outcome.eventType(), outcome.result());
     }
 
     @GetMapping("/mq/dlq")
@@ -210,7 +204,7 @@ public class MessagingController {
     public record RelaySummary(int relayedCount, long pendingRemaining) {}
     public record RelayControl(boolean paused, int relayedCount, long pendingRemaining) {}
     public record RedeliverResponse(String outboxId, String waybillNo, String eventType,
-                                    String consumeResult, long deliveryFeeCount) {}
+                                    String consumeResult) {}
     public record DeadLetter(String id, String waybillNo, String eventType, int attemptCount, String lastError,
                              OffsetDateTime updatedAt) {}
     public record Replay(String id, String status) {}

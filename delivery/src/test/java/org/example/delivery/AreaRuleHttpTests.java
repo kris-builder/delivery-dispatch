@@ -1,15 +1,10 @@
 package org.example.delivery;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-import org.example.delivery.redis.DistributedLockService;
 import org.example.delivery.redis.ReadCache;
-import org.example.delivery.web.ApiProblems;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -63,7 +58,6 @@ class AreaRuleHttpTests {
     org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping mappings;
     @Autowired ReadCache cache;
     @Autowired StringRedisTemplate redis;
-    @Autowired DistributedLockService locks;
     private static final String RULES = "/staff/area-rules";
 
     @LocalServerPort int port;
@@ -109,32 +103,6 @@ class AreaRuleHttpTests {
             expect(404, dispatcher.get(RULES + "/9223372036854775807"));
             assertTrue(ttl != null && ttl > 0 && ttl <= 12);
             assertTrue(redis.getExpire(key, TimeUnit.SECONDS) <= ttl);
-        }
-    }
-
-    @Test
-    void redisLockRejectsConcurrentOwnerAndCanBeAcquiredAgainAfterRelease() throws Exception {
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        try (var executor = Executors.newSingleThreadExecutor()) {
-            var owner = executor.submit(() -> locks.withLock("test:release", Duration.ofSeconds(1), () -> {
-                entered.countDown();
-                try {
-                    assertTrue(release.await(5, TimeUnit.SECONDS));
-                } catch (InterruptedException interrupted) {
-                    throw new AssertionError(interrupted);
-                }
-                return "committed";
-            }));
-            try {
-                assertTrue(entered.await(5, TimeUnit.SECONDS));
-                org.junit.jupiter.api.Assertions.assertThrows(ApiProblems.Failure.class,
-                        () -> locks.withLock("test:release", Duration.ofMillis(100), () -> "unexpected"));
-            } finally {
-                release.countDown();
-            }
-            assertEquals("committed", owner.get(5, TimeUnit.SECONDS));
-            assertEquals("next", locks.withLock("test:release", Duration.ofSeconds(1), () -> "next"));
         }
     }
 

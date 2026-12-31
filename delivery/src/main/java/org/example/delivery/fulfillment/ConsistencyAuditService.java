@@ -17,7 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Read-only cross-domain consistency audit across parcel stage, custody holder,
- * active transfer authority, pickup/task projections, delivery actions, outbox events and settlement ledger.
+ * active transfer authority, pickup/task projections, and terminal delivery actions.
  */
 @Service
 public class ConsistencyAuditService {
@@ -59,17 +59,14 @@ public class ConsistencyAuditService {
         var anomalies = new ArrayList<Anomaly>();
         checkStageHolderInvariants(scope, anomalies);
         checkDeliveredResultInvariants(scope, anomalies);
-        checkDeliveredSettlementInvariants(scope, anomalies);
-        checkDuplicateDeliveryFees(scope, anomalies);
         checkTripCustodyInvariants(scope, anomalies);
         checkAuthorizationCustodyInvariants(scope, anomalies);
         checkTaskProjectionInvariants(scope, anomalies);
         checkReadyProjectionInvariants(scope, anomalies);
 
         int errorCount = (int) anomalies.stream().filter(a -> "ERROR".equals(a.severity())).count();
-        int pendingAsyncCount = (int) anomalies.stream().filter(a -> "PENDING_ASYNC".equals(a.severity())).count();
-        return new AuditReport(Long.toString(network), cleanWaybill, checkedParcels, errorCount, pendingAsyncCount,
-                errorCount == 0 && pendingAsyncCount == 0, BeijingTime.fromDatabase(BeijingTime.now()), anomalies);
+        return new AuditReport(Long.toString(network), cleanWaybill, checkedParcels, errorCount,
+                errorCount == 0, BeijingTime.fromDatabase(BeijingTime.now()), anomalies);
     }
 
     private void checkStageHolderInvariants(Map<String, Object> scope, List<Anomaly> out) {
@@ -148,59 +145,6 @@ public class ConsistencyAuditService {
                 "非 DELIVERED 包裹（stage=" + rs.getString("stage") + "）却存在有效终态交付记录。"))
                 .list();
         out.addAll(nonDeliveredTerminalResult);
-    }
-
-    private void checkDeliveredSettlementInvariants(Map<String, Object> scope, List<Anomaly> out) {
-        var rows = jdbc.sql("""
-                SELECT p.id, p.waybill_no,
-                       EXISTS (
-                           SELECT 1 FROM outbox_event o
-                           WHERE o.network_id = p.network_id AND o.parcel_id = p.id
-                             AND o.event_type = 'PARCEL_DELIVERED' AND o.status = 'PENDING'
-                       ) AS has_pending_outbox
-                FROM delivery_action dr
-                JOIN parcel p ON p.id = dr.parcel_id
-                JOIN custody_handover ch ON ch.event_id = dr.event_id
-                WHERE p.network_id = :network
-                  AND (:waybill IS NULL OR p.waybill_no = :waybill)
-                  AND p.stage = 'DELIVERED'
-                  AND dr.row_kind='RESULT' AND dr.action_kind = 'DELIVERED_TO_RECIPIENT'
-                  AND NOT EXISTS (SELECT 1 FROM delivery_action newer WHERE newer.row_kind='RESULT' AND newer.supersedes_action_id = dr.id)
-                  AND ch.from_kind = 'WORKER' AND ch.from_employee_id IS NOT NULL
-                  AND NOT EXISTS (
-                      SELECT 1 FROM settlement_ledger l
-                      WHERE l.network_id = p.network_id AND l.parcel_id = p.id AND l.waybill_no = p.waybill_no
-                        AND l.beneficiary_employee_id = ch.from_employee_id
-                        AND l.biz_type IN ('DELIVERY_FEE', 'RECONCILE_COMPENSATION')
-                  )
-                ORDER BY p.id DESC LIMIT :limit
-                """).params(scope).query((rs, i) -> {
-            boolean pending = rs.getBoolean("has_pending_outbox");
-            return new Anomaly(
-                    pending ? "DELIVERED_PENDING_SETTLEMENT_OUTBOX" : "DELIVERED_MISSING_SETTLEMENT",
-                    pending ? "PENDING_ASYNC" : "ERROR",
-                    rs.getString("id"), rs.getString("waybill_no"),
-                    pending ? "包裹已签收，存在待投递的 PARCEL_DELIVERED 发件箱消息，派费尚未异步入账。"
-                            : "配送员已妥投但缺少派费/对账补差流水，且无待投递发件箱消息。");
-        }).list();
-        out.addAll(rows);
-    }
-
-    private void checkDuplicateDeliveryFees(Map<String, Object> scope, List<Anomaly> out) {
-        var rows = jdbc.sql("""
-                SELECT l.parcel_id, l.waybill_no, COUNT(*) AS fee_count
-                FROM settlement_ledger l
-                WHERE l.network_id = :network
-                  AND (:waybill IS NULL OR l.waybill_no = :waybill)
-                  AND l.biz_type IN ('DELIVERY_FEE', 'RECONCILE_COMPENSATION')
-                GROUP BY l.parcel_id, l.waybill_no
-                HAVING COUNT(*) > 1
-                ORDER BY l.parcel_id DESC LIMIT :limit
-                """).params(scope).query((rs, i) -> new Anomaly(
-                "DUPLICATE_DELIVERY_FEE", "ERROR", rs.getString("parcel_id"), rs.getString("waybill_no"),
-                "同一运单存在 " + rs.getInt("fee_count") + " 笔派费/补差入账记录。"))
-                .list();
-        out.addAll(rows);
     }
 
     private void checkTripCustodyInvariants(Map<String, Object> scope, List<Anomaly> out) {
@@ -314,6 +258,6 @@ public class ConsistencyAuditService {
     public record Anomaly(String code, String severity, String parcelId, String waybillNo, String detail) {}
 
     public record AuditReport(String networkId, String waybillNo, long checkedParcels,
-                              int errorCount, int pendingAsyncCount, boolean healthy,
+                              int errorCount, boolean healthy,
                               OffsetDateTime checkedAt, List<Anomaly> anomalies) {}
 }

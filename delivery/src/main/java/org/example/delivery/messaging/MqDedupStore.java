@@ -18,15 +18,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class MqDedupStore {
     private final JdbcClient jdbc;
-    private final FulfillmentEventConsumer fulfillment;
     private final RetentionAlertConsumer retention;
     private final TransactionTemplate projection;
     private final TransactionTemplate processing;
 
-    MqDedupStore(JdbcClient jdbc, FulfillmentEventConsumer fulfillment, RetentionAlertConsumer retention,
-                 PlatformTransactionManager transactions) {
+    MqDedupStore(JdbcClient jdbc, RetentionAlertConsumer retention, PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
-        this.fulfillment = fulfillment;
         this.retention = retention;
         projection = new TransactionTemplate(transactions);
         projection.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
@@ -41,17 +38,10 @@ public class MqDedupStore {
                 .param("key", message.key()).query(String.class).optional();
         if (prior.filter("DONE"::equals).isPresent()) return DONE;
         if (prior.filter("DLQ"::equals).isPresent()) return DLQ;
-        RuntimeException accrualFailure = null;
-        try {
-            fulfillment.accrue(message);
-        } catch (RuntimeException failure) {
-            accrualFailure = failure;
-        }
-        RuntimeException failure = accrualFailure;
-        return processing.execute(status -> consumeInTransaction(message, failure));
+        return processing.execute(status -> consumeInTransaction(message));
     }
 
-    private Result consumeInTransaction(OutboxMessage message, RuntimeException accrualFailure) {
+    private Result consumeInTransaction(OutboxMessage message) {
         try (var trace = TraceContext.bind(message.traceId())) {
             var now = BeijingTime.now();
             // A duplicate takes an exclusive lock up front, avoiding shared-to-exclusive lock upgrades.
@@ -72,10 +62,7 @@ public class MqDedupStore {
             // The row lock guards in-flight work. Only committed failures leave PROCESSING rows.
             int attempt = state.attempts() + 1;
             try {
-                projection.executeWithoutResult(ignored -> {
-                    if (accrualFailure != null) throw accrualFailure;
-                    project(message);
-                });
+                projection.executeWithoutResult(ignored -> project(message));
             } catch (RuntimeException failure) {
                 record(message.key(), attempt >= 3 ? "DLQ" : "PROCESSING", attempt, failure.getClass().getSimpleName());
                 return attempt >= 3 ? DLQ : RETRY;
@@ -98,7 +85,6 @@ public class MqDedupStore {
         if (!"DLQ".equals(current)) {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "MESSAGE_NOT_IN_DLQ", "仅可重放死信消息。");
         }
-        fulfillment.accrue(message);
         processing.executeWithoutResult(ignored -> replayInTransaction(message));
     }
 
@@ -122,6 +108,24 @@ public class MqDedupStore {
     }
 
     private void project(OutboxMessage message) {
+        switch (message.topic()) {
+            case "retention-checks" -> projectRetention(message);
+            case "fulfillment-events" -> acknowledgeLifecycleEvent(message.type());
+            default -> throw new IllegalArgumentException("Unknown outbox topic");
+        }
+    }
+
+    private static void acknowledgeLifecycleEvent(String type) {
+        // Preserve committed lifecycle events and let older pending rows drain.
+        // The local transport acknowledges these facts without running a business projection.
+        switch (type) {
+            case "PARCEL_INBOUND_RECEIVED", "PARCEL_PICKED_UP", "PARCEL_DELIVERED",
+                 "PARCEL_DELIVERY_FAILED", "PARCEL_RETURNED_TO_STATION" -> { }
+            default -> throw new IllegalArgumentException("Unknown fulfillment event");
+        }
+    }
+
+    private void projectRetention(OutboxMessage message) {
         var parcel = jdbc.sql("""
                 SELECT stage FROM parcel
                 WHERE id = :parcel AND network_id = :network AND waybill_no = :waybill FOR UPDATE
@@ -129,13 +133,7 @@ public class MqDedupStore {
                 .param("waybill", message.waybillNo())
                 .query(String.class)
                 .optional();
-        parcel.ifPresent(stage -> {
-            if ("retention-checks".equals(message.topic())) {
-                retention.consume(message, stage);
-            } else {
-                fulfillment.validate(message);
-            }
-        });
+        parcel.ifPresent(stage -> retention.consume(message, stage));
     }
 
     private State lock(String key) {
