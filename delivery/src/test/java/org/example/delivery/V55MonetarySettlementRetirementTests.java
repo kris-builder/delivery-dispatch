@@ -190,25 +190,18 @@ class V55MonetarySettlementRetirementTests {
     }
 
     private static List<String> facts(JdbcClient j) {
-        return j.sql("""
-                SELECT CONCAT_WS(':','parcel',id,waybill_no,stage,holder_kind,holder_unit_id,updated_at) AS fact FROM parcel
-                UNION ALL
-                SELECT CONCAT_WS(':','event',id,parcel_id,event_type,actor_employee_id,operation_receipt_id,occurred_at,details)
-                    FROM parcel_event
-                UNION ALL
-                SELECT CONCAT_WS(':','operation',id,operation_key,HEX(request_hash),result,committed_at)
-                    FROM operation_receipt
-                UNION ALL
-                SELECT CONCAT_WS(':','outbox',id,event_type,topic,deliver_after,payload_json,status)
-                    FROM outbox_event
-                UNION ALL
-                SELECT CONCAT_WS(':','dedup',id,biz_key,consume_status,payload_json,updated_at) FROM mq_consume_dedup
-                UNION ALL
-                SELECT CONCAT_WS(':','issue',id,category,kind,status,reported_parcel_id,discovered_at) FROM issue_case
-                UNION ALL
-                SELECT CONCAT_WS(':','action',id,issue_id,action_type,acted_at,reason,details) FROM issue_action
-                ORDER BY fact
-                """).query(String.class).list();
+        // Keep columns from each table in a separate result set. Their source
+        // collations differ (notably binary waybill numbers vs general text).
+        // Stable Java sorting avoids a cross-table SQL UNION collation choice.
+        return List.of(
+                "SELECT CONCAT_WS(':','parcel',id,waybill_no,stage,holder_kind,holder_unit_id,updated_at) FROM parcel",
+                "SELECT CONCAT_WS(':','event',id,parcel_id,event_type,actor_employee_id,operation_receipt_id,occurred_at,details) FROM parcel_event",
+                "SELECT CONCAT_WS(':','operation',id,operation_key,HEX(request_hash),result,committed_at) FROM operation_receipt",
+                "SELECT CONCAT_WS(':','outbox',id,event_type,topic,deliver_after,payload_json,status) FROM outbox_event",
+                "SELECT CONCAT_WS(':','dedup',id,biz_key,consume_status,payload_json,updated_at) FROM mq_consume_dedup",
+                "SELECT CONCAT_WS(':','issue',id,category,kind,status,reported_parcel_id,discovered_at) FROM issue_case",
+                "SELECT CONCAT_WS(':','action',id,issue_id,action_type,acted_at,reason,details) FROM issue_action"
+        ).stream().flatMap(sql -> j.sql(sql).query(String.class).list().stream()).sorted().toList();
     }
 
     private static void assertRefusal(DriverManagerDataSource db, String expectedReason) {
