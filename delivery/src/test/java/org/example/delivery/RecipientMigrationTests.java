@@ -26,7 +26,7 @@ class RecipientMigrationTests {
     @Test
     @Sql("/recipient-tracking-fixtures.sql")
     void upgradesExistingFulfillmentDataAndValidatesRecipientMigrations() {
-        var flyway = Flyway.configure().dataSource(dataSource).load();
+        var flyway = Flyway.configure().dataSource(dataSource).target("22").load();
         flyway.migrate();
         flyway.validate();
 

@@ -98,8 +98,10 @@ class ShowcaseAccessTests {
                 expect(403, employee.get(path));
             }
             expect(401, anonymous.get("/staff/parcels/1/proof"));
-            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM recipient_login_challenge").query(Integer.class).single());
-            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM recipient_account").query(Integer.class).single());
+            assertEquals(0, jdbc.sql("""
+                    SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+                      AND table_name IN ('recipient_account','recipient_login_challenge')
+                    """).query(Integer.class).single());
         }
     }
 

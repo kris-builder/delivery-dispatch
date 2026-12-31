@@ -9,7 +9,7 @@ Status: delivered（历史 Stage 4 #01–#04 已合入主干，基线 V22；ADR-
 ## 解决方案
 
 1. **显式有限状态机（FSM）**：在 `fulfillment` 抽出统一、显式的状态转移矩阵（如 `EnumMap` / 状态机组件），集中声明 `parcel.stage`（及关键履约动作）的合法前置状态与目标状态；所有写入口流转前先过状态机校验，非法跃迁（如已签收件回退为派送中、未收回件直接强行再领）统一拒绝并留审计痕迹。
-2. **多品牌来源身份（ADR-051）**：`parcel.brand_code` 保留来源身份识别与冲突核对，段码分区和通用模拟适配器退役。历史 `grid_code` 列与 `area_grid_rule` 表不删；旧报文格式仅用于核对已经提交的旧请求指纹，新请求不以段码决定归属。分区统一按街道+小区/楼栋，无法确认人工补分。
+2. **多品牌来源身份（ADR-051）**：`parcel.brand_code` 保留来源身份识别与冲突核对，段码分区和通用模拟适配器退役。历史 `parcel.grid_code` 列保留；V43 仅在退役 `area_grid_rule` 等三表全空时清理（ADR-052），有旧记录则停止升级；旧报文格式仅用于核对已经提交的旧请求指纹，新请求不以段码决定归属。分区统一按街道+小区/楼栋，无法确认人工补分。
 3. **外部拦截 Webhook**：新增电商拦截/改址 Webhook 入口，验证共享签名/令牌并经 `operation_receipt` 做幂等占位；在 `READ_COMMITTED` 事务内校验当前状态机位置与实物保管，未终态包裹创建或更新 `parcel_exception` / `exception_action` 并发出跟进待办（同步失效未领出的 `parcel_authorization`），已交付或已退回终态则返回明确业务状态冲突且不产生伪拦截。
 4. **入站作废收口**：交付 `POST /api/v1/staff/inbound-receipts/{receiptId}/voids`，复用生成列 `active_parcel_id` 与 `sort_credit.void_event_id` 闭环原路回滚与审计留痕。（原 `POST /api/v1/staff/delivery-plans/{planId}/revocations` 已随 V41 取消草案机制移除。）
 

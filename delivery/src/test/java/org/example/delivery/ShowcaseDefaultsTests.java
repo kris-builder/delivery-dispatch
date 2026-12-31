@@ -27,7 +27,10 @@ class ShowcaseDefaultsTests {
             assertNotEquals(200, browser.post("/recipient-auth/demo-inbox",
                     Map.of("challengeId", "unknown"), browser.csrf()).statusCode());
             expect(401, browser.post("/recipient-auth/otp-challenges", Map.of("phone", "+8610000000101"), browser.csrf()));
-            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM recipient_account").query(Integer.class).single());
+            assertEquals(0, jdbc.sql("""
+                    SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+                      AND table_name IN ('recipient_account','recipient_login_challenge')
+                    """).query(Integer.class).single());
             assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM employee_account").query(Integer.class).single());
         }
     }

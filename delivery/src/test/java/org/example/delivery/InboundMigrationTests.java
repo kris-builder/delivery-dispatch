@@ -71,7 +71,7 @@ class InboundMigrationTests {
                 INSERT INTO area_rule (network_id, street, community, area_id, updated_by)
                 SELECT network_id, '迁移测试路', '迁移测试小区', id, :operator FROM delivery_area WHERE id = :area
                 """).param("operator", operatorId).param("area", areaId).update();
-        Flyway.configure().dataSource(dataSource).load().migrate();
+        Flyway.configure().dataSource(dataSource).target("33").load().migrate();
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '29' AND success = 1")
                 .query(Integer.class).single());
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '30' AND success = 1")

@@ -1,18 +1,18 @@
 # 数据库设计
 
-本页与现行 Flyway 迁移（`V1`–`V42`，**共 37 张保留表（含退役功能历史表）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
+本页与现行 Flyway 迁移（`V1`–`V43`，**共 34 张业务及工程表（成功应用 V43 后）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
 
 ## 快速定位目录
 
 - 字段约定：L17–L27
-- ER 图：L28–L65
-- 表结构：L66–L129
-- 网点、运力、账号：L68–L84
-- 包裹、入站和作业计件：L85–L97
-- 授权、交接与幂等：L98–L106
-- 分拨、投递与凭证：L107–L117
-- 异常、消息、通知与结算：L118–L129
-- 落库与验收要点：L130–L139
+- ER 图：L28–L64
+- 表结构：L65–L125
+- 网点、运力、账号：L67–L80
+- 包裹、入站和作业计件：L81–L93
+- 授权、交接与幂等：L94–L102
+- 分拨、投递与凭证：L103–L113
+- 异常、消息、通知与结算：L114–L125
+- 落库与验收要点：L126–L149
 
 ## 字段约定
 
@@ -23,7 +23,7 @@
 | 时间与金额 | 业务时间全链路为北京时间 `+08:00` 的 `DATETIME(6)`，业务日期为 `DATE`。金额 `DECIMAL(12,2)`、币种 `CHAR(3)`。 |
 | 数据边界 | MySQL 持有全部履约、保管、交接、异步发件箱与只追加派费账务；Redis 承接热点只读缓存、取件码 Lua 防爆破与分布式锁。 |
 
-> 已随前向迁移删除的历史表（12 张）：`V36` 删除 `eta_estimate`、`trip_stop_item`、`trip_stop`；`V41` 删除 `plan_release_item`、`plan_adjustment`、`plan_item`、`plan_release`、`delivery_plan`、`shift_member`、`trip_parcel`、`delivery_trip`、`duty_shift`。
+> 已随前向迁移删除的历史表（15 张）：`V36` 删除 `eta_estimate`、`trip_stop_item`、`trip_stop`；`V41` 删除 `plan_release_item`、`plan_adjustment`、`plan_item`、`plan_release`、`delivery_plan`、`shift_member`、`trip_parcel`、`delivery_trip`、`duty_shift`；`V43` 仅在三张退役表全空时删除 `recipient_login_challenge`、`recipient_account`、`area_grid_rule`。
 
 ## ER 图
 
@@ -35,7 +35,6 @@ erDiagram
     WORKER_PROFILE o|--o| EMPLOYEE_ACCOUNT : "档案绑定"
     ORG_UNIT ||--o{ DELIVERY_AREA : "配送片区"
     DELIVERY_AREA ||--o{ AREA_RULE : "地址规则"
-    DELIVERY_AREA ||--o{ AREA_GRID_RULE : "历史段码规则（不参与分配）"
     DELIVERY_AREA ||--o| AREA_DUTY : "常规负责"
     DELIVERY_AREA ||--o{ AREA_SUBSTITUTE : "当日替班"
     WORKER_PROFILE ||--o{ COURIER_LEAVE : "请假记录"
@@ -72,15 +71,12 @@ erDiagram
 | `org_unit` · station | `id`, `kind`, `parent_id?`, `code`, `name`, `timezone`, `business_phone?`, `active` | `UQ(code)`；网点无上级，驿站挂派件网点。 |
 | `delivery_area` · station | `id`, `network_id`, `code`, `name`, `active` | `UQ(network_id, code)`、`UQ(network_id, id)`（V29）。 |
 | `area_rule` · station | `id`, `network_id`, `street`, `community`, `area_id`, `active`, `updated_by` | `UQ(network_id, street, community)`；街道+小区/楼栋精确匹配有效片区；只忽略空白，保留期、栋。 |
-| `area_grid_rule` · 历史保留（原 station） | `id`, `network_id`, `brand_code?`, `brand_key(生成列)`, `grid_code`, `area_id`, `active`, `updated_by` | **V29**：`UQ(network_id, grid_code, brand_key)`；旧表、旧数据原样保留，不再读写，不参与现行分区（ADR-051）。 |
 | `worker_profile` · station | `id`, `unit_id`, `worker_no`, `kind`, `display_name`, `business_phone?`, `active` | `UQ(unit_id, worker_no)`；转运司机档案仅历史引用（V38）。 |
 | `area_duty` · station | `area_id`, `worker_id`, `updated_by`, `updated_at` | `PK(area_id)`；片区常规负责人。 |
 | `courier_leave` · station | `id`, `unit_id`, `worker_id`, `start_date`, `end_date`, `reason?`, `status`, `created_by`, `created_at`, `version` | **V39**：请假 ACTIVE/CANCELLED；`start_date <= end_date`；当天不参与新件自动分配。 |
 | `area_substitute` · station | `id`, `unit_id`, `area_id`, `service_date`, `worker_id`, `created_by`, `created_at` | **V39**：`UQ(area_id, service_date)`；当日生效负责人=替班人(在岗)→固定负责人(在岗)→待分配。 |
 | `pickup_point` · station | `id`, `network_id`, `site_unit_id?`, `area_id`, `kind`, `name`, `address`, `business_phone?`, `active`, `longitude?`, `latitude?`, `fence_radius_meters?` | **V19/V24**：含历史经纬度范围与围栏半径 `CHECK`；V24 迁移及坐标保留，GEO 最近/围栏 API 已退役。 |
 | `employee_account` · identity | `id`, `unit_id`, `worker_id?`, `login_name`, `password_hash`, `role_code`, `status`, `must_change_password`, `session_version` | `UQ(login_name)`、`UQ(worker_id)`；转运司机账号 V38 起停用。 |
-| `recipient_account` · 历史保留（原 identity） | `id`, `normalized_phone`, `status`, `verified_at?` | `UQ(normalized_phone)`；独立收件人产品退役，不再读写历史账号。 |
-| `recipient_login_challenge` · 历史保留（原 identity） | `phone_key`, `recipient_id?`, `challenge_id`, `code_hash`, `issued_at`, `expires_at`, `attempts`, `consumed_at?` | **V17**：`PK(phone_key)`（原 SHA-256 防枚举限流）、`UQ(challenge_id)`；历史保留，无新 OTP 入口。 |
 
 ### 包裹、入站和作业计件
 
@@ -136,3 +132,17 @@ erDiagram
 | 幂等与 MQ 去重 | `operation_receipt` 校验 `request_hash`；`mq_consume_dedup` 用 `INSERT ... ON DUPLICATE KEY UPDATE id = id` + `FOR UPDATE` + `PROPAGATION_NESTED`，禁 `INSERT IGNORE` 后直接 `FOR UPDATE`。 |
 | 不可变派费 | `settlement_ledger` 严禁 `UPDATE`/`DELETE`；申诉通过插正数 `APPEAL_REVERSAL`；Redisson 分布式锁 `settlement:waybill:{waybill}` 须在 `@Transactional` 外层获取与释放。 |
 | 迁移验收 | 任何新迁移以 MySQL 8.4 验空库与历史升级（断言目标 `version = '<target>' AND success = 1`）。V42 已修复旧版 `PENDING_STATION_RETURN` 与 `assigned_event_id` 回执误写问题。 |
+
+### V43 升级保护
+
+- 在已有库升级前，停止旧版应用及其他可能写入退役表的进程，备份并验证可在隔离环境恢复。只查存在性，不读取账户、手机号或验证码衍生值：
+
+```sql
+SELECT EXISTS (SELECT 1 FROM recipient_login_challenge) AS has_login_challenges,
+       EXISTS (SELECT 1 FROM recipient_account) AS has_recipient_accounts,
+       EXISTS (SELECT 1 FROM area_grid_rule) AS has_grid_rules;
+```
+
+- 三项皆为 0 才运行 V43。迁移自身重复检查；任一非空会在持久 DDL 前失败，保留三张表及所有历史数据。非空库停留在 V42，先单独评审数据保留/归档方案，不为通过迁移删数据、不绕过保护。
+- MySQL 上失败运行可能留下失败的 Flyway 记录。恢复时先确认三张表和业务事实未被改动，明确解决方案后才按既有 Flyway 流程处理失败记录；不要手工标记 V43 成功。成功执行后，Git 回退不会恢复已清理的空表；回退旧应用需使用匹配的 V42 备份。
+- V43 不改 `parcel.grid_code`、驿站历史坐标/围栏、历史趟次及授权引用，不修改旧迁移、运单事件、幂等回执、人员和账本。

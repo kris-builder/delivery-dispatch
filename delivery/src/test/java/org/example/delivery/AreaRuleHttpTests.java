@@ -238,16 +238,10 @@ class AreaRuleHttpTests {
     void scansByExactAddressAndLeavesMissingOrUnknownAddressesForManualAssignment() throws Exception {
         try (var dispatcher = InboundBatchTests.login(port, "dispatcher-zhou");
              var operator = InboundBatchTests.login(port, "operator-xu")) {
-            var session = expect(200, dispatcher.get("/auth/session"));
             String east = areaId(dispatcher, 0);
             String west = areaId(dispatcher, 1);
             expect(201, dispatcher.post(RULES, Map.of("street", "门牌规则路", "community", "海棠小区2期",
                     "areaId", east), dispatcher.csrf()));
-            jdbc.sql("""
-                    INSERT INTO area_grid_rule (network_id, brand_code, grid_code, area_id, updated_by)
-                    VALUES (:unit, 'SF', '755A-012-03', :area, :actor)
-                    """).param("unit", session.path("unitId").asLong()).param("area", west)
-                    .param("actor", session.path("employeeId").asLong()).update();
             var legacyPayload = Map.of("routing", Map.of("threeSegmentCode", "755A-012-03"));
             var manifest = InboundBatchTests.manifest("ADDRESS-ONLY", List.of(
                     Map.of("waybillNo", "ADDR-EXACT", "brandCode", "SF", "street", "门牌规则路",
