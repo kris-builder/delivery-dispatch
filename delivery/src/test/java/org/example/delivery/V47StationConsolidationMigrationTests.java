@@ -86,6 +86,40 @@ class V47StationConsolidationMigrationTests {
         assertEquals(1,count(jdbc,"SELECT COUNT(*) FROM pickup_point WHERE id=99 AND network_id=1 AND site_unit_id=11"));
     }
 
+    @Test
+    void weakReferenceToRealForeignPointBlocksBeforeDdl() {
+        var db = isolatedDatabase();
+        Flyway.configure().dataSource(db).target("45").load().migrate();
+        var jdbc = JdbcClient.create(db);
+        seed(jdbc);
+        jdbc.sql("""
+                INSERT INTO org_unit(id,kind,parent_id,code,name,timezone)
+                VALUES(10,'NETWORK',NULL,'V47WN','Foreign','Asia/Shanghai'),
+                      (11,'PICKUP_STATION',10,'V47WS','Foreign station','Asia/Shanghai')
+                """).update();
+        jdbc.sql("INSERT INTO delivery_area(id,network_id,code,name) VALUES(10,10,'V47WA','Foreign area')").update();
+        jdbc.sql("""
+                INSERT INTO pickup_point(id,network_id,site_unit_id,area_id,kind,name,address)
+                VALUES(101,10,11,10,'PICKUP_STATION','Foreign point','Foreign address')
+                """).update();
+        jdbc.sql("UPDATE delivery_agreement SET pickup_point_id=101 WHERE parcel_id=1").update();
+        assertThrows(FlywayException.class, () -> Flyway.configure().dataSource(db).target("47").load().migrate());
+        assertBlocked(jdbc);
+        assertEquals(1,count(jdbc,"SELECT COUNT(*) FROM delivery_agreement WHERE parcel_id=1 AND pickup_point_id=101"));
+    }
+
+    @Test
+    void currentAtStationStageWithoutRealHolderBlocksBeforeDdl() {
+        var db = isolatedDatabase();
+        Flyway.configure().dataSource(db).target("45").load().migrate();
+        var jdbc = JdbcClient.create(db);
+        seed(jdbc);
+        jdbc.sql("UPDATE parcel SET holder_kind=NULL, holder_point_id=NULL WHERE id=1").update();
+        assertThrows(FlywayException.class, () -> Flyway.configure().dataSource(db).target("47").load().migrate());
+        assertEquals(0,count(jdbc,"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='org_unit' AND column_name='legacy_point_id'"));
+        assertEquals(1,count(jdbc,"SELECT COUNT(*) FROM parcel WHERE id=1 AND stage='AT_PICKUP_STATION' AND holder_kind IS NULL AND holder_point_id IS NULL"));
+    }
+
     private static void assertBlocked(JdbcClient j) {
         assertEquals(1,count(j,"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='pickup_point'"));
         assertEquals(0,count(j,"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='org_unit' AND column_name='legacy_point_id'"));

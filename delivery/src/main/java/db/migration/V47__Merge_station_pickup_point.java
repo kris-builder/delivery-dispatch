@@ -17,11 +17,11 @@ public class V47__Merge_station_pickup_point extends BaseJavaMigration {
     private record Ref(String table, String oldId, String newId, String source, String network) {}
     private static final List<Ref> REFS = List.of(
         new Ref("parcel", "holder_point_id", "holder_station_id", "parcel r", "r.network_id"),
-        new Ref("delivery_result", "actual_point_id", "actual_station_id", "delivery_result r JOIN parcel p ON p.id=r.parcel_id", "p.network_id"),
+        new Ref("delivery_result", "actual_point_id", "actual_station_id", "delivery_result r LEFT JOIN parcel p ON p.id=r.parcel_id", "p.network_id"),
         new Ref("delivery_area", "contracted_point_id", "contracted_station_id", "delivery_area r", "r.network_id"),
-        new Ref("delivery_agreement", "pickup_point_id", "pickup_station_id", "delivery_agreement r JOIN parcel p ON p.id=r.parcel_id", "p.network_id"),
-        new Ref("custody_handover", "from_point_id", "from_station_id", "custody_handover r JOIN parcel_event e ON e.id=r.event_id JOIN parcel p ON p.id=e.parcel_id", "p.network_id"),
-        new Ref("custody_handover", "to_point_id", "to_station_id", "custody_handover r JOIN parcel_event e ON e.id=r.event_id JOIN parcel p ON p.id=e.parcel_id", "p.network_id")
+        new Ref("delivery_agreement", "pickup_point_id", "pickup_station_id", "delivery_agreement r LEFT JOIN parcel p ON p.id=r.parcel_id", "p.network_id"),
+        new Ref("custody_handover", "from_point_id", "from_station_id", "custody_handover r LEFT JOIN parcel_event e ON e.id=r.event_id LEFT JOIN parcel p ON p.id=e.parcel_id", "p.network_id"),
+        new Ref("custody_handover", "to_point_id", "to_station_id", "custody_handover r LEFT JOIN parcel_event e ON e.id=r.event_id LEFT JOIN parcel p ON p.id=e.parcel_id", "p.network_id")
     );
     private static final List<String> GUARDS = List.of(
         """
@@ -37,8 +37,10 @@ public class V47__Merge_station_pickup_point extends BaseJavaMigration {
         "SELECT EXISTS (SELECT site_unit_id FROM pickup_point GROUP BY site_unit_id HAVING COUNT(*)<>1)",
         """
         SELECT EXISTS (SELECT 1 FROM parcel WHERE
-            (holder_point_id IS NOT NULL AND NOT (holder_kind <=> 'PICKUP_STATION'))
-            OR (holder_kind='PICKUP_STATION' AND holder_point_id IS NULL))
+            (stage='AT_PICKUP_STATION' AND
+                (NOT (holder_kind <=> 'PICKUP_STATION') OR holder_point_id IS NULL
+                    OR holder_unit_id IS NOT NULL OR holder_worker_id IS NOT NULL))
+            OR (stage<>'AT_PICKUP_STATION' AND (holder_kind <=> 'PICKUP_STATION' OR holder_point_id IS NOT NULL)))
         """,
         """
         SELECT EXISTS (SELECT 1 FROM parcel p JOIN pickup_point pt ON pt.id=p.holder_point_id
@@ -133,7 +135,7 @@ public class V47__Merge_station_pickup_point extends BaseJavaMigration {
             for (Ref r : REFS) {
                 block(s, "SELECT EXISTS (SELECT 1 FROM " + r.source +
                         " LEFT JOIN pickup_point pt ON pt.id=r." + r.oldId +
-                        " WHERE r." + r.oldId + " IS NOT NULL AND (pt.id IS NULL OR NOT (pt.network_id <=> " + r.network + ")))",
+                        " WHERE r." + r.oldId + " IS NOT NULL AND (pt.id IS NULL OR " + r.network + " IS NULL OR NOT (pt.network_id <=> " + r.network + ")))",
                         r.table+"."+r.oldId+" has no same-network point mapping");
             }
             s.execute(ORG);
@@ -158,7 +160,7 @@ public class V47__Merge_station_pickup_point extends BaseJavaMigration {
     }
     private static void block(Statement statement, String query, String reason) throws SQLException {
         try (var rs = statement.executeQuery(query)) {
-            if (!rs.next() || rs.getBoolean(1)) throw new SQLException("V47 blocked: "+reason+
+            if (!rs.next() || rs.getBoolean(1) || rs.wasNull()) throw new SQLException("V47 blocked: "+reason+
                     "; keep pre-upgrade backup and review historical mappings; never guess or clear evidence.");
         }
     }
