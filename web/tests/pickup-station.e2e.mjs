@@ -74,8 +74,8 @@ try {
   }
 
   const dispatcher = await staff('dispatcher-zhou', true)
-  await dispatcher.locator('summary').filter({ hasText: '更多业务' }).click()
-  await button(dispatcher, '驿站交接').click()
+  const consoleNav = dispatcher.getByRole('navigation', { name: '控制台模块导航', exact: true })
+  await button(consoleNav, '驿站交接').click()
   await dispatcher.getByText(/^下属驿站（/).click()
   await field(dispatcher, '关联已有驿站').check()
   await field(dispatcher, '已有驿站 ID').fill(stationId)

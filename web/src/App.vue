@@ -356,7 +356,7 @@ async function logout() {
         <button type="submit" :disabled="working">保存新密码</button>
       </form>
 
-      <!-- 调度员 PC 控制台：核心履约一级入口 + 更多业务/基础管理按需展开 -->
+      <!-- 调度员 PC 控制台：核心履约、更多业务、基础管理分组常显 -->
       <template v-else-if="isDispatcher">
         <div class="console-shell">
           <aside class="console-side">
@@ -636,7 +636,6 @@ main.desktop { width: min(calc(100% - 32px), 1280px); }
 .side-nav a:hover, .side-nav button:hover { background: var(--c-brand-soft); color: var(--c-brand-strong); border-left-color: var(--c-brand); }
 .side-nav button[aria-current="page"] { background: var(--c-brand-soft); color: var(--c-brand-strong); border-left-color: var(--c-brand); font-weight: 600; }
 .side-group { border-top: 1px solid var(--c-border); padding-top: 6px; margin-top: 4px; }
-.side-group summary { cursor: pointer; padding: 6px 8px; font-size: 12px; font-weight: 600; color: var(--c-muted); list-style: none; }
 .side-subnav { display: grid; gap: 3px; padding-left: 6px; }
 .op-check summary { cursor: pointer; padding: 8px 0; color: var(--c-muted); font-size: 13px; }
 .op-handover-alert { border-left: 3px solid var(--c-orange); }
@@ -700,6 +699,7 @@ main.desktop { display: block; width: auto; margin: 0; padding: 22px 24px 36px; 
 .side-nav button:hover { color: white; background: #223650; }
 .side-nav button[aria-current="page"] { color: #fff; background: #245bba; box-shadow: inset 3px 0 #71a5ff; border: 0; }
 .side-nav button[aria-current="page"]::before { background: #fff; border-color: #fff; box-shadow: inset 0 0 0 3px #245bba; }
+.side-nav button:focus-visible { outline: 2px solid #a5c5ff; outline-offset: -2px; }
 .side-group { border: 0; border-top: 1px solid #32455c; padding-top: 12px; margin-top: 11px; }
 .side-subnav { display: grid; gap: 3px; padding-left: 0; }
 .side-footer { display: flex; align-items: center; gap: 9px; min-width: 0; margin-top: auto; padding: 12px 5px 0; border-top: 1px solid #32455c; }

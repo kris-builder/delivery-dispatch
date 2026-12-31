@@ -55,6 +55,8 @@ test('3.1 调度导航去除重复规划/分拨入口，按核心履约、更多
   assert.doesNotMatch(topNav, /驿站分拨/, '顶栏不应重复放置驿站分拨入口')
 
   const sideNav = template.split('<nav class="side-nav"')[1]?.split('</nav>')[0] ?? ''
+  assert.match(sideNav, /aria-label="控制台模块导航"/)
+  assert.doesNotMatch(sideNav, /<(?:details|summary)\b/, '业务导航常显，无需展开分组')
   assert.match(sideNav, /调度概览/)
   assert.match(sideNav, /入站批次/)
   assert.match(sideNav, /运单/)

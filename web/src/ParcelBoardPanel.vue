@@ -52,7 +52,7 @@ const reassignResult = ref<ReassignResult | null>(null)
 let pending: AbortController | undefined
 
 // 宽屏详情为不遮罩的右侧栏（ShipStation 式），窄屏才回落底部 sheet
-const narrowQuery = typeof matchMedia === 'function' ? matchMedia('(max-width: 1250px)') : null
+const narrowQuery = typeof matchMedia === 'function' ? matchMedia('(max-width: 920px)') : null
 const narrow = ref(narrowQuery?.matches ?? false)
 function syncNarrow() { narrow.value = narrowQuery?.matches ?? false }
 narrowQuery?.addEventListener('change', syncNarrow)
@@ -532,8 +532,11 @@ onUnmounted(() => {
 .board-pagination { margin: 0; justify-content: flex-end; font-size: 13px; }
 .board-pagination button { min-height: 34px; }
 .board-drawer { border-radius: 9px; border-color: var(--c-border); max-height: min(75vh, 760px); }
-@media (max-width: 1250px) {
+@media (min-width: 921px) and (max-width: 1250px) {
+  /* Medium screens retain a full table and an in-flow, nonmodal detail panel. */
   .board-layout.with-detail { grid-template-columns: 1fr; }
+}
+@media (max-width: 920px) {
   .drawer-overlay { display: block; position: fixed; inset: 0; z-index: 80; background: rgb(15 23 42 / .30); }
   .board-drawer { position: fixed; inset: 0 0 0 auto; width: min(100%, 440px); max-height: 100%; border-radius: 0; border: 0; box-shadow: var(--shadow-lg); }
 }

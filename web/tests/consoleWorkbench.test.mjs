@@ -150,6 +150,10 @@ test('节点标题人话化且未知类型兜底', () => {
 
 test('运单视图为紧凑状态筛选、主表和侧栏详情结构', () => {
   const template = templateOf('ParcelBoardPanel.vue')
+  const source = readFileSync(new URL('../src/ParcelBoardPanel.vue', import.meta.url), 'utf8')
+  assert.match(source, /matchMedia\('\(max-width: 920px\)'\)/, '保留窄屏模态阈值')
+  assert.match(source, /@media \(min-width: 921px\) and \(max-width: 1250px\) \{[^}]+grid-template-columns: 1fr; \}/, '中屏详情常规文档流堆叠')
+  assert.match(template, /:aria-modal="narrow \? 'true' : 'false'"/)
   assert.match(template, /aria-label="运单状态"/)
   assert.match(template, /v-for="item in buckets"/)
   assert.doesNotMatch(template, /class="board-buckets"/)
