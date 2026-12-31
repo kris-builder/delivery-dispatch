@@ -66,7 +66,7 @@ test('4.1 调度概览仅留履约进度与待办；监控面板移除物理删�
     business: {
       inboundLastMinute: 0, inboundToday: 3, inboundScanSuccessCount: 3, inboundDuplicateCount: 0,
       inboundErrorCount: 0, inboundScanSuccessRate: 1, pendingAreaCount: 0, deliverySuccessCount: 3,
-      deliveryFailureCount: 0, deliveryFailureRate: 0, pendingReturnCount: 0, outboxPendingCount: 0,
+      deliveryFailureCount: 0, deliveryFailureRate: 0, pendingReturnCount: 2, outboxPendingCount: 0,
       outboxFailedCount: 0, dlqCount: 0, relayPaused: false, faultDemoEnabled: true,
       outboxAvgLagMs: 10, outboxMaxPendingAgeSeconds: 0, openSettlementDiffCount: 0,
       apiP95Ms: 25, pickupGuardFallbackCount: 0, checkedAt: '2026-12-25T10:00:00+08:00',
@@ -77,6 +77,9 @@ test('4.1 调度概览仅留履约进度与待办；监控面板移除物理删�
   const normalHtml = await renderTemplate('ObservabilityPanel.vue', { ...obsPanel, props: { showcase: false } })
   assert.doesNotMatch(normalHtml, /暂停本实例 Outbox 投递|重复投递验幂等/, '普通模式必须隐藏故障演练控制按钮')
   assert.match(normalHtml, /故障演练注入已关闭/)
+  assert.match(normalHtml, /未结配送问题数/)
+  assert.match(normalHtml, /查看异常待办/)
+  assert.doesNotMatch(normalHtml, /查看待返站运单/)
 })
 
 test('4.2 人工对账移入结算上下文：区分查差异与补差，补偿前须明确确认，普通查询绝不触发当日补偿', async () => {

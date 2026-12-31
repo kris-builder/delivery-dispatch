@@ -58,6 +58,8 @@ class DispatchOverviewTests {
              var otherOperator = login(port, "c-other-operator"); var anonymous = new AuthHttpClient(port)) {
             var empty = expect(200, dispatcher.get(OVERVIEW));
             assertTrue(empty.path("workQueue").isEmpty());
+            empty.path("current").forEach(card ->
+                    assertFalse("PENDING_STATION_RETURN".equals(card.at("/filter/displayState").asText())));
             assertTrue(expect(200, operator.get(OVERVIEW)).path("workers").isEmpty());
             for (String section : List.of("current", "today")) {
                 assertFalse(empty.path(section).isEmpty());
@@ -140,6 +142,30 @@ class DispatchOverviewTests {
             signoff(yesterdayHome, today.atStartOfDay().minusNanos(1000), "home-yesterday");
             signoff(futureHome, today.plusDays(1).atStartOfDay(), "home-next-day");
 
+            // V42 current problems: a held blocked parcel, a physically returned parcel, a resolved one,
+            // and a duplicate-open anomaly (one queue row per parcel). The foreign issue must stay isolated.
+            String blocked = parcelId(dispatcher, "C-0-11");
+            String problemReturned = parcelId(dispatcher, "C-0-12");
+            String resolved = parcelId(dispatcher, "C-0-13");
+            jdbc.sql("""
+                    UPDATE parcel p JOIN worker_profile w ON w.unit_id=p.network_id AND w.worker_no='courier-chen'
+                    SET p.stage='OUT_FOR_DELIVERY', p.holder_kind='WORKER', p.holder_unit_id=NULL,
+                        p.holder_worker_id=w.id, p.assigned_worker_id=w.id WHERE p.id=:id
+                    """).param("id", blocked).update();
+            jdbc.sql("UPDATE parcel_event SET occurred_at=:when WHERE parcel_id=:id")
+                    .param("when", today.minusDays(1).atTime(20, 0)).param("id", blocked).update();
+            event(blocked, "COURIER_PICKED_UP", "operator-xu", today.minusDays(1).atTime(20, 30), "current-pickup");
+            event(blocked, "DELIVERY_FAILED", "operator-xu", today.minusDays(1).atTime(21, 0), "current-block");
+            event(problemReturned, "COURIER_LOAD_RETURNED", "operator-xu", BeijingTime.now(), "current-return");
+            addProblem(blocked, "OPEN", today.minusDays(1).atTime(21, 0));
+            addProblem(blocked, "OPEN", today.minusDays(1).atTime(21, 1));
+            addProblem(problemReturned, "OPEN", BeijingTime.now());
+            addProblem(resolved, "RESOLVED", BeijingTime.now());
+            String quarantined = parcelId(dispatcher, "C-0-14");
+            jdbc.sql("UPDATE parcel SET stage='QUARANTINED' WHERE id=:id").param("id", quarantined).update();
+            event(quarantined, "INBOUND_QUARANTINED", "operator-xu", BeijingTime.now().plusSeconds(1), "queue-quarantine");
+            addProblem(parcelId(other, "C-0-0"), "OPEN", BeijingTime.now());
+
             var overview = expect(200, dispatcher.get(OVERVIEW));
             assertEquals(today.toString(), overview.path("businessDate").asText());
             assertTrue(overview.path("asOf").asText().endsWith("+08:00"));
@@ -156,11 +182,23 @@ class DispatchOverviewTests {
             }
             assertEquals(36, overview.at("/today/0/count").asInt());
             assertEquals(1, overview.at("/today/1/count").asInt());
-            assertEquals("C-0-4", overview.at("/workQueue/0/waybillNo").asText());
+            assertEquals(3, overview.path("workQueue").size());
+            assertEquals("C-0-11", overview.at("/workQueue/0/waybillNo").asText());
+            assertEquals("DELIVERY_PROBLEM", overview.at("/workQueue/0/queueKind").asText());
+            assertEquals("OUT_FOR_DELIVERY", overview.at("/workQueue/0/displayState").asText());
             assertEquals("WORKER", overview.at("/workQueue/0/holder/kind").asText());
             assertFalse(overview.at("/workQueue/0/holder/name").asText().isBlank());
             assertEquals("DELIVERY_FAILED", overview.at("/workQueue/0/lastEventType").asText());
-            assertEquals("C-0-8", overview.at("/workQueue/1/waybillNo").asText());
+            assertEquals("C-0-12", overview.at("/workQueue/1/waybillNo").asText());
+            assertEquals("DELIVERY_PROBLEM", overview.at("/workQueue/1/queueKind").asText());
+            assertEquals("IN_STATION", overview.at("/workQueue/1/displayState").asText());
+            assertEquals("NETWORK", overview.at("/workQueue/1/holder/kind").asText());
+            assertEquals("COURIER_LOAD_RETURNED", overview.at("/workQueue/1/lastEventType").asText());
+            assertEquals("C-0-14", overview.at("/workQueue/2/waybillNo").asText());
+            assertEquals("QUARANTINE", overview.at("/workQueue/2/queueKind").asText());
+            var foreignOverview = expect(200, other.get(OVERVIEW));
+            assertEquals(1, foreignOverview.path("workQueue").size());
+            assertEquals("C-0-0", foreignOverview.at("/workQueue/0/waybillNo").asText());
             var history = exact(dispatcher, "C-0-4");
             assertEquals("PENDING_STATION_RETURN", history.path("displayState").asText());
             assertEquals(2, history.path("events").size());
@@ -190,8 +228,6 @@ class DispatchOverviewTests {
             var query = jdbc.sql("EXPLAIN ANALYZE " + sql).param("unit", unit);
             if ("OVERVIEW_COUNTS".equals(field)) {
                 query.param("start", date.atStartOfDay()).param("end", date.plusDays(1).atStartOfDay());
-            } else {
-                query.param("states", List.of("PENDING_STATION_RETURN", "QUARANTINED"));
             }
             String plan = query.query(String.class).single();
             assertTrue(plan.contains("actual time"));
@@ -232,6 +268,15 @@ class DispatchOverviewTests {
                 """).param("parcel", parcel).param("type", type).param("actor", actor).param("when", when)
                 .param("operation", operation.getKey().longValue()).update(event, "id");
         return event.getKey().longValue();
+    }
+
+    private void addProblem(String parcel, String status, LocalDateTime when) {
+        jdbc.sql("""
+                INSERT INTO parcel_exception (network_id, parcel_id, kind, discovered_phase, discovered_unit_id,
+                                              handling_unit_id, status, discovered_at)
+                SELECT network_id, id, 'DELIVERY_PROBLEM', 'HOME_DELIVERY', network_id, network_id, :status, :when
+                FROM parcel WHERE id=:parcel
+                """).param("parcel", parcel).param("status", status).param("when", when).update();
     }
 
     private void setReceiptTime(String waybill, LocalDateTime when) {

@@ -134,7 +134,7 @@ const STATES = {
   EXPECTED: { label: '待入站', tone: 'blue' },
   IN_STATION: { label: '在网点', tone: 'blue' },
   OUT_FOR_DELIVERY: { label: '派送中', tone: 'orange' },
-  PENDING_STATION_RETURN: { label: '待返站', tone: 'red' },
+  PENDING_STATION_RETURN: { label: '历史待返站', tone: 'red' },
   STATION_RETURNED: { label: '已收回', tone: 'blue' },
   IN_TRANSFER: { label: '转运中', tone: 'orange' },
   AT_PICKUP_STATION: { label: '驿站已接收', tone: 'blue' },

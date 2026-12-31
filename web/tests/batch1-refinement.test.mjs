@@ -393,7 +393,7 @@ test('1.3 批次统计：2 签收 1 网点已收回展示正确，STATION_RETURN
   })
   assert.match(html, /已签收 2 \/ 3/)
   assert.match(html, /待领件 0/)
-  assert.match(html, /待返站 0/)
+  assert.doesNotMatch(html, /历史待返站 0/, '历史状态零值不显示')
   assert.match(html, /网点已收回 1/)
   assert.doesNotMatch(html, /<progress\b/, '应删除重复的 progress 元素')
 

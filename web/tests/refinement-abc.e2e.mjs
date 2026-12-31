@@ -326,7 +326,7 @@ try {
   await dispatcher.getByText('已签收 2 / 3').waitFor()
   await dispatcher.locator('[data-stage-count="ready"]').getByText('待领件 0').waitFor()
   await dispatcher.locator('[data-stage-count="delivering"]').getByText('配送中 0').waitFor()
-  await dispatcher.locator('[data-stage-count="pendingReturn"]').getByText('待返站 0').waitFor()
+  assert.equal(await dispatcher.locator('[data-stage-count="pendingReturn"]').count(), 0, '零历史待返站不占常规徽标')
   await dispatcher.locator('[data-stage-count="stationReturned"]').getByText('网点已收回 0').waitFor()
   await dispatcher.locator('[data-stage-count="inStation"]').getByText('在站待处理 1').waitFor()
   await button(dispatcher.locator('.batch-lines li').last(), '逐票追溯').click()

@@ -397,7 +397,10 @@ test('紧凑运单表仍可筛选所有历史状态并选择在站件改派', as
   } }]
   const render = () => renderTemplate('ParcelBoardPanel.vue', panel)
   const clean = await render()
-  assert.match(clean, /option value="PENDING_STATION_RETURN"/)
+  assert.doesNotMatch(clean, /option value="PENDING_STATION_RETURN"/, '历史状态不作为普通筛选入口')
+  panel.bucket.value = 'PENDING_STATION_RETURN'
+  assert.match(await render(), /option value="PENDING_STATION_RETURN"[^>]*>历史待返站/)
+  panel.bucket.value = 'all'
   assert.match(clean, /option value="DAMAGED_CLOSED"/)
   assert.match(clean, /<label class="reassign-select">[\s\S]*?选择运单 0001[\s\S]*?<\/label>/)
   assert.doesNotMatch(clean, /data-testid="reassign-bar"|测试地址|100\*\*\*\*0037/)
@@ -441,8 +444,14 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
     pendingAreaCount: 2, unassignedCount: 0, onLeaveUncollectedCount: 0, workers: [],
     current: [{ count: 2, filter: { displayState: 'PENDING_STATION_RETURN' } }],
     today: [{ count: 0, filter: { activity: 'DELIVERED', businessDate: '2026-12-12' } }],
-    workQueue: [{ waybillNo: '0007', displayState: 'PENDING_STATION_RETURN', holder: { kind: 'WORKER', name: '陈立' },
-      lastEventType: 'DELIVERY_FAILED', lastEventAt: '2026-12-11T09:30:00+08:00' }],
+    workQueue: [
+      { waybillNo: '0007', queueKind: 'DELIVERY_PROBLEM', displayState: 'OUT_FOR_DELIVERY', holder: { kind: 'WORKER', name: '陈立' },
+        lastEventType: 'DELIVERY_FAILED', lastEventAt: '2026-12-11T09:30:00+08:00' },
+      { waybillNo: '0008', queueKind: 'DELIVERY_PROBLEM', displayState: 'IN_STATION', holder: { kind: 'NETWORK', name: '网点' },
+        lastEventType: 'COURIER_LOAD_RETURNED', lastEventAt: '2026-12-12T10:30:00+08:00' },
+      { waybillNo: '0009', queueKind: 'QUARANTINE', displayState: 'QUARANTINED', holder: { kind: 'NETWORK', name: '网点' },
+        lastEventType: 'INBOUND_QUARANTINED', lastEventAt: '2026-12-12T10:40:00+08:00' },
+    ],
   }
   const panel = setupPanel('DispatchOverviewPanel.vue', {
     vue: { ...vue, onMounted: () => {}, onUnmounted: () => {} }, './api': api,
@@ -459,11 +468,17 @@ test('概览每次刷新只发一次请求并保留最近成功的结果', async
   const detailPanels = { StaffParcelDetail: {} }
   const initialFailure = await renderTemplate('DispatchOverviewPanel.vue', panel, detailPanels)
   assert.match(initialFailure, /role="alert"[^>]*>刷新概览失败。/)
-  assert.doesNotMatch(initialFailure, /今日发生量|暂无返站或隔离待办/)
+  assert.doesNotMatch(initialFailure, /今日发生量|暂无未结配送问题或隔离待办/)
   response = json(overviewData)
   await panel.loadOverview()
   const success = await renderTemplate('DispatchOverviewPanel.vue', panel, detailPanels)
-  assert.match(success, /待返站\s*<strong>2<\/strong>/)
+  assert.match(success, /历史待返站\s*<strong>2<\/strong>/)
+  assert.match(success, /配送受阻/)
+  assert.match(success, /配送员仍保管，联系配送员；回库后由网点核实/)
+  assert.match(success, /问题件待核实/)
+  assert.match(success, /网点已保管，核实并记录处理结果/)
+  assert.equal((success.match(/去问题件处理/g) ?? []).length, 1, '仅实物已回网点的问题件可以进入处理')
+  assert.match(success, /去入站核对/)
   assert.match(success, /实际签收\s*<strong>0<\/strong>/)
   assert.match(success, /class="attention"/)
   assert.match(success, /<details class="secondary-metrics">/)

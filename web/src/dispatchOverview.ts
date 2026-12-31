@@ -15,7 +15,8 @@ export interface DispatchOverview {
   today: { count: number; filter: { activity: ParcelActivity; businessDate: string } }[]
   workQueue: {
     waybillNo: string
-    displayState: 'PENDING_STATION_RETURN' | 'QUARANTINED'
+    displayState: DisplayState
+    queueKind: 'QUARANTINE' | 'DELIVERY_PROBLEM'
     holder: Holder | null
     lastEventType: string | null
     lastEventAt: string | null

@@ -111,7 +111,7 @@ interface AuditReport {
 const props = withDefaults(defineProps<{ showcase?: boolean }>(), { showcase: false })
 const emit = defineEmits<{
   sessionExpired: []
-  navigate: [view: 'parcels' | 'inbound' | 'settlement', filter?: ParcelFilter]
+  navigate: [view: 'parcels' | 'inbound' | 'settlement' | 'overview', filter?: ParcelFilter]
 }>()
 const stationTime = createStationTime()
 
@@ -318,11 +318,11 @@ onUnmounted(() => {
         <small>妥投 {{ snapshot.business.deliverySuccessCount }} · 失败 {{ snapshot.business.deliveryFailureCount }}</small>
       </article>
       <article class="kpi-card" :class="{ 'kpi-card--warn': snapshot.business.pendingReturnCount > 0 }">
-        <span class="kpi-label">待返站数量</span>
+        <span class="kpi-label">未结配送问题数</span>
         <strong class="kpi-val">{{ snapshot.business.pendingReturnCount }}</strong>
-        <small>配送员保管待实物回库</small>
+        <small>配送受阻或问题回库后的未结记录</small>
         <button v-if="snapshot.business.pendingReturnCount > 0" type="button" class="kpi-jump"
-          @click="emit('navigate', 'parcels', { displayState: 'PENDING_STATION_RETURN' })">查看待返站运单 →</button>
+          @click="emit('navigate', 'overview')">查看异常待办 →</button>
       </article>
       <article class="kpi-card" :class="{ 'kpi-card--danger': snapshot.business.outboxPendingCount > 0 || snapshot.business.relayPaused }">
         <span class="kpi-label">Outbox 待投递数量</span>

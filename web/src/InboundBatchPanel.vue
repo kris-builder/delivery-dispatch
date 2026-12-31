@@ -109,7 +109,7 @@ const stageSegments = computed(() => {
     { key: 'delivered', label: '已签收', count: countStage('DELIVERED'), color: '#16a34a', core: true },
     { key: 'delivering', label: '配送中', count: countStage('OUT_FOR_DELIVERY'), color: '#2563eb', core: true },
     { key: 'ready', label: '待领件', count: countStage('READY'), color: '#0ea5e9', core: true },
-    { key: 'pendingReturn', label: '待返站', count: countStage('PENDING_STATION_RETURN'), color: '#dc2626', core: true },
+    { key: 'pendingReturn', label: '历史待返站', count: countStage('PENDING_STATION_RETURN'), color: '#dc2626', core: false },
     { key: 'stationReturned', label: '网点已收回', count: countStage('STATION_RETURNED'), color: '#0f766e', core: true },
     { key: 'quarantined', label: '隔离待处理', count: countStage('QUARANTINED'), color: '#b45309', core: true },
     { key: 'pendingArea', label: '待补分', count: countStage('PENDING_AREA'), color: '#f59e0b', core: false },
@@ -241,7 +241,7 @@ function clearLiveRequest() {
 const progressLabels: Record<string, string> = {
   PENDING_DELIVERY_TASK: '待核对派送资料',
   EXPECTED: '待实收', PENDING_AREA: '待补分', IN_STATION: '在站待处理', READY: '待领件',
-  OUT_FOR_DELIVERY: '配送中', DELIVERED: '已签收', PENDING_STATION_RETURN: '待返站',
+  OUT_FOR_DELIVERY: '配送中', DELIVERED: '已签收', PENDING_STATION_RETURN: '历史待返站',
   STATION_RETURNED: '网点已收回', IN_TRANSFER: '转运中', AT_PICKUP_STATION: '驿站保管',
   QUARANTINED: '隔离待处理', RETURNED_UPSTREAM: '已退回', DAMAGED_CLOSED: '破损结案',
 }
@@ -517,7 +517,7 @@ async function saveQuarantine() {
             待补分 {{ detail.pendingAreaCount }} 票 →
           </button>
           <button v-if="countStage('PENDING_STATION_RETURN')" type="button" class="anomaly-btn" @click="jumpToAnomaly('pendingReturn')">
-            待返站 {{ countStage('PENDING_STATION_RETURN') }} 票 →
+            历史待返站 {{ countStage('PENDING_STATION_RETURN') }} 票 →
           </button>
           <button v-if="countStage('QUARANTINED') || openQuarantineCount" type="button" class="anomaly-btn" @click="jumpToAnomaly('quarantine')">
             隔离待处理 {{ Math.max(countStage('QUARANTINED'), openQuarantineCount) }} 票 →

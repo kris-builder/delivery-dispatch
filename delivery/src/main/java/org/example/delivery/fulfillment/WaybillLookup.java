@@ -106,13 +106,24 @@ class WaybillLookup {
             """.formatted(DISPLAY_STATE, RECEIVED_DURING_DAY, DELIVERED_DURING_DAY, PARCELS);
     private static final String OVERVIEW_QUEUE = """
             SELECT p.waybill_no, %s AS display_state, %s,
+                   CASE WHEN p.stage='QUARANTINED' THEN 'QUARANTINE' ELSE 'DELIVERY_PROBLEM' END AS queue_kind,
                    last_event.event_type, last_event.occurred_at
             FROM parcel p %s
             LEFT JOIN LATERAL (%s) last_event ON TRUE
-            WHERE p.network_id = :unit AND %s IN (:states)
+            WHERE p.network_id = :unit AND (
+                p.stage='QUARANTINED' OR (
+                    ((p.stage='OUT_FOR_DELIVERY' AND p.holder_kind='WORKER' AND hw.kind='NETWORK_COURIER')
+                     OR (p.stage='IN_STATION' AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id))
+                    AND EXISTS (
+                        SELECT 1 FROM parcel_exception x
+                        WHERE x.parcel_id=p.id AND x.network_id=p.network_id
+                          AND x.kind='DELIVERY_PROBLEM' AND x.status='OPEN'
+                    )
+                )
+            )
             ORDER BY last_event.occurred_at IS NULL, last_event.occurred_at, p.id
             LIMIT 8
-            """.formatted(DISPLAY_STATE, HOLDER, HOLDER_JOINS, LATEST_EVENT, DISPLAY_STATE);
+            """.formatted(DISPLAY_STATE, HOLDER, HOLDER_JOINS, LATEST_EVENT);
     private static final List<DisplayState> CURRENT = List.of(DisplayState.IN_STATION, DisplayState.OUT_FOR_DELIVERY,
             DisplayState.PENDING_STATION_RETURN, DisplayState.STATION_RETURNED, DisplayState.IN_TRANSFER,
             DisplayState.AT_PICKUP_STATION, DisplayState.AWAITING_PICKUP, DisplayState.QUARANTINED);
@@ -275,7 +286,9 @@ class WaybillLookup {
                         DisplayState.valueOf(row.getString("display_state")), row.getLong("quantity"),
                         row.getLong("received_today"), row.getLong("delivered_today"))).list();
         groups.forEach(group -> counts.put(group.state(), group.quantity()));
-        var current = CURRENT.stream().map(state -> new Metric(counts.getOrDefault(state, 0L),
+        var current = CURRENT.stream()
+                .filter(state -> state != DisplayState.PENDING_STATION_RETURN || counts.getOrDefault(state, 0L) > 0)
+                .map(state -> new Metric(counts.getOrDefault(state, 0L),
                 new Filter(state, null, null))).toList();
         var today = List.of(
                 new Metric(groups.stream().mapToLong(CountGroup::received).sum(), new Filter(null, Activity.RECEIVED, date)),
@@ -283,9 +296,9 @@ class WaybillLookup {
 
         var queue = jdbc.sql(OVERVIEW_QUEUE)
                 .param("unit", employee.unitId())
-                .param("states", List.of(DisplayState.PENDING_STATION_RETURN.name(), DisplayState.QUARANTINED.name()))
                 .query((row, index) -> new WorkItem(row.getString("waybill_no"),
-                        DisplayState.valueOf(row.getString("display_state")), holder(row), row.getString("event_type"),
+                        DisplayState.valueOf(row.getString("display_state")),
+                        QueueKind.valueOf(row.getString("queue_kind")), holder(row), row.getString("event_type"),
                         timestamp(row, "occurred_at"))).list();
         params.put("businessDay", date);
         var tasks = jdbc.sql("""
@@ -421,7 +434,8 @@ class WaybillLookup {
     private record Tasks(long pending, long unassigned, long onLeave) {}
     record WorkerLoad(String workerId, String name, boolean onLeave, String areas,
                       long ready, long carrying, long blocked, long signed) {}
-    record WorkItem(String waybillNo, DisplayState displayState, Holder holder, String lastEventType,
+    enum QueueKind { QUARANTINE, DELIVERY_PROBLEM }
+    record WorkItem(String waybillNo, DisplayState displayState, QueueKind queueKind, Holder holder, String lastEventType,
                     OffsetDateTime lastEventAt) {}
     record Holder(String kind, String name) {}
     record Assignee(String workerId, String workerName, boolean onLeave) {}
