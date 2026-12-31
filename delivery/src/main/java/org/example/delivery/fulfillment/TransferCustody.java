@@ -96,25 +96,29 @@ public class TransferCustody {
                 .param("point", to.station()).param("now", now).param("parcel", parcel).update();
     }
 
-    public long reject(Audit audit, Long parcel, Long handover, String type, String observedWaybill, String evidence) {
+    public long reject(Audit audit, Long item, Long parcel, Long handover, String type, String observedWaybill, String evidence) {
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
-                INSERT INTO parcel_exception (network_id,parcel_id,transfer_batch_id,kind,discovered_phase,
+                INSERT INTO issue_case (network_id,category,reported_parcel_id,linked_parcel_id,transfer_batch_id,transfer_item_id,kind,discovered_phase,
                     discovered_unit_id,last_handover_event_id,responsible_unit_id,responsible_employee_id,
-                    handling_unit_id,status,discovered_at)
-                VALUES (:network,:parcel,:batch,:type,'STATION_ARRIVAL',:unit,:handover,:network,NULL,:network,'OPEN',:now)
+                    handling_unit_id,status,discovered_at,reporter_employee_id,reported_at,report_operation_id,observed_waybill_no)
+                VALUES (:network,'TRANSFER',:parcel,:parcel,:batch,:item,:type,'STATION_ARRIVAL',:unit,:handover,:network,NULL,:network,'OPEN',:now,:actor,:now,:operation,:observed)
                 """).param("network", audit.network()).param("parcel", parcel).param("batch", audit.batch())
-                .param("type", type).param("unit", audit.unit()).param("handover", handover)
+                .param("type",type).param("unit",audit.unit()).param("handover",handover)
+                .param("item",item).param("actor",audit.actor()).param("operation",audit.operation()).param("observed",observedWaybill)
                 .param("now", audit.now()).update(key, "id");
         long exception = key.getKey().longValue();
+        int aliases = jdbc.sql("UPDATE issue_case SET difference_id=:caseId WHERE id=:caseId AND network_id=:network AND category='TRANSFER'")
+                .param("caseId",exception).param("network",audit.network()).update();
+        if (aliases!=1) throw new IllegalStateException("Failed to persist transfer difference alias");
         var details = details(audit);
         if (observedWaybill != null) {
             details.put("observedWaybillNo", observedWaybill);
         }
         jdbc.sql("""
-                INSERT INTO exception_action (exception_id,action_type,actor_id,acted_at,reason,details)
-                VALUES (:exception,'STATION_ARRIVAL_REJECTED',:actor,:now,:reason,:details)
-                """).param("exception", exception).param("actor", audit.actor()).param("now", audit.now())
+                INSERT INTO issue_action (network_id,issue_id,action_type,actor_employee_id,acted_at,reason,details,operation_receipt_id)
+                VALUES (:network,:exception,'STATION_ARRIVAL_REJECTED',:actor,:now,:reason,:details,:operation)
+                """).param("exception",exception).param("network",audit.network()).param("operation",audit.operation()).param("actor",audit.actor()).param("now",audit.now())
                 .param("reason", evidence).param("details", json.writeValueAsString(details)).update();
         return exception;
     }

@@ -162,7 +162,7 @@ class HomePickupReassignments {
                 continue;
             }
             boolean quarantined = jdbc.sql("""
-                    SELECT EXISTS (SELECT 1 FROM inbound_quarantine WHERE active_parcel_id = :parcel)
+                    SELECT EXISTS (SELECT 1 FROM issue_case WHERE active_quarantine_parcel_id = :parcel)
                     """).param("parcel", parcelId).query(Boolean.class).single();
             if (quarantined) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_QUARANTINED",
@@ -170,7 +170,7 @@ class HomePickupReassignments {
                 continue;
             }
             if (jdbc.sql("""
-                    SELECT EXISTS (SELECT 1 FROM parcel_exception WHERE parcel_id=:id
+                    SELECT EXISTS (SELECT 1 FROM issue_case WHERE category<>'INBOUND' AND reported_parcel_id=:id
                                     AND kind='DELIVERY_PROBLEM' AND status='OPEN')
                     """).param("id", parcelId).query(Boolean.class).single()) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_HAS_OPEN_PROBLEM",

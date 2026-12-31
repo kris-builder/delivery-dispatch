@@ -118,8 +118,8 @@ class WaybillLookup {
                     ((p.stage='OUT_FOR_DELIVERY' AND p.holder_kind='WORKER' AND hw.legacy_worker_kind='NETWORK_COURIER')
                      OR (p.stage='IN_STATION' AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id))
                     AND EXISTS (
-                        SELECT 1 FROM parcel_exception x
-                        WHERE x.parcel_id=p.id AND x.network_id=p.network_id
+                        SELECT 1 FROM issue_case x
+                        WHERE x.category<>'INBOUND' AND x.reported_parcel_id=p.id AND x.network_id=p.network_id
                           AND x.kind='DELIVERY_PROBLEM' AND x.status='OPEN'
                     )
                 )
@@ -139,7 +139,7 @@ class WaybillLookup {
             p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK' AND p.holder_unit_id = :unit
             AND p.address_area_id IS NOT NULL AND p.assigned_employee_id IS NULL
             AND p.active_task_event_id IS NOT NULL AND p.task_method='HOME'
-            AND NOT EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id=p.id AND x.status='OPEN'
+            AND NOT EXISTS (SELECT 1 FROM issue_case x WHERE x.category<>'INBOUND' AND x.reported_parcel_id=p.id AND x.status='OPEN'
                 AND x.kind <> 'HOME_DELIVERY_REQUESTED')
             """;
     private static final String HELD = """
@@ -151,7 +151,7 @@ class WaybillLookup {
         READY("SELECT p.id, p.assigned_employee_id AS worker_id " + CourierPickups.ELIGIBLE_PICKUP_BASE),
         CARRYING("SELECT p.id, p.holder_employee_id AS worker_id " + HELD),
         BLOCKED("SELECT p.id, p.holder_employee_id AS worker_id " + HELD + """
-                AND EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id=p.id
+                AND EXISTS (SELECT 1 FROM issue_case x WHERE x.category<>'INBOUND' AND x.reported_parcel_id=p.id
                             AND x.kind='DELIVERY_PROBLEM' AND x.status='OPEN')
                 """),
         SIGNED("""

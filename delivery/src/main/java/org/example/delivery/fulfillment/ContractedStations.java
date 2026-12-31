@@ -50,8 +50,8 @@ public class ContractedStations {
                 .query(Long.class).optional();
         if (target.isEmpty()) return;
         if (jdbc.sql("""
-                SELECT EXISTS(SELECT 1 FROM inbound_quarantine WHERE active_parcel_id=:parcel)
-                    OR EXISTS(SELECT 1 FROM parcel_exception WHERE parcel_id=:parcel AND status='OPEN'
+                SELECT EXISTS(SELECT 1 FROM issue_case WHERE active_quarantine_parcel_id=:parcel)
+                    OR EXISTS(SELECT 1 FROM issue_case WHERE category<>'INBOUND' AND reported_parcel_id=:parcel AND status='OPEN'
                         AND kind IN ('INTERCEPT_REFUND','REROUTE_REQUEST'))
                 """).param("parcel", parcel).query(Boolean.class).single()) return;
         var key = new GeneratedKeyHolder();

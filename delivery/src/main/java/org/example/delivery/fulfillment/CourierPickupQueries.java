@@ -86,8 +86,8 @@ class CourierPickupQueries {
                        p.recipient_phone,
                        (SELECT COUNT(*) FROM delivery_action da WHERE da.parcel_id = p.id AND da.row_kind='ATTEMPT'
                         AND da.task_event_id = p.active_task_event_id AND da.counts_as_attempt) AS attempt_count,
-                       (SELECT a.reason FROM parcel_exception ex JOIN exception_action a ON a.exception_id = ex.id
-                        WHERE ex.parcel_id = p.id AND ex.kind = 'DELIVERY_PROBLEM' AND ex.status = 'OPEN'
+                       (SELECT a.reason FROM issue_case ex JOIN issue_action a ON a.issue_id=ex.id AND a.network_id=ex.network_id
+                        WHERE ex.reported_parcel_id=p.id AND ex.category='DELIVERY' AND ex.kind = 'DELIVERY_PROBLEM' AND ex.status = 'OPEN'
                         AND a.action_type = 'REPORTED' ORDER BY a.id DESC LIMIT 1) AS last_problem_reason
                 FROM parcel p
                 JOIN parcel_event e ON e.id = p.pickup_event_id

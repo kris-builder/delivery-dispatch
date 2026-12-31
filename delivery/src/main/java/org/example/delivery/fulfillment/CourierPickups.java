@@ -48,8 +48,8 @@ public class CourierPickups {
               AND p.holder_unit_id = :unit
               AND p.holder_employee_id IS NULL
               AND p.pending_area_reason IS NULL
-              AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = p.id)
-              AND NOT EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id = p.id
+              AND NOT EXISTS (SELECT 1 FROM issue_case q WHERE q.active_quarantine_parcel_id = p.id)
+              AND NOT EXISTS (SELECT 1 FROM issue_case x WHERE x.category<>'INBOUND' AND x.reported_parcel_id = p.id
                               AND x.kind IN ('DELIVERY_PROBLEM','INTERCEPT_REFUND','REROUTE_REQUEST') AND x.status = 'OPEN')
             AND NOT EXISTS (SELECT 1 FROM transfer_item i WHERE i.active_parcel_id=p.id)
             """+" AND NOT "+TransferAuthority.unresolvedLegacyCondition("p.id");
@@ -180,7 +180,7 @@ public class CourierPickups {
                 JOIN delivery_area area ON area.id = :areaId AND area.network_id = :unit AND area.active = TRUE
                 JOIN parcel p ON p.id=r.parcel_id AND p.task_method='HOME' AND p.active_task_event_id IS NOT NULL
                 WHERE r.active_parcel_id = :parcel
-                  AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = r.parcel_id)
+                  AND NOT EXISTS (SELECT 1 FROM issue_case q WHERE q.active_quarantine_parcel_id = r.parcel_id)
                 FOR SHARE OF r, area
                 """).param("areaId", parcel.addressAreaId()).param("unit", unitId).param("parcel", parcel.id())
                 .query((row, index) -> new StagingInfo(
@@ -193,7 +193,7 @@ public class CourierPickups {
             throw notAuthorized();
         }
         boolean openProblem = jdbc.sql("""
-                SELECT EXISTS (SELECT 1 FROM parcel_exception WHERE parcel_id = :parcel
+                SELECT EXISTS (SELECT 1 FROM issue_case WHERE category<>'INBOUND' AND reported_parcel_id = :parcel
                                AND kind = 'DELIVERY_PROBLEM' AND status = 'OPEN')
                 """).param("parcel", parcel.id()).query(Boolean.class).single();
         if (openProblem) {

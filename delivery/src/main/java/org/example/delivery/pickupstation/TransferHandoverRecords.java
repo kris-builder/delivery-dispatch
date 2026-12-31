@@ -133,10 +133,10 @@ class TransferHandoverRecords {
     Approval approval(Batch batch, long parcel) {
         return jdbc.sql("""
                 SELECT e.id, a.id AS action_id, JSON_UNQUOTE(JSON_EXTRACT(a.details, '$.evidenceRef')) AS evidence
-                FROM parcel_exception e JOIN exception_action a ON a.exception_id=e.id
+                FROM issue_case e JOIN issue_action a ON a.issue_id=e.id AND a.network_id=e.network_id
                   AND a.action_type='RECIPIENT_APPROVED_CONTINUE'
-                WHERE e.network_id=:network AND e.parcel_id=:parcel AND e.kind='DAMAGED'
-                  AND e.status='APPROVED_CONTINUE' AND a.actor_id IS NOT NULL
+                WHERE e.network_id=:network AND e.reported_parcel_id=:parcel AND e.category<>'INBOUND' AND e.kind='DAMAGED'
+                  AND e.status='APPROVED_CONTINUE' AND a.actor_employee_id IS NOT NULL
                   AND JSON_UNQUOTE(JSON_EXTRACT(a.details, '$.damageScope'))='OUTER_PACKAGING'
                   AND JSON_TYPE(JSON_EXTRACT(a.details, '$.evidenceRef'))='STRING'
                   AND TRIM(JSON_UNQUOTE(JSON_EXTRACT(a.details, '$.evidenceRef')))<>''
@@ -157,8 +157,8 @@ class TransferHandoverRecords {
                 row.getObject("returned_event_id", Long.class), row.getString("approval_action_id"))).single();
         long parcel = entry.item().parcel();
         if (phase == Phase.LOAD) {
-            // Quarantine review may lock its row before locking the parcel.
-            boolean quarantined = jdbc.sql("SELECT id FROM inbound_quarantine WHERE active_parcel_id=:parcel")
+            // Current review takes the parcel lock before its issue lock.
+            boolean quarantined = jdbc.sql("SELECT id FROM issue_case WHERE active_quarantine_parcel_id=:parcel")
                     .param("parcel", parcel).query(Long.class).optional().isPresent();
             if (quarantined || item.sent() != null) {
                 throw conflict("运单 " + entry.item().waybill() + " 仍在隔离待核或已实发。");
@@ -166,8 +166,8 @@ class TransferHandoverRecords {
             return;
         }
         if (item.sent() == null || item.received() != null || item.returned() != null || jdbc.sql("""
-                SELECT id FROM transfer_check WHERE batch_id=:batch
-                    AND (item_id=:item OR observed_waybill_no=:waybill) LIMIT 1
+                SELECT id FROM issue_case WHERE category='TRANSFER' AND transfer_batch_id=:batch
+                    AND (transfer_item_id=:item OR observed_waybill_no=:waybill) LIMIT 1
                 """).param("batch", batch.id()).param("item", entry.item().id()).param("waybill", entry.item().waybill())
                 .query(Long.class).optional().isPresent()) {
             throw conflict("运单 " + entry.item().waybill() + " 未实发或已有核对结果。");
@@ -185,8 +185,8 @@ class TransferHandoverRecords {
 
     void requireNewWrong(Batch batch, String waybill) {
         if (jdbc.sql("""
-                SELECT id FROM transfer_check
-                WHERE batch_id=:batch AND observed_waybill_no=:waybill LIMIT 1
+                SELECT id FROM issue_case
+                WHERE category='TRANSFER' AND transfer_batch_id=:batch AND observed_waybill_no=:waybill LIMIT 1
                 """).param("batch", batch.id()).param("waybill", waybill)
                 .query(Long.class).optional().isPresent()) {
             throw conflict("该现场错件已登记。");
@@ -217,16 +217,7 @@ class TransferHandoverRecords {
         Long handover = item == null ? null : jdbc.sql("SELECT sent_event_id FROM transfer_item WHERE id=:item")
                 .param("item", item).query(Long.class).single();
         String type = entry.line().outcome().name();
-        long exception = custody.reject(audit(action), parcel, handover, type,
-                entry.line().observedWaybillNo(), entry.line().evidence());
-        jdbc.sql("""
-                INSERT INTO transfer_check (batch_id,item_id,parcel_id,observed_waybill_no,difference_type,exception_id,
-                    operation_receipt_id,checked_by,checked_at)
-                VALUES (:batch,:item,:parcel,:waybill,:type,:exception,:operation,:actor,:now)
-                """).param("batch", batch.id()).param("item", item).param("parcel", parcel)
-                .param("waybill", entry.line().observedWaybillNo()).param("type", type).param("exception", exception)
-                .param("operation", action.operation()).param("actor", action.actor())
-                .param("now", action.now()).update();
+        custody.reject(audit(action),item,parcel,handover,type,entry.line().observedWaybillNo(),entry.line().evidence());
     }
 
     private static Audit audit(Action action) {
@@ -244,11 +235,11 @@ class TransferHandoverRecords {
                     status=CASE
                         WHEN EXISTS (SELECT 1 FROM transfer_item i WHERE i.batch_id=:batch AND
                             (i.sent_event_id IS NULL OR (i.received_event_id IS NULL AND i.returned_event_id IS NULL AND
-                                NOT EXISTS (SELECT 1 FROM transfer_check c WHERE c.item_id=i.id)))) THEN status
-                        WHEN NOT EXISTS (SELECT 1 FROM transfer_check c WHERE c.batch_id=:batch) THEN 'RECEIVED'
-                        WHEN EXISTS (SELECT 1 FROM transfer_check c WHERE c.batch_id=:batch
-                            AND c.difference_type IN ('DAMAGED','WRONG') AND NOT EXISTS (
-                                SELECT 1 FROM exception_action a WHERE a.exception_id=c.exception_id
+                                NOT EXISTS (SELECT 1 FROM issue_case c WHERE c.category='TRANSFER' AND c.transfer_item_id=i.id)))) THEN status
+                        WHEN NOT EXISTS (SELECT 1 FROM issue_case c WHERE c.category='TRANSFER' AND c.transfer_batch_id=:batch) THEN 'RECEIVED'
+                        WHEN EXISTS (SELECT 1 FROM issue_case c WHERE c.category='TRANSFER' AND c.transfer_batch_id=:batch
+                            AND c.kind IN ('DAMAGED','WRONG') AND NOT EXISTS (
+                                SELECT 1 FROM issue_action a WHERE a.issue_id=c.id AND a.network_id=c.network_id
                                   AND a.action_type='TRANSFER_RETURN_RECEIVED')) THEN status
                         ELSE 'CLOSED' END
                 WHERE id=:batch
@@ -264,7 +255,7 @@ class TransferHandoverRecords {
                        JSON_UNQUOTE(JSON_EXTRACT(e.details,'$.priorEvidence')) AS prior_evidence,
                        CASE WHEN i.returned_event_id IS NOT NULL THEN 'RETURNED'
                             WHEN i.received_event_id IS NOT NULL THEN 'RECEIVED'
-                            WHEN EXISTS (SELECT 1 FROM transfer_check c WHERE c.batch_id=i.batch_id AND c.item_id=i.id)
+                            WHEN EXISTS (SELECT 1 FROM issue_case c WHERE c.category='TRANSFER' AND c.transfer_batch_id=i.batch_id AND c.transfer_item_id=i.id)
                                  THEN 'REJECTED'
                             WHEN i.sent_event_id IS NOT NULL THEN 'SENT' ELSE 'PENDING_SEND' END AS progress
                 FROM transfer_item i JOIN parcel p ON p.id=i.parcel_id
@@ -274,15 +265,16 @@ class TransferHandoverRecords {
                 row.getString("received_event_id"), row.getString("returned_event_id"), row.getString("approval_id") != null,
                 row.getString("approval_id"), row.getString("prior_evidence"))).list();
         List<Difference> differences = jdbc.sql("""
-                SELECT c.*,p.waybill_no,
-                    CASE WHEN c.difference_type='MISSING' THEN 'MISSING'
-                         WHEN EXISTS (SELECT 1 FROM exception_action a WHERE a.exception_id=c.exception_id
+                SELECT c.difference_id AS id,c.transfer_item_id AS item_id,c.kind AS difference_type,c.id AS exception_id,
+                    c.observed_waybill_no,c.reporter_employee_id AS checked_by,c.reported_at AS checked_at,p.waybill_no,
+                    CASE WHEN c.kind='MISSING' THEN 'MISSING'
+                         WHEN EXISTS (SELECT 1 FROM issue_action a WHERE a.issue_id=c.id AND a.network_id=c.network_id
                              AND a.action_type='TRANSFER_RETURN_RECEIVED') THEN 'RETURNED'
                          ELSE 'PENDING_RETURN' END AS return_status,
-                    (SELECT a.reason FROM exception_action a WHERE a.exception_id=c.exception_id
+                    (SELECT a.reason FROM issue_action a WHERE a.issue_id=c.id AND a.network_id=c.network_id
                     AND a.action_type='STATION_ARRIVAL_REJECTED' ORDER BY a.acted_at, a.id LIMIT 1) AS evidence
-                FROM transfer_check c LEFT JOIN parcel p ON p.id=c.parcel_id
-                WHERE c.batch_id=:batch ORDER BY c.id
+                FROM issue_case c LEFT JOIN parcel p ON p.id=c.reported_parcel_id
+                WHERE c.category='TRANSFER' AND c.transfer_batch_id=:batch ORDER BY c.difference_id
                 """).param("batch", batch.id()).query((row, index) -> new Difference(row.getString("id"),
                 row.getString("item_id"), row.getString("waybill_no"), row.getString("observed_waybill_no"),
                 row.getString("difference_type"), row.getString("exception_id"), row.getString("evidence"),

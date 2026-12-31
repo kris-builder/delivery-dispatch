@@ -25,7 +25,7 @@ public class HomeStagingCandidates {
             WHERE r.batch_id = :batch AND r.voided_at IS NULL AND p.network_id = :unit
                 AND p.holder_kind = 'NETWORK' AND p.holder_unit_id = :unit AND p.stage = 'IN_STATION'
                 AND NOT EXISTS (
-                    SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = p.id
+                    SELECT 1 FROM issue_case q WHERE q.active_quarantine_parcel_id = p.id
                 )
             """;
     private static final String CONFIRMED_AREA = "p.pending_area_reason IS NULL AND area.id IS NOT NULL AND area.fulfillment_mode = 'DIRECT'";

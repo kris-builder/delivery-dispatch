@@ -79,7 +79,7 @@ class TransferBatches {
             String waybill = entry.getValue();
             // Quarantine review can lock the quarantine row before the parcel. The locked parcel
             // already serializes changes that affect its physical eligibility.
-            if (jdbc.sql("SELECT id FROM inbound_quarantine WHERE active_parcel_id = :id")
+            if (jdbc.sql("SELECT id FROM issue_case WHERE active_quarantine_parcel_id = :id")
                     .param("id", parcel).query(Long.class).optional().isPresent()) {
                 throw conflict(waybill, "仍在隔离待核。");
             }
@@ -135,7 +135,7 @@ class TransferBatches {
                   AND pt.parent_id=:unit AND pt.kind='PICKUP_STATION' AND pt.active AND pt.station_pickup_active
                   AND p.assigned_employee_id IS NULL
                   AND NOT EXISTS (SELECT 1 FROM transfer_item i WHERE i.active_parcel_id=p.id)
-                  AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id=p.id)
+                  AND NOT EXISTS (SELECT 1 FROM issue_case q WHERE q.active_quarantine_parcel_id=p.id)
                 """+" AND NOT "+TransferAuthority.unresolvedLegacyCondition("p.id")).param("unit", employee.unitId()).param("station", station)
                 .param("waybill", waybill)
                 .query((row, index) -> new Candidate(row.getString("id"), row.getString("waybill_no"),

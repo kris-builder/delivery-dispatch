@@ -128,10 +128,10 @@ class ParcelTrace {
     private List<ExceptionCase> exceptions(Map<String, Long> scope) {
         var actions = new HashMap<String, List<ExceptionAction>>();
         jdbc.sql("""
-                SELECT a.id, a.exception_id, a.action_type, a.acted_at
-                FROM parcel_exception x JOIN exception_action a ON a.exception_id=x.id
-                WHERE x.parcel_id=:parcel AND x.network_id=:unit
-                ORDER BY a.exception_id, a.acted_at, a.id
+                SELECT a.id, a.issue_id AS exception_id, a.action_type, a.acted_at
+                FROM issue_case x JOIN issue_action a ON a.issue_id=x.id AND a.network_id=x.network_id
+                WHERE x.reported_parcel_id=:parcel AND x.network_id=:unit AND x.category<>'INBOUND'
+                ORDER BY a.issue_id, a.acted_at, a.id
                 """).params(scope).query(row -> {
                     actions.computeIfAbsent(row.getString("exception_id"), ignored -> new ArrayList<>())
                             .add(new ExceptionAction(row.getString("id"), row.getString("action_type"), time(row, "acted_at")));
@@ -139,13 +139,13 @@ class ParcelTrace {
         return jdbc.sql("""
                 SELECT x.id, x.kind, x.status, x.discovered_at, ru.id AS responsible_unit_id,
                        rw.legacy_worker_id AS responsible_worker_id, rw.legacy_worker_kind AS responsible_worker_kind, hu.id AS handling_unit_id
-                FROM parcel_exception x
+                FROM issue_case x
                 LEFT JOIN org_unit ru ON ru.id=x.responsible_unit_id AND
                     (ru.id=:unit OR (ru.parent_id=:unit AND ru.kind='PICKUP_STATION'))
                 LEFT JOIN org_unit hu ON hu.id=x.handling_unit_id AND
                     (hu.id=:unit OR (hu.parent_id=:unit AND hu.kind='PICKUP_STATION'))
                 LEFT JOIN employee rw ON rw.id=x.responsible_employee_id AND rw.unit_id=:unit
-                WHERE x.parcel_id=:parcel AND x.network_id=:unit
+                WHERE x.reported_parcel_id=:parcel AND x.network_id=:unit AND x.category<>'INBOUND'
                 ORDER BY x.discovered_at, x.id
                 """).params(scope).query((row, index) -> new ExceptionCase(row.getString("id"),
                         row.getString("kind"), row.getString("status"), time(row, "discovered_at"),

@@ -110,7 +110,7 @@ class CourierLoadReturns {
 
         String nextStage = ParcelStateMachine.advance(parcel.stage(), ParcelStateMachine.Action.RETURN_LOAD);
 
-        boolean quarantined = jdbc.sql("SELECT EXISTS (SELECT 1 FROM inbound_quarantine WHERE active_parcel_id = :parcel)")
+        boolean quarantined = jdbc.sql("SELECT EXISTS (SELECT 1 FROM issue_case WHERE active_quarantine_parcel_id = :parcel)")
                 .param("parcel", parcel.id()).query(Boolean.class).single();
         if (quarantined) {
             throw loadReturnStateConflict();
