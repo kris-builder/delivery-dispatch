@@ -14,6 +14,46 @@ import org.flywaydb.core.api.migration.Context;
  * MySQL DDL auto-commits. Restore the backup on partial DDL failure.
  */
 public class V50__Merge_inbound_sort_credit extends BaseJavaMigration {
+    private static final String UNSAFE_SCHEMA = """
+        SELECT (SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema=DATABASE() AND table_type='BASE TABLE'
+                  AND table_name IN ('inbound_expected','inbound_receipt','sort_credit'))<>3
+            OR (SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='sort_credit'
+                  AND column_name IN ('receipt_id','unit_id','employee_id','source_event_id','credited_at','void_event_id'))<>6
+            OR (SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='inbound_receipt'
+                  AND column_name IN ('id','batch_id','parcel_id','scan_event_id','received_by','received_at',
+                                      'matched_area_id','void_event_id','voided_at','active_parcel_id'))<>10
+            OR NOT EXISTS (SELECT 1 FROM information_schema.key_column_usage
+                WHERE table_schema=DATABASE() AND table_name='inbound_receipt'
+                  AND constraint_name='fk_v49_inbound_receipt_received_by'
+                  AND column_name='received_by' AND referenced_table_name='employee'
+                  AND referenced_column_name='id')
+            OR EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND
+                  ((table_name='inbound_expected' AND column_name='network_id')
+                    OR (table_name='inbound_receipt' AND column_name IN
+                        ('network_id','received_by_employee_id','credited_employee_id',
+                         'credit_event_id','credited_at','credit_void_event_id'))))
+            OR EXISTS (SELECT 1 FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND
+                  ((table_name='inbound_batch' AND index_name='uq_inbound_batch_network_id')
+                   OR (table_name='parcel' AND index_name='uq_parcel_network_id')
+                   OR (table_name='parcel_event' AND index_name='uq_parcel_event_parcel_id')
+                   OR (table_name='inbound_expected' AND index_name IN
+                         ('uq_inbound_expected_network_batch_parcel','ix_inbound_expected_network_parcel'))
+                   OR (table_name='inbound_receipt' AND index_name IN
+                         ('uq_inbound_receipt_network_id','ix_inbound_receipt_network_batch',
+                          'ix_inbound_receipt_network_credit'))))
+            OR EXISTS (SELECT 1 FROM information_schema.table_constraints
+                WHERE constraint_schema=DATABASE() AND table_name IN ('inbound_expected','inbound_receipt')
+                  AND constraint_name IN ('fk_expected_network_batch','fk_expected_network_parcel',
+                      'fk_receipt_expected','fk_receipt_received_employee','fk_receipt_credit_employee',
+                      'fk_receipt_matched_area','fk_receipt_scan_parcel_event','fk_receipt_void_parcel_event',
+                      'fk_receipt_credit_parcel_event','fk_receipt_credit_void_parcel_event',
+                      'ck_receipt_void_pair','ck_receipt_credit_pair'))
+        """;
     private static final List<String> GUARDS = List.of(
         """
         SELECT EXISTS (SELECT 1 FROM inbound_expected x
@@ -164,14 +204,19 @@ public class V50__Merge_inbound_sort_credit extends BaseJavaMigration {
         "DROP TABLE sort_credit"
     );
 
+    @Override public boolean canExecuteInTransaction() { return false; }
+
     @Override public Integer getChecksum() {
         var crc = new CRC32();
-        crc.update((GUARDS.toString()+EXPAND+VERIFY+CONTRACT).getBytes(StandardCharsets.UTF_8));
+        crc.update((UNSAFE_SCHEMA+GUARDS+EXPAND+VERIFY+CONTRACT).getBytes(StandardCharsets.UTF_8));
         return (int)crc.getValue();
     }
 
     @Override public void migrate(Context context) throws SQLException {
         try (var s=context.getConnection().createStatement()) {
+            requireClean(s, List.of(UNSAFE_SCHEMA),
+                    "not a clean V49 schema; no V50 DDL executed in this run. "
+                    + "Stop writers and review or restore the verified V49 backup before retrying; do not blindly repair");
             requireClean(s, GUARDS, "unverified inbound receipt or sorting credit history");
             for (var sql:EXPAND) s.executeUpdate(sql);
             requireClean(s, VERIFY, "sorting credit copy does not match source");

@@ -77,6 +77,45 @@ class V50InboundCreditMigrationTests {
         assertEquals(0,count(j,"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='inbound_receipt' AND column_name='network_id'"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings={
+        "ALTER TABLE inbound_batch ADD CONSTRAINT uq_inbound_batch_network_id UNIQUE(network_id,id)",
+        "ALTER TABLE inbound_expected ADD COLUMN network_id BIGINT NULL",
+        "ALTER TABLE inbound_receipt ADD COLUMN credited_at DATETIME(6) NULL",
+        "ALTER TABLE inbound_receipt DROP FOREIGN KEY fk_v49_inbound_receipt_received_by",
+        "DROP TABLE sort_credit"
+    })
+    void rejectsPartialSchemaBeforeAnyAdditionalDdl(String partial) {
+        var db=db();
+        migrate(db,"49");
+        var j=JdbcClient.create(db);
+        j.sql(partial).update();
+        var before=schemaSnapshot(j);
+        var failure=assertThrows(FlywayException.class,()->migrate(db,"50"));
+        String messages="";
+        for (Throwable t=failure; t!=null; t=t.getCause()) messages+=" "+t.getMessage();
+        assertTrue(messages.contains("not a clean V49 schema"), messages);
+        assertTrue(messages.contains("verified V49 backup"), messages);
+        assertEquals(before,schemaSnapshot(j));
+    }
+
+    private static List<String> schemaSnapshot(JdbcClient j) {
+        return j.sql("""
+            SELECT CONCAT('column:',table_name,':',column_name) AS item
+            FROM information_schema.columns WHERE table_schema=DATABASE()
+                AND table_name IN ('inbound_batch','parcel','parcel_event','inbound_expected','inbound_receipt','sort_credit')
+            UNION ALL
+            SELECT CONCAT('index:',table_name,':',index_name,':',seq_in_index)
+            FROM information_schema.statistics WHERE table_schema=DATABASE()
+                AND table_name IN ('inbound_batch','parcel','parcel_event','inbound_expected','inbound_receipt','sort_credit')
+            UNION ALL
+            SELECT CONCAT('constraint:',table_name,':',constraint_name)
+            FROM information_schema.table_constraints WHERE constraint_schema=DATABASE()
+                AND table_name IN ('inbound_batch','parcel','parcel_event','inbound_expected','inbound_receipt','sort_credit')
+            ORDER BY item
+            """).query(String.class).list();
+    }
+
     private static List<String> history(JdbcClient j) {
         return j.sql("""
             SELECT CONCAT('event:',id,':',CAST(details AS CHAR)) AS evidence FROM parcel_event
