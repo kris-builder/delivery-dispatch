@@ -279,7 +279,10 @@ class CourierCoreLoopTests {
                     Map.of("waybillNo", waybill, "reasonCode", "LOAD_RETURN", "receivedEventId", pickup.path("receivedEventId").asText()), courier.csrf(), "ret-" + waybill));
             assertEquals("IN_STATION", returned.path("parcelStage").asText(), "普通回库直接回到在库可领状态");
             assertTrue(returned.path("restorable").asBoolean(), "本人在岗且无拦截应可再领");
-            assertEquals(Long.toString(chenEmployeeId), returned.path("assignedWorkerId").asText());
+            long chenWorkerAlias = jdbc.sql("SELECT legacy_worker_id FROM employee WHERE id=:id")
+                    .param("id", chenEmployeeId).query(Long.class).single();
+            assertNotEquals(chenEmployeeId, chenWorkerAlias);
+            assertEquals(Long.toString(chenWorkerAlias), returned.path("assignedWorkerId").asText());
             assertEquals("IN_STATION", jdbc.sql("SELECT stage FROM parcel WHERE id = :id")
                     .param("id", id).query(String.class).single());
             assertEquals(chenEmployeeId, jdbc.sql("SELECT assigned_employee_id FROM parcel WHERE id = :id")
