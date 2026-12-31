@@ -55,7 +55,7 @@ class V43RetiredTablesMigrationTests {
                 VALUES(1, 1, 'INBOUND_RECEIVED', 1, 1, 1, CURRENT_TIMESTAMP(6), JSON_OBJECT())
                 """).update();
 
-        var flyway = Flyway.configure().dataSource(db).load();
+        var flyway = Flyway.configure().dataSource(db).target("43").load();
         flyway.migrate();
         flyway.validate();
 
