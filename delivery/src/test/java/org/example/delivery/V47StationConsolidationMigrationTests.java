@@ -69,6 +69,23 @@ class V47StationConsolidationMigrationTests {
         assertEquals(1, count(jdbc,"SELECT COUNT(*) FROM delivery_agreement WHERE pickup_point_id=12345"));
     }
 
+    @Test
+    void pointAttachedToForeignNetworkStationBlocksWithoutMutatingLegacyValues() {
+        var db = isolatedDatabase();
+        Flyway.configure().dataSource(db).target("45").load().migrate();
+        var jdbc = JdbcClient.create(db);
+        seed(jdbc);
+        jdbc.sql("""
+                INSERT INTO org_unit(id,kind,parent_id,code,name,timezone)
+                VALUES(10,'NETWORK',NULL,'V47FN','Foreign network','Asia/Shanghai'),
+                      (11,'PICKUP_STATION',10,'V47FS','Foreign station','Asia/Shanghai')
+                """).update();
+        jdbc.sql("UPDATE pickup_point SET site_unit_id=11 WHERE id=99").update();
+        assertThrows(FlywayException.class, () -> Flyway.configure().dataSource(db).target("47").load().migrate());
+        assertBlocked(jdbc);
+        assertEquals(1,count(jdbc,"SELECT COUNT(*) FROM pickup_point WHERE id=99 AND network_id=1 AND site_unit_id=11"));
+    }
+
     private static void assertBlocked(JdbcClient j) {
         assertEquals(1,count(j,"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='pickup_point'"));
         assertEquals(0,count(j,"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='org_unit' AND column_name='legacy_point_id'"));

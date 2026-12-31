@@ -18,18 +18,18 @@ import org.springframework.stereotype.Service;
 public class StationPickupCodes {
     private static final int CODE_SPACE = 1_000_000;
     private static final String ACTIVE_CODES = """
-            FROM pickup_point pt
-            JOIN delivery_result r ON r.actual_point_id = pt.id
-            JOIN parcel p ON p.id = r.parcel_id AND p.network_id = pt.network_id AND p.holder_point_id = pt.id
+            FROM org_unit pt
+            JOIN delivery_result r ON r.actual_station_id = pt.id
+            JOIN parcel p ON p.id = r.parcel_id AND p.network_id = pt.parent_id AND p.holder_station_id = pt.id
             JOIN parcel_authorization a ON a.parcel_id = p.id AND a.kind = 'STATION_TRANSFER' AND a.status = 'USED'
-                AND a.unit_id = p.network_id AND a.target_unit_id = pt.site_unit_id
+                AND a.unit_id = p.network_id AND a.target_unit_id = pt.id
             JOIN transfer_item i ON i.id = a.transfer_item_id
-            WHERE p.stage = 'AT_PICKUP_STATION' AND p.holder_kind = 'PICKUP_STATION'
+            WHERE pt.kind='PICKUP_STATION' AND p.stage = 'AT_PICKUP_STATION' AND p.holder_kind = 'PICKUP_STATION'
               AND r.kind = 'STATION_PICKUP_READY' AND r.event_id > i.received_event_id
               AND r.pickup_code IS NOT NULL
             """;
 
-    private static final String STATION_SCOPE = " AND pt.network_id = :network AND pt.site_unit_id = :station";
+    private static final String STATION_SCOPE = " AND pt.parent_id = :network AND pt.id = :station";
 
     private final JdbcClient jdbc;
     private final SecureRandom random = new SecureRandom();

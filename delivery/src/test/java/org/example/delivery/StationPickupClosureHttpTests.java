@@ -46,8 +46,10 @@ class StationPickupClosureHttpTests {
              var operator = login(port, "operator-xu");
              var leader = login(port, "station-leader-a");
              var otherLeader = login(port, "station-leader-b")) {
-            String point = expect(201, dispatcher.post(STATIONS, Map.of("stationId", station, "areaId", area,
+            String publicPoint = expect(201, dispatcher.post(STATIONS, Map.of("stationId", station, "areaId", area,
                     "address", "驿站取件测试地址"), dispatcher.csrf())).path("pickupPointId").asText();
+            assertEquals("station:" + station, publicPoint);
+            String point = station;
             account("closure-sorter", "PICKUP_STATION_SORTER", station, null);
             account("closure-foreign-operator", "NETWORK_OPERATOR", foreignNetwork, null);
             try (var sorter = login(port, "closure-sorter");
@@ -152,7 +154,7 @@ class StationPickupClosureHttpTests {
                 assertEquals("AT_PICKUP_STATION", readyOutcome.path("parcelStage").asText());
                 assertTrue(readyOutcome.path("actualDelivery").isNull());
 
-                String agreementSql = "SELECT CONCAT(id, ':', method, ':', pickup_point_id) FROM delivery_agreement "
+                String agreementSql = "SELECT CONCAT(id, ':', method, ':', pickup_station_id) FROM delivery_agreement "
                         + "WHERE active_parcel_id=" + parcel;
                 String authSql = "SELECT CONCAT(status, ':', version, ':', transfer_item_id) FROM parcel_authorization "
                         + "WHERE parcel_id=" + parcel;
@@ -188,7 +190,7 @@ class StationPickupClosureHttpTests {
                 assertFalse(byPhone.at("/items/0").has("homeRequested"));
                 assertEquals(0, expect(200, leader.get(site + "/inventory?phone=9999")).path("total").asInt());
                 expect(400, leader.get(site + "/inventory?phone=abc"));
-                assertEquals(point, value("SELECT holder_point_id FROM parcel WHERE id=" + parcel));
+                assertEquals(point, value("SELECT holder_station_id FROM parcel WHERE id=" + parcel));
 
                 assertEquals("MANUAL_VERIFICATION_REQUIRED", expect(400, leader.post(site + "/pickup-confirmations",
                         Map.of("waybillNo", "000A"), leader.csrf(), "manual-unchecked")).path("code").asText());
@@ -206,12 +208,12 @@ class StationPickupClosureHttpTests {
                 assertEquals("1", value("""
                         SELECT COUNT(*) FROM delivery_result r JOIN custody_handover h ON h.event_id=r.event_id
                         WHERE r.kind='STATION_PICKED_UP' AND r.completed_at IS NOT NULL AND h.to_kind='RECIPIENT'
-                          AND h.from_kind='PICKUP_STATION' AND h.from_point_id=
+                          AND h.from_kind='PICKUP_STATION' AND h.from_station_id=
                         """ + point));
                 assertEquals(1, expect(200, leader.get(site + "/inventory")).path("total").asInt());
                 var outcome = expect(200, dispatcher.get("/staff/parcels/" + parcel + "/delivery-outcome"));
                 assertEquals("STATION_PICKED_UP", outcome.at("/actualDelivery/kind").asText());
-                assertEquals(value("SELECT name FROM pickup_point WHERE id=" + point), outcome.at("/actualDelivery/destination").asText());
+                assertEquals(value("SELECT station_pickup_name FROM org_unit WHERE id=" + point), outcome.at("/actualDelivery/destination").asText());
                 assertEquals("驿站取件测试地址", value("SELECT destination_snapshot FROM delivery_result "
                         + "WHERE parcel_id=" + parcel + " AND kind='STATION_PICKED_UP'"));
             }
@@ -256,7 +258,7 @@ class StationPickupClosureHttpTests {
         String id = jdbc.sql("SELECT id FROM parcel WHERE waybill_no=:waybill")
                 .param("waybill", waybill).query(String.class).single();
         jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id,method,pickup_point_id,confirmation_source,confirmed_at)
+                INSERT INTO delivery_agreement (parcel_id,method,pickup_station_id,confirmation_source,confirmed_at)
                 VALUES (:parcel,'PICKUP',:point,'DEMO',NOW(6))
                 """).param("parcel", id).param("point", point).update();
         return Map.of("parcelId", id, "expectedParcelVersion", "0");

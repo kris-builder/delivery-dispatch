@@ -27,7 +27,7 @@ class WaybillLookup {
     private static final String HOLDER_JOINS = """
             LEFT JOIN org_unit hu ON hu.id = p.holder_unit_id AND hu.id = p.network_id
             LEFT JOIN worker_profile hw ON hw.id = p.holder_worker_id AND hw.unit_id = p.network_id
-            LEFT JOIN pickup_point hp ON hp.id = p.holder_point_id AND hp.network_id = p.network_id
+            LEFT JOIN org_unit hp ON hp.id = p.holder_station_id AND hp.parent_id = p.network_id AND hp.kind='PICKUP_STATION'
             """;
     private static final String PARCELS = """
             FROM parcel p
@@ -40,7 +40,7 @@ class WaybillLookup {
                 SELECT 1 FROM delivery_result d
                 JOIN parcel_authorization a ON a.parcel_id = p.id AND a.kind = 'STATION_TRANSFER' AND a.status = 'USED'
                 JOIN transfer_item i ON i.id = a.transfer_item_id
-                WHERE d.parcel_id = p.id AND d.actual_point_id = p.holder_point_id
+                WHERE d.parcel_id = p.id AND d.actual_station_id = p.holder_station_id
                   AND d.kind = 'STATION_PICKUP_READY' AND d.event_id > i.received_event_id
             )
             """;
@@ -62,7 +62,7 @@ class WaybillLookup {
             p.holder_kind, CASE p.holder_kind
                 WHEN 'NETWORK' THEN hu.name
                 WHEN 'WORKER' THEN hw.display_name
-                WHEN 'PICKUP_STATION' THEN hp.name
+                WHEN 'PICKUP_STATION' THEN hp.station_pickup_name
             END AS holder_name
             """;
     private static final String SELECT = """

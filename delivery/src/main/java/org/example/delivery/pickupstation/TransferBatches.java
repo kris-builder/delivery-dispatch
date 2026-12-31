@@ -84,9 +84,9 @@ class TransferBatches {
             if (intercepts.hasOpenIntercept(parcel)) {
                 throw conflict(waybill, "有外部拦截待处理。");
             }
-            long point = contractedStations.point(parcel)
+            long station = contractedStations.station(parcel)
                     .orElseThrow(() -> conflict(waybill, "当前约定未确认在驿站自取。"));
-            roster.requireStationPoint(unit, request.targetUnitId(), point);
+            roster.requireStation(unit, request.targetUnitId(), station);
         }
 
         LocalDateTime now = BeijingTime.now();
@@ -124,15 +124,14 @@ class TransferBatches {
                 SELECT p.id, p.waybill_no, p.version FROM parcel p
                 LEFT JOIN delivery_agreement a ON a.active_parcel_id=p.id
                 LEFT JOIN delivery_area assigned ON assigned.id=p.address_area_id
-                JOIN pickup_point pt ON pt.id=COALESCE(CASE WHEN a.method='PICKUP' THEN a.pickup_point_id END,
-                    CASE WHEN assigned.fulfillment_mode='PICKUP_STATION' THEN assigned.contracted_point_id END)
-                    AND pt.site_unit_id=:station
-                JOIN org_unit s ON s.id=pt.site_unit_id AND s.parent_id=:unit AND s.kind='PICKUP_STATION' AND s.active
-                JOIN delivery_area da ON da.id=pt.area_id AND da.network_id=:unit AND da.active
+                JOIN org_unit pt ON pt.id=COALESCE(CASE WHEN a.method='PICKUP' THEN a.pickup_station_id END,
+                    CASE WHEN assigned.fulfillment_mode='PICKUP_STATION' THEN assigned.contracted_station_id END)
+                    AND pt.id=:station
+                JOIN delivery_area da ON da.id=pt.station_area_id AND da.network_id=:unit AND da.active
                 WHERE p.network_id=:unit AND p.waybill_no=:waybill AND p.stage='IN_STATION'
                   AND p.holder_kind='NETWORK' AND p.holder_unit_id=:unit
-                  AND p.holder_worker_id IS NULL AND p.holder_point_id IS NULL
-                  AND pt.network_id=:unit AND pt.kind='PICKUP_STATION' AND pt.active
+                  AND p.holder_worker_id IS NULL AND p.holder_station_id IS NULL
+                  AND pt.parent_id=:unit AND pt.kind='PICKUP_STATION' AND pt.active AND pt.station_pickup_active
                   AND p.assigned_worker_id IS NULL
                   AND NOT EXISTS (SELECT 1 FROM parcel_authorization pa WHERE pa.parcel_id=p.id AND pa.kind='STATION_TRANSFER' AND pa.status <> 'REVOKED')
                   AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id=p.id)
@@ -146,20 +145,20 @@ class TransferBatches {
 
     private String lockParcel(long unit, long parcel, long version) {
         var current = jdbc.sql("""
-                SELECT waybill_no, version, stage, holder_kind, holder_unit_id, holder_worker_id, holder_point_id,
+                SELECT waybill_no, version, stage, holder_kind, holder_unit_id, holder_worker_id, holder_station_id,
                        preference_home_only
                 FROM parcel WHERE id = :id AND network_id = :unit FOR UPDATE
                 """).param("id", parcel).param("unit", unit).query((row, index) -> new Parcel(
                 row.getString("waybill_no"), row.getLong("version"), row.getString("stage"),
                 row.getString("holder_kind"), row.getObject("holder_unit_id", Long.class),
-                row.getObject("holder_worker_id", Long.class), row.getObject("holder_point_id", Long.class), row.getBoolean("preference_home_only")))
+                row.getObject("holder_worker_id", Long.class), row.getObject("holder_station_id", Long.class), row.getBoolean("preference_home_only")))
                 .optional().orElseThrow(TransferRoster::notFound);
         if (current.homeOnly()) {
             throw homeOnly();
         }
         if (current.version() != version || !"IN_STATION".equals(current.stage())
                 || !"NETWORK".equals(current.holderKind()) || !Long.valueOf(unit).equals(current.holderUnitId())
-                || current.holderWorkerId() != null || current.holderPointId() != null) {
+                || current.holderWorkerId() != null || current.holderStationId() != null) {
             throw conflict(current.waybill(), "当前版本或网点保管状态已变化。");
         }
         return current.waybill();
@@ -258,7 +257,7 @@ class TransferBatches {
     record Selection(String parcelId, String expectedParcelVersion) {}
     private record Request(long targetUnitId, TreeMap<Long, Long> items) {}
     private record Parcel(String waybill, long version, String stage, String holderKind, Long holderUnitId,
-                          Long holderWorkerId, Long holderPointId, boolean homeOnly) {}
+                          Long holderWorkerId, Long holderStationId, boolean homeOnly) {}
     private record Header(String id, String batchNo, String targetUnitId, String status,
                           String version, String publishedBy, String publishedAt) {}
     record Batch(String id, String batchNo, String targetUnitId, String status,

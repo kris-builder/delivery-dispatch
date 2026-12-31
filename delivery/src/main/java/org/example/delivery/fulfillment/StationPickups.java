@@ -25,15 +25,15 @@ public class StationPickups {
     private static final String READY = "STATION_PICKUP_READY";
     private static final String PICKED_UP = "STATION_PICKED_UP";
     private static final String INVENTORY = """
-            FROM parcel p JOIN pickup_point pt ON pt.id=p.holder_point_id AND pt.network_id=p.network_id
+            FROM parcel p JOIN org_unit pt ON pt.id=p.holder_station_id AND pt.parent_id=p.network_id AND pt.kind='PICKUP_STATION'
             LEFT JOIN parcel_authorization a ON a.parcel_id=p.id AND a.kind='STATION_TRANSFER'
             LEFT JOIN transfer_item i ON i.id=a.transfer_item_id
             LEFT JOIN delivery_result r ON r.id=(
                 SELECT d.id FROM delivery_result d
-                WHERE d.parcel_id=p.id AND d.kind='STATION_PICKUP_READY' AND d.actual_point_id=pt.id
+                WHERE d.parcel_id=p.id AND d.kind='STATION_PICKUP_READY' AND d.actual_station_id=pt.id
                   AND d.event_id > i.received_event_id ORDER BY d.id DESC LIMIT 1
             )
-            WHERE p.network_id=:network AND pt.site_unit_id=:station AND p.holder_kind='PICKUP_STATION'
+            WHERE p.network_id=:network AND pt.id=:station AND p.holder_kind='PICKUP_STATION'
             """;
 
     private final JdbcClient jdbc;
@@ -77,7 +77,7 @@ public class StationPickups {
                 .param("network", actor.networkId()).param("station", station).param("waybill", waybill)
                 .param("phone", phone).param("status", status).query(Long.class).single();
         var items = jdbc.sql("""
-                SELECT p.id, p.waybill_no, pt.id AS point_id, p.stage, r.pickup_code, r.completed_at,
+                SELECT p.id, p.waybill_no, COALESCE(CAST(pt.legacy_point_id AS CHAR),CONCAT('station:',pt.id)) AS point_id, p.stage, r.pickup_code, r.completed_at,
                     CASE WHEN r.id IS NULL THEN 'RECEIVED' ELSE 'READY' END AS pickup_status
                 """ + INVENTORY + filter + " ORDER BY p.id DESC LIMIT :limit OFFSET :offset")
                 .param("network", actor.networkId()).param("station", station).param("waybill", waybill)
@@ -113,7 +113,7 @@ public class StationPickups {
                 OperationReceipts.hash(json.writeValueAsBytes(new Request(station, requestedWaybill, detail, pickupCode))));
         if (operation.result() != null) {
             var prior = json.readValue(operation.result(), Result.class);
-            roster.requireStationPoint(actor.networkId(), station, Long.parseLong(prior.pickupPointId()));
+            roster.requirePublicPoint(actor.networkId(), station, prior.pickupPointId());
             return prior;
         }
         if (action == Action.PICKUP && pickupCode != null) {
@@ -137,12 +137,12 @@ public class StationPickups {
                 })
                 : requestedWaybill;
         var parcel = jdbc.sql("""
-                SELECT id, holder_point_id, stage, holder_kind FROM parcel
+                SELECT id, holder_station_id, stage, holder_kind FROM parcel
                 WHERE network_id=:network AND waybill_no=:waybill FOR UPDATE
                 """).param("network", actor.networkId()).param("waybill", waybill)
-                .query((row, index) -> new Parcel(row.getLong("id"), row.getObject("holder_point_id", Long.class),
+                .query((row, index) -> new Parcel(row.getLong("id"), row.getObject("holder_station_id", Long.class),
                         row.getString("stage"), row.getString("holder_kind"))).optional()
-                .filter(p -> "PICKUP_STATION".equals(p.holder()) && p.point() != null)
+                .filter(p -> "PICKUP_STATION".equals(p.holder()) && p.station() != null)
                 .orElseThrow(() -> {
                     if (requestedWaybill == null) {
                         attempts.recordFailure(actor.networkId(), station, actor.accountId());
@@ -156,12 +156,12 @@ public class StationPickups {
                 """).param("parcel", parcel.id()).query((row, index) -> new Authorization(row.getString("status"),
                 row.getString("kind"), row.getLong("unit_id"), row.getLong("target_unit_id"),
                 row.getLong("transfer_item_id"))).optional();
-        Long agreedPoint = contractedStations.point(parcel.id()).orElse(null);
+        Long agreedStation = contractedStations.station(parcel.id()).orElse(null);
         if (action == Action.SHELVE) {
             codes.lockStation(actor.networkId(), station);
         }
-        roster.requireStationPoint(actor.networkId(), station, parcel.point());
-        if (!parcel.point().equals(agreedPoint)) throw conflict();
+        String publicPoint = roster.requireStation(actor.networkId(), station, parcel.station());
+        if (!parcel.station().equals(agreedStation)) throw conflict();
         if (action == Action.PICKUP) {
             ParcelStateMachine.advance(parcel.stage(), ParcelStateMachine.Action.STATION_PICKUP);
         } else if (!"AT_PICKUP_STATION".equals(parcel.stage())) {
@@ -170,18 +170,18 @@ public class StationPickups {
         var auth = authorization.filter(a -> "USED".equals(a.status()) && "STATION_TRANSFER".equals(a.kind())
                 && a.network() == actor.networkId() && a.station() == station).orElseThrow(StationPickups::conflict);
         var receipt = jdbc.sql("""
-                SELECT i.received_event_id, pt.name, pt.address, h.condition_code
+                SELECT i.received_event_id, pt.station_pickup_name AS name, pt.station_address AS address, h.condition_code
                 FROM transfer_item i JOIN custody_handover h ON h.event_id=i.received_event_id
-                JOIN pickup_point pt ON pt.id=h.to_point_id
+                JOIN org_unit pt ON pt.id=h.to_station_id AND pt.kind='PICKUP_STATION'
                 WHERE i.parcel_id=:parcel AND i.id=:item AND h.to_kind='PICKUP_STATION' AND pt.id=:point
-                """).param("parcel", parcel.id()).param("item", auth.item()).param("point", parcel.point())
+                """).param("parcel", parcel.id()).param("item", auth.item()).param("point", parcel.station())
                 .query((row, index) -> new Receipt(row.getLong("received_event_id"), row.getString("name"),
                         row.getString("address"), row.getString("condition_code")))
                 .optional().orElseThrow(StationPickups::conflict);
         var ready = jdbc.sql("""
-                SELECT pickup_code, completed_at FROM delivery_result WHERE parcel_id=:parcel AND kind=:ready AND actual_point_id=:point
+                SELECT pickup_code, completed_at FROM delivery_result WHERE parcel_id=:parcel AND kind=:ready AND actual_station_id=:point
                     AND event_id > :received ORDER BY id DESC LIMIT 1
-                """).param("parcel", parcel.id()).param("ready", READY).param("point", parcel.point())
+                """).param("parcel", parcel.id()).param("ready", READY).param("point", parcel.station())
                 .param("received", receipt.event())
                 .query((row, index) -> new Ready(row.getString("pickup_code"),
                         row.getObject("completed_at", LocalDateTime.class))).optional();
@@ -198,24 +198,24 @@ public class StationPickups {
 
         String issuedCode = action == Action.SHELVE ? codes.availableCode(actor.networkId(), station) : null;
         var now = BeijingTime.now();
-        var details = json.createObjectNode().put("pickupPointId", parcel.point().toString());
+        var details = json.createObjectNode().put("pickupPointId", publicPoint);
         if (action == Action.PICKUP) {
             details.put("verificationMethod", pickupCode == null ? "MANUAL_WAYBILL_PHONE" : "PICKUP_CODE");
         }
         if (detail != null) details.put("shelf", detail);
         long fact = events.writeEvent(actor, parcel.id(), operation.id(), now, action.command, details);
         jdbc.sql("""
-                INSERT INTO delivery_result (parcel_id,event_id,kind,actual_point_id,point_name_snapshot,
+                INSERT INTO delivery_result (parcel_id,event_id,kind,actual_station_id,point_name_snapshot,
                     destination_snapshot,pickup_reference,pickup_code,completed_at)
                 VALUES (:parcel,:event,:kind,:point,:name,:address,:shelf,:code,:now)
                 """).param("parcel", parcel.id()).param("event", fact).param("kind", action.command)
-                .param("point", parcel.point()).param("name", receipt.name()).param("address", receipt.address())
+                .param("point", parcel.station()).param("name", receipt.name()).param("address", receipt.address())
                 .param("shelf", detail).param("code", issuedCode).param("now", now).update();
         if (action == Action.PICKUP) {
-            custody.giveToRecipient(parcel.id(), parcel.point(), fact, receipt.condition(), now);
+            custody.giveToRecipient(parcel.id(), parcel.station(), fact, receipt.condition(), now);
             jdbc.sql("DELETE FROM parcel_authorization WHERE parcel_id=:parcel").param("parcel", parcel.id()).update();
         }
-        var result = new Result(Long.toString(parcel.id()), waybill, parcel.point().toString(), action.command,
+        var result = new Result(Long.toString(parcel.id()), waybill, publicPoint, action.command,
                 Long.toString(fact), BeijingTime.fromDatabase(now).toString(), issuedCode);
         operations.completeOperation(operation.id(), result, now);
         return result;
@@ -257,7 +257,7 @@ public class StationPickups {
     private record Request(long station, String waybill, String detail,
                            @JsonInclude(JsonInclude.Include.NON_NULL) String pickupCode) {}
     private record Ready(String code, LocalDateTime completedAt) {}
-    private record Parcel(long id, Long point, String stage, String holder) {}
+    private record Parcel(long id, Long station, String stage, String holder) {}
     private record Authorization(String status, String kind, long network, long station, long item) {}
     private record Receipt(long event, String name, String address, String condition) {}
     public record InventoryItem(String parcelId, String waybillNo, String pickupPointId, String stage,

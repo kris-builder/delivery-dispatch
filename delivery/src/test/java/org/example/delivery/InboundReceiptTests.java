@@ -135,8 +135,8 @@ class InboundReceiptTests {
                     """).param("parcel", parcelId(superseded)).update();
             jdbc.sql("""
                     INSERT INTO delivery_agreement
-                        (parcel_id, method, pickup_point_id, confirmation_source, confirmed_at)
-                    VALUES (:parcel, 'PICKUP', 1, 'SYNTHETIC', '2026-11-26 08:00:00')
+                        (parcel_id, method, pickup_station_id, confirmation_source, confirmed_at)
+                    VALUES (:parcel, 'PICKUP', (SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A'), 'SYNTHETIC', '2026-11-26 08:00:00')
                     """).param("parcel", parcelId(pickup)).update();
             jdbc.sql("""
                     UPDATE parcel SET stage = 'OUT_FOR_DELIVERY', holder_kind = 'WORKER', holder_unit_id = NULL

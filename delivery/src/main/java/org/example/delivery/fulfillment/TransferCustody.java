@@ -36,9 +36,9 @@ public class TransferCustody {
                 new Holder("NETWORK", audit.network(), null, null), new Holder("NETWORK", audit.network(), null, null));
     }
 
-    public long receive(Audit audit, CheckedParcel checked, long point) {
+    public long receive(Audit audit, CheckedParcel checked, long station) {
         return transfer(audit, checked, "STATION_TRANSFER_RECEIVED", Action.RECEIVE_AT_STATION,
-                new Holder("NETWORK", audit.network(), null, null), new Holder("PICKUP_STATION", null, null, point));
+                new Holder("NETWORK", audit.network(), null, null), new Holder("PICKUP_STATION", null, null, station));
     }
 
     private long transfer(Audit audit, CheckedParcel checked, String type, Action action, Holder from, Holder to) {
@@ -75,25 +75,25 @@ public class TransferCustody {
         return event;
     }
 
-    void giveToRecipient(long parcel, long point, long event, String condition, LocalDateTime now) {
-        move(parcel, event, Action.STATION_PICKUP, new Holder("PICKUP_STATION", null, null, point),
+    void giveToRecipient(long parcel, long station, long event, String condition, LocalDateTime now) {
+        move(parcel, event, Action.STATION_PICKUP, new Holder("PICKUP_STATION", null, null, station),
                 new Holder("RECIPIENT", null, null, null), condition, now);
     }
 
     private void move(long parcel, long event, Action action, Holder from, Holder to,
                       String condition, LocalDateTime now) {
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, from_worker_id, from_point_id, to_kind, to_unit_id,
-                    to_worker_id, to_point_id, condition_code)
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, from_worker_id, from_station_id, to_kind, to_unit_id,
+                    to_worker_id, to_station_id, condition_code)
                 VALUES (:event,:fromKind,:fromUnit,:fromWorker,:fromPoint,:toKind,:toUnit,:toWorker,:toPoint,:condition)
                 """).param("event", event).param("fromKind", from.kind()).param("fromUnit", from.unit())
-                .param("fromWorker", from.worker()).param("fromPoint", from.point()).param("toKind", to.kind()).param("toUnit", to.unit())
-                .param("toWorker", to.worker()).param("toPoint", to.point()).param("condition", condition).update();
+                .param("fromWorker", from.worker()).param("fromPoint", from.station()).param("toKind", to.kind()).param("toUnit", to.unit())
+                .param("toWorker", to.worker()).param("toPoint", to.station()).param("condition", condition).update();
         jdbc.sql("""
                 UPDATE parcel SET stage=:stage, holder_kind=:kind, holder_unit_id=:unit, holder_worker_id=:worker,
-                                  holder_point_id=:point, updated_at=:now, version=version+1 WHERE id=:parcel
+                                  holder_station_id=:point, updated_at=:now, version=version+1 WHERE id=:parcel
                 """).param("stage", ParcelStateMachine.target(action)).param("kind", to.kind()).param("unit", to.unit()).param("worker", to.worker())
-                .param("point", to.point()).param("now", now).param("parcel", parcel).update();
+                .param("point", to.station()).param("now", now).param("parcel", parcel).update();
     }
 
     public long reject(Audit audit, Long parcel, Long handover, String type, String observedWaybill, String evidence) {
@@ -126,5 +126,5 @@ public class TransferCustody {
     public record Audit(long batch, long network, long actor, long unit, long operation, LocalDateTime now) {}
     public record Approval(long id, long actionId, String evidence) {}
     public record CheckedParcel(long parcel, long item, String evidence, Approval approval) {}
-    private record Holder(String kind, Long unit, Long worker, Long point) {}
+    private record Holder(String kind, Long unit, Long worker, Long station) {}
 }

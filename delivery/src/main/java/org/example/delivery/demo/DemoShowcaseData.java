@@ -51,23 +51,19 @@ class DemoShowcaseData {
 
     private void seedContractedArea() {
         jdbc.sql("""
-                INSERT INTO pickup_point(network_id, site_unit_id, area_id, kind, name, address)
-                SELECT a.network_id, s.id, a.id, 'PICKUP_STATION', '演示合作驿站', '演示西区'
-                FROM delivery_area a JOIN org_unit u ON u.id=a.network_id AND u.code='JIANGAN-DEMO'
-                JOIN org_unit s ON s.parent_id=u.id AND s.code='PICKUP-DEMO-A' AND s.active
-                WHERE a.code='WEST' AND NOT EXISTS (
-                    SELECT 1 FROM pickup_point p WHERE p.network_id=u.id AND p.site_unit_id=s.id
-                        AND p.area_id=a.id AND p.active)
+                UPDATE org_unit s JOIN org_unit u ON s.parent_id=u.id AND u.code='JIANGAN-DEMO'
+                JOIN delivery_area a ON a.network_id=u.id AND a.code='WEST'
+                SET s.station_area_id=a.id, s.station_pickup_name='\u6f14\u793a\u5408\u4f5c\u9a7f\u7ad9',
+                    s.station_address='\u6f14\u793a\u897f\u533a', s.station_pickup_active=TRUE
+                WHERE s.code='PICKUP-DEMO-A' AND s.active AND s.kind='PICKUP_STATION'
+                    AND s.station_area_id IS NULL
                 """).update();
         jdbc.sql("""
                 UPDATE delivery_area a JOIN org_unit u ON u.id=a.network_id AND u.code='JIANGAN-DEMO'
-                SET a.fulfillment_mode='PICKUP_STATION',
-                    a.contracted_point_id=(SELECT MIN(p.id) FROM pickup_point p
-                        JOIN org_unit s ON s.id=p.site_unit_id AND s.code='PICKUP-DEMO-A' AND s.active
-                        WHERE p.network_id=a.network_id AND p.area_id=a.id AND p.active AND p.kind='PICKUP_STATION')
-                WHERE a.code='WEST' AND EXISTS (SELECT 1 FROM pickup_point p
-                    JOIN org_unit s ON s.id=p.site_unit_id AND s.code='PICKUP-DEMO-A' AND s.active
-                    WHERE p.network_id=a.network_id AND p.area_id=a.id AND p.active AND p.kind='PICKUP_STATION')
+                JOIN org_unit s ON s.parent_id=u.id AND s.code='PICKUP-DEMO-A' AND s.active
+                    AND s.kind='PICKUP_STATION' AND s.station_pickup_active AND s.station_area_id=a.id
+                SET a.fulfillment_mode='PICKUP_STATION', a.contracted_station_id=s.id
+                WHERE a.code='WEST'
                 """).update();
     }
 
@@ -84,11 +80,11 @@ class DemoShowcaseData {
                 """).param("parcels", parcels).update();
 
         var ready = jdbc.sql("""
-                SELECT r.id, pt.network_id, pt.site_unit_id
-                FROM delivery_result r JOIN pickup_point pt ON pt.id = r.actual_point_id
+                SELECT r.id, pt.parent_id AS network_id, pt.id AS site_unit_id
+                FROM delivery_result r JOIN org_unit pt ON pt.id = r.actual_station_id AND pt.kind='PICKUP_STATION'
                 WHERE r.parcel_id IN (:parcels) AND r.kind = 'STATION_PICKUP_READY'
-                  AND pt.site_unit_id IS NOT NULL AND NULLIF(TRIM(r.pickup_code), '') IS NULL
-                ORDER BY pt.site_unit_id, r.id
+                  AND pt.parent_id IS NOT NULL AND NULLIF(TRIM(r.pickup_code), '') IS NULL
+                ORDER BY pt.id, r.id
                 """).param("parcels", parcels).query((row, index) -> new Ready(row.getLong("id"),
                         row.getLong("network_id"), row.getLong("site_unit_id"))).list();
         for (var record : ready) {

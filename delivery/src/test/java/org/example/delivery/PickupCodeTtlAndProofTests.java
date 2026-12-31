@@ -52,10 +52,11 @@ class PickupCodeTtlAndProofTests {
                     INSERT INTO delivery_area (network_id, code, name)
                     VALUES (:network, :code, 'TTL测试片区')
                     """).param("network", network).param("code", "TTL-" + UUID.randomUUID().toString().substring(0, 8)));
-            long point = insert(jdbc.sql("""
-                    INSERT INTO pickup_point (network_id, site_unit_id, area_id, kind, name, address)
-                    VALUES (:network, :station, :area, 'PICKUP_STATION', 'TTL测试驿站', 'TTL测试地址')
-                    """).param("network", network).param("station", station).param("area", area));
+            jdbc.sql("""
+                    UPDATE org_unit SET station_area_id=:area, station_pickup_name='TTL测试驿站', station_address='TTL测试地址', station_pickup_active=TRUE
+                    WHERE id=:station AND parent_id=:network
+                    """).param("network", network).param("station", station).param("area", area).update();
+            long point = station;
             String waybill = "TTL-" + UUID.randomUUID().toString().substring(0, 8);
             long parcelId = atStation(waybill, point, station, network);
 
@@ -193,16 +194,16 @@ class PickupCodeTtlAndProofTests {
     private long atStation(String waybill, long point, long station, long network) {
         LocalDateTime now = BeijingTime.now();
         long parcel = insert(jdbc.sql("""
-                INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_point_id, created_at, updated_at)
+                INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_station_id, created_at, updated_at)
                 VALUES (:network, :waybill, '+8610000000101', 'AT_PICKUP_STATION', 'PICKUP_STATION', :point, :now, :now)
                 """).param("network", network).param("waybill", waybill).param("point", point).param("now", now));
         jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, pickup_point_id, confirmation_source, confirmed_at)
+                INSERT INTO delivery_agreement (parcel_id, method, pickup_station_id, confirmation_source, confirmed_at)
                 VALUES (:parcel, 'PICKUP', :point, 'SYNTHETIC', :now)
                 """).param("parcel", parcel).param("point", point).param("now", now).update();
         long receivedEvent = event(parcel, "STATION_TRANSFER_RECEIVED", "station-leader-a");
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_point_id, condition_code)
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_station_id, condition_code)
                 VALUES (:event, 'NETWORK', :network, 'PICKUP_STATION', :point, 'NORMAL')
                 """).param("event", receivedEvent).param("network", network).param("point", point).update();
         long transferBatch = insert(jdbc.sql("""

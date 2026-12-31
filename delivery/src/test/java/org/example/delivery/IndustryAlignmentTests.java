@@ -193,20 +193,16 @@ class IndustryAlignmentTests {
              var secondLeader = login(port, "station-leader-a")) {
             String station = jdbc.sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A'").query(String.class).single();
             String base = "/staff/pickup-stations/" + station;
-            String point = jdbc.sql("SELECT id FROM pickup_point WHERE site_unit_id=:station AND active ORDER BY id LIMIT 1")
-                    .param("station", station).query(String.class).single();
-            jdbc.sql("UPDATE pickup_point SET address='S9 驿站测试地址' WHERE id=:point").param("point", point).update();
-            String anotherPoint = Long.toString(insert(jdbc.sql("""
-                    INSERT INTO pickup_point (network_id, site_unit_id, area_id, kind, name, address)
-                    SELECT network_id, site_unit_id, area_id, kind, name, 'S9 同站另一测试地址'
-                    FROM pickup_point WHERE id=:id
-                    """).param("id", point)));
+            String point = station;
+            String oldAlias = jdbc.sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-B'").query(String.class).single();
+            jdbc.sql("UPDATE org_unit SET station_address='S9 station address', legacy_point_id=:alias WHERE id=:point")
+                    .param("alias", oldAlias).param("point", point).update();
             String a = atStation("S9-CODE-A", point, station);
-            String b = atStation("S9-CODE-B", anotherPoint, station);
+            String b = atStation("S9-CODE-B", station, station);
             String stale = atStation("S9-CODE-STALE", point, station);
             long priorReady = event(stale, "STATION_PICKUP_READY", "station-leader-a");
             jdbc.sql("""
-                    INSERT INTO delivery_result (parcel_id, event_id, kind, actual_point_id, completed_at)
+                    INSERT INTO delivery_result (parcel_id, event_id, kind, actual_station_id, completed_at)
                     VALUES (:id, :event, 'STATION_PICKUP_READY', :point, NOW(6))
                     """).param("id", stale).param("event", priorReady).param("point", point).update();
             long currentReceipt = event(stale, "STATION_TRANSFER_RECEIVED", "dispatcher-zhou");
@@ -228,6 +224,10 @@ class IndustryAlignmentTests {
                 first = one.get(15, TimeUnit.SECONDS);
                 second = two.get(15, TimeUnit.SECONDS);
             }
+            assertEquals(oldAlias, first.path("pickupPointId").asText());
+            assertEquals(oldAlias, second.path("pickupPointId").asText());
+            // The numeric legacy alias deliberately collides with another station's org ID.
+            expect(404, leader.get("/staff/pickup-stations/" + oldAlias + "/inventory"));
             String codeA = first.path("pickupCode").asText();
             String codeB = second.path("pickupCode").asText();
             assertTrue(codeA.matches("[0-9]{6}"));
@@ -275,7 +275,7 @@ class IndustryAlignmentTests {
             String legacy = atStation("S9-LEGACY-READY", point, station);
             long ready = event(legacy, "STATION_PICKUP_READY", "station-leader-a");
             jdbc.sql("""
-                    INSERT INTO delivery_result (parcel_id, event_id, kind, actual_point_id, completed_at)
+                    INSERT INTO delivery_result (parcel_id, event_id, kind, actual_station_id, completed_at)
                     VALUES (:id, :event, 'STATION_PICKUP_READY', :point, NOW(6))
                     """).param("id", legacy).param("event", ready).param("point", point).update();
             String inventory = base + "/inventory?waybillNo=S9-LEGACY-READY";
@@ -381,15 +381,15 @@ class IndustryAlignmentTests {
 
     private String atStation(String waybill, String point, String station) {
         String parcel = parcel(waybill, PHONE, "AT_PICKUP_STATION", "JIANGAN-DEMO");
-        jdbc.sql("UPDATE parcel SET holder_kind='PICKUP_STATION', holder_point_id=:point WHERE id=:id")
+        jdbc.sql("UPDATE parcel SET holder_kind='PICKUP_STATION', holder_station_id=:point WHERE id=:id")
                 .param("point", point).param("id", parcel).update();
         jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, pickup_point_id, confirmation_source, confirmed_at)
+                INSERT INTO delivery_agreement (parcel_id, method, pickup_station_id, confirmation_source, confirmed_at)
                 VALUES (:id, 'PICKUP', :point, 'TEST', NOW(6))
                 """).param("id", parcel).param("point", point).update();
         long event = event(parcel, "STATION_TRANSFER_RECEIVED", "station-leader-a");
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_point_id, condition_code)
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_station_id, condition_code)
                 SELECT :event, 'NETWORK', network_id, 'PICKUP_STATION', :point, 'NORMAL'
                 FROM parcel WHERE id=:id
                 """).param("event", event).param("point", point).param("id", parcel).update();

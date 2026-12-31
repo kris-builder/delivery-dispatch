@@ -125,8 +125,10 @@ class ParcelTraceHttpTests {
                 .param("unit", network).query(String.class).single();
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu");
              var leader = login(port, "station-leader-a")) {
-            var point = expect(201, dispatcher.post("/staff/pickup-stations", Map.of("stationId", station,
+            var publicPoint = expect(201, dispatcher.post("/staff/pickup-stations", Map.of("stationId", station,
                     "areaId", area, "address", "追溯测试驿站地址"), dispatcher.csrf())).path("pickupPointId").asText();
+            assertEquals("station:" + station, publicPoint);
+            String point = station;
             String acceptedWaybill = "000726081812";
             String damagedWaybill = "000726081813";
             var accepted = stationParcel(network, point, acceptedWaybill);
@@ -157,10 +159,10 @@ class ParcelTraceHttpTests {
             var receipt = expect(200, leader.post(staff + "/receipts",
                     Map.of("expectedVersion", "1", "items", arrival), leader.csrf(), "trace-transfer-arrival"));
             var atStation = expect(200, operator.get(acceptedTrace));
-            assertEquals(point, atStation.at("/currentHolder/pointId").asText());
-            assertEquals(point, atStation.at("/authorization/pointId").asText());
+            assertEquals(publicPoint, atStation.at("/currentHolder/pointId").asText());
+            assertEquals(publicPoint, atStation.at("/authorization/pointId").asText());
             assertTrue(atStation.at("/authorization/workerId").isNull());
-            assertEquals(point, atStation.at("/handovers/1/to/pointId").asText());
+            assertEquals(publicPoint, atStation.at("/handovers/1/to/pointId").asText());
 
             var response = dispatcher.get(damagedTrace);
             var rejected = expect(200, response);
@@ -213,7 +215,7 @@ class ParcelTraceHttpTests {
         String parcel = jdbc.sql("SELECT id FROM parcel WHERE network_id=:network AND waybill_no=:waybill")
                 .param("network", network).param("waybill", waybill).query(String.class).single();
         jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id,method,pickup_point_id,confirmation_source,confirmed_at)
+                INSERT INTO delivery_agreement (parcel_id,method,pickup_station_id,confirmation_source,confirmed_at)
                 VALUES (:parcel,'PICKUP',:point,'DEMO',:now)
                 """).param("parcel", parcel).param("point", point).param("now", BeijingTime.now()).update();
         return Map.of("parcelId", parcel, "expectedParcelVersion", "0");

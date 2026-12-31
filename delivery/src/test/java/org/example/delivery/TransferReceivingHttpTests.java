@@ -42,10 +42,12 @@ class TransferReceivingHttpTests {
         String area = value("SELECT id FROM delivery_area WHERE network_id=" + network + " AND code='WEST'");
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu");
              var leader = login(port, "station-leader-b")) {
-            String point = expect(201, dispatcher.post("/staff/pickup-stations",
+            String publicPoint = expect(201, dispatcher.post("/staff/pickup-stations",
                     Map.of("stationId", station, "areaId", area, "address", "包干测试驿站"), dispatcher.csrf()))
                     .path("pickupPointId").asText();
-            jdbc.sql("UPDATE delivery_area SET fulfillment_mode='PICKUP_STATION', contracted_point_id=:point WHERE id=:area")
+            assertEquals("station:" + station, publicPoint);
+            String point = station;
+            jdbc.sql("UPDATE delivery_area SET fulfillment_mode='PICKUP_STATION', contracted_station_id=:point WHERE id=:area")
                     .param("point", point).param("area", area).update();
             jdbc.sql("""
                     INSERT INTO area_rule(network_id,street,community,area_id,updated_by)
@@ -81,7 +83,7 @@ class TransferReceivingHttpTests {
             expect(200, operator.post(staffPath + "/loads", load, operator.csrf(), "contract-load"));
             var arrival = request("1", List.of(line("RECEIVE", waybill)));
             expect(200, leader.post(staffPath + "/receipts", arrival, leader.csrf(), "contract-arrival"));
-            assertEquals(point, value("SELECT holder_point_id FROM parcel WHERE waybill_no='CONTRACT-HOME-001'"));
+            assertEquals(point, value("SELECT holder_station_id FROM parcel WHERE waybill_no='CONTRACT-HOME-001'"));
             String stationPath = "/staff/pickup-stations/" + station;
             var shelving = expect(200, leader.post(stationPath + "/shelvings",
                     Map.of("waybillNo", waybill, "shelf", "A01"), leader.csrf(), "contract-shelve"));
@@ -119,9 +121,11 @@ class TransferReceivingHttpTests {
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu");
              var foreignDispatcher = login(port, "dispatcher-other");
              var leader = login(port, "station-leader-a"); var otherLeader = login(port, "station-leader-b")) {
-            String point = expect(201, dispatcher.post("/staff/pickup-stations",
+            String publicPoint = expect(201, dispatcher.post("/staff/pickup-stations",
                     Map.of("stationId", station, "areaId", area, "address", "批签测试驿站"), dispatcher.csrf()))
                     .path("pickupPointId").asText();
+            assertEquals("station:" + station, publicPoint);
+            String point = station;
             account("receiving-sorter", "PICKUP_STATION_SORTER", station, null);
             try (var sorter = login(port, "receiving-sorter")) {
                 var items = IntStream.rangeClosed(1, 23).mapToObj(i -> parcel(network, point, waybill(i))).toList();
@@ -187,11 +191,11 @@ class TransferReceivingHttpTests {
                 assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, leader.post(staff + "/receipts",
                         request("1", lines.subList(1, lines.size())), leader.csrf(), "receive")).path("code").asText());
                 assertEquals("18", value("SELECT COUNT(*) FROM transfer_item WHERE received_event_id IS NOT NULL"));
-                assertEquals("18", value("SELECT COUNT(*) FROM parcel WHERE holder_point_id = " + point));
+                assertEquals("18", value("SELECT COUNT(*) FROM parcel WHERE holder_station_id = " + point));
                 assertEquals("18", value("""
-                        SELECT COUNT(*) FROM parcel p JOIN pickup_point pp ON pp.id=p.holder_point_id
+                        SELECT COUNT(*) FROM parcel p JOIN org_unit pp ON pp.id=p.holder_station_id
                         WHERE p.holder_kind='PICKUP_STATION' AND p.holder_unit_id IS NULL
-                          AND p.holder_worker_id IS NULL AND pp.site_unit_id=
+                          AND p.holder_worker_id IS NULL AND pp.id=
                         """ + station));
                 assertEquals("2", value("""
                         SELECT COUNT(*) FROM transfer_check c JOIN transfer_item i ON i.id=c.item_id
@@ -205,7 +209,7 @@ class TransferReceivingHttpTests {
                           AND c.difference_type='WRONG' AND e.last_handover_event_id IS NULL
                         """));
                 assertEquals("0", value("SELECT COUNT(*) FROM transfer_item WHERE returned_event_id IS NOT NULL"));
-                assertEquals("0", value("SELECT COUNT(*) FROM custody_handover WHERE to_kind='PICKUP_STATION' AND from_kind='NETWORK' AND to_point_id IS NULL"));
+                assertEquals("0", value("SELECT COUNT(*) FROM custody_handover WHERE to_kind='PICKUP_STATION' AND from_kind='NETWORK' AND to_station_id IS NULL"));
                 var view = expect(200, leader.get(handover));
                 assertEquals(23, view.path("items").size());
                 assertEquals(3, view.path("differences").size());
@@ -285,7 +289,7 @@ class TransferReceivingHttpTests {
                 .param("waybill", waybill).query(String.class).single();
         jdbc.sql("""
                 INSERT INTO delivery_agreement
-                    (parcel_id, method, pickup_point_id, home_address, confirmation_source, confirmed_at)
+                    (parcel_id, method, pickup_station_id, home_address, confirmation_source, confirmed_at)
                 VALUES (:parcel, :method, :point, :address, 'DEMO', NOW(6))
                 """).param("parcel", id).param("method", point == null ? "HOME" : "PICKUP")
                 .param("point", point).param("address", point == null ? "演示上门地址" : null).update();

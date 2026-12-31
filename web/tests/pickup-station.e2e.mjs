@@ -93,8 +93,8 @@ try {
       FROM employee_account WHERE login_name='dispatcher-zhou';
     INSERT INTO parcel (network_id,waybill_no,recipient_phone,stage,holder_kind,holder_unit_id,created_at,updated_at)
     VALUES ${ways.map(way => `(@network,'${way}','${phone}','IN_STATION','NETWORK',@network,NOW(6),NOW(6))`).join(',')};
-    INSERT INTO delivery_agreement (parcel_id,method,pickup_point_id,confirmation_source,confirmed_at)
-    SELECT id,'PICKUP',${site.pickupPointId},'DEMO',NOW(6) FROM parcel;
+    INSERT INTO delivery_agreement (parcel_id,method,pickup_station_id,confirmation_source,confirmed_at)
+    SELECT id,'PICKUP',${site.id},'DEMO',NOW(6) FROM parcel;
   `)
 
   await select(dispatcher, '目标驿站').selectOption(stationId)
@@ -211,7 +211,7 @@ try {
     JOIN parcel p ON p.id=r.parcel_id WHERE p.waybill_no='${pickup}' AND r.kind='STATION_PICKED_UP';`), '1')
   assert.equal(sql(`
     SELECT p.holder_kind,ch.to_kind,COUNT(*) FROM parcel p JOIN delivery_result r ON r.parcel_id=p.id
-    JOIN custody_handover ch ON ch.event_id=r.event_id AND ch.from_point_id=${site.pickupPointId}
+    JOIN custody_handover ch ON ch.event_id=r.event_id AND ch.from_station_id=${site.id}
     WHERE p.waybill_no='${pickup}' AND r.kind='STATION_PICKED_UP' GROUP BY p.holder_kind,ch.to_kind;
     SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON a.parcel_id=p.id WHERE p.waybill_no='${pickup}';
   `), 'RECIPIENT\tRECIPIENT\t1\n0')
@@ -235,8 +235,8 @@ try {
   await field(leader, '本站实物运单').fill(home)
   await operation(leader, '/shelvings', () => button(leader, '确认可取').click())
   const snapshot = `
-    SELECT a.id,a.method,a.pickup_point_id,p.version,p.stage,p.holder_kind,
-      COALESCE(CAST(p.holder_unit_id AS CHAR),'NULL'),COALESCE(CAST(p.holder_worker_id AS CHAR),'NULL'),p.holder_point_id,
+    SELECT a.id,a.method,a.pickup_station_id,p.version,p.stage,p.holder_kind,
+      COALESCE(CAST(p.holder_unit_id AS CHAR),'NULL'),COALESCE(CAST(p.holder_worker_id AS CHAR),'NULL'),p.holder_station_id,
       pa.kind,pa.status,pa.version,pa.unit_id,pa.authorized_worker_id,pa.target_unit_id,pa.transfer_item_id
     FROM parcel p JOIN delivery_agreement a ON a.active_parcel_id=p.id
       JOIN parcel_authorization pa ON pa.parcel_id=p.id WHERE p.waybill_no='${home}';

@@ -58,8 +58,10 @@ class TransferBatchHttpTests {
             var stationInput = Map.of("stationId", station, "areaId", area, "address", "演示驿站地址");
             expect(404, foreign.post(STATIONS, stationInput, foreign.csrf()));
             expect(403, leader.post(STATIONS, stationInput, leader.csrf()));
-            String point = expect(201, dispatcher.post(STATIONS, stationInput, dispatcher.csrf()))
+            String publicPoint = expect(201, dispatcher.post(STATIONS, stationInput, dispatcher.csrf()))
                     .path("pickupPointId").asText();
+            assertEquals("station:" + station, publicPoint);
+            String point = station;
             assertEquals(List.of(station), fieldValues(expect(200, dispatcher.get(STATIONS)), "id"));
 
             String inbound = "/staff/inbound-batches";
@@ -242,7 +244,7 @@ class TransferBatchHttpTests {
                 .param("waybill", waybill).query(String.class).single();
         jdbc.sql("""
                 INSERT INTO delivery_agreement
-                    (parcel_id, method, pickup_point_id, home_address, confirmation_source, confirmed_at)
+                    (parcel_id, method, pickup_station_id, home_address, confirmation_source, confirmed_at)
                 VALUES (:parcel, :method, :point, :address, 'DEMO', NOW(6))
                 """).param("parcel", parcelId).param("method", point == null ? "HOME" : "PICKUP")
                 .param("point", point).param("address", point == null ? "演示上门地址" : null).update();

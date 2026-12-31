@@ -21,9 +21,9 @@ class RetiredColumnsMigrationTests {
             """;
 
     @Test
-    void latestEmptySchemaDoesNotContainRetiredColumns() {
+    void v44EmptySchemaDoesNotContainRetiredColumns() {
         var db = isolatedDatabase();
-        Flyway.configure().dataSource(db).load().migrate();
+        Flyway.configure().dataSource(db).target("44").load().migrate();
         assertV44(JdbcClient.create(db));
     }
 
@@ -34,7 +34,7 @@ class RetiredColumnsMigrationTests {
         var jdbc = JdbcClient.create(db);
         seed(jdbc);
         stationAuthorization(jdbc);
-        Flyway.configure().dataSource(db).load().migrate();
+        Flyway.configure().dataSource(db).target("44").load().migrate();
 
         assertV44(jdbc);
         assertEquals(1, count(jdbc, """
@@ -77,7 +77,7 @@ class RetiredColumnsMigrationTests {
                     (3,'HOME_PICKUP','REVOKED',1,1,457,NULL,1,NOW(6))
                 """).update();
 
-        var failure = assertThrows(FlywayException.class, () -> Flyway.configure().dataSource(db).load().migrate());
+        var failure = assertThrows(FlywayException.class, () -> Flyway.configure().dataSource(db).target("44").load().migrate());
         String messages = "";
         for (Throwable cause=failure; cause!=null; cause=cause.getCause()) {
             messages += cause.getMessage() + "\n";

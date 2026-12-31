@@ -88,18 +88,18 @@ class TransferHandoverRecords {
 
     void lockParcel(Batch batch, Item item, ParcelStateMachine.Action transition) {
         var parcel = jdbc.sql("""
-                SELECT stage, holder_kind, holder_unit_id, holder_worker_id, holder_point_id
+                SELECT stage, holder_kind, holder_unit_id, holder_worker_id, holder_station_id
                 FROM parcel WHERE id=:parcel AND network_id=:network FOR UPDATE
                 """).param("parcel", item.parcel()).param("network", batch.network())
                 .query((row, index) -> new Custody(row.getString("stage"), row.getString("holder_kind"),
                         row.getObject("holder_unit_id", Long.class), row.getObject("holder_worker_id", Long.class),
-                        row.getObject("holder_point_id", Long.class)))
+                        row.getObject("holder_station_id", Long.class)))
                 .optional().orElseThrow(TransferRoster::notFound);
         ParcelStateMachine.advance(parcel.stage(), transition);
         // The network holds the parcel both before dispatch and while it is in transit to the station.
         boolean held = "NETWORK".equals(parcel.kind()) && Objects.equals(parcel.unit(), batch.network())
                 && parcel.worker() == null;
-        if (!held || parcel.point() != null) {
+        if (!held || parcel.station() != null) {
             throw conflict("运单 " + item.waybill() + " 的当前保管或状态不允许交接。");
         }
     }
@@ -125,8 +125,8 @@ class TransferHandoverRecords {
         }
     }
 
-    long agreedPoint(long parcel) {
-        return contractedStations.point(parcel)
+    long agreedStation(long parcel) {
+        return contractedStations.station(parcel)
                 .orElseThrow(() -> conflict("当前投递约定未确认在目标驿站自取。"));
     }
 
@@ -202,7 +202,7 @@ class TransferHandoverRecords {
     }
 
     void receive(Action action, Prepared entry) {
-        long event = custody.receive(audit(action), checked(entry), entry.point());
+        long event = custody.receive(audit(action), checked(entry), entry.station());
         jdbc.sql("UPDATE transfer_item SET received_event_id=:event WHERE id=:item")
                 .param("event", event).param("item", entry.item().id()).update();
     }
@@ -292,7 +292,7 @@ class TransferHandoverRecords {
     record Batch(long id, long network, long target, String status, long version) {}
     record Item(long id, long parcel, String waybill) {}
     record Action(Batch batch, long actor, long unit, long operation, LocalDateTime now) {}
-    private record Custody(String stage, String kind, Long unit, Long worker, Long point) {}
+    private record Custody(String stage, String kind, Long unit, Long worker, Long station) {}
     private record Authorization(String kind, String status, long unit, long target, long item) {}
     private record Progress(Long sent, Long received, Long returned, String approval) {}
 }

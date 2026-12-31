@@ -19,10 +19,10 @@ public class ContractedStations {
         this.cache = cache;
     }
 
-    public Optional<Long> point(long parcel) {
+    public Optional<Long> station(long parcel) {
         return jdbc.sql("""
-                SELECT COALESCE(CASE WHEN ag.method = 'PICKUP' THEN ag.pickup_point_id END,
-                                CASE WHEN a.fulfillment_mode = 'PICKUP_STATION' THEN a.contracted_point_id END)
+                SELECT COALESCE(CASE WHEN ag.method = 'PICKUP' THEN ag.pickup_station_id END,
+                                CASE WHEN a.fulfillment_mode = 'PICKUP_STATION' THEN a.contracted_station_id END)
                 FROM parcel p
                 LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id
                 LEFT JOIN delivery_area a ON a.id = p.address_area_id AND a.network_id = p.network_id AND a.active
@@ -37,18 +37,18 @@ public class ContractedStations {
         if (jdbc.sql("SELECT preference_home_only FROM parcel WHERE id=:parcel")
                 .param("parcel", parcel).query(Boolean.class).optional().orElse(false)) return;
         var target = jdbc.sql("""
-                SELECT pt.site_unit_id, pt.id
+                SELECT s.id
                 FROM parcel p JOIN delivery_area a ON a.id=p.address_area_id AND a.network_id=p.network_id
                 LEFT JOIN delivery_agreement ag ON ag.active_parcel_id=p.id
-                JOIN pickup_point pt ON pt.id=COALESCE(CASE WHEN ag.method='PICKUP' THEN ag.pickup_point_id END,
-                    CASE WHEN a.fulfillment_mode='PICKUP_STATION' THEN a.contracted_point_id END)
-                JOIN org_unit s ON s.id=pt.site_unit_id AND s.parent_id=p.network_id
+                JOIN org_unit s ON s.id=COALESCE(CASE WHEN ag.method='PICKUP' THEN ag.pickup_station_id END,
+                    CASE WHEN a.fulfillment_mode='PICKUP_STATION' THEN a.contracted_station_id END)
+                JOIN delivery_area site_area ON site_area.id=s.station_area_id AND site_area.network_id=p.network_id AND site_area.active
                 WHERE p.id=:parcel AND a.active AND a.fulfillment_mode='PICKUP_STATION'
-                  AND pt.network_id=p.network_id AND pt.active AND pt.kind='PICKUP_STATION'
+                  AND s.parent_id=p.network_id AND s.station_pickup_active
                   AND s.kind='PICKUP_STATION' AND s.active
-                FOR SHARE OF a, pt, s
+                FOR SHARE OF a, site_area, s
                 """).param("parcel", parcel)
-                .query((row, i) -> new Target(row.getLong(1), row.getLong(2))).optional();
+                .query(Long.class).optional();
         if (target.isEmpty()) return;
         if (jdbc.sql("""
                 SELECT EXISTS(SELECT 1 FROM inbound_quarantine WHERE active_parcel_id=:parcel)
@@ -59,7 +59,7 @@ public class ContractedStations {
         jdbc.sql("""
                 INSERT INTO transfer_batch(network_id,target_unit_id,batch_no,status,published_by,published_at)
                 VALUES (:unit,:station,:number,'PUBLISHED',:actor,:now)
-                """).param("unit", actor.unitId()).param("station", target.get().station())
+                """).param("unit", actor.unitId()).param("station", target.get())
                 .param("number", "AUTO-" + operation + "-" + parcel).param("actor", actor.accountId()).param("now", now)
                 .update(key, "id");
         long batch = key.getKey().longValue();
@@ -74,7 +74,7 @@ public class ContractedStations {
                     authorized_worker_id=NULL,target_unit_id=:station,transfer_item_id=:item,
                     valid_until=NULL,earliest_pickup_date=NULL,version=version+1
                 """).param("parcel", parcel).param("unit", actor.unitId())
-                .param("station", target.get().station()).param("item", item).update();
+                .param("station", target.get()).param("item", item).update();
         jdbc.sql("""
                 INSERT INTO parcel_event(parcel_id,event_type,actor_employee_id,actor_unit_id,operation_receipt_id,occurred_at,details)
                 VALUES (:parcel,'STATION_TRANSFER_AUTHORIZED',:actor,:unit,:operation,:now,
@@ -82,9 +82,8 @@ public class ContractedStations {
                 """).param("parcel", parcel).param("actor", actor.accountId()).param("unit", actor.unitId())
                 .param("operation", operation).param("now", now).param("batch", Long.toString(batch))
                 .param("item", Long.toString(item))
-                .param("station", Long.toString(target.get().station())).update();
+                .param("station", Long.toString(target.get())).update();
         cache.invalidateAfterCommit("parcel:" + parcel);
     }
 
-    private record Target(long station, long point) {}
 }
