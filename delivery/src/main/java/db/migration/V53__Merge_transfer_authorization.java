@@ -260,6 +260,38 @@ public class V53__Merge_transfer_authorization extends BaseJavaMigration {
           AND task_superseded_at IS NULL AND task_network_id IS NULL
           AND cause_event_id IS NULL AND source_receipt_id IS NULL AND task_source_batch_id IS NULL)
         """;
+    // This is the exact V51 ck_task_event_shape predicate as authored in V51. The metadata
+    // representation may escape quotation marks; never put catalog SQL into a new ALTER.
+    private static final String V51_EVENT_SHAPE = """
+        (event_type NOT IN ('TASK_SNAPSHOT_MIGRATED','TASK_RECORDED','TASK_SNAPSHOT_SYNTHETIC')
+        AND operation_receipt_id IS NOT NULL AND actor_unit_id IS NOT NULL AND
+        task_method IS NULL AND task_home_address IS NULL AND task_station_id IS NULL AND task_target_area_id IS NULL
+        AND task_source IS NULL AND task_confirmed_employee_id IS NULL AND task_confirmed_at IS NULL
+        AND task_consent_reference IS NULL AND task_revision IS NULL
+        AND task_network_id IS NULL AND task_superseded_at IS NULL AND legacy_source IS NULL AND legacy_pk IS NULL
+        AND migration_recorded_at IS NULL AND cause_event_id IS NULL AND source_receipt_id IS NULL AND task_source_batch_id IS NULL)
+        OR (event_type IN ('TASK_SNAPSHOT_MIGRATED','TASK_RECORDED','TASK_SNAPSHOT_SYNTHETIC') AND
+        ((task_method='HOME' AND task_home_address IS NOT NULL AND CHAR_LENGTH(TRIM(task_home_address))>0 AND task_station_id IS NULL)
+        OR (task_method='PICKUP' AND task_station_id IS NOT NULL AND task_home_address IS NULL))
+        AND task_method IS NOT NULL AND task_revision IS NOT NULL AND task_source IS NOT NULL AND task_confirmed_at IS NOT NULL
+        AND task_network_id IS NOT NULL AND occurred_at=task_confirmed_at AND (
+        (event_type='TASK_SNAPSHOT_MIGRATED' AND operation_receipt_id IS NULL AND actor_unit_id IS NULL
+        AND actor_employee_id IS NULL AND legacy_source='DELIVERY_AGREEMENT' AND legacy_pk IS NOT NULL
+        AND legacy_source IS NOT NULL AND migration_recorded_at IS NOT NULL
+        AND cause_event_id IS NULL AND source_receipt_id IS NULL AND task_source_batch_id IS NULL)
+        OR (event_type='TASK_RECORDED' AND operation_receipt_id IS NOT NULL AND actor_unit_id IS NOT NULL AND actor_unit_id=task_network_id
+        AND actor_employee_id IS NOT NULL AND (task_confirmed_employee_id <=> actor_employee_id)
+        AND task_source='NETWORK_DEFAULT' AND task_method='HOME' AND task_consent_reference IS NULL
+        AND legacy_source IS NULL AND legacy_pk IS NULL AND migration_recorded_at IS NULL
+        AND task_superseded_at IS NULL AND cause_event_id IS NOT NULL AND source_receipt_id IS NOT NULL
+        AND task_source_batch_id IS NOT NULL)
+        OR (event_type='TASK_SNAPSHOT_SYNTHETIC' AND operation_receipt_id IS NULL AND actor_unit_id IS NOT NULL AND actor_unit_id=task_network_id
+        AND (task_confirmed_employee_id <=> actor_employee_id) AND task_source='SYNTHETIC'
+        AND task_consent_reference IS NULL AND legacy_source IS NULL AND legacy_pk IS NULL
+        AND migration_recorded_at IS NULL AND cause_event_id IS NULL AND source_receipt_id IS NULL
+        AND task_superseded_at IS NULL)
+        ))
+        """;
     private static final String EVENT_DDL_PREFIX = """
         ALTER TABLE parcel_event DROP CHECK ck_task_event_shape,
             MODIFY COLUMN occurred_at DATETIME(6) NULL,
@@ -360,7 +392,7 @@ public class V53__Merge_transfer_authorization extends BaseJavaMigration {
     @Override public Integer getChecksum() {
         var crc=new CRC32();
         crc.update((SCHEMA+GUARDS+EVENT_GUARDS+AUTH_EVENTS+ITEMS+ACTIONS+REVOKES+ITEM_COLUMNS+
-            SNAPSHOT_INSERT+SNAPSHOT_VERIFY+SNAPSHOT_BRANCH+EVENT_DDL_PREFIX+UPDATE_ITEM+ITEM_SNAPSHOT+ITEM_VERIFY+FINISH
+            SNAPSHOT_INSERT+SNAPSHOT_VERIFY+SNAPSHOT_BRANCH+V51_EVENT_SHAPE+EVENT_DDL_PREFIX+UPDATE_ITEM+ITEM_SNAPSHOT+ITEM_VERIFY+FINISH
             +"mapping-v1").getBytes(StandardCharsets.UTF_8));
         return (int)crc.getValue();
     }
@@ -371,11 +403,11 @@ public class V53__Merge_transfer_authorization extends BaseJavaMigration {
             guard(s,SCHEMA,"not a clean V52 source (stop writers and restore the verified backup; do not blindly repair)");
             for(String q:GUARDS) guard(s,q,"orphan, foreign scope or incompatible legacy transfer source");
             for(String q:EVENT_GUARDS) guard(s,q,"unverified transfer custody history");
-            String oldShape=oldEventShape(s);
+            requireOldEventShape(s);
             Plan plan=plan(s); // Resolve all physical history and current authority before any permanent DDL.
             s.executeUpdate(ITEM_COLUMNS);
             // Preserve the exact V51 shape and former NOT NULL time invariant for ordinary and task events.
-            s.executeUpdate(EVENT_DDL_PREFIX+oldShape+")) OR "+SNAPSHOT_BRANCH+")");
+            s.executeUpdate(EVENT_DDL_PREFIX+V51_EVENT_SHAPE+")) OR "+SNAPSHOT_BRANCH+")");
             s.executeUpdate(SNAPSHOT_INSERT);
             guard(s,SNAPSHOT_VERIFY,"legacy authorization snapshot mismatch");
             copy(c,plan);
@@ -385,7 +417,7 @@ public class V53__Merge_transfer_authorization extends BaseJavaMigration {
         }
     }
 
-    private static String oldEventShape(Statement s) throws SQLException {
+    private static void requireOldEventShape(Statement s) throws SQLException {
         try(var rs=s.executeQuery("""
             SELECT cc.check_clause FROM information_schema.check_constraints cc
             JOIN information_schema.table_constraints tc ON tc.constraint_schema=cc.constraint_schema
@@ -397,7 +429,6 @@ public class V53__Merge_transfer_authorization extends BaseJavaMigration {
             String clause=rs.getString(1);
             if(clause==null || !clause.contains("TASK_SNAPSHOT_MIGRATED") || clause.contains(SNAPSHOT) || rs.next())
                 throw fail("unexpected or partially changed V51 event shape");
-            return clause;
         }
     }
 

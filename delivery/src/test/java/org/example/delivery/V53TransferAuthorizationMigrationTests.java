@@ -74,6 +74,8 @@ class V53TransferAuthorizationMigrationTests {
             "UPDATE transfer_item SET ready_action_kind='STATION_PICKED_UP',ready_action_id=10605 WHERE id=6",
             "UPDATE transfer_item SET authorization_status='REVOKED' WHERE id=2",
             "UPDATE parcel_event SET occurred_at=NULL WHERE id=201",
+            "UPDATE parcel_event SET task_source='NETWORK_DEFAULT' WHERE id=201",
+            "UPDATE parcel_event SET operation_receipt_id=NULL WHERE id=201",
             "UPDATE parcel_event SET occurred_at='2027-01-01 09:00:00' WHERE legacy_source='PARCEL_AUTHORIZATION' AND legacy_pk=7"
         )) assertThrows(RuntimeException.class,()->j.sql(invalid).update(),invalid);
         // Only independently evidenced subsequent physical receipt can clear the unmapped gate.
