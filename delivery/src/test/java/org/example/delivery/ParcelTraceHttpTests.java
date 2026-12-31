@@ -45,12 +45,7 @@ class ParcelTraceHttpTests {
         for (String account : List.of("dispatcher-zhou", "operator-xu", "dispatcher-other", "station-leader-a")) {
             activate(port, account);
         }
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, must_change_password)
-                SELECT a.unit_id, w.id, 'trace-courier', a.password_hash, 'NETWORK_COURIER', FALSE
-                FROM employee_account a JOIN worker_profile w ON w.unit_id=a.unit_id AND w.worker_no='courier-chen'
-                WHERE a.login_name='operator-xu'
-                """).update();
+        EmployeeFixtures.bindDemoCourier(jdbc, "courier-chen", "trace-courier");
     }
 
     @Test
@@ -67,7 +62,7 @@ class ParcelTraceHttpTests {
             receive(dispatcher, operator, waybill);
             String parcel = expect(200, dispatcher.get("/staff/parcels?waybillNo=" + waybill)).path("parcelId").asText();
             String path = "/staff/parcels/" + parcel;
-            String worker = jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE id=:id").param("id", parcel)
+            String worker = jdbc.sql("SELECT e.legacy_worker_id FROM parcel p JOIN employee e ON e.id=p.assigned_employee_id WHERE p.id=:id").param("id", parcel)
                     .query(String.class).single();
             var before = expect(200, dispatcher.get(path + "/trace"));
             assertEquals(parcel, before.path("parcelId").asText());
@@ -108,7 +103,7 @@ class ParcelTraceHttpTests {
             var action = caseRecord.path("actions").get(0);
             assertEquals("WEBHOOK_RECEIVED", action.path("actionType").asText());
             assertEquals(3, action.size());
-            assertTime(action, "actedAt", "SELECT acted_at FROM exception_action WHERE id=:id", action.path("id").asText());
+            assertTime(action, "actedAt", "SELECT acted_at FROM issue_action WHERE id=:id", action.path("id").asText());
             assertFalse(response.body().contains(PRIVATE_ADDRESS));
             for (String key : List.of("details", "reason", "recipientName", "recipientPhone", "pickupCode",
                     "requestHash", "newAddress", "evidence")) {
@@ -125,8 +120,10 @@ class ParcelTraceHttpTests {
                 .param("unit", network).query(String.class).single();
         try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu");
              var leader = login(port, "station-leader-a")) {
-            var point = expect(201, dispatcher.post("/staff/pickup-stations", Map.of("stationId", station,
+            var publicPoint = expect(201, dispatcher.post("/staff/pickup-stations", Map.of("stationId", station,
                     "areaId", area, "address", "追溯测试驿站地址"), dispatcher.csrf())).path("pickupPointId").asText();
+            assertEquals("station:" + station, publicPoint);
+            String point = station;
             String acceptedWaybill = "000726081812";
             String damagedWaybill = "000726081813";
             var accepted = stationParcel(network, point, acceptedWaybill);
@@ -157,10 +154,10 @@ class ParcelTraceHttpTests {
             var receipt = expect(200, leader.post(staff + "/receipts",
                     Map.of("expectedVersion", "1", "items", arrival), leader.csrf(), "trace-transfer-arrival"));
             var atStation = expect(200, operator.get(acceptedTrace));
-            assertEquals(point, atStation.at("/currentHolder/pointId").asText());
-            assertEquals(point, atStation.at("/authorization/pointId").asText());
+            assertEquals(publicPoint, atStation.at("/currentHolder/pointId").asText());
+            assertEquals(publicPoint, atStation.at("/authorization/pointId").asText());
             assertTrue(atStation.at("/authorization/workerId").isNull());
-            assertEquals(point, atStation.at("/handovers/1/to/pointId").asText());
+            assertEquals(publicPoint, atStation.at("/handovers/1/to/pointId").asText());
 
             var response = dispatcher.get(damagedTrace);
             var rejected = expect(200, response);
@@ -212,10 +209,7 @@ class ParcelTraceHttpTests {
                 """).param("network", network).param("waybill", waybill).param("now", BeijingTime.now()).update();
         String parcel = jdbc.sql("SELECT id FROM parcel WHERE network_id=:network AND waybill_no=:waybill")
                 .param("network", network).param("waybill", waybill).query(String.class).single();
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id,method,pickup_point_id,confirmation_source,confirmed_at)
-                VALUES (:parcel,'PICKUP',:point,'DEMO',:now)
-                """).param("parcel", parcel).param("point", point).param("now", BeijingTime.now()).update();
+        TaskFixtures.synthetic(jdbc, parcel, "PICKUP", point, null, null, BeijingTime.now());
         return Map.of("parcelId", parcel, "expectedParcelVersion", "0");
     }
 

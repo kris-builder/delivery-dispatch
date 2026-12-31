@@ -32,14 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         INSERT INTO org_unit (id, kind, code, name, timezone)
         VALUES (101, 'NETWORK', 'JIANGAN-DEMO', '江岸网点', 'Asia/Shanghai');
         """, executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
-@Sql(scripts = "/station-query-seed.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
-@Sql(statements = """
-        INSERT INTO employee_account (id, unit_id, worker_id, login_name, password_hash, role_code) VALUES
-          (501, 101, NULL, 'fixture-dispatcher', 'unused', 'NETWORK_DISPATCHER'),
-          (511, 101, 301, 'fixture-chen', 'unused', 'NETWORK_COURIER'),
-          (512, 101, 302, 'fixture-liu', 'unused', 'NETWORK_COURIER'),
-          (517, 101, 307, 'fixture-sun', 'unused', 'NETWORK_COURIER');
-        """, executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
+@Sql(scripts = "/station-query-employee-seed.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 class CourierAttendanceTests {
     private static final long ACTOR = 501;
     private static final StaffContext DISPATCHER = new StaffContext(101, "NETWORK_DISPATCHER");
@@ -47,6 +40,8 @@ class CourierAttendanceTests {
     private static final long CHEN = 301;
     private static final long LIU = 302;
     private static final long SUN = 307;
+    private static final long CHEN_EMPLOYEE = 511;
+    private static final long LIU_EMPLOYEE = 512;
     private static final LocalDate DAY = LocalDate.of(2026, 12, 1);
     private static final Instant AT = Instant.parse("2026-12-01T02:00:00Z");
 
@@ -80,30 +75,30 @@ class CourierAttendanceTests {
 
     @Test
     void disabledAccountIsNotOnDuty() {
-        jdbc.sql("UPDATE employee_account SET status = 'DISABLED' WHERE id = 517").update();
+        jdbc.sql("UPDATE employee SET login_status = 'DISABLED' WHERE id = 517").update();
         try {
             assertEquals(List.of("陈立", "刘洋"), onDuty(AT));
         } finally {
-            jdbc.sql("UPDATE employee_account SET status = 'ACTIVE' WHERE id = 517").update();
+            jdbc.sql("UPDATE employee SET login_status = 'ACTIVE' WHERE id = 517").update();
         }
     }
 
     @Test
     void effectiveWorkerPrefersSubstituteThenFixedThenPending() {
-        assertEquals(CHEN, attendance.effectiveWorkerId(201, DAY));
+        assertEquals(CHEN_EMPLOYEE, attendance.effectiveWorkerEmployeeId(201, DAY));
         attendance.setSubstitute(DISPATCHER, ACTOR, 201, DAY, LIU);
-        assertEquals(LIU, attendance.effectiveWorkerId(201, DAY));
+        assertEquals(LIU_EMPLOYEE, attendance.effectiveWorkerEmployeeId(201, DAY));
         // 替班人请假 → 回退固定负责人。
         long subLeave = attendance.registerLeave(DISPATCHER, ACTOR, LIU, DAY, DAY, "替班人请假");
-        assertEquals(CHEN, attendance.effectiveWorkerId(201, DAY));
+        assertEquals(CHEN_EMPLOYEE, attendance.effectiveWorkerEmployeeId(201, DAY));
         assertThrows(IllegalArgumentException.class, () -> attendance.setSubstitute(DISPATCHER, ACTOR, 201, DAY, LIU));
         // 固定负责人也请假 → 待分配。
         long fixedLeave = attendance.registerLeave(DISPATCHER, ACTOR, CHEN, DAY, DAY, "固定请假");
-        assertNull(attendance.effectiveWorkerId(201, DAY));
+        assertNull(attendance.effectiveWorkerEmployeeId(201, DAY));
         attendance.cancelLeave(DISPATCHER, ACTOR, fixedLeave, 0);
         attendance.cancelLeave(DISPATCHER, ACTOR, subLeave, 0);
         attendance.clearSubstitute(DISPATCHER, 201, DAY);
-        assertEquals(CHEN, attendance.effectiveWorkerId(201, DAY));
+        assertEquals(CHEN_EMPLOYEE, attendance.effectiveWorkerEmployeeId(201, DAY));
     }
 
     @Test
@@ -118,6 +113,7 @@ class CourierAttendanceTests {
     void foreignAreaAndCourierAreRejected() {
         assertThrows(SecurityException.class, () -> attendance.setSubstitute(DISPATCHER, ACTOR, 204, DAY, CHEN));
         assertThrows(SecurityException.class, () -> attendance.registerLeave(DISPATCHER, ACTOR, 303, DAY, DAY, null));
+        assertThrows(SecurityException.class, () -> attendance.registerLeave(DISPATCHER, ACTOR, CHEN_EMPLOYEE, DAY, DAY, null));
         assertThrows(SecurityException.class, () -> attendance.registerLeave(OPERATOR, ACTOR, CHEN, DAY, DAY, null));
     }
 
@@ -126,7 +122,7 @@ class CourierAttendanceTests {
         long leave = attendance.registerLeave(DISPATCHER, ACTOR, CHEN, DAY, DAY, "当日请假");
         // 请假落到 courier_leave 单一真相源，不再依赖任何班次表。
         assertEquals(1, jdbc.sql("""
-                SELECT COUNT(*) FROM courier_leave WHERE worker_id = 301 AND status = 'ACTIVE'
+                SELECT COUNT(*) FROM courier_leave WHERE employee_id = 511 AND status = 'ACTIVE'
                   AND start_date = '2026-12-01' AND end_date = '2026-12-01'
                 """).query(Integer.class).single());
         assertTrue(onDuty(AT).stream().noneMatch("陈立"::equals));

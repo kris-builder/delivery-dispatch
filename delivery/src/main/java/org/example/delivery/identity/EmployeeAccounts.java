@@ -15,7 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class EmployeeAccounts {
     private static final String CURRENT_ACCOUNT_CHECK = """
             SELECT 1
-            FROM employee_account a
+            FROM employee a
             JOIN org_unit u ON u.id = a.unit_id AND u.active = TRUE
                 AND u.kind = CASE
                     WHEN a.role_code IN ('NETWORK_DISPATCHER', 'NETWORK_OPERATOR', 'NETWORK_COURIER') THEN 'NETWORK'
@@ -23,23 +23,24 @@ public class EmployeeAccounts {
                 END
             JOIN org_unit n ON n.id = COALESCE(u.parent_id, u.id) AND n.kind = 'NETWORK' AND n.active = TRUE
                 AND (u.kind <> 'NETWORK' OR u.parent_id IS NULL)
-            LEFT JOIN worker_profile w ON w.id = a.worker_id AND w.unit_id = u.id
-                AND w.kind = a.role_code
             WHERE a.id = :id
-              AND a.status = 'ACTIVE'
+              AND a.login_status = 'ACTIVE'
               AND a.role_code = :role
               AND a.unit_id = :unitId
               AND n.id = :networkId
-              AND a.worker_id <=> :workerId
+              AND a.legacy_worker_id <=> :workerId
               AND a.must_change_password = :mustChange
               AND a.session_version = :sessionVersion
-              AND (a.worker_id IS NULL OR w.id IS NOT NULL)
+              AND ((a.role_code='NETWORK_COURIER' AND a.legacy_worker_id IS NOT NULL
+                        AND a.legacy_worker_kind='NETWORK_COURIER')
+                    OR (a.role_code<>'NETWORK_COURIER' AND a.legacy_worker_id IS NULL))
+              AND a.network_id=n.id
             """;
 
     private static final String ACTIVE_ACCOUNTS = """
-            SELECT a.id, a.role_code, a.worker_id, a.password_hash, a.must_change_password, a.session_version,
+            SELECT a.id, a.role_code, a.legacy_worker_id AS worker_id, a.password_hash, a.must_change_password, a.session_version,
                    u.id AS unit_id, u.name AS unit_name, u.timezone, n.id AS network_id
-            FROM employee_account a
+            FROM employee a
             JOIN org_unit u ON u.id = a.unit_id AND u.active = TRUE
                 AND u.kind = CASE
                     WHEN a.role_code IN ('NETWORK_DISPATCHER', 'NETWORK_OPERATOR', 'NETWORK_COURIER') THEN 'NETWORK'
@@ -47,9 +48,10 @@ public class EmployeeAccounts {
                 END
             JOIN org_unit n ON n.id = COALESCE(u.parent_id, u.id) AND n.kind = 'NETWORK' AND n.active = TRUE
                 AND (u.kind <> 'NETWORK' OR u.parent_id IS NULL)
-            LEFT JOIN worker_profile w ON w.id = a.worker_id AND w.unit_id = u.id
-                AND w.kind = a.role_code
-            WHERE a.status = 'ACTIVE' AND (a.worker_id IS NULL OR w.id IS NOT NULL)
+            WHERE a.login_status = 'ACTIVE' AND ((a.role_code='NETWORK_COURIER' AND a.legacy_worker_id IS NOT NULL
+                        AND a.legacy_worker_kind='NETWORK_COURIER')
+                    OR (a.role_code<>'NETWORK_COURIER' AND a.legacy_worker_id IS NULL))
+              AND a.network_id=n.id
             """;
 
     private final JdbcClient jdbc;
@@ -104,9 +106,9 @@ public class EmployeeAccounts {
             throw invalidCredentials();
         }
         int updated = jdbc.sql("""
-                UPDATE employee_account SET password_hash = :hash, must_change_password = FALSE,
+                UPDATE employee SET password_hash = :hash, must_change_password = FALSE,
                     session_version = session_version + 1
-                WHERE id = :id AND status = 'ACTIVE' AND session_version = :version AND must_change_password = TRUE
+                WHERE id = :id AND login_status = 'ACTIVE' AND session_version = :version AND must_change_password = TRUE
                 """).param("id", employee.accountId()).param("version", employee.sessionVersion())
                 .param("hash", passwords.encode(replacement)).update();
         if (updated != 1) {

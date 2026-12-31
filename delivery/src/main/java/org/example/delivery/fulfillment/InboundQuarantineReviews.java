@@ -6,6 +6,7 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 
 import org.example.delivery.fulfillment.InboundQuarantines.Kind;
+import org.example.delivery.fulfillment.InboundReceipts.LockedParcel;
 import org.example.delivery.fulfillment.ParcelStateMachine.Action;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
@@ -23,6 +24,14 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 class InboundQuarantineReviews {
     private static final String COMMAND = "INBOUND_QUARANTINE_REVIEW";
+    static final String REVIEW_ROWS = """
+            SELECT c.quarantine_id, a.result_status AS status, a.resolved_waybill_no AS waybill_no,
+                   c.temp_no AS temporary_no, a.target_batch_id, a.resolved_receipt_id AS receipt_id,
+                   a.review_evidence AS evidence, a.verified_at, a.actor_employee_id AS reviewed_by,
+                   a.acted_at AS reviewed_at
+            FROM issue_action a JOIN issue_case c ON c.id=a.issue_id AND c.network_id=a.network_id
+            WHERE c.category='INBOUND' AND a.action_type='INBOUND_REVIEW'
+            """;
     static final RowMapper<Review> MAPPER = (row, index) -> new Review(row.getString("quarantine_id"),
             row.getString("status"), row.getString("waybill_no"), row.getString("temporary_no"),
             row.getString("target_batch_id"), row.getString("receipt_id"), row.getString("evidence"),
@@ -55,31 +64,50 @@ class InboundQuarantineReviews {
         if (operation.result() != null) {
             return json.readValue(operation.result(), Review.class);
         }
-        var pending = jdbc.sql("""
-                SELECT parcel_id, receipt_id, waybill_no, kind, status, reported_by
-                FROM inbound_quarantine WHERE id = :id AND batch_id = :batch FOR UPDATE
-                """).param("id", id).param("batch", batch)
-                .query((row, index) -> new Pending(row.getObject("parcel_id", Long.class), row.getString("waybill_no"),
-                        row.getObject("receipt_id", Long.class), Kind.valueOf(row.getString("kind")), row.getString("status"),
-                        row.getLong("reported_by"))).optional()
-                .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND, "INBOUND_QUARANTINE_NOT_FOUND",
-                        "本网点查不到该隔离记录。"));
+        long network = employee.unitId();
+        var observed = findReport(network,batch,id,false);
+        LockedParcel parcel = null;
+        if ("UPSTREAM_REVIEW".equals(observed.status())) {
+            String waybill = observed.kind() == Kind.MISSING_LABEL && request.decision() == Decision.RELEASE
+                    ? request.waybill() : observed.waybill();
+            // Whenever there is a parcel to lock, do it before taking the unified issue row lock.
+            // The subsequent reread still decides whether this action is new or only an exact replay.
+            if (waybill != null) parcel = receipts.lockParcel(network, waybill).orElse(null);
+        }
+        var pending = findReport(network,batch,id,true);
         var now = BeijingTime.now();
         Review result;
         if (!"UPSTREAM_REVIEW".equals(pending.status())) {
-            result = originalReview(id, hash);
+            result = originalReview(network,pending.issueId(),hash);
         } else {
+            if (!"UPSTREAM_REVIEW".equals(observed.status()) || !observed.equals(pending)) {
+                throw blocked("原报告已变化，请重新核对。");
+            }
             result = switch (request.decision()) {
-                case RELEASE -> release(employee, id, pending, request, operation.id(), now);
-                case RETURN, WRITEOFF -> close(employee, id, pending, request, operation.id(), now);
+                case RELEASE -> release(employee,pending,request,parcel,operation.id(),now);
+                case RETURN, WRITEOFF -> close(employee,id,pending,request,parcel,operation.id(),now);
             };
         }
         operations.completeOperation(operation.id(), result, now);
         return result;
     }
 
-    private Review release(EmployeePrincipal employee, long id, Pending pending, Verified request, long operation,
-                           LocalDateTime now) {
+    private Pending findReport(long network,long batch,long quarantine,boolean lock) {
+        return jdbc.sql("""
+                SELECT c.id, c.reported_parcel_id, c.reported_waybill_no, c.initial_receipt_id,
+                       c.kind, c.status, c.reporter_employee_id
+                FROM issue_case c WHERE c.category='INBOUND' AND c.network_id=:network
+                  AND c.quarantine_id=:alias AND c.inbound_batch_id=:batch
+                """+(lock ? " FOR UPDATE" : "")).param("network",network).param("batch",batch).param("alias",quarantine)
+                .query((row, index) -> new Pending(row.getLong("id"),row.getObject("reported_parcel_id",Long.class),
+                        row.getString("reported_waybill_no"),row.getObject("initial_receipt_id",Long.class),
+                        Kind.valueOf(row.getString("kind")),row.getString("status"),row.getLong("reporter_employee_id")))
+                .optional().orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND,
+                        "INBOUND_QUARANTINE_NOT_FOUND","本网点查不到该隔离记录。"));
+    }
+
+    private Review release(EmployeePrincipal employee, Pending pending, Verified request, LockedParcel parcel,
+                           long operation, LocalDateTime now) {
         if (pending.kind() == Kind.DAMAGED) {
             throw blocked("破损件不可放行入站，请确认退回上游或报损结案。");
         }
@@ -92,7 +120,7 @@ class InboundQuarantineReviews {
         if (request.waybill() != null && !waybill.equals(request.waybill())) {
             throw InboundBatches.invalid("核对的运单号与暂存记录不一致。");
         }
-        var parcel = receipts.lockParcel(unit, waybill).orElseThrow(() -> blocked("查不到该真实运单的应到记录。"));
+        if (parcel == null) throw blocked("查不到该真实运单的应到记录。");
         if (receipts.activeReceipt(parcel.id()).isPresent()) {
             throw blocked("该运单已有有效实收，请核对是否为同一实物。");
         }
@@ -108,24 +136,32 @@ class InboundQuarantineReviews {
         // The dispatcher records the verification and receipt. The on-site operator retains the sorting credit.
         var receipt = receipts.createReceipt(employee, targetBatch, parcel, waybill, operation, now, action,
                 pending.reportedBy());
-        var review = record(employee, id, request, "RELEASED", parcel.id(), waybill,
-                Long.parseLong(receipt.receiptId()), operation, now);
+        long receiptId = Long.parseLong(receipt.receiptId());
+        long eventId = jdbc.sql("""
+                SELECT i.scan_event_id FROM inbound_receipt i
+                JOIN parcel_event e ON e.id=i.scan_event_id AND e.parcel_id=i.parcel_id
+                WHERE i.id=:receipt AND i.network_id=:network AND i.batch_id=:batch AND i.parcel_id=:parcel
+                  AND e.operation_receipt_id=:operation AND e.actor_employee_id=:actor AND e.event_type='INBOUND_RECEIVED'
+                """).param("receipt",receiptId).param("network",unit).param("batch",targetBatch).param("parcel",parcel.id())
+                .param("operation",operation).param("actor",employee.accountId())
+                .query(Long.class).single();
+        var review = record(employee,pending.issueId(),request,"RELEASED",parcel.id(),waybill,receiptId,eventId,operation,now);
         if (receipt.area() != null) receipts.authorizeRegularCourier(employee, targetBatch, parcel.id(), operation, now);
         return review;
     }
 
     private void supplementExpected(long targetBatch, long parcel, Verified request, LocalDateTime now) {
         jdbc.sql("""
-                INSERT INTO inbound_expected (batch_id, parcel_id, recipient_phone, street, community, address, imported_at)
-                SELECT :batch, id, recipient_phone, COALESCE(:street, street), COALESCE(:community, community), address, :now
+                INSERT INTO inbound_expected (network_id, batch_id, parcel_id, recipient_phone, street, community, address, imported_at)
+                SELECT network_id, :batch, id, recipient_phone, COALESCE(:street, street), COALESCE(:community, community), address, :now
                 FROM parcel WHERE id = :parcel
                 ON DUPLICATE KEY UPDATE parcel_id = inbound_expected.parcel_id
                 """).param("batch", targetBatch).param("parcel", parcel).param("street", request.street())
                 .param("community", request.community()).param("now", now).update();
     }
 
-    private Review close(EmployeePrincipal employee, long id, Pending pending, Verified request,
-                         long operation, LocalDateTime now) {
+    private Review close(EmployeePrincipal employee, long quarantine, Pending pending, Verified request,
+                         LockedParcel parcel, long operation, LocalDateTime now) {
         boolean damaged = pending.kind() == Kind.DAMAGED;
         boolean writeoff = request.decision() == Decision.WRITEOFF;
         if (writeoff && !damaged) {
@@ -134,9 +170,9 @@ class InboundQuarantineReviews {
         if (damaged && (pending.parcelId() == null || pending.receiptId() == null)) {
             throw blocked("破损记录缺少关联运单或实收，请核对原登记。");
         }
+        Long eventId = null;
         if (pending.parcelId() != null) {
-            var parcel = receipts.lockParcel(employee.unitId(), pending.waybill()).orElseThrow(() ->
-                    blocked("查不到待处置的隔离件。"));
+            if (parcel == null) throw blocked("查不到待处置的隔离件。");
             var activeReceipt = receipts.activeReceipt(parcel.id());
             boolean receiptMatches = damaged
                     ? activeReceipt.filter(receipt -> pending.receiptId().toString().equals(receipt.receiptId())).isPresent()
@@ -148,45 +184,50 @@ class InboundQuarantineReviews {
             String nextStage = ParcelStateMachine.advance(parcel.stage(), action);
             jdbc.sql("""
                     UPDATE parcel SET stage = :stage, holder_kind = NULL, holder_unit_id = NULL,
-                                      holder_worker_id = NULL, holder_point_id = NULL,
+                                      holder_employee_id = NULL, holder_station_id = NULL,
                                       version = version + 1, updated_at = :now WHERE id = :id
                     """).param("stage", nextStage).param("now", now).param("id", parcel.id()).update();
             var details = json.createObjectNode();
-            details.put("quarantineId", Long.toString(id));
+            details.put("quarantineId", Long.toString(quarantine));
             String event = writeoff ? "INBOUND_DAMAGE_CLOSED" : "INBOUND_RETURNED_UPSTREAM";
-            receipts.writeEvent(employee, parcel.id(), operation, now, event, details);
+            eventId = receipts.writeEvent(employee, parcel.id(), operation, now, event, details);
         }
         String status = writeoff ? "DAMAGED_CLOSED" : "RETURNED";
-        return record(employee, id, request, status, pending.parcelId(), pending.waybill(), pending.receiptId(), operation, now);
+        return record(employee,pending.issueId(),request,status,pending.parcelId(),pending.waybill(),pending.receiptId(),eventId,operation,now);
     }
 
-    private Review record(EmployeePrincipal employee, long id, Verified request, String status,
-                          Long parcel, String waybill, Long receipt, long operation, LocalDateTime now) {
+    private Review record(EmployeePrincipal employee, long issue, Verified request, String status,
+                          Long parcel, String waybill, Long receipt, Long event, long operation, LocalDateTime now) {
+        long network = employee.unitId();
         var verifiedAt = request.verifiedAt() == null ? now : request.verifiedAt().toLocalDateTime();
         jdbc.sql("""
-                INSERT INTO inbound_quarantine_review (quarantine_id, operation_receipt_id, status, parcel_id, receipt_id,
-                    target_batch_id, waybill_no, evidence, verified_at, reviewed_at, reviewed_by)
-                VALUES (:id, :operation, :status, :parcel, :receipt, :batch, :waybill, :evidence, :verified, :now, :actor)
-                """).param("id", id).param("operation", operation).param("status", status)
-                .param("parcel", parcel).param("receipt", receipt).param("batch", request.targetBatch())
-                .param("waybill", waybill).param("evidence", request.evidence()).param("verified", verifiedAt)
-                .param("now", now).param("actor", employee.accountId()).update();
-        jdbc.sql("UPDATE inbound_quarantine SET status = :status WHERE id = :id")
-                .param("status", status).param("id", id).update();
-        return jdbc.sql("""
-                SELECT r.*, q.temporary_no FROM inbound_quarantine_review r
-                JOIN inbound_quarantine q ON q.id = r.quarantine_id WHERE r.quarantine_id = :id
-                """).param("id", id).query(MAPPER).single();
+                INSERT INTO issue_action (network_id,issue_id,action_type,event_id,actor_employee_id,acted_at,
+                    operation_receipt_id,result_status,decision,review_evidence,verified_at,
+                    resolved_parcel_id,resolved_waybill_no,resolved_receipt_id,target_batch_id)
+                VALUES (:network,:issue,'INBOUND_REVIEW',:event,:actor,:now,:operation,:status,:decision,:evidence,
+                    :verified,:parcel,:waybill,:receipt,:batch)
+                """).param("network",network).param("issue",issue).param("event",event).param("actor",employee.accountId())
+                .param("now",now).param("operation",operation).param("status",status).param("decision",request.decision().name())
+                .param("evidence",request.evidence()).param("verified",verifiedAt).param("parcel",parcel).param("waybill",waybill)
+                .param("receipt",receipt).param("batch",request.targetBatch()).update();
+        int updated = jdbc.sql("""
+                UPDATE issue_case SET status=:status, linked_parcel_id=COALESCE(:parcel,linked_parcel_id), version=version+1
+                WHERE id=:issue AND network_id=:network AND category='INBOUND' AND status='UPSTREAM_REVIEW'
+                """).param("status",status).param("parcel",parcel).param("issue",issue).param("network",network).update();
+        if (updated != 1) throw blocked("原报告已变化，请重新核对。");
+        return jdbc.sql(REVIEW_ROWS+" AND c.network_id=:network AND c.id=:issue")
+                .param("network",network).param("issue",issue).query(MAPPER).single();
     }
 
-    private Review originalReview(long id, byte[] hash) {
+    private Review originalReview(long network,long issue,byte[] hash) {
         return jdbc.sql("""
-                SELECT o.request_hash, o.result FROM inbound_quarantine_review r
-                JOIN operation_receipt o ON o.id = r.operation_receipt_id WHERE r.quarantine_id = :id
-                """).param("id", id).query((row, index) ->
-                new Previous(row.getBytes("request_hash"), row.getString("result")))
-                .optional().filter(previous -> Arrays.equals(hash, previous.hash()))
-                .map(previous -> json.readValue(previous.result(), Review.class))
+                SELECT o.request_hash, o.result FROM issue_action a
+                JOIN operation_receipt o ON o.id=a.operation_receipt_id
+                WHERE a.network_id=:network AND a.issue_id=:issue AND a.action_type='INBOUND_REVIEW'
+                """).param("network",network).param("issue",issue)
+                .query((row, index) -> new Previous(row.getBytes("request_hash"), row.getString("result")))
+                .optional().filter(previous -> Arrays.equals(hash,previous.hash()))
+                .map(previous -> json.readValue(previous.result(),Review.class))
                 .orElseThrow(() -> blocked("该隔离记录已核对，请查看原核对结果。"));
     }
 
@@ -228,7 +269,7 @@ class InboundQuarantineReviews {
     private record Verified(Decision decision, Long targetBatch, String waybill, String evidence,
                             OffsetDateTime verifiedAt, String street, String community) {}
     private record Request(long batch, long id, Verified verified) {}
-    private record Pending(Long parcelId, String waybill, Long receiptId, Kind kind, String status, long reportedBy) {}
+    private record Pending(long issueId, Long parcelId, String waybill, Long receiptId, Kind kind, String status, long reportedBy) {}
     private record Previous(byte[] hash, String result) {}
     record Review(String quarantineId, String status, String waybillNo, String temporaryNo, String targetBatchId,
                   String receiptId, String evidence, OffsetDateTime verifiedAt, String reviewedBy, OffsetDateTime reviewedAt) {}

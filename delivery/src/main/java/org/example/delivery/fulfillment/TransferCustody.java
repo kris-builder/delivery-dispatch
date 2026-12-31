@@ -36,9 +36,9 @@ public class TransferCustody {
                 new Holder("NETWORK", audit.network(), null, null), new Holder("NETWORK", audit.network(), null, null));
     }
 
-    public long receive(Audit audit, CheckedParcel checked, long point) {
+    public long receive(Audit audit, CheckedParcel checked, long station) {
         return transfer(audit, checked, "STATION_TRANSFER_RECEIVED", Action.RECEIVE_AT_STATION,
-                new Holder("NETWORK", audit.network(), null, null), new Holder("PICKUP_STATION", null, null, point));
+                new Holder("NETWORK", audit.network(), null, null), new Holder("PICKUP_STATION", null, null, station));
     }
 
     private long transfer(Audit audit, CheckedParcel checked, String type, Action action, Holder from, Holder to) {
@@ -54,12 +54,12 @@ public class TransferCustody {
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
                 INSERT INTO parcel_event
-                    (parcel_id,event_type,actor_employee_id,actor_unit_id,operation_receipt_id,occurred_at,details, trace_id)
-                VALUES (:parcel,:type,:actor,:unit,:operation,:now,:details, :traceId)
+                    (parcel_id,event_type,actor_employee_id,actor_unit_id,operation_receipt_id,occurred_at,details, trace_id,transfer_item_id)
+                VALUES (:parcel,:type,:actor,:unit,:operation,:now,:details, :traceId,:item)
                 """).param("parcel", checked.parcel()).param("type", type).param("actor", audit.actor())
                 .param("unit", audit.unit()).param("operation", audit.operation()).param("now", audit.now())
                 .param("traceId", TraceContext.current())
-                .param("details", json.writeValueAsString(details)).update(key, "id");
+                .param("details", json.writeValueAsString(details)).param("item",checked.item()).update(key, "id");
         cache.invalidateAfterCommit("parcel:" + checked.parcel());
         long event = key.getKey().longValue();
         move(checked.parcel(), event, action, from, to,
@@ -75,46 +75,50 @@ public class TransferCustody {
         return event;
     }
 
-    void giveToRecipient(long parcel, long point, long event, String condition, LocalDateTime now) {
-        move(parcel, event, Action.STATION_PICKUP, new Holder("PICKUP_STATION", null, null, point),
+    void giveToRecipient(long parcel, long station, long event, String condition, LocalDateTime now) {
+        move(parcel, event, Action.STATION_PICKUP, new Holder("PICKUP_STATION", null, null, station),
                 new Holder("RECIPIENT", null, null, null), condition, now);
     }
 
     private void move(long parcel, long event, Action action, Holder from, Holder to,
                       String condition, LocalDateTime now) {
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, from_worker_id, from_point_id, to_kind, to_unit_id,
-                    to_worker_id, to_point_id, condition_code)
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, from_employee_id, from_station_id, to_kind, to_unit_id,
+                    to_employee_id, to_station_id, condition_code)
                 VALUES (:event,:fromKind,:fromUnit,:fromWorker,:fromPoint,:toKind,:toUnit,:toWorker,:toPoint,:condition)
                 """).param("event", event).param("fromKind", from.kind()).param("fromUnit", from.unit())
-                .param("fromWorker", from.worker()).param("fromPoint", from.point()).param("toKind", to.kind()).param("toUnit", to.unit())
-                .param("toWorker", to.worker()).param("toPoint", to.point()).param("condition", condition).update();
+                .param("fromWorker", from.worker()).param("fromPoint", from.station()).param("toKind", to.kind()).param("toUnit", to.unit())
+                .param("toWorker", to.worker()).param("toPoint", to.station()).param("condition", condition).update();
         jdbc.sql("""
-                UPDATE parcel SET stage=:stage, holder_kind=:kind, holder_unit_id=:unit, holder_worker_id=:worker,
-                                  holder_point_id=:point, updated_at=:now, version=version+1 WHERE id=:parcel
+                UPDATE parcel SET stage=:stage, holder_kind=:kind, holder_unit_id=:unit, holder_employee_id=:worker,
+                                  holder_station_id=:point, updated_at=:now, version=version+1 WHERE id=:parcel
                 """).param("stage", ParcelStateMachine.target(action)).param("kind", to.kind()).param("unit", to.unit()).param("worker", to.worker())
-                .param("point", to.point()).param("now", now).param("parcel", parcel).update();
+                .param("point", to.station()).param("now", now).param("parcel", parcel).update();
     }
 
-    public long reject(Audit audit, Long parcel, Long handover, String type, String observedWaybill, String evidence) {
+    public long reject(Audit audit, Long item, Long parcel, Long handover, String type, String observedWaybill, String evidence) {
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
-                INSERT INTO parcel_exception (network_id,parcel_id,transfer_batch_id,kind,discovered_phase,
-                    discovered_unit_id,last_handover_event_id,responsible_unit_id,responsible_worker_id,
-                    handling_unit_id,status,discovered_at)
-                VALUES (:network,:parcel,:batch,:type,'STATION_ARRIVAL',:unit,:handover,:network,NULL,:network,'OPEN',:now)
+                INSERT INTO issue_case (network_id,category,reported_parcel_id,linked_parcel_id,transfer_batch_id,transfer_item_id,kind,discovered_phase,
+                    discovered_unit_id,last_handover_event_id,responsible_unit_id,responsible_employee_id,
+                    handling_unit_id,status,discovered_at,reporter_employee_id,reported_at,report_operation_id,observed_waybill_no)
+                VALUES (:network,'TRANSFER',:parcel,:parcel,:batch,:item,:type,'STATION_ARRIVAL',:unit,:handover,:network,NULL,:network,'OPEN',:now,:actor,:now,:operation,:observed)
                 """).param("network", audit.network()).param("parcel", parcel).param("batch", audit.batch())
-                .param("type", type).param("unit", audit.unit()).param("handover", handover)
+                .param("type",type).param("unit",audit.unit()).param("handover",handover)
+                .param("item",item).param("actor",audit.actor()).param("operation",audit.operation()).param("observed",observedWaybill)
                 .param("now", audit.now()).update(key, "id");
         long exception = key.getKey().longValue();
+        int aliases = jdbc.sql("UPDATE issue_case SET difference_id=:caseId WHERE id=:caseId AND network_id=:network AND category='TRANSFER'")
+                .param("caseId",exception).param("network",audit.network()).update();
+        if (aliases!=1) throw new IllegalStateException("Failed to persist transfer difference alias");
         var details = details(audit);
         if (observedWaybill != null) {
             details.put("observedWaybillNo", observedWaybill);
         }
         jdbc.sql("""
-                INSERT INTO exception_action (exception_id,action_type,actor_id,acted_at,reason,details)
-                VALUES (:exception,'STATION_ARRIVAL_REJECTED',:actor,:now,:reason,:details)
-                """).param("exception", exception).param("actor", audit.actor()).param("now", audit.now())
+                INSERT INTO issue_action (network_id,issue_id,action_type,actor_employee_id,acted_at,reason,details,operation_receipt_id)
+                VALUES (:network,:exception,'STATION_ARRIVAL_REJECTED',:actor,:now,:reason,:details,:operation)
+                """).param("exception",exception).param("network",audit.network()).param("operation",audit.operation()).param("actor",audit.actor()).param("now",audit.now())
                 .param("reason", evidence).param("details", json.writeValueAsString(details)).update();
         return exception;
     }
@@ -126,5 +130,5 @@ public class TransferCustody {
     public record Audit(long batch, long network, long actor, long unit, long operation, LocalDateTime now) {}
     public record Approval(long id, long actionId, String evidence) {}
     public record CheckedParcel(long parcel, long item, String evidence, Approval approval) {}
-    private record Holder(String kind, Long unit, Long worker, Long point) {}
+    private record Holder(String kind, Long unit, Long worker, Long station) {}
 }

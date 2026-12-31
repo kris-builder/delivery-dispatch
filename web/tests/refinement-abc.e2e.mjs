@@ -247,8 +247,7 @@ try {
   // Verify SQL: 3 valid sort credits & 3 DELIVERY_FEE entries totaling 4.50
   const billListA = batchA.bills.map(b => `'${b}'`).join(',')
   const creditsA = sql(`SELECT COUNT(*) FROM inbound_receipt r JOIN parcel p ON p.id=r.parcel_id
-    JOIN sort_credit sc ON sc.receipt_id=r.id AND sc.void_event_id IS NULL
-    WHERE p.waybill_no IN (${billListA}) AND r.voided_at IS NULL`)
+    WHERE r.credited_employee_id IS NOT NULL AND r.credit_void_event_id IS NULL AND p.waybill_no IN (${billListA}) AND r.voided_at IS NULL`)
   assert.equal(creditsA, '3')
   const ledgerA = await pollUntil(() => {
     const val = sql(`SELECT COUNT(*), COUNT(DISTINCT waybill_no), SUM(amount) FROM settlement_ledger
@@ -326,7 +325,7 @@ try {
   await dispatcher.getByText('已签收 2 / 3').waitFor()
   await dispatcher.locator('[data-stage-count="ready"]').getByText('待领件 0').waitFor()
   await dispatcher.locator('[data-stage-count="delivering"]').getByText('配送中 0').waitFor()
-  await dispatcher.locator('[data-stage-count="pendingReturn"]').getByText('待返站 0').waitFor()
+  assert.equal(await dispatcher.locator('[data-stage-count="pendingReturn"]').count(), 0, '零历史待返站不占常规徽标')
   await dispatcher.locator('[data-stage-count="stationReturned"]').getByText('网点已收回 0').waitFor()
   await dispatcher.locator('[data-stage-count="inStation"]').getByText('在站待处理 1').waitFor()
   await button(dispatcher.locator('.batch-lines li').last(), '逐票追溯').click()

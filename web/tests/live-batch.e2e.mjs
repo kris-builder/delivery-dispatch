@@ -167,8 +167,7 @@ async function runBatch(simulateLostResponse) {
   await outcome.screenshot({ path: output + '/' + batch.sourceBatchNo + '-receipt.png' })
   const billList = bills.map(bill => "'" + bill + "'").join(',')
   assert.equal(sql(`SELECT COUNT(*) FROM inbound_receipt r JOIN parcel p ON p.id=r.parcel_id
-    JOIN sort_credit sc ON sc.receipt_id=r.id AND sc.void_event_id IS NULL
-    WHERE p.waybill_no IN (${billList}) AND r.voided_at IS NULL`), '3')
+    WHERE r.credited_employee_id IS NOT NULL AND r.credit_void_event_id IS NULL AND p.waybill_no IN (${billList}) AND r.voided_at IS NULL`), '3')
   const fees = () => sql(`SELECT COUNT(*), COUNT(DISTINCT waybill_no), SUM(amount) FROM settlement_ledger
     WHERE waybill_no IN (${billList}) AND biz_type='DELIVERY_FEE'`)
   const deadline = Date.now() + 15000

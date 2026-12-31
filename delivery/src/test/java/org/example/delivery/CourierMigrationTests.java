@@ -9,21 +9,19 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.jdbc.Sql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 @Import(TestcontainersConfiguration.class)
-@ActiveProfiles("identity-demo")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
-        "spring.flyway.target=13.1", "delivery.demo.temporary-password=Demo-Temporary-001"
-})
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "spring.flyway.target=13.1")
 class CourierMigrationTests {
     @Autowired DataSource dataSource;
     @Autowired JdbcClient jdbc;
 
     @Test
+    @Sql({"/demo/identity-demo.sql", "/identity-legacy-worker-seed.sql", "/identity-legacy-account-seed.sql"})
     void upgradesThroughV19WithExistingParcelsResultsAndAuthorizations() {
         long unitId = jdbc.sql("SELECT id FROM org_unit WHERE code = 'JIANGAN-DEMO'").query(Long.class).single();
         long dispatcherId = jdbc.sql("SELECT id FROM employee_account WHERE login_name = 'dispatcher-zhou'")

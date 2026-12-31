@@ -9,21 +9,19 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.jdbc.Sql;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
-import org.springframework.test.context.ActiveProfiles;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @Import(TestcontainersConfiguration.class)
-@ActiveProfiles("identity-demo")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
-        "spring.flyway.target=3", "delivery.demo.temporary-password=Demo-Temporary-001"
-})
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "spring.flyway.target=3")
 class InboundMigrationTests {
     @Autowired DataSource dataSource;
     @Autowired JdbcClient jdbc;
 
     @Test
+    @Sql({"/demo/identity-demo.sql", "/identity-legacy-worker-seed.sql", "/identity-legacy-account-seed.sql", "/identity-legacy-area-owner-seed.sql"})
     void preservesExpectedAndReceivedParcelsWhenUpgradingLegacyTimestamps() {
         long operatorId = jdbc.sql("SELECT id FROM employee_account WHERE login_name = 'operator-xu'").query(Long.class).single();
         long areaId = jdbc.sql("""
@@ -71,7 +69,7 @@ class InboundMigrationTests {
                 INSERT INTO area_rule (network_id, street, community, area_id, updated_by)
                 SELECT network_id, '迁移测试路', '迁移测试小区', id, :operator FROM delivery_area WHERE id = :area
                 """).param("operator", operatorId).param("area", areaId).update();
-        Flyway.configure().dataSource(dataSource).load().migrate();
+        Flyway.configure().dataSource(dataSource).target("33").load().migrate();
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '29' AND success = 1")
                 .query(Integer.class).single());
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '30' AND success = 1")
@@ -126,5 +124,17 @@ class InboundMigrationTests {
         assertEquals(beijing, jdbc.sql("""
                 SELECT DATE_FORMAT(received_at, '%Y-%m-%d %H:%i:%s.%f') FROM inbound_receipt WHERE id = 9001
                 """).query(String.class).single());
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM inbound_receipt r JOIN inbound_expected x
+                    ON x.network_id=r.network_id AND x.batch_id=r.batch_id AND x.parcel_id=r.parcel_id
+                WHERE r.id=9001 AND r.received_by_employee_id=:actor AND r.credited_employee_id=:actor
+                  AND r.credit_event_id=9001 AND r.credited_at=:at AND r.matched_area_id IS NULL
+                """).param("actor", operatorId).param("at", beijing).query(Integer.class).single());
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM issue_case WHERE category='INBOUND' AND temp_no='IN-LEGACY'
+                  AND status='UPSTREAM_REVIEW' AND reported_at=:at AND legacy_quarantine_id=quarantine_id
+                  AND reported_parcel_id IS NULL AND linked_parcel_id IS NULL
+                """).param("at",beijing).query(Integer.class).single());
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM issue_action WHERE action_type='INBOUND_REVIEW'").query(Integer.class).single());
     }
 }

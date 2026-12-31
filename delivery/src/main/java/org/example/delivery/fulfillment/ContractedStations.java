@@ -19,72 +19,51 @@ public class ContractedStations {
         this.cache = cache;
     }
 
-    public Optional<Long> point(long parcel) {
+    public Optional<Long> station(long parcel) {
         return jdbc.sql("""
-                SELECT COALESCE(CASE WHEN ag.method = 'PICKUP' THEN ag.pickup_point_id END,
-                                CASE WHEN a.fulfillment_mode = 'PICKUP_STATION' THEN a.contracted_point_id END)
+                SELECT COALESCE(CASE WHEN p.task_method = 'PICKUP' THEN p.task_station_id END,
+                                CASE WHEN a.fulfillment_mode = 'PICKUP_STATION' THEN a.contracted_station_id END)
                 FROM parcel p
-                LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id
                 LEFT JOIN delivery_area a ON a.id = p.address_area_id AND a.network_id = p.network_id AND a.active
                 WHERE p.id = :parcel
                 """).param("parcel", parcel).query((row, i) -> row.getObject(1, Long.class)).optional();
     }
 
     void route(EmployeePrincipal actor, long parcel, long operation, LocalDateTime now) {
-        if (jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id=:parcel FOR UPDATE")
-                .param("parcel", parcel).query(String.class).optional().filter(s -> !"REVOKED".equals(s)).isPresent()) return;
+        if (jdbc.sql("SELECT id FROM transfer_item WHERE active_parcel_id=:parcel FOR UPDATE")
+                .param("parcel", parcel).query(Long.class).optional().isPresent()
+                || TransferAuthority.historicalHomeVeto(jdbc,parcel) || TransferAuthority.unresolvedLegacy(jdbc,parcel)) return;
         // 保留已登记的上门约定：包干片区也不自动分拨入驿站。
         if (jdbc.sql("SELECT preference_home_only FROM parcel WHERE id=:parcel")
                 .param("parcel", parcel).query(Boolean.class).optional().orElse(false)) return;
         var target = jdbc.sql("""
-                SELECT pt.site_unit_id, pt.id
+                SELECT s.id
                 FROM parcel p JOIN delivery_area a ON a.id=p.address_area_id AND a.network_id=p.network_id
-                LEFT JOIN delivery_agreement ag ON ag.active_parcel_id=p.id
-                JOIN pickup_point pt ON pt.id=COALESCE(CASE WHEN ag.method='PICKUP' THEN ag.pickup_point_id END,
-                    CASE WHEN a.fulfillment_mode='PICKUP_STATION' THEN a.contracted_point_id END)
-                JOIN org_unit s ON s.id=pt.site_unit_id AND s.parent_id=p.network_id
+                JOIN org_unit s ON s.id=COALESCE(CASE WHEN p.task_method='PICKUP' THEN p.task_station_id END,
+                    CASE WHEN a.fulfillment_mode='PICKUP_STATION' THEN a.contracted_station_id END)
+                JOIN delivery_area site_area ON site_area.id=s.station_area_id AND site_area.network_id=p.network_id AND site_area.active
                 WHERE p.id=:parcel AND a.active AND a.fulfillment_mode='PICKUP_STATION'
-                  AND pt.network_id=p.network_id AND pt.active AND pt.kind='PICKUP_STATION'
+                  AND s.parent_id=p.network_id AND s.station_pickup_active
                   AND s.kind='PICKUP_STATION' AND s.active
-                FOR SHARE OF a, pt, s
+                FOR SHARE OF a, site_area, s
                 """).param("parcel", parcel)
-                .query((row, i) -> new Target(row.getLong(1), row.getLong(2))).optional();
+                .query(Long.class).optional();
         if (target.isEmpty()) return;
         if (jdbc.sql("""
-                SELECT EXISTS(SELECT 1 FROM inbound_quarantine WHERE active_parcel_id=:parcel)
-                    OR EXISTS(SELECT 1 FROM parcel_exception WHERE parcel_id=:parcel AND status='OPEN'
+                SELECT EXISTS(SELECT 1 FROM issue_case WHERE active_quarantine_parcel_id=:parcel)
+                    OR EXISTS(SELECT 1 FROM issue_case WHERE category<>'INBOUND' AND reported_parcel_id=:parcel AND status='OPEN'
                         AND kind IN ('INTERCEPT_REFUND','REROUTE_REQUEST'))
                 """).param("parcel", parcel).query(Boolean.class).single()) return;
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
                 INSERT INTO transfer_batch(network_id,target_unit_id,batch_no,status,published_by,published_at)
                 VALUES (:unit,:station,:number,'PUBLISHED',:actor,:now)
-                """).param("unit", actor.unitId()).param("station", target.get().station())
+                """).param("unit", actor.unitId()).param("station", target.get())
                 .param("number", "AUTO-" + operation + "-" + parcel).param("actor", actor.accountId()).param("now", now)
                 .update(key, "id");
         long batch = key.getKey().longValue();
-        var itemKey = new GeneratedKeyHolder();
-        jdbc.sql("INSERT INTO transfer_item(batch_id,parcel_id) VALUES (:batch,:parcel)")
-                .param("batch", batch).param("parcel", parcel).update(itemKey, "id");
-        long item = itemKey.getKey().longValue();
-        jdbc.sql("""
-                INSERT INTO parcel_authorization(parcel_id,kind,status,unit_id,authorized_worker_id,target_unit_id,transfer_item_id)
-                VALUES (:parcel,'STATION_TRANSFER','ACTIVE',:unit,NULL,:station,:item)
-                ON DUPLICATE KEY UPDATE kind='STATION_TRANSFER',status='ACTIVE',unit_id=:unit,
-                    authorized_worker_id=NULL,target_unit_id=:station,transfer_item_id=:item,
-                    shift_id=NULL,release_id=NULL,auto_operation_id=NULL,valid_until=NULL,earliest_pickup_date=NULL,version=version+1
-                """).param("parcel", parcel).param("unit", actor.unitId())
-                .param("station", target.get().station()).param("item", item).update();
-        jdbc.sql("""
-                INSERT INTO parcel_event(parcel_id,event_type,actor_employee_id,actor_unit_id,operation_receipt_id,occurred_at,details)
-                VALUES (:parcel,'STATION_TRANSFER_AUTHORIZED',:actor,:unit,:operation,:now,
-                        JSON_OBJECT('batchId',:batch,'transferItemId',:item,'targetUnitId',:station))
-                """).param("parcel", parcel).param("actor", actor.accountId()).param("unit", actor.unitId())
-                .param("operation", operation).param("now", now).param("batch", Long.toString(batch))
-                .param("item", Long.toString(item))
-                .param("station", Long.toString(target.get().station())).update();
+        TransferAuthority.publish(jdbc,actor.unitId(),batch,target.get(),parcel,actor.accountId(),operation,now,null);
         cache.invalidateAfterCommit("parcel:" + parcel);
     }
 
-    private record Target(long station, long point) {}
 }

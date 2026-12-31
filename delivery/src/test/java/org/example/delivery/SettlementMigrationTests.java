@@ -24,7 +24,7 @@ class SettlementMigrationTests {
                     VALUES (1, 'S6', 'Settlement migration fixture', 'NETWORK', 'Asia/Shanghai')
                     """).update();
         }
-        Flyway.configure().dataSource(db).load().migrate();
+        Flyway.configure().dataSource(db).target("48").load().migrate();
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '26' AND success = 1")
                 .query(Integer.class).single());
         if (upgrade) {

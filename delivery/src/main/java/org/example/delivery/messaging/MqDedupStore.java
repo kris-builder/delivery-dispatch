@@ -3,7 +3,6 @@ package org.example.delivery.messaging;
 import static org.example.delivery.messaging.RocketMqTransport.Result.*;
 
 import org.example.delivery.governance.TraceContext;
-import org.example.delivery.messaging.FulfillmentEventConsumer.ParcelSnapshot;
 import org.example.delivery.messaging.RocketMqTransport.Result;
 import org.example.delivery.time.BeijingTime;
 import org.example.delivery.web.ApiProblems;
@@ -124,17 +123,17 @@ public class MqDedupStore {
 
     private void project(OutboxMessage message) {
         var parcel = jdbc.sql("""
-                SELECT stage, recipient_phone FROM parcel
+                SELECT stage FROM parcel
                 WHERE id = :parcel AND network_id = :network AND waybill_no = :waybill FOR UPDATE
                 """).param("parcel", message.parcelId()).param("network", message.networkId())
                 .param("waybill", message.waybillNo())
-                .query((row, index) -> new ParcelSnapshot(row.getString("stage"), row.getString("recipient_phone")))
+                .query(String.class)
                 .optional();
-        parcel.ifPresent(snapshot -> {
+        parcel.ifPresent(stage -> {
             if ("retention-checks".equals(message.topic())) {
-                retention.consume(message, snapshot.stage());
+                retention.consume(message, stage);
             } else {
-                fulfillment.consume(message, snapshot);
+                fulfillment.validate(message);
             }
         });
     }

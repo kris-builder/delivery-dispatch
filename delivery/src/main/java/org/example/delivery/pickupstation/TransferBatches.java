@@ -7,6 +7,7 @@ import java.util.TreeMap;
 
 import org.example.delivery.fulfillment.ExternalIntercepts;
 import org.example.delivery.fulfillment.ContractedStations;
+import org.example.delivery.fulfillment.TransferAuthority;
 import org.example.delivery.governance.TraceContext;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
@@ -61,13 +62,14 @@ class TransferBatches {
         var parcels = new LinkedHashMap<Long, String>();
         request.items().forEach((id, version) -> parcels.put(id, lockParcel(unit, id, version)));
         for (long parcel : parcels.keySet()) {
-            // 上门链已退出 parcel_authorization：已分配配送员上门的件拦截分拨；驿站分拨授权仅防重复分拨。
-            if (jdbc.sql("SELECT EXISTS(SELECT 1 FROM parcel WHERE id = :id AND assigned_worker_id IS NOT NULL)")
+            // 上门链已退出 transfer_item：已分配配送员上门的件拦截分拨；驿站分拨授权仅防重复分拨。
+            if (jdbc.sql("SELECT EXISTS(SELECT 1 FROM parcel WHERE id = :id AND assigned_employee_id IS NOT NULL)")
                     .param("id", parcel).query(Boolean.class).single()) {
                 throw conflict(parcels.get(parcel), "已分配配送员上门，请先核对原安排。");
             }
-            if (jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :id AND kind = 'STATION_TRANSFER' FOR UPDATE")
-                    .param("id", parcel).query(String.class).optional().filter(status -> !"REVOKED".equals(status)).isPresent()) {
+            if (jdbc.sql("SELECT id FROM transfer_item WHERE active_parcel_id = :id FOR UPDATE")
+                    .param("id", parcel).query(Long.class).optional().isPresent()
+                    || TransferAuthority.unresolvedLegacy(jdbc,parcel)) {
                 throw conflict(parcels.get(parcel), "已有驿站分拨授权，请先核对原安排。");
             }
         }
@@ -77,16 +79,16 @@ class TransferBatches {
             String waybill = entry.getValue();
             // Quarantine review can lock the quarantine row before the parcel. The locked parcel
             // already serializes changes that affect its physical eligibility.
-            if (jdbc.sql("SELECT id FROM inbound_quarantine WHERE active_parcel_id = :id")
+            if (jdbc.sql("SELECT id FROM issue_case WHERE active_quarantine_parcel_id = :id")
                     .param("id", parcel).query(Long.class).optional().isPresent()) {
                 throw conflict(waybill, "仍在隔离待核。");
             }
             if (intercepts.hasOpenIntercept(parcel)) {
                 throw conflict(waybill, "有外部拦截待处理。");
             }
-            long point = contractedStations.point(parcel)
+            long station = contractedStations.station(parcel)
                     .orElseThrow(() -> conflict(waybill, "当前约定未确认在驿站自取。"));
-            roster.requireStationPoint(unit, request.targetUnitId(), point);
+            roster.requireStation(unit, request.targetUnitId(), station);
         }
 
         LocalDateTime now = BeijingTime.now();
@@ -122,21 +124,19 @@ class TransferBatches {
         }
         return jdbc.sql("""
                 SELECT p.id, p.waybill_no, p.version FROM parcel p
-                LEFT JOIN delivery_agreement a ON a.active_parcel_id=p.id
                 LEFT JOIN delivery_area assigned ON assigned.id=p.address_area_id
-                JOIN pickup_point pt ON pt.id=COALESCE(CASE WHEN a.method='PICKUP' THEN a.pickup_point_id END,
-                    CASE WHEN assigned.fulfillment_mode='PICKUP_STATION' THEN assigned.contracted_point_id END)
-                    AND pt.site_unit_id=:station
-                JOIN org_unit s ON s.id=pt.site_unit_id AND s.parent_id=:unit AND s.kind='PICKUP_STATION' AND s.active
-                JOIN delivery_area da ON da.id=pt.area_id AND da.network_id=:unit AND da.active
+                JOIN org_unit pt ON pt.id=COALESCE(CASE WHEN p.task_method='PICKUP' THEN p.task_station_id END,
+                    CASE WHEN assigned.fulfillment_mode='PICKUP_STATION' THEN assigned.contracted_station_id END)
+                    AND pt.id=:station
+                JOIN delivery_area da ON da.id=pt.station_area_id AND da.network_id=:unit AND da.active
                 WHERE p.network_id=:unit AND p.waybill_no=:waybill AND p.stage='IN_STATION'
                   AND p.holder_kind='NETWORK' AND p.holder_unit_id=:unit
-                  AND p.holder_worker_id IS NULL AND p.holder_point_id IS NULL
-                  AND pt.network_id=:unit AND pt.kind='PICKUP_STATION' AND pt.active
-                  AND p.assigned_worker_id IS NULL
-                  AND NOT EXISTS (SELECT 1 FROM parcel_authorization pa WHERE pa.parcel_id=p.id AND pa.kind='STATION_TRANSFER' AND pa.status <> 'REVOKED')
-                  AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id=p.id)
-                """).param("unit", employee.unitId()).param("station", station)
+                  AND p.holder_employee_id IS NULL AND p.holder_station_id IS NULL
+                  AND pt.parent_id=:unit AND pt.kind='PICKUP_STATION' AND pt.active AND pt.station_pickup_active
+                  AND p.assigned_employee_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM transfer_item i WHERE i.active_parcel_id=p.id)
+                  AND NOT EXISTS (SELECT 1 FROM issue_case q WHERE q.active_quarantine_parcel_id=p.id)
+                """+" AND NOT "+TransferAuthority.unresolvedLegacyCondition("p.id")).param("unit", employee.unitId()).param("station", station)
                 .param("waybill", waybill)
                 .query((row, index) -> new Candidate(row.getString("id"), row.getString("waybill_no"),
                         row.getString("version"))).optional().orElseThrow(TransferRoster::notFound);
@@ -146,20 +146,20 @@ class TransferBatches {
 
     private String lockParcel(long unit, long parcel, long version) {
         var current = jdbc.sql("""
-                SELECT waybill_no, version, stage, holder_kind, holder_unit_id, holder_worker_id, holder_point_id,
+                SELECT waybill_no, version, stage, holder_kind, holder_unit_id, holder_employee_id, holder_station_id,
                        preference_home_only
                 FROM parcel WHERE id = :id AND network_id = :unit FOR UPDATE
                 """).param("id", parcel).param("unit", unit).query((row, index) -> new Parcel(
                 row.getString("waybill_no"), row.getLong("version"), row.getString("stage"),
                 row.getString("holder_kind"), row.getObject("holder_unit_id", Long.class),
-                row.getObject("holder_worker_id", Long.class), row.getObject("holder_point_id", Long.class), row.getBoolean("preference_home_only")))
+                row.getObject("holder_employee_id", Long.class), row.getObject("holder_station_id", Long.class), row.getBoolean("preference_home_only")))
                 .optional().orElseThrow(TransferRoster::notFound);
         if (current.homeOnly()) {
             throw homeOnly();
         }
         if (current.version() != version || !"IN_STATION".equals(current.stage())
                 || !"NETWORK".equals(current.holderKind()) || !Long.valueOf(unit).equals(current.holderUnitId())
-                || current.holderWorkerId() != null || current.holderPointId() != null) {
+                || current.holderWorkerId() != null || current.holderStationId() != null) {
             throw conflict(current.waybill(), "当前版本或网点保管状态已变化。");
         }
         return current.waybill();
@@ -183,30 +183,8 @@ class TransferBatches {
 
     private void authorize(EmployeePrincipal employee, Request request, long batch, long parcel,
                            long operation, LocalDateTime now) {
-        var key = new GeneratedKeyHolder();
-        jdbc.sql("INSERT INTO transfer_item (batch_id, parcel_id) VALUES (:batch, :parcel)")
-                .param("batch", batch).param("parcel", parcel).update(key, "id");
-        long item = key.getKey().longValue();
-        jdbc.sql("""
-                INSERT INTO parcel_authorization
-                    (parcel_id, kind, status, unit_id, authorized_worker_id, target_unit_id, transfer_item_id)
-                VALUES (:parcel, 'STATION_TRANSFER', 'ACTIVE', :unit, NULL, :target, :item)
-                ON DUPLICATE KEY UPDATE kind = 'STATION_TRANSFER', status = 'ACTIVE', unit_id = :unit,
-                    authorized_worker_id = NULL, target_unit_id = :target, transfer_item_id = :item,
-                    shift_id = NULL, release_id = NULL, auto_operation_id = NULL, valid_until = NULL,
-                    earliest_pickup_date = NULL, version = parcel_authorization.version + 1
-                """).param("parcel", parcel).param("unit", employee.unitId())
-                .param("target", request.targetUnitId()).param("item", item).update();
-        var details = json.createObjectNode().put("batchId", Long.toString(batch))
-                .put("transferItemId", Long.toString(item))
-                .put("targetUnitId", Long.toString(request.targetUnitId()));
-        jdbc.sql("""
-                INSERT INTO parcel_event
-                    (parcel_id, event_type, actor_employee_id, actor_unit_id, operation_receipt_id, occurred_at, details, trace_id)
-                VALUES (:parcel, 'STATION_TRANSFER_AUTHORIZED', :actor, :unit, :operation, :now, :details, :traceId)
-                """).param("parcel", parcel).param("actor", employee.accountId()).param("unit", employee.unitId())
-                .param("operation", operation).param("now", now).param("traceId", TraceContext.current())
-                .param("details", details.toString()).update();
+        TransferAuthority.publish(jdbc,employee.unitId(),batch,request.targetUnitId(),parcel,
+                employee.accountId(),operation,now,TraceContext.current());
         cache.invalidateAfterCommit("parcel:" + parcel);
     }
 
@@ -258,7 +236,7 @@ class TransferBatches {
     record Selection(String parcelId, String expectedParcelVersion) {}
     private record Request(long targetUnitId, TreeMap<Long, Long> items) {}
     private record Parcel(String waybill, long version, String stage, String holderKind, Long holderUnitId,
-                          Long holderWorkerId, Long holderPointId, boolean homeOnly) {}
+                          Long holderWorkerId, Long holderStationId, boolean homeOnly) {}
     private record Header(String id, String batchNo, String targetUnitId, String status,
                           String version, String publishedBy, String publishedAt) {}
     record Batch(String id, String batchNo, String targetUnitId, String status,

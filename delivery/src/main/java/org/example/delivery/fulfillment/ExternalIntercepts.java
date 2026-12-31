@@ -47,12 +47,12 @@ public class ExternalIntercepts {
         var operation = operations.reserveOperation(OperationReceipts.ActorType.WEBHOOK, network, COMMAND, key, hash);
 
         var parcel = jdbc.sql("""
-                SELECT id, stage, holder_kind, holder_unit_id, holder_worker_id FROM parcel
+                SELECT id, stage, holder_kind, holder_unit_id, holder_employee_id FROM parcel
                 WHERE network_id=:network AND waybill_no=:waybill FOR UPDATE
                 """).param("network", network).param("waybill", input.waybillNo())
                 .query((row, index) -> new Parcel(row.getLong("id"), row.getString("stage"),
                         row.getString("holder_kind"), row.getObject("holder_unit_id", Long.class),
-                        row.getObject("holder_worker_id", Long.class)))
+                        row.getObject("holder_employee_id", Long.class)))
                 .optional().orElseThrow(() ->
                         new ApiProblems.Failure(HttpStatus.NOT_FOUND, "WAYBILL_NOT_FOUND", "查不到该网点的运单。"));
         if (operation.result() != null) {
@@ -60,24 +60,37 @@ public class ExternalIntercepts {
         }
 
         ParcelStateMachine.requireInterceptable(parcel.stage());
-        boolean revoked = revokeUncollectedAuthorization(network, parcel);
+        Long revokedItem = uncollectedAuthorization(network, parcel);
+        boolean revoked = revokedItem != null;
         var now = BeijingTime.now();
         var exception = jdbc.sql("""
-                SELECT id FROM parcel_exception
-                WHERE parcel_id=:parcel AND kind=:kind AND status='OPEN'
+                SELECT id FROM issue_case
+                WHERE category='INTERCEPT' AND reported_parcel_id=:parcel AND kind=:kind AND status='OPEN'
                 ORDER BY id DESC LIMIT 1 FOR UPDATE
                 """).param("parcel", parcel.id()).param("kind", input.kind().name()).query(Long.class).optional();
         long exceptionId = exception.orElseGet(() -> insertException(network, parcel, input.kind(), now));
 
         String fingerprint = HexFormat.of().formatHex(hash);
         var previous = jdbc.sql("""
-                SELECT event_id FROM exception_action
-                WHERE exception_id=:exception AND action_type='WEBHOOK_RECEIVED'
+                SELECT event_id FROM issue_action
+                WHERE issue_id=:exception AND action_type='WEBHOOK_RECEIVED'
                   AND JSON_UNQUOTE(JSON_EXTRACT(details, '$.requestHash'))=:fingerprint
                 ORDER BY id LIMIT 1
                 """).param("exception", exceptionId).param("fingerprint", fingerprint).query(Long.class).optional();
+        if (revoked && previous.isPresent()) {
+            // A previous open intercept must have prevented a new publication. Do not bind an unrelated event.
+            throw new IllegalStateException("Active transfer authority appeared during an open intercept");
+        }
         long eventId = previous.orElseGet(() ->
                 recordRequest(network, parcel, input, operation.id(), exceptionId, fingerprint, revoked, now));
+        if (revokedItem != null) {
+            TransferAuthority.linkEvent(jdbc,revokedItem,parcel.id(),eventId);
+            TransferAuthority.requireOne(jdbc.sql("""
+                    UPDATE transfer_item SET authorization_status='REVOKED',earliest_pickup_date=NULL,
+                      authorization_version=authorization_version+1,release_event_id=:event
+                    WHERE id=:item AND authorization_status='ACTIVE' AND sent_event_id IS NULL
+                    """).param("event",eventId).param("item",revokedItem).update());
+        }
         var result = new Result(Long.toString(exceptionId), Long.toString(eventId), input.kind(), "OPEN");
         operations.completeOperation(operation.id(), result, now);
         if (previous.isEmpty() && "WORKER".equals(parcel.holderKind()) && parcel.holderWorkerId() != null) {
@@ -89,7 +102,7 @@ public class ExternalIntercepts {
     // Call under the parcel lock when deciding whether to issue or restore an outbound authorization.
     public boolean hasOpenIntercept(long parcel) {
         return jdbc.sql("""
-                SELECT EXISTS (SELECT 1 FROM parcel_exception WHERE parcel_id=:parcel AND status='OPEN'
+                SELECT EXISTS (SELECT 1 FROM issue_case WHERE category='INTERCEPT' AND reported_parcel_id=:parcel AND status='OPEN'
                     AND kind IN ('INTERCEPT_REFUND','REROUTE_REQUEST'))
                 """).param("parcel", parcel).query(Boolean.class).single();
     }
@@ -97,21 +110,20 @@ public class ExternalIntercepts {
     private long insertException(long network, Parcel parcel, Kind kind, LocalDateTime now) {
         var inserted = new GeneratedKeyHolder();
         jdbc.sql("""
-                INSERT INTO parcel_exception (network_id,parcel_id,kind,discovered_phase,discovered_unit_id,
+                INSERT INTO issue_case (network_id,category,reported_parcel_id,linked_parcel_id,kind,discovered_phase,discovered_unit_id,
                     handling_unit_id,status,discovered_at)
-                VALUES (:network,:parcel,:kind,:stage,:network,:network,'OPEN',:now)
+                VALUES (:network,'INTERCEPT',:parcel,:parcel,:kind,:stage,:network,:network,'OPEN',:now)
                 """).param("network", network).param("parcel", parcel.id()).param("kind", kind.name())
                 .param("stage", parcel.stage()).param("now", now).update(inserted, "id");
         return inserted.getKey().longValue();
     }
 
-    private boolean revokeUncollectedAuthorization(long network, Parcel parcel) {
-        return "NETWORK".equals(parcel.holderKind()) && Long.valueOf(network).equals(parcel.holderUnitId())
-                && jdbc.sql("""
-                        UPDATE parcel_authorization SET status='REVOKED', earliest_pickup_date=NULL, version=version+1
-                        WHERE parcel_id=:parcel AND unit_id=:network AND status='ACTIVE'
-                        """).param("parcel", parcel.id()).param("network", network).update() == 1;
-
+    private Long uncollectedAuthorization(long network, Parcel parcel) {
+        if (!"NETWORK".equals(parcel.holderKind()) || !Long.valueOf(network).equals(parcel.holderUnitId())) return null;
+        return jdbc.sql("""
+                SELECT id FROM transfer_item WHERE active_parcel_id=:parcel AND network_id=:network
+                  AND authorization_status='ACTIVE' AND sent_event_id IS NULL FOR UPDATE
+                """).param("parcel",parcel.id()).param("network",network).query(Long.class).optional().orElse(null);
     }
 
     private long recordRequest(long network, Parcel parcel, Command input, long operationId, long exceptionId,
@@ -123,9 +135,9 @@ public class ExternalIntercepts {
             details.put("newAddress", input.newAddress());
         }
         jdbc.sql("""
-                INSERT INTO exception_action (exception_id,event_id,action_type,acted_at,reason,details)
-                VALUES (:exception,:event,'WEBHOOK_RECEIVED',:now,'外部电商提交履约拦截待办。',:details)
-                """).param("exception", exceptionId).param("event", eventId).param("now", now)
+                INSERT INTO issue_action (network_id,issue_id,event_id,action_type,acted_at,reason,details,operation_receipt_id,resolved_parcel_id)
+                VALUES (:network,:exception,:event,'WEBHOOK_RECEIVED',:now,'外部电商提交履约拦截待办。',:details,:operation,:parcel)
+                """).param("network",network).param("parcel",parcel.id()).param("operation",operationId).param("exception", exceptionId).param("event", eventId).param("now", now)
                 .param("details", json.writeValueAsString(details)).update();
         return eventId;
     }

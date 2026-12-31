@@ -55,7 +55,7 @@ class CourierPickupHttpTests {
         }
         addCourier("courier-chen", "courier-chen-acc");
         addCourier("courier-liu", "courier-liu-acc");
-        chen = workerId("courier-chen");
+        chen = employeeId("courier-chen");
     }
 
     @Test
@@ -118,14 +118,14 @@ class CourierPickupHttpTests {
             expect(201, operator.post(BATCHES + "/" + batch.path("id").asText() + "/receipts",
                     Map.of("waybillNo", wb), operator.csrf(), "recv-" + wb));
         }
-        assertEquals(chen, jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE waybill_no=:w")
+        assertEquals(chen, jdbc.sql("SELECT assigned_employee_id FROM parcel WHERE waybill_no=:w")
                 .param("w", wb).query(Long.class).single());
         return wb;
     }
 
-    private long workerId(String no) {
-        return jdbc.sql("SELECT w.id FROM worker_profile w JOIN org_unit u ON u.id=w.unit_id "
-                + "WHERE u.code='JIANGAN-DEMO' AND w.worker_no=:n").param("n", no).query(Long.class).single();
+    private long employeeId(String no) {
+        return jdbc.sql("SELECT w.id FROM employee w JOIN org_unit u ON u.id=w.unit_id "
+                + "WHERE u.code='JIANGAN-DEMO' AND w.employee_no=:n").param("n", no).query(Long.class).single();
     }
 
     private int count(String sql, String wb) {
@@ -133,11 +133,6 @@ class CourierPickupHttpTests {
     }
 
     private void addCourier(String workerNo, String loginName) {
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, must_change_password)
-                SELECT u.id, w.id, :login, a.password_hash, 'NETWORK_COURIER', FALSE
-                FROM org_unit u JOIN worker_profile w ON w.unit_id=u.id AND w.worker_no=:no
-                CROSS JOIN employee_account a WHERE u.code='JIANGAN-DEMO' AND a.login_name='operator-xu'
-                """).param("login", loginName).param("no", workerNo).update();
+        EmployeeFixtures.bindDemoCourier(jdbc, workerNo, loginName);
     }
 }

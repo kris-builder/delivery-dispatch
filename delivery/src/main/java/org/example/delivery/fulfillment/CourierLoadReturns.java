@@ -12,6 +12,7 @@ import org.example.delivery.fulfillment.CourierPickups.Area;
 import org.example.delivery.fulfillment.CourierPickups.LoadReturnOperation;
 import org.example.delivery.fulfillment.CourierPickups.LoadReturnResult;
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.identity.EmployeeAliases;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.station.CourierAttendance;
 import org.example.delivery.time.BeijingTime;
@@ -82,10 +83,10 @@ class CourierLoadReturns {
         }
 
         long unitId = employee.unitId();
-        // Lock order: parcel -> worker_profile (与领件一致)。
+        // Lock order: parcel -> employee (与领件一致)。
         var parcel = queries.lockParcelForUpdate(unitId, waybillNo)
                 .orElseThrow(CourierLoadReturns::loadReturnNotAuthorized);
-        queries.requireLockedActiveCourier(workerId, unitId);
+        queries.requireLockedActiveCourier(workerId, unitId, employee.workerId());
 
         // 重复回库：件已回到本网点且无新的本次领取。
         if ("IN_STATION".equals(parcel.stage())
@@ -109,7 +110,7 @@ class CourierLoadReturns {
 
         String nextStage = ParcelStateMachine.advance(parcel.stage(), ParcelStateMachine.Action.RETURN_LOAD);
 
-        boolean quarantined = jdbc.sql("SELECT EXISTS (SELECT 1 FROM inbound_quarantine WHERE active_parcel_id = :parcel)")
+        boolean quarantined = jdbc.sql("SELECT EXISTS (SELECT 1 FROM issue_case WHERE active_quarantine_parcel_id = :parcel)")
                 .param("parcel", parcel.id()).query(Boolean.class).single();
         if (quarantined) {
             throw loadReturnStateConflict();
@@ -137,26 +138,26 @@ class CourierLoadReturns {
         }
         boolean restorable = !isProblem && !openProblem
                 && Objects.equals(parcel.assignedWorkerId(), workerId)
-                && attendance.isOnDuty(workerId, now.toLocalDate())
+                && attendance.isEmployeeOnDuty(workerId, now.toLocalDate())
                 && !intercepts.hasOpenIntercept(parcel.id());
 
         long nextParcelVersion = parcel.version() + 1;
         jdbc.sql("""
                 UPDATE parcel
                 SET stage = :stage, holder_kind = 'NETWORK', holder_unit_id = :unit,
-                    holder_worker_id = NULL, pickup_event_id = NULL, version = :nextVersion, updated_at = :now
+                    holder_employee_id = NULL, pickup_event_id = NULL, version = :nextVersion, updated_at = :now
                 WHERE id = :parcel
                 """).param("stage", nextStage).param("unit", unitId).param("nextVersion", nextParcelVersion)
                 .param("now", now).param("parcel", parcel.id()).update();
 
         var details = json.createObjectNode()
-                .put("workerId", Long.toString(workerId))
+                .put("workerId", Long.toString(employee.workerId()))
                 .put("receivedEventId", Long.toString(parcel.pickupEventId()))
                 .put("reasonCode", reasonCode)
                 .put("restorable", restorable)
                 .put("problem", isProblem);
         if (parcel.assignedWorkerId() != null) {
-            details.put("assignedWorkerId", Long.toString(parcel.assignedWorkerId()));
+            details.put("assignedWorkerId", Long.toString(EmployeeAliases.workerAlias(jdbc, employee.networkId(), parcel.assignedWorkerId())));
         }
         long closedEventId = events.writeEvent(employee, parcel.id(), operation.id(), now,
                 EVENT_LOAD_RETURNED, details);
@@ -165,7 +166,7 @@ class CourierLoadReturns {
         }
 
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind, to_unit_id)
+                INSERT INTO custody_handover (event_id, from_kind, from_employee_id, to_kind, to_unit_id)
                 VALUES (:event, 'WORKER', :worker, 'NETWORK', :unit)
                 """).param("event", closedEventId).param("worker", workerId).param("unit", unitId).update();
 
@@ -175,7 +176,7 @@ class CourierLoadReturns {
         var result = new LoadReturnResult(
                 OUTCOME_LOAD_RETURNED,
                 Long.toString(unitId),
-                Long.toString(workerId),
+                Long.toString(employee.workerId()),
                 Long.toString(parcel.id()),
                 parcel.waybillNo(),
                 area,
@@ -190,7 +191,7 @@ class CourierLoadReturns {
                 pickedUpCount,
                 reasonCode,
                 restorable,
-                parcel.assignedWorkerId() == null ? null : Long.toString(parcel.assignedWorkerId()));
+                parcel.assignedWorkerId() == null ? null : Long.toString(EmployeeAliases.workerAlias(jdbc, employee.networkId(), parcel.assignedWorkerId())));
         LoadReturnOperation response = new LoadReturnOperation(200, result);
         operations.completeOperation(operation.id(), response, now);
         return response;
@@ -216,7 +217,7 @@ class CourierLoadReturns {
                         row.getString("received_event_id"),
                         row.getString("reason_code")))
                 .optional().orElseThrow(CourierLoadReturns::loadReturnStateConflict);
-        if (!Long.toString(workerId).equals(latest.workerId())) {
+        if (!Long.toString(employee.workerId()).equals(latest.workerId())) {
             throw loadReturnNotAuthorized();
         }
         if (expectedReceivedEventId != null
@@ -229,7 +230,7 @@ class CourierLoadReturns {
         var result = new LoadReturnResult(
                 "ALREADY_LOAD_RETURNED",
                 Long.toString(employee.unitId()),
-                Long.toString(workerId),
+                Long.toString(employee.workerId()),
                 Long.toString(parcel.id()),
                 parcel.waybillNo(),
                 area,
@@ -244,7 +245,7 @@ class CourierLoadReturns {
                 pickedUpCount,
                 latest.reasonCode() == null || latest.reasonCode().isBlank() ? REASON_LOAD_RETURN : latest.reasonCode(),
                 false,
-                parcel.assignedWorkerId() == null ? null : Long.toString(parcel.assignedWorkerId()));
+                parcel.assignedWorkerId() == null ? null : Long.toString(EmployeeAliases.workerAlias(jdbc, employee.networkId(), parcel.assignedWorkerId())));
         LoadReturnOperation response = new LoadReturnOperation(200, result);
         operations.completeOperation(operationId, response, BeijingTime.now());
         return response;

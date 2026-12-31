@@ -78,6 +78,9 @@ class AreaAssignments {
         if (!parcel.inStation()) {
             throw conflict();
         }
+        if (PendingReason.DELIVERY_ADDRESS_CONFLICT.name().equals(parcel.pendingReason())) {
+            throw ManifestHomeTasks.addressConflict();
+        }
         long receipt = jdbc.sql("SELECT id FROM inbound_receipt WHERE active_parcel_id = :parcel")
                 .param("parcel", parcelId).query(Long.class).optional().orElseThrow(AreaAssignments::conflict);
         var now = BeijingTime.now();
@@ -99,9 +102,9 @@ class AreaAssignments {
 
     private Assignment recordedAssignment(long receipt) {
         return jdbc.sql("""
-                SELECT o.result FROM sort_credit c JOIN parcel_event e ON e.id = c.source_event_id
+                SELECT o.result FROM inbound_receipt r JOIN parcel_event e ON e.id = r.credit_event_id
                 JOIN operation_receipt o ON o.id = e.operation_receipt_id
-                WHERE c.receipt_id = :receipt AND c.void_event_id IS NULL AND e.event_type = :event
+                WHERE r.id = :receipt AND r.voided_at IS NULL AND r.credit_void_event_id IS NULL AND e.event_type = :event
                 """).param("receipt", receipt).param("event", EVENT).query(String.class).optional()
                 .map(result -> json.readValue(result, Assignment.class)).orElseThrow(AreaAssignments::conflict);
     }

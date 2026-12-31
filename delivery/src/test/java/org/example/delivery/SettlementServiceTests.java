@@ -63,15 +63,17 @@ class SettlementServiceTests {
         assertEquals("1.50", fee.amount());
         assertEquals("CNY", fee.currency());
         assertEquals("1", fee.accountId());
+        assertEquals(1, count("SELECT COUNT(*) FROM settlement_ledger WHERE biz_type = 'DELIVERY_FEE' "
+                + "AND beneficiary_employee_id = 3"));
         assertEquals("1", fee.sourceEventId());
         assertEquals(yesterday, fee.businessDate());
         assertEquals(1, count("SELECT COUNT(*) FROM settlement_ledger WHERE biz_type = 'DELIVERY_FEE'"));
 
         // A debit left by an older deployment, inserted only into this isolated test database.
         jdbc.sql("""
-                INSERT INTO settlement_ledger (network_id, parcel_id, waybill_no, account_id, biz_type,
-                    amount, business_date, operator_account_id, remark, created_at)
-                VALUES (1, 1, '00Ab', 1, 'PENALTY_DEDUCTION', -20.00, :day, 1, 'legacy fixture', :now)
+                INSERT INTO settlement_ledger (network_id, parcel_id, waybill_no, beneficiary_employee_id, biz_type,
+                    amount, business_date, operator_employee_id, remark, created_at)
+                VALUES (1, 1, '00Ab', 3, 'PENALTY_DEDUCTION', -20.00, :day, 1, 'legacy fixture', :now)
                 """).param("day", BeijingTime.now().toLocalDate()).param("now", BeijingTime.now()).update();
         var penalty = ledger.queryLedger(dispatcher, 1L, null, null, "00Ab", 1, 20).items().stream()
                 .filter(entry -> entry.bizType().equals("PENALTY_DEDUCTION")).findFirst().orElseThrow();
@@ -177,6 +179,7 @@ class SettlementServiceTests {
             assertEquals("0.00", expect(200, otherSite.get(base + "summary?waybillNo=00Ab")).path("netAmount").asText());
             assertEquals(3, expect(200, courier.get(base + "ledger?waybillNo=00Ab")).path("total").asInt());
             expect(403, courier.get(base + "summary?waybillNo=00Ab&workerId=2"));
+            expect(403, courier.get(base + "summary?waybillNo=00Ab&workerId=3"));
             expect(403, operator.get(base + "ledger?waybillNo=00Ab"));
             expect(401, anonymous.get(base + "ledger?waybillNo=00Ab"));
             var diffs = expect(200, dispatcher.get(base + "reconcile/diffs?businessDate=" + yesterday + "&pageSize=1"));
@@ -198,16 +201,21 @@ class SettlementServiceTests {
                        (2, 'S6-2', 'Other network', 'NETWORK', 'Asia/Shanghai')
                 """).update();
         jdbc.sql("""
-                INSERT INTO worker_profile (id, unit_id, worker_no, kind, display_name)
-                VALUES (1, 1, 'S6-1', 'NETWORK_COURIER', 'Courier'),
-                       (2, 1, 'S6-2', 'NETWORK_COURIER', 'Other courier')
-                """).update();
+                INSERT INTO employee (id, network_id, unit_id, role_code, login_name, password_hash,
+                                      login_status, must_change_password, session_version, legacy_account_id)
+                VALUES (1, 1, 1, 'NETWORK_DISPATCHER', 'S6-1', :password, 'ACTIVE', FALSE, 0, 1),
+                       (2, 2, 2, 'NETWORK_DISPATCHER', 'S6-2', :password, 'ACTIVE', FALSE, 0, 2),
+                       (4, 1, 1, 'NETWORK_OPERATOR', 'S6-4', :password, 'ACTIVE', FALSE, 0, 4)
+                """).param("password", passwords.encode(PASSWORD)).update();
+        // Alias 1 overlaps the dispatcher employee ID; alias 2 overlaps the other network's dispatcher.
         jdbc.sql("""
-                INSERT INTO employee_account (id, unit_id, worker_id, login_name, password_hash, role_code, must_change_password)
-                VALUES (1, 1, NULL, 'S6-1', :password, 'NETWORK_DISPATCHER', FALSE),
-                       (2, 2, NULL, 'S6-2', :password, 'NETWORK_DISPATCHER', FALSE),
-                       (3, 1, 1, 'S6-3', :password, 'NETWORK_COURIER', FALSE),
-                       (4, 1, NULL, 'S6-4', :password, 'NETWORK_OPERATOR', FALSE)
+                INSERT INTO employee (id, network_id, unit_id, role_code, login_name, password_hash, login_status,
+                                      must_change_password, session_version, legacy_account_id, employee_no, display_name,
+                                      employment_active, legacy_worker_id, legacy_worker_kind)
+                VALUES (3, 1, 1, 'NETWORK_COURIER', 'S6-3', :password, 'ACTIVE', FALSE, 0, 3,
+                        'S6-1', 'Courier', TRUE, 1, 'NETWORK_COURIER'),
+                       (5, 1, 1, 'NETWORK_COURIER', NULL, NULL, 'NO_LOGIN', NULL, NULL, NULL,
+                        'S6-2', 'Other courier', TRUE, 2, 'NETWORK_COURIER')
                 """).param("password", passwords.encode(PASSWORD)).update();
         for (int id = 1; id <= 2; id++) {
             var time = id == 1 ? yesterday.atStartOfDay() : yesterday.atTime(23, 59, 59);
@@ -223,12 +231,12 @@ class SettlementServiceTests {
                     VALUES (:id, :id, 'DELIVERED_TO_RECIPIENT', 3, 1, :receipt, :time, JSON_OBJECT())
                     """).param("id", id).param("receipt", receipt.id()).param("time", time).update();
             jdbc.sql("""
-                    INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, completed_at)
-                    VALUES (:id, :id, 'DELIVERED_TO_RECIPIENT', 'Test address', :time)
+                    INSERT INTO delivery_action (network_id, parcel_id, event_id, row_kind, action_kind, destination_snapshot, occurred_at)
+                    SELECT network_id,id,:id,'RESULT','DELIVERED_TO_RECIPIENT','Test address',:time FROM parcel WHERE id=:id
                     """).param("id", id).param("time", time).update();
             jdbc.sql("""
-                    INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind)
-                    VALUES (:id, 'WORKER', 1, 'RECIPIENT')
+                    INSERT INTO custody_handover (event_id, from_kind, from_employee_id, to_kind)
+                    VALUES (:id, 'WORKER', 3, 'RECIPIENT')
                     """).param("id", id).update();
         }
     }

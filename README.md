@@ -71,7 +71,7 @@ flowchart TD
 
 以下数字来自实验记录对应版本，本次收口后的性能还需复测。旧收件人查询组已经替换为员工查询组，不能直接比较两者；当前脚本与结果不可视作原报告的原样复现。
 
-- **真实 MySQL 8.4 + Redis 7 并发与故障实验**（完整数据与边界分析见 [docs/PERFORMANCE_EXPERIMENTS.md](docs/PERFORMANCE_EXPERIMENTS.md)，复现命令 `powershell -ExecutionPolicy Bypass -File .\perf\run-experiments.ps1`）：
+- **真实 MySQL 8.4 + Redis 7 并发与故障实验**（完整数据与边界分析见 [docs/PERFORMANCE_EXPERIMENTS.md](docs/PERFORMANCE_EXPERIMENTS.md)，旧基准仅供历史对照；当前版本须独立复测）：
   - 批量入站扫码（200 票 / 16 并发）：**188.00 QPS**，P95 **131.22 ms**，错误率 **0.0%**，实落库 200/200。
   - 同一运单 100 并发抢领：首领 `201` **1 次**、同人幂等 `200` **49 次**、竞争拒绝 **50 次**、`Innodb_row_lock_waits` +99、0 脏写。
   - 50 并发不同幂等键重复签收 & 50 次重复消息投递：最终 `delivery_result` 与 `settlement_ledger(DELIVERY_FEE)` 均严格 **1 笔**。

@@ -79,12 +79,7 @@ class Wave1CrossTrackIntegrationTests {
     }
 
     private void createCourier() {
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, must_change_password)
-                SELECT w.unit_id, w.id, 'wave1-courier', a.password_hash, 'NETWORK_COURIER', FALSE
-                FROM employee_account a JOIN worker_profile w ON w.unit_id = a.unit_id
-                WHERE a.login_name = 'operator-xu' AND w.worker_no = 'courier-chen'
-                """).update();
+        EmployeeFixtures.bindDemoCourier(jdbc, "courier-chen", "wave1-courier");
     }
 
     private void receiveParcels(AuthHttpClient dispatcher, AuthHttpClient operator) throws Exception {

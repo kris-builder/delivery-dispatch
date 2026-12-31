@@ -13,7 +13,7 @@ public interface InboundAreaMatcher {
     }
 
     enum PendingReason {
-        MISSING_ADDRESS, NO_EFFECTIVE_RULE, MATCH_UNCONFIRMED
+        MISSING_ADDRESS, NO_EFFECTIVE_RULE, MATCH_UNCONFIRMED, DELIVERY_ADDRESS_CONFLICT
     }
 
     record Match(Area area, PendingReason pendingReason) {

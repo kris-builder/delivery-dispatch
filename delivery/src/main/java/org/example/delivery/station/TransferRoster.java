@@ -18,10 +18,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class TransferRoster {
     static final String STATIONS = """
-            FROM org_unit s JOIN pickup_point p ON p.site_unit_id = s.id
-            JOIN delivery_area a ON a.id = p.area_id AND a.network_id = :unit AND a.active
+            FROM org_unit s
+            JOIN delivery_area a ON a.id = s.station_area_id AND a.network_id = :unit AND a.active
             WHERE s.parent_id = :unit AND s.kind = 'PICKUP_STATION' AND s.active
-              AND p.network_id = :unit AND p.kind = 'PICKUP_STATION' AND p.active
+              AND s.station_pickup_active
             """;
     private static final RowMapper<Station> STATION = (row, index) -> new Station(
             row.getString("id"), row.getString("code"), row.getString("name"), row.getString("point_id"),
@@ -42,8 +42,8 @@ public class TransferRoster {
     @Transactional(readOnly = true)
     public Page<Station> stations(EmployeePrincipal employee, int page, int size) {
         requireDispatcher(employee);
-        return queries.queryPage("SELECT s.id, s.code, s.name, p.id AS point_id, p.area_id, p.address ", STATIONS,
-                Map.of("unit", employee.unitId()), page, size, "s.id, p.id", STATION);
+        return queries.queryPage("SELECT s.id, s.code, s.name, COALESCE(CAST(s.legacy_point_id AS CHAR),CONCAT('station:',s.id)) AS point_id, s.station_area_id AS area_id, s.station_address AS address ", STATIONS,
+                Map.of("unit", employee.unitId()), page, size, "s.id", STATION);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -77,7 +77,7 @@ public class TransferRoster {
                     """).param("id", id).param("unit", unit).query((row, index) -> new Station(row.getString("id"),
                     row.getString("code"), row.getString("name"), null, input.areaId(), address))
                     .optional().orElseThrow(TransferRoster::notFound);
-            if (jdbc.sql("SELECT id FROM pickup_point WHERE site_unit_id = :id AND kind = 'PICKUP_STATION' LIMIT 1")
+            if (jdbc.sql("SELECT id FROM org_unit WHERE id = :id AND station_area_id IS NOT NULL")
                     .param("id", id).query(Long.class).optional().isPresent()) {
                 throw conflict("该驿站已登记自取点。");
             }
@@ -85,20 +85,27 @@ public class TransferRoster {
         jdbc.sql("SELECT id FROM delivery_area WHERE id = :id AND network_id = :unit AND active FOR SHARE")
                 .param("id", area).param("unit", unit).query(Long.class).optional()
                 .orElseThrow(TransferRoster::notFound);
-        key = new GeneratedKeyHolder();
-        jdbc.sql("""
-                INSERT INTO pickup_point (network_id, site_unit_id, area_id, kind, name, address)
-                VALUES (:unit, :site, :area, 'PICKUP_STATION', :name, :address)
+        int changed = jdbc.sql("""
+                UPDATE org_unit SET station_area_id=:area, station_pickup_name=:name, station_address=:address, station_pickup_active=TRUE
+                WHERE id=:site AND parent_id=:unit AND station_area_id IS NULL
                 """).param("unit", unit).param("site", station.id()).param("area", area)
-                .param("name", station.name()).param("address", address).update(key, "id");
-        return new Station(station.id(), station.code(), station.name(), key.getKey().toString(),
+                .param("name", station.name()).param("address", address).update();
+        if (changed != 1) throw conflict("Station is already configured.");
+        return new Station(station.id(), station.code(), station.name(), "station:" + station.id(),
                 Long.toString(area), address);
     }
 
-    public void requireStationPoint(long unit, long station, long point) {
-        jdbc.sql("SELECT p.id " + STATIONS + " AND s.id = :station AND p.id = :point FOR SHARE")
-                .param("unit", unit).param("station", station).param("point", point).query(Long.class)
+    public String requireStation(long unit, long station, long actualStation) {
+        if (station != actualStation) throw notFound();
+        return jdbc.sql("SELECT COALESCE(CAST(s.legacy_point_id AS CHAR),CONCAT('station:',s.id)) " +
+                        STATIONS + " AND s.id = :station FOR SHARE")
+                .param("unit", unit).param("station", station).query(String.class)
                 .optional().orElseThrow(TransferRoster::notFound);
+    }
+
+    /** Old numeric point aliases and new station-prefixed aliases are disjoint. */
+    public void requirePublicPoint(long unit, long station, String pointAlias) {
+        if (!requireStation(unit, station, station).equals(pointAlias)) throw notFound();
     }
 
     public static long number(String input, boolean allowZero) {

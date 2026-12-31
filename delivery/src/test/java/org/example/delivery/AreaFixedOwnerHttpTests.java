@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 
 import org.example.delivery.redis.ReadCache;
 import org.example.delivery.time.BeijingTime;
@@ -15,7 +16,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -52,6 +55,7 @@ class AreaFixedOwnerHttpTests {
 
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
+    @Autowired DataSource dataSource;
     @Autowired ReadCache cache;
     long network, east, west, chen, liu;
 
@@ -90,6 +94,8 @@ class AreaFixedOwnerHttpTests {
             assertNotEquals(original.path("version").asText(), result.path("version").asText());
             assertNotEquals(initialGeneration, cache.scope("areas:" + network));
             assertEquals(Long.toString(liu), listOwner(dispatcher,east));
+            new ResourceDatabasePopulator(new ClassPathResource("demo/identity-demo-fixed-owner.sql")).execute(dataSource);
+            assertEquals(result,expect(200,dispatcher.get(path(east))), "Demo restart never overwrites a configured owner");
             assertEquals(old,snapshot("FIXED-OLD"));
             assertEquals(held,snapshot("FIXED-HELD"));
 
@@ -113,7 +119,7 @@ class AreaFixedOwnerHttpTests {
             assertEquals(old,snapshot("FIXED-OLD"));
             assertEquals(held,snapshot("FIXED-HELD"));
         } finally {
-            jdbc.sql("UPDATE courier_leave SET status='CANCELLED' WHERE worker_id IN (:workers)")
+            jdbc.sql("UPDATE courier_leave SET status='CANCELLED' WHERE employee_id IN (SELECT id FROM employee WHERE legacy_worker_id IN (:workers))")
                     .param("workers", List.of(chen, liu)).update();
             jdbc.sql("DELETE FROM area_substitute WHERE area_id=:area").param("area",east).update();
         }
@@ -122,23 +128,18 @@ class AreaFixedOwnerHttpTests {
     @Test
     void deniesForeignInactiveAndNonCourierTargetsAndReplaysConcurrentIdenticalRequest() throws Exception {
         long foreignArea = id("SELECT a.id FROM delivery_area a JOIN org_unit u ON u.id=a.network_id WHERE u.code='OTHER-DEMO'");
-        long foreignWorker = id("SELECT id FROM worker_profile WHERE worker_no='courier-wang'");
+        long foreignWorker = id("SELECT legacy_worker_id FROM employee WHERE employee_no='courier-wang'");
         jdbc.sql("INSERT INTO delivery_area(network_id,code,name,active) VALUES (:n,'OWNER-INACTIVE','停用片区',FALSE)")
                 .param("n",network).update();
         long inactiveArea = id("SELECT id FROM delivery_area WHERE code='OWNER-INACTIVE'");
         long inactive = addProfile("fixed-inactive", false);
         long unlinked = addProfile("fixed-unlinked", true);
         long disabled = addProfile("fixed-disabled", true);
-        long wrongRole = addProfile("fixed-wrong-role", true);
-        jdbc.sql("INSERT INTO worker_profile(unit_id,worker_no,kind,display_name) VALUES (:n,'fixed-wrong-kind','TRANSFER_DRIVER','历史司机')")
-                .param("n",network).update();
-        long wrongKind = worker("fixed-wrong-kind");
-        addCourier(wrongKind, "fixed-wrong-kind-acc", "ACTIVE");
-        jdbc.sql("""
-                INSERT INTO employee_account(unit_id,worker_id,login_name,password_hash,role_code,status,must_change_password)
-                SELECT :n,:w,'fixed-wrong-role-acc',password_hash,'NETWORK_TRANSFER_DRIVER','ACTIVE',FALSE
-                FROM employee_account WHERE login_name='operator-xu'
-                """).param("n",network).param("w",wrongRole).update();
+        long wrongRole = EmployeeFixtures.profile(jdbc, network, "fixed-wrong-role", "TRANSFER_DRIVER",
+                "历史司机（有旧登录）", true);
+        long wrongKind = EmployeeFixtures.profile(jdbc, network, "fixed-wrong-kind", "TRANSFER_DRIVER",
+                "历史司机（无登录）", true);
+        addCourier(wrongRole, "fixed-wrong-role-acc", "ACTIVE");
         addCourier(inactive, "fixed-inactive-acc", "ACTIVE");
         addCourier(disabled, "fixed-disabled-acc", "DISABLED");
         try (var dispatcher = login(port,"dispatcher-zhou"); var second = login(port,"dispatcher-zhou");
@@ -182,7 +183,7 @@ class AreaFixedOwnerHttpTests {
                 assertEquals(a.get(20,TimeUnit.SECONDS),b.get(20,TimeUnit.SECONDS));
                 assertEquals(200,substitute.get(20,TimeUnit.SECONDS));
             }
-            assertEquals(chen,id("SELECT worker_id FROM area_duty WHERE area_id="+west));
+            assertEquals(chen,id("SELECT e.legacy_worker_id FROM delivery_area a JOIN employee e ON e.id=a.fixed_employee_id WHERE a.id="+west));
             assertEquals(1,id("SELECT COUNT(*) FROM operation_receipt WHERE command='AREA_FIXED_OWNER_CHANGE' AND operation_key='fixed-concurrent'"));
             var changed = expect(200,dispatcher.get(path(west)));
             String changeVersion = changed.path("version").asText();
@@ -199,7 +200,7 @@ class AreaFixedOwnerHttpTests {
             String afterLaterGeneration = cache.scope("areas:" + network);
             assertEquals(changed,expect(200,dispatcher.post(path(west),body,dispatcher.csrf(),"fixed-concurrent")));
             assertEquals(later,expect(200,dispatcher.get(path(west))));
-            assertEquals(liu,id("SELECT worker_id FROM area_duty WHERE area_id="+west));
+            assertEquals(liu,id("SELECT e.legacy_worker_id FROM delivery_area a JOIN employee e ON e.id=a.fixed_employee_id WHERE a.id="+west));
             assertEquals(afterLaterGeneration,cache.scope("areas:" + network));
 
             // Two distinct requests from the same non-null version, both genuinely changing it.
@@ -217,7 +218,7 @@ class AreaFixedOwnerHttpTests {
                 var rb = b.get(20,TimeUnit.SECONDS);
                 assertEquals(List.of(200,409), java.util.stream.Stream.of(ra.statusCode(),rb.statusCode()).sorted().toList());
                 assertEquals("FIXED_OWNER_VERSION_CONFLICT",expect(409,ra.statusCode()==409?ra:rb).path("code").asText());
-                assertEquals(ra.statusCode()==200?chen:third,id("SELECT worker_id FROM area_duty WHERE area_id="+west));
+                assertEquals(ra.statusCode()==200?chen:third,id("SELECT e.legacy_worker_id FROM delivery_area a JOIN employee e ON e.id=a.fixed_employee_id WHERE a.id="+west));
             }
 
             jdbc.sql("INSERT INTO delivery_area(network_id,code,name) VALUES (:n,'OWNER-UNSET','未配置片区')")
@@ -241,7 +242,7 @@ class AreaFixedOwnerHttpTests {
                 assertEquals(List.of(200,409), java.util.stream.Stream.of(ra.statusCode(), rb.statusCode()).sorted().toList());
                 long winner = ra.statusCode() == 200 ? liu : chen;
                 assertEquals("FIXED_OWNER_VERSION_CONFLICT", expect(409,ra.statusCode() == 409 ? ra : rb).path("code").asText());
-                assertEquals(winner,id("SELECT worker_id FROM area_duty WHERE area_id="+unset));
+                assertEquals(winner,id("SELECT e.legacy_worker_id FROM delivery_area a JOIN employee e ON e.id=a.fixed_employee_id WHERE a.id="+unset));
             }
         }
     }
@@ -257,13 +258,13 @@ class AreaFixedOwnerHttpTests {
     }
     private static String path(long area) { return "/staff/areas/"+area+"/fixed-owner"; }
     private long id(String sql) { return jdbc.sql(sql).query(Long.class).single(); }
-    private long worker(String no) { return jdbc.sql("SELECT id FROM worker_profile WHERE unit_id=:n AND worker_no=:no")
+    private long worker(String no) { return jdbc.sql("SELECT legacy_worker_id FROM employee WHERE unit_id=:n AND employee_no=:no")
             .param("n",network).param("no",no).query(Long.class).single(); }
-    private long assigned(String waybill) { return jdbc.sql("SELECT COALESCE(assigned_worker_id,0) FROM parcel WHERE waybill_no=:wb")
+    private long assigned(String waybill) { return jdbc.sql("SELECT COALESCE(e.legacy_worker_id,0) FROM parcel p LEFT JOIN employee e ON e.id=p.assigned_employee_id WHERE p.waybill_no=:wb")
             .param("wb",waybill).query(Long.class).single(); }
     private String snapshot(String waybill) { return jdbc.sql("""
-            SELECT CONCAT_WS('|',assigned_worker_id,assigned_event_id,COALESCE(pickup_event_id,-1),
-                       holder_kind,COALESCE(holder_worker_id,-1),stage,version,updated_at)
+            SELECT CONCAT_WS('|',assigned_employee_id,assigned_event_id,COALESCE(pickup_event_id,-1),
+                       holder_kind,COALESCE(holder_employee_id,-1),stage,version,updated_at)
             FROM parcel WHERE waybill_no=:wb
             """).param("wb",waybill).query(String.class).single(); }
     private String listOwner(AuthHttpClient dispatcher, long area) throws Exception {
@@ -271,15 +272,9 @@ class AreaFixedOwnerHttpTests {
                 .filter(a->a.path("id").asLong()==area).findFirst().orElseThrow().at("/regularWorker/id").asText();
     }
     private long addProfile(String name, boolean active) {
-        jdbc.sql("INSERT INTO worker_profile(unit_id,worker_no,kind,display_name,active) VALUES (:n,:name,'NETWORK_COURIER',:name,:active)")
-                .param("n",network).param("name",name).param("active",active).update();
-        return worker(name);
+        return EmployeeFixtures.profile(jdbc, network, name, "NETWORK_COURIER", name, active);
     }
     private void addCourier(long worker, String login, String status) {
-        jdbc.sql("""
-                INSERT INTO employee_account(unit_id,worker_id,login_name,password_hash,role_code,status,must_change_password)
-                SELECT :n,:w,:login,password_hash,'NETWORK_COURIER',:status,FALSE
-                FROM employee_account WHERE login_name='operator-xu'
-                """).param("n",network).param("w",worker).param("login",login).param("status",status).update();
+        EmployeeFixtures.bindByAlias(jdbc, network, worker, login, status);
     }
 }

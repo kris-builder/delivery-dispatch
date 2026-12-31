@@ -88,13 +88,22 @@ try {
   // for this acceptance scenario.
   sql(`
     SET @network = (SELECT id FROM org_unit WHERE code='JIANGAN-DEMO');
-    INSERT INTO employee_account (unit_id,login_name,password_hash,role_code,worker_id,must_change_password)
-    SELECT ${stationId},'ps04-sorter',password_hash,'PICKUP_STATION_SORTER',NULL,FALSE
-      FROM employee_account WHERE login_name='dispatcher-zhou';
+    INSERT INTO employee (network_id,unit_id,login_name,password_hash,role_code,login_status,must_change_password,session_version)
+    SELECT @network,${stationId},'ps04-sorter',password_hash,'PICKUP_STATION_SORTER','ACTIVE',FALSE,0
+      FROM employee WHERE login_name='dispatcher-zhou';
     INSERT INTO parcel (network_id,waybill_no,recipient_phone,stage,holder_kind,holder_unit_id,created_at,updated_at)
     VALUES ${ways.map(way => `(@network,'${way}','${phone}','IN_STATION','NETWORK',@network,NOW(6),NOW(6))`).join(',')};
-    INSERT INTO delivery_agreement (parcel_id,method,pickup_point_id,confirmation_source,confirmed_at)
-    SELECT id,'PICKUP',${site.pickupPointId},'DEMO',NOW(6) FROM parcel;
+    INSERT INTO parcel_event(parcel_id,event_type,actor_employee_id,actor_unit_id,occurred_at,details,
+      task_method,task_station_id,task_source,task_confirmed_employee_id,task_confirmed_at,task_revision,task_network_id)
+    SELECT p.id,'TASK_SNAPSHOT_SYNTHETIC',a.id,p.network_id,NOW(6),JSON_OBJECT(),
+      'PICKUP',${site.id},'SYNTHETIC',a.id,NOW(6),0,p.network_id
+    FROM parcel p JOIN employee a ON a.network_id=p.network_id AND a.login_name='dispatcher-zhou'
+    WHERE p.network_id=@network AND p.waybill_no IN (${ways.map(way => `'${way}'`).join(',')});
+    UPDATE parcel p JOIN parcel_event e ON e.parcel_id=p.id AND e.event_type='TASK_SNAPSHOT_SYNTHETIC'
+    SET p.active_task_event_id=e.id,p.task_revision=e.task_revision,p.task_method=e.task_method,
+      p.task_station_id=e.task_station_id,p.task_source=e.task_source,
+      p.task_confirmed_employee_id=e.task_confirmed_employee_id,p.task_confirmed_at=e.task_confirmed_at
+    WHERE p.network_id=@network AND p.active_task_event_id IS NULL AND p.waybill_no IN (${ways.map(way => `'${way}'`).join(',')});
   `)
 
   await select(dispatcher, '目标驿站').selectOption(stationId)
@@ -157,7 +166,7 @@ try {
     return response.status
   }, { batch: batch.id, missing })
   assert.equal(forbidden, 403)
-  assert.equal(sql('SELECT COUNT(*) FROM transfer_check;'), '0')
+  assert.equal(sql("SELECT COUNT(*) FROM issue_case WHERE category='TRANSFER';"), '0')
   const received = await operation(leader, '/receipts', () => button(leader, '提交驿站验收').click())
   assert.equal(received.items.filter(item => item.status === 'RECEIVED').length, 18)
   assert.deepEqual(received.differences.map(row => row.type).sort(), ['DAMAGED', 'MISSING'])
@@ -182,8 +191,8 @@ try {
     SELECT p.holder_kind,ch.to_kind FROM transfer_item i JOIN parcel p ON p.id=i.parcel_id
       JOIN custody_handover ch ON ch.event_id=i.returned_event_id WHERE p.waybill_no='${damaged}';
     SELECT x.status,p.holder_kind,i.returned_event_id IS NULL,x.last_handover_event_id=i.sent_event_id
-    FROM transfer_check c JOIN parcel_exception x ON x.id=c.exception_id JOIN transfer_item i ON i.id=c.item_id
-      JOIN parcel p ON p.id=i.parcel_id WHERE p.waybill_no='${missing}' AND c.difference_type='MISSING';
+    FROM issue_case x JOIN transfer_item i ON i.id=x.transfer_item_id
+      JOIN parcel p ON p.id=i.parcel_id WHERE p.waybill_no='${missing}' AND x.category='TRANSFER' AND x.kind='MISSING';
     SELECT COUNT(*) FROM parcel_event e JOIN parcel p ON p.id=e.parcel_id
     WHERE p.waybill_no='${missing}' AND e.event_type LIKE 'TRANSFER_RETURN_%';
   `), 'CLOSED\t20\t20\t18\t1\nNETWORK\tNETWORK\nOPEN\tNETWORK\t1\t1\n0')
@@ -207,13 +216,16 @@ try {
   await field(leader, '本站实物运单').fill(pickup)
   await field(leader, '取件码').fill(codeText)
   await operation(leader, '/pickup-confirmations', () => button(leader, '核销自取').click(), 404)
-  assert.equal(sql(`SELECT COUNT(*) FROM custody_handover ch JOIN delivery_result r ON r.event_id=ch.event_id
-    JOIN parcel p ON p.id=r.parcel_id WHERE p.waybill_no='${pickup}' AND r.kind='STATION_PICKED_UP';`), '1')
+  assert.equal(sql(`SELECT COUNT(*) FROM custody_handover ch JOIN delivery_action r ON r.event_id=ch.event_id
+    JOIN parcel p ON p.id=r.parcel_id WHERE p.waybill_no='${pickup}' AND r.row_kind='RESULT' AND r.action_kind='STATION_PICKED_UP';`), '1')
+  assert.equal(sql(`SELECT COUNT(*) FROM transfer_item i JOIN parcel p ON p.id=i.parcel_id
+    WHERE p.waybill_no='${pickup}' AND i.authorization_status='RELEASED'
+      AND i.ready_action_id IS NOT NULL AND i.pickup_action_id IS NOT NULL AND i.active_code IS NULL;`), '1')
   assert.equal(sql(`
-    SELECT p.holder_kind,ch.to_kind,COUNT(*) FROM parcel p JOIN delivery_result r ON r.parcel_id=p.id
-    JOIN custody_handover ch ON ch.event_id=r.event_id AND ch.from_point_id=${site.pickupPointId}
-    WHERE p.waybill_no='${pickup}' AND r.kind='STATION_PICKED_UP' GROUP BY p.holder_kind,ch.to_kind;
-    SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON a.parcel_id=p.id WHERE p.waybill_no='${pickup}';
+    SELECT p.holder_kind,ch.to_kind,COUNT(*) FROM parcel p JOIN delivery_action r ON r.parcel_id=p.id
+    JOIN custody_handover ch ON ch.event_id=r.event_id AND ch.from_station_id=${site.id}
+    WHERE p.waybill_no='${pickup}' AND r.row_kind='RESULT' AND r.action_kind='STATION_PICKED_UP' GROUP BY p.holder_kind,ch.to_kind;
+    SELECT COUNT(*) FROM transfer_item i JOIN parcel p ON i.active_parcel_id=p.id WHERE p.waybill_no='${pickup}';
   `), 'RECIPIENT\tRECIPIENT\t1\n0')
   console.log('分拣员扫码确认可取取得六位取件码；站长核销后库存减一、保管转收件人并释放授权，重复核销拒绝且仅一条交接')
 
@@ -235,11 +247,11 @@ try {
   await field(leader, '本站实物运单').fill(home)
   await operation(leader, '/shelvings', () => button(leader, '确认可取').click())
   const snapshot = `
-    SELECT a.id,a.method,a.pickup_point_id,p.version,p.stage,p.holder_kind,
-      COALESCE(CAST(p.holder_unit_id AS CHAR),'NULL'),COALESCE(CAST(p.holder_worker_id AS CHAR),'NULL'),p.holder_point_id,
-      pa.kind,pa.status,pa.version,pa.unit_id,pa.authorized_worker_id,pa.target_unit_id,pa.transfer_item_id
-    FROM parcel p JOIN delivery_agreement a ON a.active_parcel_id=p.id
-      JOIN parcel_authorization pa ON pa.parcel_id=p.id WHERE p.waybill_no='${home}';
+    SELECT p.active_task_event_id,p.task_method,p.task_station_id,p.version,p.stage,p.holder_kind,
+      COALESCE(CAST(p.holder_unit_id AS CHAR),'NULL'),COALESCE(CAST(p.holder_employee_id AS CHAR),'NULL'),p.holder_station_id,
+      'STATION_TRANSFER',i.authorization_status,i.authorization_version,i.network_id,NULL,i.target_station_id,i.id
+    FROM parcel p
+      JOIN transfer_item i ON i.active_parcel_id=p.id WHERE p.waybill_no='${home}';
   `
   const before = sql(snapshot)
   assert.match(before, /\tPICKUP\t/)
@@ -253,7 +265,7 @@ try {
   })
   assert.ok([403, 404].includes(removed.status()), '已退役的接口应拒绝写入')
   assert.equal(sql(snapshot), before)
-  assert.equal(sql(`SELECT COUNT(*) FROM parcel_exception x JOIN parcel p ON p.id=x.parcel_id
+  assert.equal(sql(`SELECT COUNT(*) FROM issue_case x JOIN parcel p ON p.id=x.reported_parcel_id
     WHERE p.waybill_no='${home}' AND x.kind='HOME_DELIVERY_REQUESTED';`), '0')
   console.log('旧改上门入口不可达，未改变约定、保管、授权或创建异常待办')
 

@@ -110,9 +110,13 @@ class InboundBatches {
                     CASE WHEN r.id IS NULL THEN 'EXPECTED'
                          WHEN p.stage='IN_STATION' AND p.address_area_id IS NULL THEN 'PENDING_AREA'
                          WHEN eligible.parcel_id IS NOT NULL THEN 'READY'
+                         WHEN p.stage='IN_STATION' AND assigned_area.fulfillment_mode='DIRECT'
+                              AND p.active_task_event_id IS NULL THEN 'PENDING_DELIVERY_TASK'
                          ELSE p.stage END AS progress
                 FROM inbound_expected e JOIN parcel p ON p.id = e.parcel_id
                 LEFT JOIN inbound_receipt r ON r.active_parcel_id=p.id AND r.batch_id=e.batch_id
+                LEFT JOIN delivery_area assigned_area ON assigned_area.id=p.address_area_id
+                    AND assigned_area.network_id=p.network_id AND assigned_area.active
                 LEFT JOIN (SELECT p.id AS parcel_id
                 """ + CourierPickups.ELIGIBLE_PICKUP_BASE + """
                 ) eligible ON eligible.parcel_id=p.id
@@ -124,22 +128,19 @@ class InboundBatches {
                 SELECT COUNT(*) AS received_count, COUNT(p.address_area_id) AS assigned_count,
                        COUNT(CASE WHEN p.stage = 'IN_STATION' AND p.address_area_id IS NULL
                                   AND p.pending_area_reason IS NOT NULL THEN 1 END) AS pending_count,
-                       COUNT(sc.receipt_id) AS sort_credit_count
+                       COUNT(CASE WHEN r.credit_void_event_id IS NULL THEN r.credited_employee_id END) AS sort_credit_count
                 FROM inbound_receipt r JOIN parcel p ON p.id = r.parcel_id
-                LEFT JOIN sort_credit sc ON sc.receipt_id = r.id AND sc.void_event_id IS NULL
                 WHERE r.batch_id = :batch AND r.voided_at IS NULL
                 """).param("batch", batchId)
                 .query((row, index) -> new ReceiptCounts(row.getLong("received_count"), row.getLong("assigned_count"),
                         row.getLong("pending_count"), row.getLong("sort_credit_count")))
                 .single();
-        var quarantines = jdbc.sql("""
-                SELECT * FROM inbound_quarantine WHERE batch_id = :batch ORDER BY id DESC
-                """).param("batch", batchId).query(InboundQuarantines.MAPPER).list();
-        var reviews = jdbc.sql("""
-                SELECT r.*, q.temporary_no FROM inbound_quarantine_review r
-                JOIN inbound_quarantine q ON q.id = r.quarantine_id
-                WHERE q.batch_id = :batch ORDER BY q.id DESC
-                """).param("batch", batchId).query(InboundQuarantineReviews.MAPPER).list();
+        var quarantines = jdbc.sql(InboundQuarantines.REPORT_ROWS + """
+                AND c.network_id=:unit AND c.inbound_batch_id=:batch ORDER BY c.quarantine_id DESC
+                """).param("unit",employee.unitId()).param("batch",batchId).query(InboundQuarantines.MAPPER).list();
+        var reviews = jdbc.sql(InboundQuarantineReviews.REVIEW_ROWS + """
+                AND c.network_id=:unit AND c.inbound_batch_id=:batch ORDER BY c.quarantine_id DESC
+                """).param("unit",employee.unitId()).param("batch",batchId).query(InboundQuarantineReviews.MAPPER).list();
         return new BatchDetail(Long.toString(batchId), source, lines.size(), counts.received(), counts.assigned(),
                 counts.pending(), counts.sortCredits(), lines, quarantines, reviews);
     }
@@ -211,8 +212,8 @@ class InboundBatches {
             }
         }
         jdbc.sql("""
-                INSERT INTO inbound_expected (batch_id, parcel_id, recipient_phone, recipient_name, street, community, address, imported_at)
-                SELECT :batch, id, :phone, :name, :street, :community, :address, :now FROM parcel
+                INSERT INTO inbound_expected (network_id, batch_id, parcel_id, recipient_phone, recipient_name, street, community, address, imported_at)
+                SELECT network_id, :batch, id, :phone, :name, :street, :community, :address, :now FROM parcel
                 WHERE network_id = :unit AND waybill_no = :waybill
                 """).param("batch", batch).param("unit", unit).param("waybill", parcel.waybillNo())
                 .param("phone", parcel.recipientPhone()).param("name", parcel.recipientName()).param("street", parcel.street()).param("community", parcel.community())

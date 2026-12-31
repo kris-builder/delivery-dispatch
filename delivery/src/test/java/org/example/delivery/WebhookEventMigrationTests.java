@@ -36,7 +36,7 @@ class WebhookEventMigrationTests {
                 VALUES (104,102,'INBOUND_RECEIVED',101,100,103,CURRENT_TIMESTAMP(6),JSON_OBJECT())
                 """).update();
 
-        Flyway.configure().dataSource(db).load().migrate();
+        Flyway.configure().dataSource(db).target("48").load().migrate();
         assertEquals(1, jdbc.sql("SELECT COUNT(*) FROM flyway_schema_history WHERE version='21' AND success=1")
                 .query(Integer.class).single());
         assertEquals(101L, jdbc.sql("SELECT actor_employee_id FROM parcel_event WHERE id=104")

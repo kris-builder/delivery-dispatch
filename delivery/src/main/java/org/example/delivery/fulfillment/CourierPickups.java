@@ -23,7 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Facade & pickup write coordinator for network courier operations; read queries live in {@link CourierPickupQueries}
  * and load-return flows live in {@link CourierLoadReturns}.
- * 精简后：候领按 parcel.assigned_worker_id（片区自动分配/人工改派），本人扫码领件，
+ * 精简后：候领按 parcel.assigned_employee_id（片区自动分配/人工改派），本人扫码领件，
  * 本次领取用 pickup_event_id（复用事件 ID）标识，不再有草案授权、班次与趟次。
  */
 @Service
@@ -35,26 +35,26 @@ public class CourierPickups {
     static final String ELIGIBLE_PICKUP_BASE = """
             FROM parcel p
             JOIN delivery_area area ON area.id = p.address_area_id AND area.network_id = :unit AND area.active = TRUE
-            JOIN delivery_agreement ag ON ag.active_parcel_id = p.id AND ag.method = 'HOME'
-            JOIN worker_profile w ON w.id = p.assigned_worker_id AND w.unit_id = :unit AND w.active = TRUE
-                                  AND w.kind = 'NETWORK_COURIER'
-            JOIN employee_account a ON a.worker_id = w.id AND a.unit_id = w.unit_id
-                                   AND a.status = 'ACTIVE' AND a.role_code = 'NETWORK_COURIER'
+            JOIN employee w ON w.id = p.assigned_employee_id AND w.unit_id = :unit AND w.network_id=:unit
+                                  AND w.employment_active=TRUE AND w.legacy_worker_kind='NETWORK_COURIER'
+                                  AND w.role_code='NETWORK_COURIER' AND w.login_status='ACTIVE' AND w.legacy_worker_id IS NOT NULL
             JOIN inbound_receipt r ON r.active_parcel_id = p.id
             WHERE p.network_id = :unit
-              AND NOT EXISTS (SELECT 1 FROM courier_leave l WHERE l.worker_id = w.id AND l.status = 'ACTIVE'
+              AND p.active_task_event_id IS NOT NULL AND p.task_method='HOME'
+              AND NOT EXISTS (SELECT 1 FROM courier_leave l WHERE l.employee_id = w.id AND l.status = 'ACTIVE'
                               AND :businessDay BETWEEN l.start_date AND l.end_date)
               AND p.stage = 'IN_STATION'
               AND p.holder_kind = 'NETWORK'
               AND p.holder_unit_id = :unit
-              AND p.holder_worker_id IS NULL
+              AND p.holder_employee_id IS NULL
               AND p.pending_area_reason IS NULL
-              AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = p.id)
-              AND NOT EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id = p.id
+              AND NOT EXISTS (SELECT 1 FROM issue_case q WHERE q.active_quarantine_parcel_id = p.id)
+              AND NOT EXISTS (SELECT 1 FROM issue_case x WHERE x.category<>'INBOUND' AND x.reported_parcel_id = p.id
                               AND x.kind IN ('DELIVERY_PROBLEM','INTERCEPT_REFUND','REROUTE_REQUEST') AND x.status = 'OPEN')
-            """;
+            AND NOT EXISTS (SELECT 1 FROM transfer_item i WHERE i.active_parcel_id=p.id)
+            """+" AND NOT "+TransferAuthority.unresolvedLegacyCondition("p.id");
 
-    static final String ELIGIBLE_PICKUPS = ELIGIBLE_PICKUP_BASE + " AND p.assigned_worker_id = :worker\n";
+    static final String ELIGIBLE_PICKUPS = ELIGIBLE_PICKUP_BASE + " AND p.assigned_employee_id = :worker\n";
 
     private final OutboxEventService outbox;
     private final JdbcClient jdbc;
@@ -120,8 +120,8 @@ public class CourierPickups {
         return CourierPickupQueries.requireNetworkCourierRole(employee);
     }
 
-    void requireLockedActiveCourier(long workerId, long unitId) {
-        queries.requireLockedActiveCourier(workerId, unitId);
+    void requireLockedActiveCourier(long workerId, long unitId, Long workerAlias) {
+        queries.requireLockedActiveCourier(workerId, unitId, workerAlias);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -158,7 +158,10 @@ public class CourierPickups {
         }
 
         // 本人领件：只有现任负责人可领；待分配/他人件由调度先指派或改派。
-        if (!Objects.equals(parcel.assignedWorkerId(), workerId)) {
+        if (!Objects.equals(parcel.assignedWorkerId(), workerId)
+            || TransferAuthority.unresolvedLegacy(jdbc,parcel.id())
+            || jdbc.sql("SELECT EXISTS(SELECT 1 FROM transfer_item WHERE active_parcel_id=:parcel)")
+                  .param("parcel",parcel.id()).query(Boolean.class).single()) {
             throw notAuthorized();
         }
 
@@ -172,13 +175,13 @@ public class CourierPickups {
         }
 
         var staging = jdbc.sql("""
-                SELECT area.id AS area_id, area.name AS area_name, ag.method AS delivery_method, ag.home_address
+                SELECT area.id AS area_id, area.name AS area_name, p.task_method AS delivery_method, p.task_home_address AS home_address
                 FROM inbound_receipt r
                 JOIN delivery_area area ON area.id = :areaId AND area.network_id = :unit AND area.active = TRUE
-                JOIN delivery_agreement ag ON ag.active_parcel_id = r.parcel_id AND ag.method = 'HOME'
+                JOIN parcel p ON p.id=r.parcel_id AND p.task_method='HOME' AND p.active_task_event_id IS NOT NULL
                 WHERE r.active_parcel_id = :parcel
-                  AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id = r.parcel_id)
-                FOR SHARE OF r, area, ag
+                  AND NOT EXISTS (SELECT 1 FROM issue_case q WHERE q.active_quarantine_parcel_id = r.parcel_id)
+                FOR SHARE OF r, area
                 """).param("areaId", parcel.addressAreaId()).param("unit", unitId).param("parcel", parcel.id())
                 .query((row, index) -> new StagingInfo(
                         new Area(row.getString("area_id"), row.getString("area_name")),
@@ -190,7 +193,7 @@ public class CourierPickups {
             throw notAuthorized();
         }
         boolean openProblem = jdbc.sql("""
-                SELECT EXISTS (SELECT 1 FROM parcel_exception WHERE parcel_id = :parcel
+                SELECT EXISTS (SELECT 1 FROM issue_case WHERE category<>'INBOUND' AND reported_parcel_id = :parcel
                                AND kind = 'DELIVERY_PROBLEM' AND status = 'OPEN')
                 """).param("parcel", parcel.id()).query(Boolean.class).single();
         if (openProblem) {
@@ -198,9 +201,9 @@ public class CourierPickups {
                     "该件有未解决配送问题，需网点处理放行后才能领取。");
         }
 
-        queries.requireLockedActiveCourier(workerId, unitId);
+        queries.requireLockedActiveCourier(workerId, unitId, employee.workerId());
         LocalDateTime now = BeijingTime.now();
-        if (!attendance.isOnDuty(workerId, now.toLocalDate())) {
+        if (!attendance.isEmployeeOnDuty(workerId, now.toLocalDate())) {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "COURIER_NOT_ON_DUTY",
                     "今日已请假或账号停用，无法领件；请先在出勤面板恢复在岗。");
         }
@@ -209,17 +212,17 @@ public class CourierPickups {
         jdbc.sql("""
                 UPDATE parcel
                 SET stage = :stage, holder_kind = 'WORKER', holder_unit_id = NULL,
-                    holder_worker_id = :worker, version = version + 1, updated_at = :now
+                    holder_employee_id = :worker, version = version + 1, updated_at = :now
                 WHERE id = :parcel
                 """).param("stage", nextStage).param("worker", workerId).param("now", now).param("parcel", parcel.id()).update();
 
         var details = json.createObjectNode()
-                .put("workerId", Long.toString(workerId))
-                .put("assignedWorkerId", Long.toString(workerId));
+                .put("workerId", Long.toString(employee.workerId()))
+                .put("assignedWorkerId", Long.toString(employee.workerId()));
         long eventId = events.writeEvent(employee, parcel.id(), operation.id(), now, "COURIER_PICKED_UP", details);
 
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_worker_id)
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_employee_id)
                 VALUES (:event, 'NETWORK', :unit, 'WORKER', :worker)
                 """).param("event", eventId).param("unit", unitId).param("worker", workerId).update();
 
@@ -233,7 +236,7 @@ public class CourierPickups {
         var result = new PickupResult(
                 "PICKED_UP",
                 Long.toString(unitId),
-                Long.toString(workerId),
+                Long.toString(employee.workerId()),
                 Long.toString(parcel.id()),
                 parcel.waybillNo(),
                 staging.area(),
@@ -250,14 +253,14 @@ public class CourierPickups {
 
     private Operation recordDuplicatePickup(EmployeePrincipal employee, long workerId, LockedParcel parcel,
                                             long operationId) {
-        queries.requireLockedActiveCourier(workerId, employee.unitId());
+        queries.requireLockedActiveCourier(workerId, employee.unitId(), employee.workerId());
         if (parcel.pickupEventId() == null) {
             throw stateConflict();
         }
         var existing = jdbc.sql("""
-                SELECT e.occurred_at, e.actor_employee_id, ag.method AS delivery_method, ag.home_address
+                SELECT e.occurred_at, e.actor_employee_id, p.task_method AS delivery_method, p.task_home_address AS home_address
                 FROM parcel_event e
-                LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = :parcel
+                JOIN parcel p ON p.id=e.parcel_id AND p.id=:parcel
                 WHERE e.id = :event
                 """).param("parcel", parcel.id()).param("event", parcel.pickupEventId())
                 .query((row, index) -> new ExistingPickup(
@@ -273,7 +276,7 @@ public class CourierPickups {
         var result = new PickupResult(
                 "ALREADY_PICKED_UP",
                 Long.toString(employee.unitId()),
-                Long.toString(workerId),
+                Long.toString(employee.workerId()),
                 Long.toString(parcel.id()),
                 parcel.waybillNo(),
                 area,

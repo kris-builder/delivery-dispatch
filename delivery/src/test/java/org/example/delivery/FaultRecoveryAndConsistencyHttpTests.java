@@ -111,7 +111,7 @@ class FaultRecoveryAndConsistencyHttpTests {
             assertEquals("SENT", jdbc.sql("SELECT status FROM outbox_event WHERE id=:id")
                     .param("id", Long.parseLong(outboxId)).query(String.class).single());
 
-            // Step 5: Redeliver the exact same message 3 times -> still strictly 1 settlement fee and 1 notification.
+            // Step 5: Redeliver the exact same message 3 times -> still strictly 1 settlement fee and 1 completed consumption.
             for (int i = 0; i < 3; i++) {
                 var redelivered = expect(200, dispatcher.post("/staff/mq/outbox/" + outboxId + "/redeliver",
                         Map.of(), dispatcher.csrf()));
@@ -119,8 +119,11 @@ class FaultRecoveryAndConsistencyHttpTests {
                 assertEquals(1L, redelivered.path("deliveryFeeCount").asLong());
             }
             assertEquals(1L, feeCount(network, parcelId));
-            assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM notify_record WHERE network_id=:n AND parcel_id=:p")
-                    .param("n", network).param("p", parcelId).query(Long.class).single());
+            assertEquals(1L, jdbc.sql("""
+                    SELECT COUNT(*) FROM mq_consume_dedup WHERE biz_key=:key AND consume_status='DONE'
+                    """).param("key", "outbox:" + outboxId).query(Long.class).single());
+            int retiredRoute = dispatcher.get("/staff/notifications?parcelId=" + parcelId).statusCode();
+            assertTrue(retiredRoute == 404 || retiredRoute == 403);
 
             // Step 6: Consistency audit now reports healthy = true.
             var cleanAudit = expect(200, dispatcher.get("/staff/consistency/audit?waybillNo=" + waybill));
@@ -188,7 +191,7 @@ class FaultRecoveryAndConsistencyHttpTests {
         String badWaybill = "AUD-" + shortId();
         LocalDateTime now = BeijingTime.now();
 
-        // Construct a parcel with broken invariants: DELIVERED stage but NETWORK holder, no delivery_result,
+        // Construct a parcel with broken invariants: DELIVERED stage but NETWORK holder, no delivery_action RESULT,
         // dangling ACTIVE HOME_PICKUP authorization, and unclosed trip_parcel.
         long parcelId = insert(jdbc.sql("""
                 INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage,
@@ -212,8 +215,18 @@ class FaultRecoveryAndConsistencyHttpTests {
         long pickedEvent = event(parcelId, "COURIER_PICKED_UP", "dispatcher-zhou");
         jdbc.sql("UPDATE parcel SET pickup_event_id=:e WHERE id=:p")
                 .param("e", pickedEvent).param("p", parcelId).update();
+        String wrongPickupWaybill="AUD-PICKUP-"+shortId();
+        long worker=createCourier(network,"audit-courier-"+shortId()).workerId();
+        long wrongPickupParcel=insert(jdbc.sql("""
+                INSERT INTO parcel(network_id,waybill_no,stage,holder_kind,holder_employee_id,pickup_event_id,created_at,updated_at)
+                VALUES(:n,:w,'OUT_FOR_DELIVERY','WORKER',:worker,:event,:now,:now)
+                """).param("n",network).param("w",wrongPickupWaybill).param("worker",worker)
+                .param("event",pickedEvent).param("now",now));
 
         try (var dispatcher = login(port, "dispatcher-zhou")) {
+            var wrongPickup=expect(200,dispatcher.get("/staff/consistency/audit?waybillNo="+wrongPickupWaybill));
+            assertEquals(List.of("TRIP_CUSTODY_MISMATCH"),wrongPickup.path("anomalies")
+                    .findValues("code").stream().map(tools.jackson.databind.JsonNode::asText).toList(),wrongPickup.toString());
             var report = expect(200, dispatcher.get("/staff/consistency/audit?waybillNo=" + badWaybill));
             assertFalse(report.path("healthy").asBoolean());
             assertEquals(1L, report.path("checkedParcels").asLong());
@@ -236,9 +249,46 @@ class FaultRecoveryAndConsistencyHttpTests {
                     .map(tools.jackson.databind.JsonNode::asText).toList();
             assertTrue(nullUnitCodes.contains("STAGE_HOLDER_MISMATCH"), "Codes: " + nullUnitCodes);
         } finally {
+            jdbc.sql("DELETE FROM parcel WHERE id=:p").param("p",wrongPickupParcel).update();
             jdbc.sql("DELETE FROM parcel_event WHERE parcel_id=:p").param("p", parcelId).update();
             jdbc.sql("DELETE FROM parcel WHERE id IN (:p1, :p2, :p3)")
                     .param("p1", parcelId).param("p2", nullDeliveredId).param("p3", nullUnitInStationId).update();
+        }
+    }
+
+    @Test
+    void auditReportsMissingTransferItemOnlyForCurrentTransferCustodyAndWithinNetwork() throws Exception {
+        activateOnce("dispatcher-zhou");
+        activateOnce("dispatcher-other");
+        long network=jdbc.sql("SELECT id FROM org_unit WHERE code='JIANGAN-DEMO'").query(Long.class).single();
+        long station=jdbc.sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A' AND parent_id=:n")
+                .param("n",network).query(Long.class).single();
+        String transit="AUD-TRANSIT-"+shortId(), atStation="AUD-STATION-"+shortId(), ordinary="AUD-ORD-"+shortId();
+        jdbc.sql("""
+                INSERT INTO parcel(network_id,waybill_no,stage,holder_kind,holder_unit_id,holder_station_id,created_at,updated_at)
+                VALUES(:n,:transit,'IN_TRANSFER','NETWORK',:n,NULL,NOW(6),NOW(6)),
+                      (:n,:stationWaybill,'AT_PICKUP_STATION','PICKUP_STATION',NULL,:station,NOW(6),NOW(6)),
+                      (:n,:ordinary,'IN_STATION','NETWORK',:n,NULL,NOW(6),NOW(6))
+                """).param("n",network).param("transit",transit).param("stationWaybill",atStation)
+                .param("station",station).param("ordinary",ordinary).update();
+        try(var dispatcher=login(port,"dispatcher-zhou");var foreign=login(port,"dispatcher-other")) {
+            for(String waybill:List.of(transit,atStation)) {
+                var audit=expect(200,dispatcher.get("/staff/consistency/audit?waybillNo="+waybill));
+                assertEquals(1,audit.path("checkedParcels").asInt());
+                assertFalse(audit.path("healthy").asBoolean());
+                assertEquals(List.of("AUTHORIZATION_CUSTODY_MISMATCH"),audit.path("anomalies")
+                        .findValues("code").stream().map(tools.jackson.databind.JsonNode::asText).toList(),audit.toString());
+                assertTrue(audit.path("anomalies").get(0).path("detail").asText().contains("authorization_status=MISSING"));
+                var other=expect(200,foreign.get("/staff/consistency/audit?waybillNo="+waybill));
+                assertEquals(0,other.path("checkedParcels").asInt());
+                assertTrue(other.path("anomalies").isEmpty());
+            }
+            var local=expect(200,dispatcher.get("/staff/consistency/audit?waybillNo="+ordinary));
+            assertEquals(1,local.path("checkedParcels").asInt());
+            assertTrue(local.path("healthy").asBoolean(),local.toString());
+        } finally {
+            jdbc.sql("DELETE FROM parcel WHERE network_id=:network AND waybill_no IN(:ways)")
+                    .param("network",network).param("ways",List.of(transit,atStation,ordinary)).update();
         }
     }
 
@@ -252,8 +302,8 @@ class FaultRecoveryAndConsistencyHttpTests {
                 """).param("code", "ISO-" + shortId()));
         String otherDispatcherLogin = "iso-disp-" + shortId();
         jdbc.sql("""
-                INSERT INTO employee_account (unit_id, login_name, password_hash, role_code, status, must_change_password)
-                VALUES (:u, :login, :hash, 'NETWORK_DISPATCHER', 'ACTIVE', FALSE)
+                INSERT INTO employee (network_id, unit_id, login_name, password_hash, role_code, login_status, must_change_password, session_version)
+                VALUES (:u, :u, :login, :hash, 'NETWORK_DISPATCHER', 'ACTIVE', FALSE, 0)
                 """).param("u", otherNetwork).param("login", otherDispatcherLogin)
                 .param("hash", passwords.encode("Fault-Pass-001")).update();
 
@@ -297,17 +347,8 @@ class FaultRecoveryAndConsistencyHttpTests {
     private record CourierFixture(String loginName, long workerId) {}
 
     private CourierFixture createCourier(long network, String loginName) {
-        LocalDateTime now = BeijingTime.now();
-        long worker = insert(jdbc.sql("""
-                INSERT INTO worker_profile (unit_id, worker_no, kind, display_name)
-                VALUES (:u, :no, 'NETWORK_COURIER', :name)
-                """).param("u", network).param("no", "W-" + shortId()).param("name", "演练配送员-" + loginName));
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, status,
-                    must_change_password)
-                VALUES (:u, :w, :login, :hash, 'NETWORK_COURIER', 'ACTIVE', FALSE)
-                """).param("u", network).param("w", worker).param("login", loginName)
-                .param("hash", passwords.encode("Fault-Pass-001")).update();
+        long worker = EmployeeFixtures.createCourier(jdbc, network, "W-" + shortId(), loginName,
+                passwords.encode("Fault-Pass-001"));
         return new CourierFixture(loginName, worker);
     }
 
@@ -321,18 +362,15 @@ class FaultRecoveryAndConsistencyHttpTests {
     private long outForDelivery(long network, long worker, String waybill) {
         LocalDateTime now = BeijingTime.now();
         long parcel = insert(jdbc.sql("""
-                INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_worker_id, created_at, updated_at)
+                INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_employee_id, created_at, updated_at)
                 VALUES (:n, :w, '+8610000000101', 'OUT_FOR_DELIVERY', 'WORKER', :worker, :now, :now)
                 """).param("n", network).param("w", waybill).param("worker", worker).param("now", now));
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at)
-                VALUES (:p, 'HOME', '故障演练上门地址', 'SYNTHETIC', :now)
-                """).param("p", parcel).param("now", now).update();
+        TaskFixtures.synthetic(jdbc, parcel, "HOME", null, null, "故障演练上门地址", now);
         long pickedEvent = event(parcel, "COURIER_PICKED_UP", "dispatcher-zhou");
-        jdbc.sql("UPDATE parcel SET assigned_worker_id=:w, pickup_event_id=:e WHERE id=:p")
+        jdbc.sql("UPDATE parcel SET assigned_employee_id=:w, pickup_event_id=:e WHERE id=:p")
                 .param("w", worker).param("e", pickedEvent).param("p", parcel).update();
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_worker_id)
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_employee_id)
                 VALUES (:e, 'NETWORK', :n, 'WORKER', :w)
                 """).param("e", pickedEvent).param("n", network).param("w", worker).update();
         return parcel;
@@ -342,18 +380,18 @@ class FaultRecoveryAndConsistencyHttpTests {
         long operation = insert(jdbc.sql("""
                 INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash)
                 SELECT 'EMPLOYEE', id, 'FAULT-TEST', :key, UNHEX(SHA2(:key, 256))
-                FROM employee_account WHERE login_name=:login
+                FROM employee WHERE login_name=:login
                 """).param("key", parcel + "-" + type + "-" + UUID.randomUUID()).param("login", loginName));
         return insert(jdbc.sql("""
                 INSERT INTO parcel_event (parcel_id, event_type, actor_employee_id, actor_unit_id, operation_receipt_id, occurred_at, details)
                 SELECT :p, :t, id, unit_id, :op, :now, JSON_OBJECT()
-                FROM employee_account WHERE login_name=:login
+                FROM employee WHERE login_name=:login
                 """).param("p", parcel).param("t", type).param("op", operation)
                 .param("now", BeijingTime.now()).param("login", loginName));
     }
 
     private void activateOnce(String loginName) throws Exception {
-        boolean mustChange = jdbc.sql("SELECT must_change_password FROM employee_account WHERE login_name=:login")
+        boolean mustChange = jdbc.sql("SELECT must_change_password FROM employee WHERE login_name=:login")
                 .param("login", loginName).query(Boolean.class).single();
         if (mustChange) {
             activate(port, loginName);

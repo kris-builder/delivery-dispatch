@@ -24,7 +24,7 @@ class ParcelTrace {
             (e.actor_unit_id=:unit OR EXISTS (
                 SELECT 1 FROM org_unit station WHERE station.id=e.actor_unit_id
                     AND station.parent_id=:unit AND station.kind='PICKUP_STATION'
-            ))
+            )) AND e.occurred_at IS NOT NULL AND e.event_type<>'AUTHORIZATION_SNAPSHOT_MIGRATED'
             """;
 
     private final JdbcClient jdbc;
@@ -38,13 +38,13 @@ class ParcelTrace {
         InboundBatches.requireNetworkStaff(employee, false);
         var scope = Map.of("parcel", parcelId, "unit", employee.unitId());
         var holder = jdbc.sql("""
-                SELECT p.holder_kind AS kind, u.id AS unit_id, w.id AS worker_id,
-                       w.kind AS worker_kind, pt.id AS point_id
+                SELECT p.holder_kind AS kind, u.id AS unit_id, w.legacy_worker_id AS worker_id,
+                       w.legacy_worker_kind AS worker_kind, COALESCE(CAST(pt.legacy_point_id AS CHAR),CONCAT('station:',pt.id)) AS point_id
                 FROM parcel p
                 LEFT JOIN org_unit u ON p.holder_kind='NETWORK' AND u.id=p.holder_unit_id AND u.id=p.network_id
-                LEFT JOIN worker_profile w ON p.holder_kind='WORKER' AND w.id=p.holder_worker_id AND w.unit_id=p.network_id
-                LEFT JOIN pickup_point pt ON p.holder_kind='PICKUP_STATION'
-                    AND pt.id=p.holder_point_id AND pt.network_id=p.network_id
+                LEFT JOIN employee w ON p.holder_kind='WORKER' AND w.id=p.holder_employee_id AND w.unit_id=p.network_id
+                LEFT JOIN org_unit pt ON p.holder_kind='PICKUP_STATION'
+                    AND pt.id=p.holder_station_id AND pt.parent_id=p.network_id AND pt.kind='PICKUP_STATION'
                 WHERE p.id=:parcel AND p.network_id=:unit
                 """).params(scope).query((row, index) -> party(row, "")).optional()
                 .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND, "PARCEL_NOT_FOUND", "本网点查不到该运单。"));
@@ -55,28 +55,24 @@ class ParcelTrace {
 
     private Authorization authorization(Map<String, Long> scope) {
         return jdbc.sql("""
-                SELECT a.kind, a.status, w.id AS worker_id, w.kind AS worker_kind, station.id AS target_unit_id,
-                       CASE WHEN p.stage='AT_PICKUP_STATION' THEN pt.id END AS point_id,
-                       a.earliest_pickup_date
-                FROM parcel_authorization a
-                JOIN parcel p ON p.id=a.parcel_id AND p.network_id=a.unit_id
-                LEFT JOIN worker_profile w ON w.id=a.authorized_worker_id AND w.unit_id=p.network_id
-                LEFT JOIN org_unit station ON station.id=a.target_unit_id AND station.parent_id=p.network_id
+                SELECT 'STATION_TRANSFER' AS kind, i.authorization_status AS status,
+                       NULL AS worker_id,NULL AS worker_kind,station.id AS target_unit_id,
+                       CASE WHEN p.stage='AT_PICKUP_STATION' THEN COALESCE(CAST(pt.legacy_point_id AS CHAR),CONCAT('station:',pt.id)) END AS point_id,
+                       i.earliest_pickup_date
+                FROM transfer_item i JOIN parcel p ON p.id=i.active_parcel_id AND p.network_id=i.network_id
+                JOIN org_unit station ON station.id=i.target_station_id AND station.parent_id=p.network_id
                     AND station.kind='PICKUP_STATION'
-                LEFT JOIN pickup_point pt ON pt.id=p.holder_point_id AND pt.network_id=p.network_id
-                    AND pt.site_unit_id=station.id
-                WHERE a.parcel_id=:parcel AND a.unit_id=:unit
-                  AND a.kind='STATION_TRANSFER' AND station.id IS NOT NULL AND (
-                        (a.status='ACTIVE' AND (a.valid_until IS NULL OR a.valid_until > :now)
+                LEFT JOIN org_unit pt ON pt.id=p.holder_station_id AND pt.parent_id=p.network_id AND pt.kind='PICKUP_STATION'
+                    AND pt.id=station.id
+                WHERE i.parcel_id=:parcel AND i.network_id=:unit AND (
+                        (i.authorization_status='ACTIVE' AND (i.valid_until IS NULL OR i.valid_until > :now)
                             AND p.stage='IN_STATION' AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id)
-                        OR (a.status='USED' AND p.stage='IN_TRANSFER'
+                        OR (i.authorization_status='USED' AND p.stage='IN_TRANSFER'
                             AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id)
-                        OR (a.status='USED' AND p.stage='AT_PICKUP_STATION'
+                        OR (i.authorization_status='USED' AND p.stage='AT_PICKUP_STATION'
                             AND p.holder_kind='PICKUP_STATION' AND pt.id IS NOT NULL AND EXISTS (
-                                SELECT 1 FROM transfer_item i
-                                JOIN custody_handover h ON h.event_id=i.received_event_id
-                                WHERE i.id=a.transfer_item_id AND i.parcel_id=p.id
-                                  AND h.to_kind='PICKUP_STATION' AND h.to_point_id=pt.id
+                                SELECT 1 FROM custody_handover h WHERE h.event_id=i.received_event_id
+                                  AND h.to_kind='PICKUP_STATION' AND h.to_station_id=pt.id
                             ))
                   )
                 """).params(scope).param("now", BeijingTime.now())
@@ -94,18 +90,18 @@ class ParcelTrace {
     private List<Handover> handovers(Map<String, Long> scope) {
         return jdbc.sql("""
                 SELECT e.id, e.event_type, e.occurred_at, h.from_kind, h.to_kind,
-                       fu.id AS from_unit_id, fw.id AS from_worker_id, fw.kind AS from_worker_kind,
-                       fp.id AS from_point_id, tu.id AS to_unit_id, tw.id AS to_worker_id,
-                       tw.kind AS to_worker_kind, tp.id AS to_point_id
+                       fu.id AS from_unit_id, fw.legacy_worker_id AS from_worker_id, fw.legacy_worker_kind AS from_worker_kind,
+                       COALESCE(CAST(fp.legacy_point_id AS CHAR),CONCAT('station:',fp.id)) AS from_point_id, tu.id AS to_unit_id, tw.legacy_worker_id AS to_worker_id,
+                       tw.legacy_worker_kind AS to_worker_kind, COALESCE(CAST(tp.legacy_point_id AS CHAR),CONCAT('station:',tp.id)) AS to_point_id
                 FROM parcel_event e JOIN custody_handover h ON h.event_id=e.id
                 LEFT JOIN org_unit fu ON h.from_kind='NETWORK' AND fu.id=h.from_unit_id AND
                     (fu.id=:unit OR (fu.parent_id=:unit AND fu.kind='PICKUP_STATION'))
                 LEFT JOIN org_unit tu ON h.to_kind='NETWORK' AND tu.id=h.to_unit_id AND
                     (tu.id=:unit OR (tu.parent_id=:unit AND tu.kind='PICKUP_STATION'))
-                LEFT JOIN worker_profile fw ON h.from_kind='WORKER' AND fw.id=h.from_worker_id AND fw.unit_id=:unit
-                LEFT JOIN worker_profile tw ON h.to_kind='WORKER' AND tw.id=h.to_worker_id AND tw.unit_id=:unit
-                LEFT JOIN pickup_point fp ON h.from_kind='PICKUP_STATION' AND fp.id=h.from_point_id AND fp.network_id=:unit
-                LEFT JOIN pickup_point tp ON h.to_kind='PICKUP_STATION' AND tp.id=h.to_point_id AND tp.network_id=:unit
+                LEFT JOIN employee fw ON h.from_kind='WORKER' AND fw.id=h.from_employee_id AND fw.unit_id=:unit
+                LEFT JOIN employee tw ON h.to_kind='WORKER' AND tw.id=h.to_employee_id AND tw.unit_id=:unit
+                LEFT JOIN org_unit fp ON h.from_kind='PICKUP_STATION' AND fp.id=h.from_station_id AND fp.parent_id=:unit AND fp.kind='PICKUP_STATION'
+                LEFT JOIN org_unit tp ON h.to_kind='PICKUP_STATION' AND tp.id=h.to_station_id AND tp.parent_id=:unit AND tp.kind='PICKUP_STATION'
                 WHERE e.parcel_id=:parcel AND
                 """ + EVENT_UNIT_SCOPE + """
                 ORDER BY e.occurred_at, e.id
@@ -116,15 +112,15 @@ class ParcelTrace {
 
     private List<Failure> failures(Map<String, Long> scope) {
         return jdbc.sql("""
-                SELECT a.id, a.attempt_no, a.attempted_at,
+                SELECT a.id, a.attempt_no, a.occurred_at AS attempted_at,
                        CASE WHEN a.reason_code IN ('RECIPIENT_UNREACHABLE', 'ACCESS_BLOCKED', 'RECIPIENT_REFUSED',
                                                    'WRONG_PHONE', 'WRONG_ADDRESS', 'RECIPIENT_REQUESTED_STATION')
                             THEN a.reason_code END AS reason_code
-                FROM delivery_attempt a
+                FROM delivery_action a
                 JOIN parcel_event e ON e.id=a.event_id AND e.parcel_id=a.parcel_id
-                WHERE a.parcel_id=:parcel AND a.result_code='FAILED' AND
+                WHERE a.parcel_id=:parcel AND a.row_kind='ATTEMPT' AND a.action_kind='FAILED' AND
                 """ + EVENT_UNIT_SCOPE + """
-                ORDER BY a.attempted_at, a.id
+                ORDER BY a.occurred_at, a.id
                 """).params(scope).query((row, index) -> new Failure(row.getString("id"),
                         row.getInt("attempt_no"), time(row, "attempted_at"), row.getString("reason_code"))).list();
     }
@@ -132,24 +128,24 @@ class ParcelTrace {
     private List<ExceptionCase> exceptions(Map<String, Long> scope) {
         var actions = new HashMap<String, List<ExceptionAction>>();
         jdbc.sql("""
-                SELECT a.id, a.exception_id, a.action_type, a.acted_at
-                FROM parcel_exception x JOIN exception_action a ON a.exception_id=x.id
-                WHERE x.parcel_id=:parcel AND x.network_id=:unit
-                ORDER BY a.exception_id, a.acted_at, a.id
+                SELECT a.id, a.issue_id AS exception_id, a.action_type, a.acted_at
+                FROM issue_case x JOIN issue_action a ON a.issue_id=x.id AND a.network_id=x.network_id
+                WHERE x.reported_parcel_id=:parcel AND x.network_id=:unit AND x.category<>'INBOUND'
+                ORDER BY a.issue_id, a.acted_at, a.id
                 """).params(scope).query(row -> {
                     actions.computeIfAbsent(row.getString("exception_id"), ignored -> new ArrayList<>())
                             .add(new ExceptionAction(row.getString("id"), row.getString("action_type"), time(row, "acted_at")));
                 });
         return jdbc.sql("""
                 SELECT x.id, x.kind, x.status, x.discovered_at, ru.id AS responsible_unit_id,
-                       rw.id AS responsible_worker_id, rw.kind AS responsible_worker_kind, hu.id AS handling_unit_id
-                FROM parcel_exception x
+                       rw.legacy_worker_id AS responsible_worker_id, rw.legacy_worker_kind AS responsible_worker_kind, hu.id AS handling_unit_id
+                FROM issue_case x
                 LEFT JOIN org_unit ru ON ru.id=x.responsible_unit_id AND
                     (ru.id=:unit OR (ru.parent_id=:unit AND ru.kind='PICKUP_STATION'))
                 LEFT JOIN org_unit hu ON hu.id=x.handling_unit_id AND
                     (hu.id=:unit OR (hu.parent_id=:unit AND hu.kind='PICKUP_STATION'))
-                LEFT JOIN worker_profile rw ON rw.id=x.responsible_worker_id AND rw.unit_id=:unit
-                WHERE x.parcel_id=:parcel AND x.network_id=:unit
+                LEFT JOIN employee rw ON rw.id=x.responsible_employee_id AND rw.unit_id=:unit
+                WHERE x.reported_parcel_id=:parcel AND x.network_id=:unit AND x.category<>'INBOUND'
                 ORDER BY x.discovered_at, x.id
                 """).params(scope).query((row, index) -> new ExceptionCase(row.getString("id"),
                         row.getString("kind"), row.getString("status"), time(row, "discovered_at"),

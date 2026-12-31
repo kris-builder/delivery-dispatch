@@ -45,12 +45,12 @@ public class MessagingController {
             throw invalid();
         }
         String from = """
-                FROM parcel_exception e JOIN parcel p ON p.id = e.parcel_id AND p.network_id = e.network_id
+                FROM issue_case e JOIN parcel p ON p.id=e.reported_parcel_id AND p.network_id=e.network_id
                 WHERE e.network_id = :network AND e.handling_unit_id = :network
-                  AND e.kind IN ('RETENTION_6H_UNASSIGNED', 'RETENTION_24H_UNDELIVERED')
+                  AND e.category='RETENTION' AND e.kind IN ('RETENTION_6H_UNASSIGNED', 'RETENTION_24H_UNDELIVERED')
                   AND (:filter IS NULL OR e.kind = :filter) AND (:status IS NULL OR e.status = :status)
                 """;
-        return queryPage("e.id, e.parcel_id, p.waybill_no, e.kind, e.status, e.discovered_at",
+        return queryPage("e.id, e.reported_parcel_id, p.waybill_no, e.kind, e.status, e.discovered_at",
                 from, "e.discovered_at DESC, e.id DESC", page, pageSize,
                 statement -> statement.param("network", employee.unitId()).param("filter", kind).param("status", status),
                 (row, index) -> new Alert(row.getString(1), row.getString(2), row.getString(3), row.getString(4),
@@ -166,31 +166,6 @@ public class MessagingController {
         return new Replay(Long.toString(dedupId), "DONE");
     }
 
-    @GetMapping("/notifications")
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Page<Notification> notifications(@AuthenticationPrincipal EmployeePrincipal employee,
-                                            @RequestParam(required = false) String waybillNo,
-                                            @RequestParam(required = false) Long parcelId,
-                                            @RequestParam(defaultValue = "1") int page,
-                                            @RequestParam(defaultValue = "20") int pageSize) {
-        if (employee.unitId() != employee.networkId()) {
-            throw forbidden();
-        }
-        if (waybillNo != null && (waybillNo.isBlank() || waybillNo.length() > 64)
-                || parcelId != null && parcelId <= 0) {
-            throw invalid();
-        }
-        return queryPage("id, parcel_id, waybill_no, channel, template_code, recipient_target, content, status, created_at",
-                """
-                FROM notify_record WHERE network_id = :network
-                  AND (:waybill IS NULL OR waybill_no = :waybill) AND (:parcel IS NULL OR parcel_id = :parcel)
-                """, "created_at DESC, id DESC", page, pageSize,
-                statement -> statement.param("network", employee.unitId()).param("waybill", waybillNo).param("parcel", parcelId),
-                (row, index) -> new Notification(row.getString(1), row.getString(2), row.getString(3), row.getString(4),
-                        row.getString(5), row.getString(6), row.getString(7), row.getString(8),
-                        BeijingTime.fromDatabase(row.getObject(9, LocalDateTime.class))));
-    }
-
     private <T> Page<T> queryPage(String columns, String from, String order, int page, int size,
                                   java.util.function.UnaryOperator<JdbcClient.StatementSpec> bind, RowMapper<T> map) {
         if (page < 1 || size < 1 || size > 100) {
@@ -239,6 +214,4 @@ public class MessagingController {
     public record DeadLetter(String id, String waybillNo, String eventType, int attemptCount, String lastError,
                              OffsetDateTime updatedAt) {}
     public record Replay(String id, String status) {}
-    public record Notification(String id, String parcelId, String waybillNo, String channel, String templateCode,
-                               String recipientTarget, String content, String status, OffsetDateTime createdAt) {}
 }

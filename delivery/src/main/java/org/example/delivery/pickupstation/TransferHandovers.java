@@ -114,13 +114,13 @@ class TransferHandovers {
         var resolved = new HashMap<Long, Prepared>();
         for (var entry : parcelOrder) {
             long parcel = entry.item().parcel();
-            Long point = null;
+            Long station = null;
             if (phase == Phase.LOAD || entry.line().outcome().receives()) {
-                point = records.agreedPoint(parcel);
-                roster.requireStationPoint(batch.network(), batch.target(), point);
+                station = records.agreedStation(parcel);
+                roster.requireStation(batch.network(), batch.target(), station);
             }
             var approval = records.approval(batch, parcel);
-            resolved.put(parcel, new Prepared(entry.line(), entry.item(), point, approval));
+            resolved.put(parcel, new Prepared(entry.line(), entry.item(), station, approval));
         }
         // Take the batch lock after parcel and authorization locks. This also serializes
         // differences that have no corresponding parcel to lock.
@@ -239,7 +239,7 @@ class TransferHandovers {
     record Selection(Outcome outcome, JsonNode waybillNo, JsonNode observedWaybillNo, String evidence, String approvalId) {}
     record Line(Outcome outcome, String waybillNo, String observedWaybillNo, String evidence, Long approvalId) {}
     private record Request(long batch, long version, List<Line> items) {}
-    record Prepared(Line line, TransferHandoverRecords.Item item, Long point, Approval approval) {}
+    record Prepared(Line line, TransferHandoverRecords.Item item, Long station, Approval approval) {}
     record Workbench(List<Summary> items) {}
     record Summary(String id, String batchNo, String targetUnitId, String targetName,
                    String status, String version, String publishedAt) {}

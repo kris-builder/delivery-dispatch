@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.TreeMap;
 
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.identity.EmployeeAliases;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.station.CourierAttendance;
 import org.example.delivery.time.BeijingTime;
@@ -23,7 +24,7 @@ import org.example.delivery.web.ApiProblems;
 
 /**
  * 调度对上门件的集中分配/改派（任务书 03B/04A/07A/08A）：
- * 待分配件首次指派、已分配未领走件改派，直接写 parcel.assigned_worker_id；
+ * 待分配件首次指派、已分配未领走件改派，直接写 parcel.assigned_employee_id；
  * 已实领件必须先由本人扫码交回，不允许直接转人。与领件竞争只有一方成功（同一包裹行锁）。
  */
 @Service
@@ -75,8 +76,8 @@ class HomePickupReassignments {
         var lockedParcels = new TreeMap<Long, LockedParcel>();
         for (long parcelId : selected.keySet()) {
             jdbc.sql("""
-                    SELECT id, waybill_no, stage, holder_kind, holder_unit_id, holder_worker_id,
-                           assigned_worker_id, pickup_event_id, version
+                    SELECT id, waybill_no, stage, holder_kind, holder_unit_id, holder_employee_id,
+                           assigned_employee_id, pickup_event_id, version, pending_area_reason
                     FROM parcel
                     WHERE id = :parcel AND network_id = :unit
                     FOR UPDATE
@@ -87,21 +88,24 @@ class HomePickupReassignments {
                             row.getString("stage"),
                             row.getString("holder_kind"),
                             row.getObject("holder_unit_id", Long.class),
-                            row.getObject("holder_worker_id", Long.class),
-                            row.getObject("assigned_worker_id", Long.class),
+                            row.getObject("holder_employee_id", Long.class),
+                            row.getObject("assigned_employee_id", Long.class),
                             row.getObject("pickup_event_id", Long.class),
-                            row.getLong("version")))
+                            row.getLong("version"),
+                            row.getString("pending_area_reason")))
                     .optional().ifPresent(p -> lockedParcels.put(parcelId, p));
         }
 
+        long targetEmployeeId = EmployeeAliases.employeeForWorker(jdbc, unitId, targetWorkerId).orElseThrow(HomePickupReassignments::targetUnavailable);
         String targetWorkerName = jdbc.sql("""
-                SELECT display_name FROM worker_profile
-                WHERE id = :worker AND unit_id = :unit AND kind = 'NETWORK_COURIER' AND active = TRUE
-                """).param("worker", targetWorkerId).param("unit", unitId)
+                SELECT display_name FROM employee
+                WHERE id=:worker AND unit_id=:unit AND network_id=:unit AND legacy_worker_kind='NETWORK_COURIER'
+                  AND role_code='NETWORK_COURIER' AND employment_active=TRUE
+                """).param("worker", targetEmployeeId).param("unit", unitId)
                 .query(String.class).optional()
                 .orElseThrow(() -> targetUnavailable());
         LocalDateTime now = BeijingTime.now();
-        if (!attendance.isOnDuty(targetWorkerId, now.toLocalDate())) {
+        if (!attendance.isEmployeeOnDuty(targetEmployeeId, now.toLocalDate())) {
             throw targetUnavailable();
         }
 
@@ -122,10 +126,9 @@ class HomePickupReassignments {
                 continue;
             }
             boolean stationTransfer = jdbc.sql("""
-                    SELECT EXISTS (SELECT 1 FROM parcel_authorization
-                                   WHERE parcel_id = :parcel AND kind = 'STATION_TRANSFER' AND status <> 'REVOKED')
+                    SELECT EXISTS (SELECT 1 FROM transfer_item WHERE active_parcel_id = :parcel)
                     """).param("parcel", parcelId).query(Boolean.class).single();
-            if (stationTransfer) {
+            if (stationTransfer || TransferAuthority.unresolvedLegacy(jdbc,parcelId)) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_IN_STATION_TRANSFER",
                         "该运单已安排驿站分拨，不可改派上门配送员。"));
                 continue;
@@ -145,8 +148,13 @@ class HomePickupReassignments {
                         "该运单当前状态或实际保管方不支持改派。"));
                 continue;
             }
+            if (InboundAreaMatcher.PendingReason.DELIVERY_ADDRESS_CONFLICT.name().equals(parcel.pendingAreaReason())) {
+                var conflict = ManifestHomeTasks.addressConflict();
+                failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), conflict.code(), conflict.getMessage()));
+                continue;
+            }
             boolean homeAgreement = jdbc.sql("""
-                    SELECT EXISTS (SELECT 1 FROM delivery_agreement WHERE active_parcel_id = :parcel AND method = 'HOME')
+                    SELECT EXISTS (SELECT 1 FROM parcel WHERE id=:parcel AND active_task_event_id IS NOT NULL AND task_method='HOME')
                     """).param("parcel", parcelId).query(Boolean.class).single();
             if (!homeAgreement) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "NOT_HOME_DELIVERY",
@@ -154,7 +162,7 @@ class HomePickupReassignments {
                 continue;
             }
             boolean quarantined = jdbc.sql("""
-                    SELECT EXISTS (SELECT 1 FROM inbound_quarantine WHERE active_parcel_id = :parcel)
+                    SELECT EXISTS (SELECT 1 FROM issue_case WHERE active_quarantine_parcel_id = :parcel)
                     """).param("parcel", parcelId).query(Boolean.class).single();
             if (quarantined) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_QUARANTINED",
@@ -162,7 +170,7 @@ class HomePickupReassignments {
                 continue;
             }
             if (jdbc.sql("""
-                    SELECT EXISTS (SELECT 1 FROM parcel_exception WHERE parcel_id=:id
+                    SELECT EXISTS (SELECT 1 FROM issue_case WHERE category<>'INBOUND' AND reported_parcel_id=:id
                                     AND kind='DELIVERY_PROBLEM' AND status='OPEN')
                     """).param("id", parcelId).query(Boolean.class).single()) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_HAS_OPEN_PROBLEM",
@@ -174,7 +182,7 @@ class HomePickupReassignments {
                         "该运单有未处理拦截，不可改派。"));
                 continue;
             }
-            if (Objects.equals(parcel.assignedWorkerId(), targetWorkerId)) {
+            if (Objects.equals(parcel.assignedWorkerId(), targetEmployeeId)) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "ALREADY_ASSIGNED_TO_TARGET",
                         "该运单已分配给目标配送员，无需重复改派。"));
                 continue;
@@ -188,21 +196,21 @@ class HomePickupReassignments {
             if (parcel.assignedWorkerId() == null) {
                 details.putNull("previousWorkerId");
             } else {
-                details.put("previousWorkerId", Long.toString(parcel.assignedWorkerId()));
+                details.put("previousWorkerId", Long.toString(EmployeeAliases.workerAlias(jdbc, unitId, parcel.assignedWorkerId())));
             }
             long eventId = events.writeEvent(employee, parcelId, operation.id(), now, "HOME_PICKUP_REASSIGNED", details);
             jdbc.sql("""
                     UPDATE parcel
-                    SET assigned_worker_id = :target, assigned_event_id = :event,
+                    SET assigned_employee_id = :target, assigned_event_id = :event,
                         version = :nextVersion, updated_at = :now
                     WHERE id = :parcel
-                    """).param("target", targetWorkerId).param("event", eventId)
+                    """).param("target", targetEmployeeId).param("event", eventId)
                     .param("nextVersion", nextParcelVersion).param("now", now).param("parcel", parcelId).update();
 
             reassigned.add(new ReassignedItem(
                     Long.toString(parcelId),
                     parcel.waybillNo(),
-                    parcel.assignedWorkerId() == null ? null : Long.toString(parcel.assignedWorkerId()),
+                    parcel.assignedWorkerId() == null ? null : Long.toString(EmployeeAliases.workerAlias(jdbc, unitId, parcel.assignedWorkerId())),
                     Long.toString(targetWorkerId),
                     targetWorkerName,
                     Long.toString(nextParcelVersion),
@@ -288,7 +296,7 @@ class HomePickupReassignments {
                                Map<Long, SelectionExpectation> items) {}
     private record LockedParcel(long id, String waybillNo, String stage, String holderKind,
                                 Long holderUnitId, Long holderWorkerId, Long assignedWorkerId,
-                                Long pickupEventId, long version) {}
+                                Long pickupEventId, long version, String pendingAreaReason) {}
     record ReassignedItem(String parcelId, String waybillNo, String previousWorkerId, String newWorkerId,
                           String newWorkerName, String parcelVersion, String eventId) {}
     record FailedItem(String parcelId, String waybillNo, String code, String message) {}

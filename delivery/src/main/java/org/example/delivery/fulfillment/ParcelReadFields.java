@@ -7,11 +7,10 @@ public final class ParcelReadFields {
             """;
     public static final String ACTOR = """
             CASE WHEN a.id IS NULL THEN NULL
-                 ELSE CONCAT(LEFT(COALESCE(w.display_name, u.name), 1), '**') END AS actor_name, a.role_code
+                 ELSE CONCAT(LEFT(COALESCE(a.display_name, u.name), 1), '**') END AS actor_name, a.role_code
             """;
     public static final String ACTOR_JOINS = """
-            LEFT JOIN employee_account a ON a.id = e.actor_employee_id
-            LEFT JOIN worker_profile w ON w.id = a.worker_id
+            LEFT JOIN employee a ON a.id = e.actor_employee_id
             LEFT JOIN org_unit u ON u.id = a.unit_id
             """;
 

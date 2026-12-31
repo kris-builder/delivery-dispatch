@@ -9,24 +9,20 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.jdbc.Sql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @Import(TestcontainersConfiguration.class)
-@ActiveProfiles("identity-demo")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
-        "spring.flyway.target=15", "delivery.demo.temporary-password=Demo-Temporary-001"
-})
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "spring.flyway.target=15")
 class RecipientMigrationTests {
     @Autowired DataSource dataSource;
     @Autowired JdbcClient jdbc;
 
     @Test
-    @Sql("/recipient-tracking-fixtures.sql")
+    @Sql({"/demo/identity-demo.sql", "/identity-legacy-worker-seed.sql", "/identity-legacy-account-seed.sql", "/recipient-tracking-fixtures.sql"})
     void upgradesExistingFulfillmentDataAndValidatesRecipientMigrations() {
-        var flyway = Flyway.configure().dataSource(dataSource).load();
+        var flyway = Flyway.configure().dataSource(dataSource).target("22").load();
         flyway.migrate();
         flyway.validate();
 

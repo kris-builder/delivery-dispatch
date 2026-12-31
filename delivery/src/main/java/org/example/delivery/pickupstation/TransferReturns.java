@@ -5,6 +5,7 @@ import java.util.Objects;
 
 import org.example.delivery.fulfillment.ParcelStateMachine;
 import org.example.delivery.fulfillment.TransferCustody;
+import org.example.delivery.fulfillment.TransferAuthority;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.station.TransferRoster;
@@ -75,8 +76,8 @@ class TransferReturns {
             records.lockParcel(batch, item, ParcelStateMachine.Action.RECEIVE_TRANSFER_RETURN);
             records.lockAuthorization(batch, item, TransferHandovers.Phase.ARRIVAL);
         }
-        jdbc.sql("SELECT id FROM parcel_exception WHERE id=:exception FOR UPDATE")
-                .param("exception", difference.exception()).query(Long.class).single();
+        jdbc.sql("SELECT id FROM issue_case WHERE category='TRANSFER' AND id=:exception AND network_id=:network FOR UPDATE")
+                .param("exception",difference.exception()).param("network",batch.network()).query(Long.class).single();
         var current = records.lockBatch(batch);
         requireScope(actor, current);
         if (!batch.equals(current) || current.version() != version || !"PUBLISHED".equals(current.status())) {
@@ -95,18 +96,27 @@ class TransferReturns {
         Long event = null;
         if (item != null) {
             event = custody.returnToNetwork(actor, item.parcel(), operation.id(), now, details, difference.type());
-            jdbc.sql("UPDATE transfer_item SET returned_event_id=:event WHERE id=:item")
-                    .param("event", event).param("item", item.id()).update();
+            TransferAuthority.linkEvent(jdbc,item.id(),item.parcel(),event);
+            TransferAuthority.requireOne(jdbc.sql("""
+                    UPDATE transfer_item SET returned_event_id=:event,release_event_id=:event,
+                        authorization_status='RELEASED',authorization_version=authorization_version+1
+                    WHERE id=:item AND authorization_status='USED' AND received_event_id IS NULL
+                      AND returned_event_id IS NULL
+                    """).param("event",event).param("item",item.id()).update());
         }
         jdbc.sql("""
-                INSERT INTO exception_action (exception_id,event_id,action_type,actor_id,acted_at,reason,details)
-                VALUES (:exception,:event,:command,:actor,:now,:evidence,:details)
-                """).param("exception", difference.exception()).param("event", event).param("command", RECEIVE)
+                INSERT INTO issue_action (network_id,issue_id,event_id,action_type,actor_employee_id,acted_at,reason,details,
+                    operation_receipt_id,resolved_parcel_id,resolved_waybill_no,resolved_transfer_batch_id,resolved_transfer_item_id)
+                VALUES (:network,:exception,:event,:command,:actor,:now,:evidence,:details,
+                    :operation,:parcel,:waybill,:resolvedBatch,:actualItem)
+                """).param("network",batch.network()).param("exception",difference.exception()).param("event",event).param("command",RECEIVE)
+                .param("operation",operation.id()).param("parcel",item==null?null:item.parcel()).param("waybill",waybill)
+                .param("resolvedBatch",item==null?null:batch.id()).param("actualItem",item==null?null:item.id())
                 .param("actor", actor.accountId()).param("now", now).param("evidence", evidence)
                 .param("details", json.writeValueAsString(details)).update();
         if (damaged) {
             jdbc.sql("""
-                    UPDATE parcel_exception SET last_handover_event_id=:event, version=version+1
+                    UPDATE issue_case SET last_handover_event_id=:event, version=version+1
                     WHERE id=:exception
                     """).param("event", event).param("exception", difference.exception()).update();
         }
@@ -117,8 +127,8 @@ class TransferReturns {
 
     private Difference difference(long batch, long id) {
         return jdbc.sql("""
-                SELECT item_id, observed_waybill_no, difference_type, exception_id
-                FROM transfer_check WHERE batch_id=:batch AND id=:id
+                SELECT transfer_item_id AS item_id,observed_waybill_no,kind AS difference_type,id AS exception_id
+                FROM issue_case WHERE category='TRANSFER' AND transfer_batch_id=:batch AND difference_id=:id
                 """).param("batch", batch).param("id", id).query((row, index) -> new Difference(
                 row.getObject("item_id", Long.class), row.getString("observed_waybill_no"),
                 row.getString("difference_type"), row.getLong("exception_id"))).optional()
@@ -129,14 +139,14 @@ class TransferReturns {
         boolean eligible = jdbc.sql("""
                 SELECT EXISTS (SELECT 1 FROM transfer_item i WHERE i.id=:item AND i.sent_event_id IS NOT NULL
                     AND i.received_event_id IS NULL AND i.returned_event_id IS NULL
-                    AND NOT EXISTS (SELECT 1 FROM transfer_check c WHERE c.item_id=i.id))
+                    AND NOT EXISTS (SELECT 1 FROM issue_case c WHERE c.category='TRANSFER' AND c.transfer_item_id=i.id))
                 """).param("item", item).query(Boolean.class).single();
         if (!eligible) throw conflict("现场错件已有其他交接结果，请由网点核查。");
     }
 
     private boolean hasAction(long exception, String command) {
         return jdbc.sql("""
-                SELECT EXISTS (SELECT 1 FROM exception_action WHERE exception_id=:exception AND action_type=:command)
+                SELECT EXISTS (SELECT 1 FROM issue_action WHERE issue_id=:exception AND action_type=:command)
                 """).param("exception", exception).param("command", command).query(Boolean.class).single();
     }
 

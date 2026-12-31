@@ -139,6 +139,14 @@ class DeliveryProofHttpTests {
             expect(200, clientA.post("/staff/parcels/" + parcelA + "/delivery-results",
                     Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, parcelA), "signType", "SELF", "proofUrl", objectKey), clientA.csrf(), "del-proof-" + waybillA));
 
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM delivery_action a JOIN delivery_proof proof
+                      ON proof.id=a.proof_id AND proof.parcel_id=a.parcel_id
+                    WHERE a.parcel_id=:p AND a.row_kind='RESULT' AND a.action_kind='DELIVERED_TO_RECIPIENT'
+                      AND a.legacy_proof_ref=:key AND proof.object_key=:key AND a.pickup_event_id IS NOT NULL
+                      AND a.task_event_id IS NOT NULL AND a.task_revision IS NOT NULL
+                    """).param("p", parcelA).param("key", objectKey).query(Integer.class).single());
+
             // Staff single & batch delivery-outcome expose staff proof download URL; staff can download inline or attachment.
             var staffOutcome = expect(200, dispatcher.get("/staff/parcels/" + parcelA + "/delivery-outcome"));
             assertEquals("/api/v1/staff/parcels/" + parcelA + "/proof",
@@ -198,8 +206,8 @@ class DeliveryProofHttpTests {
                 """).param("code", "PN-" + shortId()));
         String foreignLogin = "prf-foreign-" + shortId();
         jdbc.sql("""
-                INSERT INTO employee_account (unit_id, login_name, password_hash, role_code, status, must_change_password)
-                VALUES (:u, :login, :hash, 'NETWORK_DISPATCHER', 'ACTIVE', FALSE)
+                INSERT INTO employee (network_id, unit_id, login_name, password_hash, role_code, login_status, must_change_password, session_version)
+                VALUES (:u, :u, :login, :hash, 'NETWORK_DISPATCHER', 'ACTIVE', FALSE, 0)
                 """).param("u", otherNetwork).param("login", foreignLogin)
                 .param("hash", passwords.encode("Proof-Pass-001")).update();
 
@@ -294,17 +302,8 @@ class DeliveryProofHttpTests {
     private record CourierFixture(String loginName, long workerId) {}
 
     private CourierFixture createCourier(long network, String loginName) {
-        LocalDateTime now = BeijingTime.now();
-        long worker = insert(jdbc.sql("""
-                INSERT INTO worker_profile (unit_id, worker_no, kind, display_name)
-                VALUES (:u, :no, 'NETWORK_COURIER', :name)
-                """).param("u", network).param("no", "PW-" + shortId()).param("name", "凭证配送员-" + loginName));
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, status,
-                    must_change_password)
-                VALUES (:u, :w, :login, :hash, 'NETWORK_COURIER', 'ACTIVE', FALSE)
-                """).param("u", network).param("w", worker).param("login", loginName)
-                .param("hash", passwords.encode("Proof-Pass-001")).update();
+        long worker = EmployeeFixtures.createCourier(jdbc, network, "PW-" + shortId(), loginName,
+                passwords.encode("Proof-Pass-001"));
         return new CourierFixture(loginName, worker);
     }
 
@@ -318,18 +317,15 @@ class DeliveryProofHttpTests {
     private long outForDelivery(long network, long worker, String waybill, String phone) {
         LocalDateTime now = BeijingTime.now();
         long parcel = insert(jdbc.sql("""
-                INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_worker_id, created_at, updated_at)
+                INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_employee_id, created_at, updated_at)
                 VALUES (:n, :w, :phone, 'OUT_FOR_DELIVERY', 'WORKER', :worker, :now, :now)
                 """).param("n", network).param("w", waybill).param("phone", phone).param("worker", worker).param("now", now));
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at)
-                VALUES (:p, 'HOME', '凭证测试上门地址', 'SYNTHETIC', :now)
-                """).param("p", parcel).param("now", now).update();
+        TaskFixtures.synthetic(jdbc, parcel, "HOME", null, null, "凭证测试上门地址", now);
         long pickedEvent = event(parcel, "COURIER_PICKED_UP", "dispatcher-zhou");
-        jdbc.sql("UPDATE parcel SET assigned_worker_id=:w, pickup_event_id=:e WHERE id=:p")
+        jdbc.sql("UPDATE parcel SET assigned_employee_id=:w, pickup_event_id=:e WHERE id=:p")
                 .param("w", worker).param("e", pickedEvent).param("p", parcel).update();
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_worker_id)
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_employee_id)
                 VALUES (:e, 'NETWORK', :n, 'WORKER', :w)
                 """).param("e", pickedEvent).param("n", network).param("w", worker).update();
         return parcel;
@@ -339,18 +335,18 @@ class DeliveryProofHttpTests {
         long operation = insert(jdbc.sql("""
                 INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash)
                 SELECT 'EMPLOYEE', id, 'PROOF-TEST', :key, UNHEX(SHA2(:key, 256))
-                FROM employee_account WHERE login_name=:login
+                FROM employee WHERE login_name=:login
                 """).param("key", parcel + "-" + type + "-" + UUID.randomUUID()).param("login", loginName));
         return insert(jdbc.sql("""
                 INSERT INTO parcel_event (parcel_id, event_type, actor_employee_id, actor_unit_id, operation_receipt_id, occurred_at, details)
                 SELECT :p, :t, id, unit_id, :op, :now, JSON_OBJECT()
-                FROM employee_account WHERE login_name=:login
+                FROM employee WHERE login_name=:login
                 """).param("p", parcel).param("t", type).param("op", operation)
                 .param("now", BeijingTime.now()).param("login", loginName));
     }
 
     private void activateOnce(String loginName) throws Exception {
-        boolean mustChange = jdbc.sql("SELECT must_change_password FROM employee_account WHERE login_name=:login")
+        boolean mustChange = jdbc.sql("SELECT must_change_password FROM employee WHERE login_name=:login")
                 .param("login", loginName).query(Boolean.class).single();
         if (mustChange) {
             activate(port, loginName);

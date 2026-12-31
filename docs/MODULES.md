@@ -1,17 +1,17 @@
 # 模块设计
 
-本页对齐当前 Java 源码包（`delivery/src/main/java/org/example/delivery/*`）与现行 `V1`–`V42` 数据模型。业务范围见[项目手册](PROJECT.md)，事务/锁与取舍见[架构设计](ARCHITECTURE.md)，表结构见[数据库设计](DATABASE.md)，接口契约见[工程规范](ENGINEERING.md)，阶段进度见[路线图](ROADMAP.md#当前阶段与开工入口)。
+本页对齐当前 Java 源码包（`delivery/src/main/java/org/example/delivery/*`）与现行 `V1`–`V54` 数据模型。业务范围见[项目手册](PROJECT.md)，事务/锁与取舍见[架构设计](ARCHITECTURE.md)，表结构见[数据库设计](DATABASE.md)，接口契约见[工程规范](ENGINEERING.md)，阶段进度见[路线图](ROADMAP.md#当前阶段与开工入口)。
 
 ## 业务实体和归属
 
 | 模块包 | 核心职责与写入表 |
 | --- | --- |
-| `station` | 网点、下属驿站、片区、精确街道+小区/楼栋规则（`area_rule`）、常规责任（`area_duty`）、请假与替班（`courier_leave`、`area_substitute`）、自取点（`pickup_point`）。 |
-| `identity` | 员工账号与岗位权限（`employee_account`）、会话与 CSRF 隔离。 |
-| `fulfillment` | 入站批次/应到/实收/隔离/复核/分拣计件、包裹根表与显式 FSM、投递约定、交接事件（`parcel_event`、`custody_handover`）、异常与跟进（`parcel_exception`、`exception_action`）、电商拦截 Webhook、签收凭证（`delivery_proof`）、批量/离线同步、调度概览与逐票追溯。 |
+| `station` | 网点、下属驿站、片区、精确街道+小区/楼栋规则（`area_rule`）、常规负责人（`delivery_area.fixed_employee_id`，V46）、请假与替班（`courier_leave`、`area_substitute`）、站点自取配置（并入 `org_unit`，V47）。 |
+| `identity` | 统一员工、登录与岗位权限（`employee`，V48/V49）、会话与 CSRF 隔离。 |
+| `fulfillment` | 入站批次/应到/实收/隔离/复核/分拣计件、包裹根表与显式 FSM、投递约定、交接事件（`parcel_event`、`custody_handover`）、异常与跟进（`issue_case`、`issue_action`）、电商拦截 Webhook、签收凭证（`delivery_proof`）、批量/离线同步、调度概览与逐票追溯。 |
 | `courier` | 配送员本人待领、当前未处理/今日已处理工作台、扫码领件、本人扫码一次回库（普通/问题）、上门/代收签收、受阻登记与网点问题件核实处理。 |
-| `pickupstation` | 网点直送驿站单交接（ADR-050，无转运司机）：分拨批次、实发、站长批签与差异（`transfer_batch`、`transfer_item`、`transfer_check`）、网点操作员收回拒收件、本站实物查询、确认可取（签发 6 位码）、领取核销；历史货架值及改上门诉求保留但不新开诉求。 |
-| `messaging` | 事务发件箱（`outbox_event`）、消费去重与死信重放（`mq_consume_dedup`）、滞留预警与模拟通知（`notify_record`）；离线/演示默认进程内 `LocalRocketMqTransport`。 |
+| `pickupstation` | 网点直送驿站单交接（ADR-050，无转运司机）：分拨批次、实发、站长批签与差异（`transfer_batch`、`transfer_item`、`issue_case`（TRANSFER））、网点操作员收回拒收件、本站实物查询、确认可取（签发 6 位码）、领取核销；历史货架值及改上门诉求保留但不新开诉求。 |
+| `messaging` | 事务发件箱（`outbox_event`）、消费去重与死信重放（`mq_consume_dedup`）、真实滞留异常工单、妥投派费事件消费（模拟通知已退役）；离线/演示默认进程内 `LocalRocketMqTransport`。 |
 | `settlement` | 只追加派费流水账（`settlement_ledger`）、妥投自动默认费、历史扣减红冲、T+1 漏账对账与差异表（`settlement_reconcile_diff`）；当前由 Spring `@Scheduled` 默认关闭执行（目标 XXL-JOB）。 |
 | `redis` / `governance` | Redis 缓存/取件码 Lua 防爆破/Redisson 锁；三类隔离线程池、纯 `sentinel-core` 限流熔断、`TraceIdFilter` MDC 透传与可观测面板。 |
 | `operation` / `time` / `demo` / `web` | 幂等操作回执（`operation_receipt`）、北京时间工具 `BeijingTime`、演示初始化与隔离辅助、全局 `ApiProblems` 异常映射。 |
@@ -34,7 +34,8 @@
 
 ### 上门派送核心流转
 
-1. **入站与自动分配**：操作员扫码实收 → 街道+小区/楼栋精确匹配片区（品牌或段码不参与） → 命中当天生效负责人（替班人优先 → 固定负责人 → 待分配）→ 写入 `parcel.assigned_worker_id` 与 `assigned_event_id`。匹配失败保留实收待人工补分。
+1. **入站与自动分配**：操作员扫码实收 → 街道+小区/楼栋精确匹配片区（品牌或段码不参与） → 命中当天生效负责人（替班人优先 → 固定负责人 → 待分配）→ 写入 `parcel.assigned_employee_id` 与 `assigned_event_id`。匹配失败保留实收待人工补分。
+   - 普通预报只记录应到快照；首次有效实收以实际批次的详细地址记录 `NETWORK_DEFAULT` 默认派送任务，先于片区自动分配。不代表收件人同意，不改已有约定或必须上门标志；演示 `SYNTHETIC` 共用写入逻辑。缺详细地址或已有历史协议缺少有效任务时不自动派人，批次提示待核对。实收后地址与既有默认任务冲突时如实记实收，不得通过补分/改派绕过；按上游正确批次核对。包干驿站配置及实物保管限制不变。
 2. **请假与改派**：在职默认在岗，仅登记请假（V39）。随后登记的请假不回写存量，调度在「请假未领」中逐票或批量改派未领件；已实领件须由本人先扫码交回网点再改派。
 3. **扫码领件**：负责人扫码领取（核对在岗、归属、无拦截/隔离）→ 写入 `COURIER_PICKED_UP`、`custody_handover` 与 `pickup_event_id` → 保管转给配送员。
 4. **签收 / 受阻 / 一次回库**：
@@ -46,11 +47,11 @@
 ### 入站及转运验收异常
 
 - **入站异常**：缺单号用临时号隔离、外包装破损拍照留证并联系收件人（退回或带异常标记继续送并当面验收）、内件破损按现场证据交上游或报损结案（不做理赔流程）；由调度复核放行、退回上游或报损结案。
-- **转运差异**：网点实发完好、驿站验收发现破损/错件/缺件时逐票登记 `transfer_check`。破损/错件由网点操作员本人扫码一次收回；缺件保持最后可信交接由网点待查，绝不伪造回交。
+- **转运差异**：网点实发完好、驿站验收发现破损/错件/缺件时逐票登记 `issue_case`（TRANSFER）。破损/错件由网点操作员本人扫码一次收回；缺件保持最后可信交接由网点待查，绝不伪造回交。
 
 ### 异常归属、遗失与找回
 
-实物保管、责任归口与跟进单位在 `parcel_exception` 中分别记录。网点、驿站和配送员按职责视图查看；下落不明到期转核查，找到实物后按原运单扫码恢复并保留完整交接历史。
+实物保管、责任归口与跟进单位在 `issue_case` 中分别记录。网点、驿站和配送员按职责视图查看；下落不明到期转核查，找到实物后按原运单扫码恢复并保留完整交接历史。
 
 ### 联系不上收件人的异常件
 

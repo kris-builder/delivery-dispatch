@@ -38,11 +38,11 @@ public class SettlementReconcileService {
             throw SettlementLedgerService.invalid();
         }
         var facts = jdbc.sql(SettlementLedgerService.DELIVERY_SOURCE + """
-                 AND dr.completed_at >= :start AND dr.completed_at < :end
+                 AND dr.occurred_at >= :start AND dr.occurred_at < :end
                  AND NOT EXISTS (
                      SELECT 1 FROM settlement_ledger l
                      WHERE l.network_id = p.network_id AND l.parcel_id = p.id AND l.waybill_no = p.waybill_no
-                       AND l.account_id = ch.from_worker_id
+                       AND l.beneficiary_employee_id = ch.from_employee_id
                        AND l.biz_type IN ('DELIVERY_FEE', 'RECONCILE_COMPENSATION')
                  )
                  ORDER BY p.id
@@ -69,11 +69,11 @@ public class SettlementReconcileService {
         }
         jdbc.sql("""
                 INSERT INTO settlement_reconcile_diff (network_id, business_date, parcel_id, waybill_no,
-                    account_id, diff_type, expected_amount, actual_amount, detected_at)
+                    beneficiary_employee_id, diff_type, expected_amount, actual_amount, detected_at)
                 VALUES (:network, :day, :parcel, :waybill, :worker, 'MISSING_DELIVERY_FEE', :expected, 0, :now)
                 ON DUPLICATE KEY UPDATE id = id
                 """).param("network", network).param("day", date).param("parcel", fact.id())
-                .param("waybill", fact.waybillNo()).param("worker", fact.fromWorkerId())
+                .param("waybill", fact.waybillNo()).param("worker", fact.fromEmployeeId())
                 .param("expected", ledger.defaultFee).param("now", BeijingTime.now()).update();
         var open = jdbc.sql("""
                 SELECT id, expected_amount FROM settlement_reconcile_diff
@@ -86,7 +86,7 @@ public class SettlementReconcileService {
             return 1;
         }
         var diff = open.get();
-        var entry = ledger.append(network, fact.id(), fact.waybillNo(), fact.fromWorkerId(),
+        var entry = ledger.append(network, fact.id(), fact.waybillNo(), fact.fromEmployeeId(),
                 "RECONCILE_COMPENSATION", diff.expectedAmount(), date, null, fact.eventId(), null, null);
         jdbc.sql("""
                 UPDATE settlement_reconcile_diff SET status = 'COMPENSATED',
@@ -101,10 +101,10 @@ public class SettlementReconcileService {
         SettlementLedgerService.checkPage(page, size);
         LocalDate day = date == null ? BeijingTime.now().toLocalDate().minusDays(1) : date;
         String filter = " FROM settlement_reconcile_diff WHERE network_id = :network AND business_date = :day";
-        var items = jdbc.sql("SELECT *" + filter + " ORDER BY id DESC LIMIT :size OFFSET :offset")
+        var items = jdbc.sql("SELECT *, (SELECT e.legacy_worker_id FROM employee e WHERE e.id=settlement_reconcile_diff.beneficiary_employee_id AND e.network_id=settlement_reconcile_diff.network_id) AS beneficiary_worker_alias" + filter + " ORDER BY id DESC LIMIT :size OFFSET :offset")
                 .param("network", network).param("day", day).param("size", size).param("offset", (page - 1L) * size)
                 .query((row, index) -> new Diff(SettlementLedgerService.id(row, "id"), row.getString("waybill_no"),
-                        SettlementLedgerService.id(row, "account_id"), day, row.getString("diff_type"),
+                        SettlementLedgerService.id(row, "beneficiary_worker_alias"), day, row.getString("diff_type"),
                         row.getBigDecimal("expected_amount").toPlainString(),
                         row.getBigDecimal("actual_amount").toPlainString(), "CNY", row.getString("status"),
                         SettlementLedgerService.id(row, "compensated_ledger_id"),

@@ -37,8 +37,11 @@ class ShowcaseAccessTests {
             String id = batch.path("id").asText();
             assertEquals(id, expect(200, dispatcher.post(path, request, dispatcher.csrf())).path("id").asText());
             assertEquals(3, jdbc.sql("""
-                    SELECT COUNT(*) FROM inbound_expected e JOIN delivery_agreement a ON a.active_parcel_id=e.parcel_id
-                    WHERE e.batch_id=:id AND a.method='HOME'
+                    SELECT COUNT(*) FROM inbound_expected e JOIN parcel p ON p.id=e.parcel_id
+                    JOIN parcel_event t ON t.id=p.active_task_event_id AND t.parcel_id=p.id
+                    WHERE e.batch_id=:id AND p.task_method='HOME' AND t.event_type='TASK_SNAPSHOT_SYNTHETIC'
+                      AND t.operation_receipt_id IS NULL AND t.task_source_batch_id=e.batch_id
+                      AND p.task_consent_reference IS NULL
                     """).param("id", id).query(Integer.class).single());
             var lines = batch.path("expected");
             String receipts = "/staff/inbound-batches/" + id + "/receipts";
@@ -63,14 +66,14 @@ class ShowcaseAccessTests {
                 jdbc.sql("UPDATE delivery_area SET active=TRUE WHERE id=:area").param("area", area).update();
             }
             long worker = jdbc.sql("""
-                    SELECT assigned_worker_id FROM parcel WHERE waybill_no=:bill
+                    SELECT assigned_employee_id FROM parcel WHERE waybill_no=:bill
                     """).param("bill", lines.get(0).path("waybillNo").asText()).query(Long.class).single();
             try {
-                jdbc.sql("UPDATE worker_profile SET active=FALSE WHERE id=:worker").param("worker", worker).update();
+                jdbc.sql("UPDATE employee SET employment_active=FALSE WHERE id=:worker").param("worker", worker).update();
                 var unavailable = expect(200, dispatcher.get("/staff/inbound-batches/" + id));
                 assertEquals("IN_STATION", unavailable.path("expected").get(0).path("progress").asText());
             } finally {
-                jdbc.sql("UPDATE worker_profile SET active=TRUE WHERE id=:worker").param("worker", worker).update();
+                jdbc.sql("UPDATE employee SET employment_active=TRUE WHERE id=:worker").param("worker", worker).update();
             }
             assertNotEquals(id, expect(201, dispatcher.post(path, Map.of("requestId", "012345678902"),
                     dispatcher.csrf())).path("id").asText());
@@ -98,8 +101,10 @@ class ShowcaseAccessTests {
                 expect(403, employee.get(path));
             }
             expect(401, anonymous.get("/staff/parcels/1/proof"));
-            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM recipient_login_challenge").query(Integer.class).single());
-            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM recipient_account").query(Integer.class).single());
+            assertEquals(0, jdbc.sql("""
+                    SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+                      AND table_name IN ('recipient_account','recipient_login_challenge')
+                    """).query(Integer.class).single());
         }
     }
 

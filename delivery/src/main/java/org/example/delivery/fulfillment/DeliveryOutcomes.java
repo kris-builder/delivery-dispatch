@@ -28,18 +28,21 @@ public class DeliveryOutcomes {
     private static final String AUTHORIZED = """
             SELECT p.id, p.stage FROM parcel p
             WHERE p.id IN (:parcels) AND p.network_id = :unit
-              AND (:worker IS NULL OR (p.holder_kind = 'WORKER' AND p.holder_worker_id = :worker
+              AND (:worker IS NULL OR (p.holder_kind = 'WORKER' AND p.holder_employee_id = :worker
                 AND p.pickup_event_id IS NOT NULL))
             """;
     private static final String COMPLETED = """
-            SELECT r.parcel_id, r.kind, r.completed_at, r.proof_url,
-                   CASE WHEN r.kind='DELIVERED_TO_RECIPIENT' AND e.details->>'$.signType'=r.sign_type THEN r.sign_type END AS sign_type,
-                   COALESCE(r.point_name_snapshot, r.destination_snapshot) AS destination
-            FROM delivery_result r JOIN parcel_event e ON e.id=r.event_id
-            WHERE r.parcel_id IN (:parcels) AND NOT EXISTS (
-                SELECT 1 FROM delivery_result newer WHERE newer.supersedes_result_id = r.id
+            SELECT r.parcel_id,r.action_kind AS kind,r.occurred_at AS completed_at,
+                   COALESCE(r.legacy_proof_ref,pf.object_key) AS proof_url,
+                   CASE WHEN r.action_kind='DELIVERED_TO_RECIPIENT' AND e.details->>'$.signType'=r.sign_type THEN r.sign_type END AS sign_type,
+                   COALESCE(r.station_name_snapshot, r.destination_snapshot) AS destination
+            FROM delivery_action r JOIN parcel_event e ON e.id=r.event_id
+            LEFT JOIN delivery_proof pf ON pf.id=r.proof_id AND pf.parcel_id=r.parcel_id
+            WHERE r.parcel_id IN (:parcels) AND r.row_kind='RESULT'
+              AND r.action_kind IN ('DELIVERED_TO_RECIPIENT','STATION_PICKED_UP') AND NOT EXISTS (
+                SELECT 1 FROM delivery_action newer WHERE newer.row_kind='RESULT' AND newer.supersedes_action_id = r.id
             )
-            ORDER BY r.completed_at DESC, r.id DESC
+            ORDER BY r.occurred_at DESC, r.id DESC
             """;
     private final JdbcClient jdbc;
     private final CourierPickups pickups;

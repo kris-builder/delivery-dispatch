@@ -35,9 +35,16 @@ const loadColumns = [
   { key: 'signed', label: '今日签收', workload: 'SIGNED' },
 ] as const
 
-const nextAction = {
-  PENDING_STATION_RETURN: '历史待返站：按问题件核实处理',
-  QUARANTINED: '核对异常并跟进处理',
+type QueueItem = DispatchOverview['workQueue'][number]
+function queueLabel(item: QueueItem) {
+  if (item.queueKind === 'QUARANTINE') return '隔离待核实'
+  return item.holder?.kind === 'WORKER' ? '配送受阻' : '问题件待核实'
+}
+function nextAction(item: QueueItem) {
+  if (item.queueKind === 'QUARANTINE') return '核对异常并跟进处理'
+  return item.holder?.kind === 'WORKER'
+    ? '配送员仍保管，联系配送员；回库后由网点核实'
+    : '网点已保管，核实并记录处理结果'
 }
 
 function sessionExpired() {
@@ -202,26 +209,26 @@ onUnmounted(() => {
       <div v-if="overview" class="overview-operational">
         <section class="operations-card queue" aria-label="异常待办">
           <header class="card-heading">
-            <div><h2>异常待办</h2><small>近期返站及隔离记录</small></div>
+            <div><h2>异常待办</h2><small>未结配送问题及入站隔离</small></div>
             <button type="button" class="text-action" @click="emit('open-view', 'problems')">处理问题件 →</button>
           </header>
           <div v-if="!overview.workQueue.length" class="quiet-state">
             <span class="quiet-mark" aria-hidden="true">✓</span>
-            <div><strong>暂无返站或隔离待办。</strong><p>其他问题件仍可进入问题件页面核对。</p></div>
+            <div><strong>暂无未结配送问题或隔离待办。</strong><p>配送问题登记后将在此显示。</p></div>
           </div>
           <ul v-else class="exception-list">
             <li v-for="item in overview.workQueue" :key="item.waybillNo" class="exception-item">
               <div class="exception-main">
-                <span class="badge badge--orange">{{ displayMeta(item.displayState).label }}</span>
+                <span class="badge badge--orange">{{ queueLabel(item) }}</span>
                 <button type="button" class="waybill-button" @click="openDetail(item.waybillNo)">{{ item.waybillNo }}</button>
                 <p>{{ eventTitle(item.lastEventType) }} · {{ elapsedLabel(item.lastEventAt, overview.asOf) }}</p>
                 <small>保管方：{{ holderLabel(item.holder) }}</small>
               </div>
               <div class="exception-action">
-                <small>{{ nextAction[item.displayState] }}</small>
-                <button v-if="item.displayState === 'QUARANTINED'" type="button" class="inline-jump"
+                <small>{{ nextAction(item) }}</small>
+                <button v-if="item.queueKind === 'QUARANTINE'" type="button" class="inline-jump"
                   @click="emit('open-view', 'inbound')">去入站核对 →</button>
-                <button v-else type="button" class="inline-jump"
+                <button v-else-if="item.holder?.kind === 'NETWORK'" type="button" class="inline-jump"
                   @click="emit('open-view', 'problems')">去问题件处理 →</button>
               </div>
             </li>

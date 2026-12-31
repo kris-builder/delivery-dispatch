@@ -7,12 +7,12 @@ Status: delivered（原核心扫码/分区/自动分配、清单外隔离与作�
 1. **应到预报**：网点导入上游批次与逐票应到明细（演示调度另支持 `POST /api/v1/staff/inbound-batches/live` 现场新预报），运单号按 `utf8mb4_0900_bin` 保前导零与大小写精确匹配。导入只建立预报，扫码后才形成有效实收。
 2. **扫码与跨批自动定位**：操作员通过 `POST /api/v1/staff/inbound-batches/{batchId}/receipts` 连续扫码（支持 `brandCode` 来源身份、`quarantineIfUnlisted`；旧 `brandPayload` 仅供已提交请求的旧指纹核对）。扫到另一批次应到件返回 `409 INBOUND_BATCH_MISMATCH`，前端调 `GET /api/v1/staff/inbound-batches/locate?waybillNo=` 由后端一次定位应到批次后以原 `Idempotency-Key` 重试。
 3. **自动分区与补分**：`InboundAreaMatcher` 仅按「街道 + 小区/楼栋」（`area_rule`）精确匹配有效片区；只忽略空白，不删除期、栋，不按品牌/三段码或唯一街道推断；未知/冲突不得自动选片区；未命中返回 `MISSING_ADDRESS`、`NO_EFFECTIVE_RULE` 或 `MATCH_UNCONFIRMED`，保留实收进待补分队列，由操作员调 `POST /api/v1/staff/parcels/{parcelId}/area-assignments` 补分。
-4. **重复扫码与计件**：`inbound_receipt` 用生成列 `active_parcel_id` 唯一约束未作废实收；重复扫码返回 `200 ALREADY_RECEIVED` 且不重复计件。有效实收命中片区计给扫码人，待补分件首次补分计给补分人；调度作废错录实收（`POST /api/v1/staff/inbound-receipts/{receiptId}/voids`）同步扣回 `sort_credit`。
-5. **入站自动分配（V39–V42）**：实收、隔离放行或补分确定有效片区后，若为已确认上门件且无开放拦截/隔离，直接按当天片区生效负责人（**在岗替班人 → 在岗固定负责人 → 待分配**）写入 `parcel.assigned_worker_id` 与 `assigned_event_id`。原草案、`auto_operation_id`、`ON_DUTY` 班次及片区 `carrier_mode` 包干自动建批机制已移除/未启用；配送员须本人扫码领取后才转移实物保管。
+4. **重复扫码与计件**：`inbound_receipt` 用生成列 `active_parcel_id` 唯一约束未作废实收；重复扫码返回 `200 ALREADY_RECEIVED` 且不重复计件。有效实收命中片区计给扫码人，待补分件首次补分计给补分人；调度作废错录实收（`POST /api/v1/staff/inbound-receipts/{receiptId}/voids`）同步扣回 `inbound_receipt` 的计件事实（V50 起与实收同表、同事务）。
+5. **入站自动分配（V39–V42）**：实收、隔离放行或补分确定有效片区后，若为已确认上门件且无开放拦截/隔离，直接按当天片区生效负责人（**在岗替班人 → 在岗固定负责人 → 待分配**）写入 `parcel.assigned_employee_id` 与 `assigned_event_id`。原草案、`auto_operation_id`、`ON_DUTY` 班次及片区 `carrier_mode` 包干自动建批机制已移除/未启用；配送员须本人扫码领取后才转移实物保管。
 
 ## 清单外隔离与复核
 
-- **清单外扫码**：本网点应到清单均未列入时，普通扫码返回 `409 WAYBILL_NOT_EXPECTED`；操作员确认实物在场后以新 `Idempotency-Key` 提交 `quarantineIfUnlisted: true`，写入 `inbound_quarantine`（`UNLISTED`、`UPSTREAM_REVIEW`），不计实收与计件。
+- **清单外扫码**：本网点应到清单均未列入时，普通扫码返回 `409 WAYBILL_NOT_EXPECTED`；操作员确认实物在场后以新 `Idempotency-Key` 提交 `quarantineIfUnlisted: true`，写入 `issue_case`（`INBOUND`、`UNLISTED`、`UPSTREAM_REVIEW`），不计实收与计件。
 - **调度复核**（`POST /api/v1/staff/inbound-batches/{batchId}/quarantines/{quarantineId}/reviews`）：
 
 | 裁决 | 行为 |

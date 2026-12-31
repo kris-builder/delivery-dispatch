@@ -51,7 +51,7 @@ class InboundReceiptVoids {
         long parcel = target.parcelId();
         var locked = jdbc.sql("""
                 SELECT stage, version, holder_kind = 'NETWORK' AND holder_unit_id = :unit
-                       AND holder_worker_id IS NULL AND holder_point_id IS NULL AS in_network
+                       AND holder_employee_id IS NULL AND holder_station_id IS NULL AS in_network
                 FROM parcel WHERE id = :parcel AND network_id = :unit FOR UPDATE
                 """).param("parcel", parcel).param("unit", unit)
                 .query((row, index) -> new LockedParcel(row.getString(1), row.getLong(2), row.getBoolean(3)))
@@ -60,7 +60,7 @@ class InboundReceiptVoids {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "VERSION_CONFLICT", "包裹已更新，请刷新后核对。");
         }
         String stage = ParcelStateMachine.advance(locked.stage(), ParcelStateMachine.Action.VOID_RECEIPT);
-        String status = jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :parcel FOR UPDATE")
+        String status = jdbc.sql("SELECT authorization_status FROM transfer_item WHERE active_parcel_id = :parcel FOR UPDATE")
                 .param("parcel", parcel).query(String.class).optional().orElse("");
         if (!locked.inNetwork() || "ACTIVE".equals(status) || jdbc.sql("""
                 SELECT EXISTS (
@@ -76,16 +76,15 @@ class InboundReceiptVoids {
                 .put("batchId", Long.toString(target.batchId())).put("reason", reason);
         long event = events.writeEvent(employee, parcel, operation.id(), now, "INBOUND_VOIDED", details);
         if (jdbc.sql("""
-                UPDATE inbound_receipt SET void_event_id = :event, voided_at = :now
+                UPDATE inbound_receipt SET void_event_id = :event, voided_at = :now,
+                    credit_void_event_id = CASE WHEN credited_employee_id IS NOT NULL THEN :event ELSE NULL END
                 WHERE id = :id AND active_parcel_id = :parcel
                 """).param("event", event).param("now", now).param("id", id).param("parcel", parcel).update() != 1) {
             throw conflict();
         }
-        jdbc.sql("UPDATE sort_credit SET void_event_id = :event WHERE receipt_id = :id AND void_event_id IS NULL")
-                .param("event", event).param("id", id).update();
         jdbc.sql("""
                 UPDATE parcel SET stage = :stage, holder_kind = NULL, holder_unit_id = NULL,
-                    assigned_worker_id = NULL, assigned_event_id = NULL,
+                    assigned_employee_id = NULL, assigned_event_id = NULL,
                     address_area_id = NULL, address_area_name = NULL, pending_area_reason = NULL,
                     version = version + 1, updated_at = :now
                 WHERE id = :parcel

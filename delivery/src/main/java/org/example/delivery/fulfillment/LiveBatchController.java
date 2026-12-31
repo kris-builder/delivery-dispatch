@@ -9,7 +9,6 @@ import org.example.delivery.web.ApiProblems;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,12 +23,12 @@ import tools.jackson.databind.ObjectMapper;
 @Profile("demo-showcase & identity-demo & !prod")
 class LiveBatchController {
     private final InboundBatches batches;
-    private final JdbcClient jdbc;
+    private final ManifestHomeTasks homeTasks;
     private final ObjectMapper json;
 
-    LiveBatchController(InboundBatches batches, JdbcClient jdbc, ObjectMapper json) {
+    LiveBatchController(InboundBatches batches, ManifestHomeTasks homeTasks, ObjectMapper json) {
         this.batches = batches;
-        this.jdbc = jdbc;
+        this.homeTasks = homeTasks;
         this.json = json;
     }
 
@@ -53,17 +52,8 @@ class LiveBatchController {
         }).toList();
         var result = batches.importManifest(actor, new InboundBatches.Manifest(text("JIANGAN-DEMO"), text(source), lines));
         if (!result.created()) return ResponseEntity.ok(result.batch());
-        // Never attach a synthetic agreement to a pre-existing waybill from another manifest.
-        int inserted = jdbc.sql("""
-                INSERT INTO delivery_agreement(parcel_id, method, home_address, confirmation_source,
-                                               confirmed_at, consent_reference)
-                SELECT p.id, 'HOME', e.address, 'SYNTHETIC', :now, :source
-                FROM inbound_expected e JOIN parcel p ON p.id=e.parcel_id
-                WHERE e.batch_id=:batch AND p.network_id=:unit AND p.stage='EXPECTED'
-                  AND NOT EXISTS (SELECT 1 FROM inbound_expected old WHERE old.parcel_id=p.id AND old.batch_id<>e.batch_id)
-                  AND NOT EXISTS (SELECT 1 FROM delivery_agreement a WHERE a.parcel_id=p.id)
-                """).param("now", BeijingTime.now()).param("source", source).param("unit", actor.unitId())
-                .param("batch", result.batch().id()).update();
+        long batch = Long.parseLong(result.batch().id());
+        int inserted = homeTasks.recordSyntheticDefaults(actor, batch, BeijingTime.now());
         if (inserted != lines.size()) {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "LIVE_MANIFEST_CONFLICT", "演示运单已存在，请重新生成批次。");
         }

@@ -128,16 +128,11 @@ class InboundReceiptTests {
             for (String waybill : List.of(eligible, pending, notReceived, quarantined, departed, inactiveArea, otherBatch)) {
                 insertHomeAgreement(waybill, west);
             }
-            insertHomeAgreement(superseded, east);
-            jdbc.sql("""
-                    UPDATE delivery_agreement SET superseded_at = '2026-11-26 08:10:00'
-                    WHERE parcel_id = :parcel
-                    """).param("parcel", parcelId(superseded)).update();
-            jdbc.sql("""
-                    INSERT INTO delivery_agreement
-                        (parcel_id, method, pickup_point_id, confirmation_source, confirmed_at)
-                    VALUES (:parcel, 'PICKUP', 1, 'SYNTHETIC', '2026-11-26 08:00:00')
-                    """).param("parcel", parcelId(pickup)).update();
+            TaskFixtures.supersededHome(jdbc, parcelId(superseded), east, "Historical home fixture",
+                    "2026-11-26 08:00:00.123456", "2026-11-26 08:10:00");
+            TaskFixtures.synthetic(jdbc, parcelId(pickup), "PICKUP",
+                    jdbc.sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A'").query(Long.class).single(),
+                    null, null, "2026-11-26 08:00:00");
             jdbc.sql("""
                     UPDATE parcel SET stage = 'OUT_FOR_DELIVERY', holder_kind = 'WORKER', holder_unit_id = NULL
                     WHERE waybill_no = :waybill
@@ -160,7 +155,7 @@ class InboundReceiptTests {
             assertEquals("HOME", candidate.path("agreement").path("method").asText());
             assertEquals("0", candidate.path("agreement").path("version").asText());
             assertEquals("2026-11-26T08:00:00.123456+08:00", candidate.path("agreement").path("confirmedAt").asText());
-            assertEquals(jdbc.sql("SELECT id FROM delivery_agreement WHERE parcel_id = :parcel")
+            assertEquals(jdbc.sql("SELECT active_task_event_id FROM parcel WHERE id = :parcel")
                     .param("parcel", parcelId(eligible)).query(String.class).single(),
                     candidate.path("agreement").path("id").asText());
 
@@ -176,11 +171,8 @@ class InboundReceiptTests {
     }
 
     private void insertHomeAgreement(String waybill, String targetArea) {
-        jdbc.sql("""
-                INSERT INTO delivery_agreement
-                    (parcel_id, method, target_area_id, home_address, confirmation_source, confirmed_at)
-                VALUES (:parcel, 'HOME', :area, '合成上门地址 1 号', 'SYNTHETIC', '2026-11-26 08:00:00.123456')
-                """).param("parcel", parcelId(waybill)).param("area", targetArea).update();
+        TaskFixtures.synthetic(jdbc, parcelId(waybill), "HOME", null, targetArea, "合成上门地址 1 号",
+                "2026-11-26 08:00:00.123456");
     }
 
     @Test
@@ -242,7 +234,7 @@ class InboundReceiptTests {
                     .noneMatch(node -> "000726030002".equals(node.asText())));
             var time = OffsetDateTime.parse(registered.path("reportedAt").asText());
             assertEquals(ZoneOffset.ofHours(8), time.getOffset());
-            assertEquals(time.toLocalDateTime(), jdbc.sql("SELECT reported_at FROM inbound_quarantine WHERE id = :id")
+            assertEquals(time.toLocalDateTime(), jdbc.sql("SELECT reported_at FROM issue_case WHERE quarantine_id = :id")
                     .param("id", registered.path("id").asText())
                     .query((row, i) -> row.getObject(1, LocalDateTime.class)).single());
         }
@@ -290,7 +282,7 @@ class InboundReceiptTests {
             assertTrue(List.of(firstId, secondId).contains(original.path("reportedBy").asText()));
             var reportedAt = OffsetDateTime.parse(original.path("reportedAt").asText());
             assertEquals(ZoneOffset.ofHours(8), reportedAt.getOffset());
-            assertEquals(reportedAt.toLocalDateTime(), jdbc.sql("SELECT reported_at FROM inbound_quarantine WHERE id = :id")
+            assertEquals(reportedAt.toLocalDateTime(), jdbc.sql("SELECT reported_at FROM issue_case WHERE quarantine_id = :id")
                     .param("id", original.path("id").asText())
                     .query((row, index) -> row.getObject(1, LocalDateTime.class)).single());
             assertEquals("WAYBILL_QUARANTINED", expect(409, first.post(scan(batch), body("00094003"), a,
@@ -312,8 +304,8 @@ class InboundReceiptTests {
             var csrf = operator.csrf();
             var damage = Map.of("kind", "DAMAGED", "waybillNo", "00095001", "note", "故障注入");
             jdbc.sql("""
-                    ALTER TABLE inbound_quarantine ADD CONSTRAINT fail_quarantine
-                    CHECK (note <> '故障注入')
+                    ALTER TABLE issue_case ADD CONSTRAINT fail_quarantine
+                    CHECK (report_note <> '故障注入')
                     """).update();
             try {
                 expect(500, operator.post(quarantine(batch), damage, csrf, "quarantine-rollback"));
@@ -322,7 +314,7 @@ class InboundReceiptTests {
                 assertEquals("EXPECTED", expect(200, operator.get(lookup("00095001"))).path("status").asText());
                 assertTrue(expect(200, operator.get(BATCHES + "/" + batch)).path("quarantines").isEmpty());
             } finally {
-                jdbc.sql("ALTER TABLE inbound_quarantine DROP CHECK fail_quarantine").update();
+                jdbc.sql("ALTER TABLE issue_case DROP CHECK fail_quarantine").update();
             }
             expect(200, operator.post(quarantine(batch), damage, csrf, "quarantine-rollback"));
             assertEquals(1, countForBatch("inbound_receipt", batch));
@@ -365,7 +357,7 @@ class InboundReceiptTests {
             assertEquals(OffsetDateTime.parse("2026-11-27T08:00:00+08:00"),
                     OffsetDateTime.parse(released.path("verifiedAt").asText()));
             assertEquals(LocalDateTime.parse("2026-11-27T08:00:00"), jdbc.sql("""
-                    SELECT verified_at FROM inbound_quarantine_review WHERE quarantine_id = :id
+                    SELECT a.verified_at FROM issue_action a JOIN issue_case q ON q.id=a.issue_id WHERE q.quarantine_id=:id AND a.action_type='INBOUND_REVIEW'
                     """).param("id", q.path("id").asText()).query((row, i) -> row.getObject(1, LocalDateTime.class)).single());
             var original = expect(200, dispatcher.get(BATCHES + "/" + originBatch));
             assertEquals(q.path("reportedBy"), original.path("quarantines").get(0).path("reportedBy"));
@@ -378,8 +370,12 @@ class InboundReceiptTests {
             assertEquals(1, target.path("receivedCount").asInt());
             assertEquals(1, target.path("sortCreditCount").asInt());
             assertEquals(q.path("reportedBy").asText(), jdbc.sql("""
-                    SELECT c.employee_id FROM sort_credit c WHERE c.receipt_id = :receipt
+                    SELECT credited_employee_id FROM inbound_receipt WHERE id = :receipt
                     """).param("receipt", released.path("receiptId").asText()).query(String.class).single());
+            assertEquals(released.path("reviewedBy").asText(), jdbc.sql("""
+                    SELECT received_by_employee_id FROM inbound_receipt WHERE id = :receipt
+                    """).param("receipt", released.path("receiptId").asText()).query(String.class).single());
+            assertNotEquals(released.path("reviewedBy").asText(), q.path("reportedBy").asText());
             var wrong = reportUnlisted(operator, originBatch, "00098004");
             assertEquals("INBOUND_REVIEW_BLOCKED", expect(409, dispatcher.post(review(originBatch, wrong.path("id").asText()),
                     Map.of("decision", "WRITEOFF", "evidence", "清单外件"), csrf, "review-wrong-writeoff")).path("code").asText());
@@ -420,7 +416,7 @@ class InboundReceiptTests {
                     operator.csrf(), "review-another-physical-piece"));
             expect(409, dispatcher.post(review(batch, another.path("id").asText()), payload, csrf, "review-identity-duplicate"));
             assertEquals(2, countForBatch("inbound_receipt", batch));
-            assertEquals(1, countForBatch("sort_credit", batch));
+            assertEquals(1, countForBatch("credit", batch));
         }
     }
 
@@ -438,7 +434,7 @@ class InboundReceiptTests {
                     Map.of("kind", "DAMAGED", "waybillNo", waybill, "note", "物品破损"),
                     operator.csrf(), "report-" + waybill));
             String id = q.path("id").asText();
-            String originalReceipt = jdbc.sql("SELECT receipt_id FROM inbound_quarantine WHERE id = :id")
+            String originalReceipt = jdbc.sql("SELECT initial_receipt_id FROM issue_case WHERE quarantine_id = :id")
                     .param("id", id).query(String.class).single();
             String path = review(batch, id);
             var csrf = dispatcher.csrf();
@@ -472,16 +468,16 @@ class InboundReceiptTests {
                     Map.of("kind", "DAMAGED", "waybillNo", waybill, "note", "重复破损登记"),
                     operator.csrf(), "reregister-" + waybill)).path("code").asText());
             assertEquals(1, countForBatch("inbound_receipt", batch));
-            assertEquals(0, countForBatch("sort_credit", batch));
+            assertEquals(0, countForBatch("credit", batch));
             assertEquals(1, jdbc.sql("""
-                    SELECT COUNT(*) FROM inbound_quarantine_review r
-                    JOIN inbound_quarantine q ON q.id = r.quarantine_id
-                    JOIN parcel p ON p.id = r.parcel_id
+                    SELECT COUNT(*) FROM issue_action r
+                    JOIN issue_case q ON q.id=r.issue_id
+                    JOIN parcel p ON p.id=r.resolved_parcel_id
                     JOIN parcel_event e ON e.parcel_id = p.id AND e.operation_receipt_id = r.operation_receipt_id
-                    WHERE q.id = :id AND q.active_parcel_id IS NULL AND p.stage = :stage
+                    WHERE q.quarantine_id=:id AND r.action_type='INBOUND_REVIEW' AND q.active_quarantine_parcel_id IS NULL AND p.stage = :stage
                       AND p.holder_kind IS NULL AND p.holder_unit_id IS NULL
-                      AND e.event_type = :event AND e.actor_employee_id = r.reviewed_by
-                      AND e.occurred_at = r.reviewed_at AND e.details ->> '$.quarantineId' = :id
+                      AND e.event_type = :event AND e.actor_employee_id=r.actor_employee_id
+                      AND e.occurred_at=r.acted_at AND e.details ->> '$.quarantineId' = :id
                     """).param("id", id).param("stage", stage).param("event", event).query(Integer.class).single());
         }
     }
@@ -495,7 +491,7 @@ class InboundReceiptTests {
             var input = Map.of("decision", "RELEASE", "identityConfirmed", true, "evidence", "故障注入",
                     "targetBatchId", batch, "street", "测试街道", "community", "东");
             var csrf = dispatcher.csrf();
-            jdbc.sql("ALTER TABLE inbound_quarantine_review ADD CONSTRAINT fail_review CHECK (evidence <> '故障注入')").update();
+            jdbc.sql("ALTER TABLE issue_action ADD CONSTRAINT fail_review CHECK (review_evidence <> '故障注入')").update();
             try {
                 expect(500, dispatcher.post(path, input, csrf, "review-fault"));
                 var after = expect(200, operator.get(BATCHES + "/" + batch));
@@ -506,7 +502,7 @@ class InboundReceiptTests {
                 assertTrue(after.path("quarantineReviews").isEmpty());
                 assertEquals(0, countForBatch("parcel_event", batch));
             } finally {
-                jdbc.sql("ALTER TABLE inbound_quarantine_review DROP CHECK fail_review").update();
+                jdbc.sql("ALTER TABLE issue_action DROP CHECK fail_review").update();
             }
             expect(200, dispatcher.post(path, input, csrf, "review-fault"));
             assertEquals(1, countForBatch("inbound_receipt", batch));
@@ -580,17 +576,27 @@ class InboundReceiptTests {
             for (int index = 0; index < numbers.size(); index++) {
                 String no = numbers.get(index);
                 var receipt = expect(201, employee.post(scan(batch), body(no), csrf, "midnight-" + no));
-                jdbc.sql("UPDATE sort_credit SET credited_at = :time WHERE receipt_id = :id")
+                jdbc.sql("UPDATE inbound_receipt SET credited_at = :time WHERE id = :id")
                         .param("time", moments.get(index)).param("id", receipt.path("receiptId").asText()).update();
                 if (index == 4) {
-                    jdbc.sql("UPDATE sort_credit SET void_event_id = source_event_id WHERE receipt_id = :id")
-                            .param("id", receipt.path("receiptId").asText()).update();
+                    String receiptId = receipt.path("receiptId").asText();
+                    assertThrows(RuntimeException.class, () -> jdbc.sql("""
+                            UPDATE inbound_receipt SET credit_void_event_id=credit_event_id WHERE id=:id
+                            """).param("id", receiptId).update());
+                    String detail = "/staff/inbound-receipts/" + receiptId;
+                    var version = expect(200, dispatcher.get(detail)).path("parcelVersion").asText();
+                    expect(200, dispatcher.post(detail + "/voids",
+                            Map.of("reason", "midnight credit void", "expectedVersion", version),
+                            dispatcher.csrf(), "midnight-void"));
+
                 }
             }
             var current = expect(200, employee.get(path));
             assertEquals(day.toString(), current.path("businessDate").asText());
             assertEquals(2, current.path("effectiveCount").asInt());
-            assertEquals(List.of("00087003", "00087002"), current.findValues("waybillNo").stream()
+            assertEquals(1, current.path("voidedItems").size());
+            assertEquals("00087005", current.path("voidedItems").get(0).path("waybillNo").asText());
+            assertEquals(List.of("00087003", "00087002"), current.path("items").findValues("waybillNo").stream()
                     .map(node -> node.asText()).toList());
             assertEquals(day + "T00:00+08:00",
                     OffsetDateTime.parse(current.path("items").get(1).path("creditedAt").asText()).toString());
@@ -645,9 +651,9 @@ class InboundReceiptTests {
             assertEquals(batch, lookup.path("receivedBatch").path("id").asText());
             assertEquals(1, countForBatch("inbound_receipt", batch));
             assertEquals(1, manualEvents(parcelId));
-            assertEquals(1, countForBatch("sort_credit", batch));
+            assertEquals(1, countForBatch("credit", batch));
             assertEquals(first.path("assignedBy").asText(), jdbc.sql("""
-                    SELECT c.employee_id FROM sort_credit c JOIN inbound_receipt r ON r.id = c.receipt_id
+                    SELECT r.credited_employee_id FROM inbound_receipt r
                     WHERE r.parcel_id = :parcel
                     """).param("parcel", parcelId).query(String.class).single());
             assertTrue(expect(200, sorter.get("/staff/parcels/pending-area")).findValues("waybillNo").stream()
@@ -674,14 +680,14 @@ class InboundReceiptTests {
                 jdbc.sql("UPDATE delivery_area SET active = TRUE WHERE id = :id").param("id", west).update();
             }
             long actor = Long.parseLong(expect(200, operator.get("/auth/session")).path("employeeId").asText());
-            jdbc.sql("ALTER TABLE sort_credit ADD CONSTRAINT test_fail_manual CHECK (employee_id <> " + actor + ")").update();
+            jdbc.sql("ALTER TABLE inbound_receipt ADD CONSTRAINT test_fail_manual CHECK (credited_employee_id <> " + actor + ")").update();
             try {
                 expect(500, operator.post(path, Map.of("areaId", west), csrf, "manual-credit-failure"));
                 assertEquals("PENDING_AREA", expect(200, operator.get(lookup("00070002"))).path("status").asText());
                 assertEquals(0, manualEvents(parcel));
-                assertEquals(0, countForBatch("sort_credit", batch));
+                assertEquals(0, countForBatch("credit", batch));
             } finally {
-                jdbc.sql("ALTER TABLE sort_credit DROP CHECK test_fail_manual").update();
+                jdbc.sql("ALTER TABLE inbound_receipt DROP CHECK test_fail_manual").update();
             }
             expect(200, operator.post(path, Map.of("areaId", west), csrf, "manual-credit-failure"));
         }
@@ -815,14 +821,14 @@ class InboundReceiptTests {
             assertEquals(originalCredits + 1, expect(200, operator.get(credits)).path("effectiveCount").asInt());
 
             assertEquals(1, jdbc.sql("""
-                    UPDATE parcel p JOIN worker_profile w ON w.unit_id=p.network_id AND w.kind='NETWORK_COURIER'
+                    UPDATE parcel p JOIN employee w ON w.unit_id=p.network_id AND w.role_code='NETWORK_COURIER' AND w.employee_no='courier-chen'
                     JOIN parcel_event e ON e.parcel_id=p.id AND e.event_type='INBOUND_RECEIVED'
-                    SET p.assigned_worker_id=w.id, p.assigned_event_id=e.id WHERE p.waybill_no=:wb
+                    SET p.assigned_employee_id=w.id, p.assigned_event_id=e.id WHERE p.waybill_no=:wb
                     """).param("wb", waybill).update());
             var result = expect(200, dispatcher.post(path, input, dispatcher.csrf(), "void-correct"));
             assertEquals(0, jdbc.sql("""
                     SELECT COUNT(*) FROM parcel WHERE waybill_no=:wb
-                    AND (assigned_worker_id IS NOT NULL OR assigned_event_id IS NOT NULL)
+                    AND (assigned_employee_id IS NOT NULL OR assigned_event_id IS NOT NULL)
                     """).param("wb", waybill).query(Integer.class).single());
             assertEquals(result, expect(200, dispatcher.post(path, input, dispatcher.csrf(), "void-correct")));
             assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, dispatcher.post(path,
@@ -845,10 +851,10 @@ class InboundReceiptTests {
             assertEquals(otherOriginal, expect(200, otherOperator.get(otherCredits)));
             assertEquals(1, jdbc.sql("""
                     SELECT COUNT(*) FROM inbound_receipt r
-                    JOIN sort_credit c ON c.receipt_id = r.id AND c.void_event_id = r.void_event_id
                     JOIN parcel_event e ON e.id = r.void_event_id
-                    JOIN employee_account a ON a.id = e.actor_employee_id
-                    WHERE r.id = :receipt AND e.event_type = 'INBOUND_VOIDED'
+                    JOIN employee a ON a.id = e.actor_employee_id
+                    WHERE r.id = :receipt AND r.credit_void_event_id=r.void_event_id
+                      AND r.credited_employee_id IS NOT NULL AND e.event_type = 'INBOUND_VOIDED'
                       AND r.voided_at = e.occurred_at AND a.login_name = 'dispatcher-zhou'
                       AND e.details->>'$.reason' = '误录运单号'
                     """).param("receipt", receipt).query(Integer.class).single());
@@ -894,8 +900,8 @@ class InboundReceiptTests {
                     .path("receivedBy").asText());
             assertEquals(3, countForBatch("inbound_receipt", id));
             assertEquals(3, countForBatch("parcel_event", id));
-            assertEquals(2, countForBatch("sort_credit", id));
-            assertEquals(3, jdbc.sql("SELECT COUNT(*) FROM inbound_receipt WHERE batch_id = :id AND received_by = :actor")
+            assertEquals(2, countForBatch("credit", id));
+            assertEquals(3, jdbc.sql("SELECT COUNT(*) FROM inbound_receipt WHERE batch_id = :id AND received_by_employee_id = :actor")
                     .param("id", id).param("actor", actor).query(Integer.class).single());
         }
     }
@@ -929,7 +935,7 @@ class InboundReceiptTests {
             String loser = winner.equals(first) ? second : first;
             assertEquals(1, expect(200, a.get(BATCHES + "/" + winner)).path("receivedCount").asInt());
             assertEquals(0, expect(200, a.get(BATCHES + "/" + loser)).path("receivedCount").asInt());
-            for (String table : List.of("inbound_receipt", "parcel_event", "sort_credit")) {
+            for (String table : List.of("inbound_receipt", "parcel_event", "credit")) {
                 assertEquals(1, countForBatch(table, winner));
                 assertEquals(0, countForBatch(table, loser));
             }
@@ -959,7 +965,7 @@ class InboundReceiptTests {
             assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, operator.post(scan(id), body("00030002"), csrf,
                     HoldFirstResponse.KEY)).path("code").asText());
             assertEquals(1, countForBatch("parcel_event", id));
-            assertEquals(1, countForBatch("sort_credit", id));
+            assertEquals(1, countForBatch("credit", id));
         }
     }
 
@@ -969,11 +975,13 @@ class InboundReceiptTests {
         try (var operator = login(port, "operator-rollback-test")) {
             var csrf = operator.csrf();
             long actor = Long.parseLong(expect(200, operator.get("/auth/session")).path("employeeId").asText());
-            var columns = Map.of("parcel_event", "actor_employee_id", "inbound_receipt", "received_by",
-                    "sort_credit", "employee_id");
-            for (String table : List.of("parcel_event", "inbound_receipt", "sort_credit")) {
+            var columns = List.of(Map.entry("parcel_event", "actor_employee_id"),
+                    Map.entry("inbound_receipt", "received_by_employee_id"),
+                    Map.entry("inbound_receipt", "credited_employee_id"));
+            for (var target : columns) {
+                String table = target.getKey();
                 jdbc.sql("ALTER TABLE " + table + " ADD CONSTRAINT test_fail_inbound CHECK ("
-                        + columns.get(table) + " <> " + actor + ")").update();
+                        + target.getValue() + " <> " + actor + ")").update();
                 try {
                     expect(500, operator.post(scan(id), body("00040001"), csrf, "rolled-back"));
                     expect(404, operator.get("/operations/INBOUND_RECEIPT/rolled-back"));
@@ -982,7 +990,7 @@ class InboundReceiptTests {
                             .query(String.class).single());
                     assertEquals(0, countForBatch("inbound_receipt", id));
                     assertEquals(0, countForBatch("parcel_event", id));
-                    assertEquals(0, countForBatch("sort_credit", id));
+                    assertEquals(0, countForBatch("credit", id));
                 } finally {
                     jdbc.sql("ALTER TABLE " + table + " DROP CHECK test_fail_inbound").update();
                 }
@@ -1008,7 +1016,7 @@ class InboundReceiptTests {
             assertEquals("PENDING_AREA", missing.path("status").asText());
             assertEquals("MISSING_ADDRESS", missing.path("pendingAreaReason").asText());
             assertEquals(1, countForBatch("inbound_receipt", id));
-            assertEquals(0, countForBatch("sort_credit", id));
+            assertEquals(0, countForBatch("credit", id));
         }
     }
 
@@ -1094,8 +1102,10 @@ class InboundReceiptTests {
 
     private void addEmployee(String name, String unit, String role) {
         jdbc.sql("""
-                INSERT INTO employee_account (unit_id, login_name, password_hash, role_code, must_change_password)
-                SELECT u.id, :name, a.password_hash, :role, FALSE FROM employee_account a
+                INSERT INTO employee (network_id, unit_id, login_name, password_hash, role_code,
+                                      login_status, must_change_password, session_version)
+                SELECT COALESCE(u.parent_id, u.id), u.id, :name, a.password_hash, :role, 'ACTIVE', FALSE, 0
+                FROM employee a
                 CROSS JOIN org_unit u WHERE a.login_name = 'operator-xu' AND u.code = :unit
                 """).param("name", name).param("role", role).param("unit", unit).update();
     }
@@ -1113,8 +1123,8 @@ class InboundReceiptTests {
                     SELECT COUNT(*) FROM parcel_event
                     WHERE JSON_UNQUOTE(JSON_EXTRACT(details, '$.batchId')) = :id
                     """;
-            case "sort_credit" -> """
-                    SELECT COUNT(*) FROM sort_credit sc JOIN inbound_receipt r ON r.id = sc.receipt_id WHERE r.batch_id = :id
+            case "credit" -> """
+                    SELECT COUNT(*) FROM inbound_receipt r WHERE r.batch_id = :id AND r.credited_employee_id IS NOT NULL
                     """;
             default -> throw new IllegalArgumentException(table);
         };

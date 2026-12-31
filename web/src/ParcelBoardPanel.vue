@@ -57,7 +57,10 @@ const narrow = ref(narrowQuery?.matches ?? false)
 function syncNarrow() { narrow.value = narrowQuery?.matches ?? false }
 narrowQuery?.addEventListener('change', syncNarrow)
 
-const buckets: { key: StateSelection; label: string }[] = [{ key: 'all', label: '全部' }, ...DISPLAY_STATES]
+const buckets = computed<{ key: StateSelection; label: string }[]>(() => [
+  { key: 'all', label: '全部' },
+  ...DISPLAY_STATES.filter(state => state.key !== 'PENDING_STATION_RETURN' || bucket.value === state.key),
+])
 const visible = computed(() => sortRows(rows.value, sortDir.value))
 
 function toggleSort() {

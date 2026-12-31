@@ -44,7 +44,7 @@ class PickupCodeTtlAndProofTests {
         activateOnce("station-leader-a");
         long network = jdbc.sql("SELECT id FROM org_unit WHERE code='JIANGAN-DEMO'").query(Long.class).single();
         long station = jdbc.sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A'").query(Long.class).single();
-        long leaderAccount = jdbc.sql("SELECT id FROM employee_account WHERE login_name='station-leader-a'")
+        long leaderAccount = jdbc.sql("SELECT id FROM employee WHERE login_name='station-leader-a'")
                 .query(Long.class).single();
         attempts.reset(network, station, leaderAccount);
         try (var dispatcher = login(port, "dispatcher-zhou"); var leader = login(port, "station-leader-a")) {
@@ -52,10 +52,11 @@ class PickupCodeTtlAndProofTests {
                     INSERT INTO delivery_area (network_id, code, name)
                     VALUES (:network, :code, 'TTL测试片区')
                     """).param("network", network).param("code", "TTL-" + UUID.randomUUID().toString().substring(0, 8)));
-            long point = insert(jdbc.sql("""
-                    INSERT INTO pickup_point (network_id, site_unit_id, area_id, kind, name, address)
-                    VALUES (:network, :station, :area, 'PICKUP_STATION', 'TTL测试驿站', 'TTL测试地址')
-                    """).param("network", network).param("station", station).param("area", area));
+            jdbc.sql("""
+                    UPDATE org_unit SET station_area_id=:area, station_pickup_name='TTL测试驿站', station_address='TTL测试地址', station_pickup_active=TRUE
+                    WHERE id=:station AND parent_id=:network
+                    """).param("network", network).param("station", station).param("area", area).update();
+            long point = station;
             String waybill = "TTL-" + UUID.randomUUID().toString().substring(0, 8);
             long parcelId = atStation(waybill, point, station, network);
 
@@ -63,11 +64,21 @@ class PickupCodeTtlAndProofTests {
             var shelved = expect(200, leader.post(base + "/shelvings",
                     Map.of("waybillNo", waybill, "shelf", "A-1"), leader.csrf(), "ttl-shelve-" + waybill));
             String code = shelved.path("pickupCode").asText();
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM delivery_action a JOIN transfer_item i ON i.parcel_id=a.parcel_id
+                    WHERE a.parcel_id=:parcel AND a.row_kind='RESULT' AND a.action_kind='STATION_PICKUP_READY'
+                      AND a.pickup_code=:code AND a.station_receipt_event_id=i.received_event_id
+                      AND a.code_expires_at=DATE_ADD(a.occurred_at, INTERVAL 72 HOUR)
+                    """).param("parcel", parcelId).param("code", code).query(Integer.class).single());
 
             // Age the ready record past the 72h pickup TTL.
             LocalDateTime expiredAt = BeijingTime.now().minusHours(73);
-            jdbc.sql("UPDATE delivery_result SET completed_at=:at WHERE parcel_id=:parcel AND kind='STATION_PICKUP_READY'")
+            jdbc.sql("UPDATE delivery_action SET occurred_at=:at, code_expires_at=DATE_ADD(:at, INTERVAL 72 HOUR) WHERE parcel_id=:parcel AND row_kind='RESULT' AND action_kind='STATION_PICKUP_READY'")
                     .param("at", expiredAt).param("parcel", parcelId).update();
+            jdbc.sql("UPDATE transfer_item SET code_expires_at=DATE_ADD(:at, INTERVAL 72 HOUR) WHERE active_parcel_id=:parcel")
+                    .param("at",expiredAt).param("parcel",parcelId).update();
+            assertEquals(code,jdbc.sql("SELECT active_code FROM transfer_item WHERE active_parcel_id=:parcel")
+                    .param("parcel",parcelId).query(String.class).single());
 
             // Both code-only and waybillNo+code pickup must reject the expired code.
             assertEquals("PICKUP_CODE_MISMATCH", expect(409, leader.post(base + "/pickup-confirmations",
@@ -121,15 +132,8 @@ class PickupCodeTtlAndProofTests {
         long network = jdbc.sql("SELECT id FROM org_unit WHERE code='JIANGAN-DEMO'").query(Long.class).single();
         String loginName = "proof-courier-" + UUID.randomUUID().toString().substring(0, 6);
         String password = "Proof-Courier-001";
-        long worker = insert(jdbc.sql("""
-                INSERT INTO worker_profile (unit_id, worker_no, kind, display_name)
-                VALUES (:network, :no, 'NETWORK_COURIER', '凭证测试配送员')
-                """).param("network", network).param("no", loginName));
-        insert(jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, status, must_change_password)
-                VALUES (:network, :worker, :login, :hash, 'NETWORK_COURIER', 'ACTIVE', FALSE)
-                """).param("network", network).param("worker", worker).param("login", loginName)
-                .param("hash", passwords.encode(password)));
+        long worker = EmployeeFixtures.createCourier(jdbc, network, loginName, loginName,
+                passwords.encode(password));
         String waybill = "PRF-" + UUID.randomUUID().toString().substring(0, 8);
         String invalidWaybill = "PRF2-" + UUID.randomUUID().toString().substring(0, 8);
         long parcelId = outForDelivery(network, worker, waybill);
@@ -145,7 +149,7 @@ class PickupCodeTtlAndProofTests {
                 expect(400, courier.post("/staff/parcels/" + invalidParcelId + "/delivery-results",
                         Map.of("receivedEventId", AuthHttpClient.pickupEvent(jdbc, invalidParcelId), "signType", "SELF", "proofUrl", path), courier.csrf(), "proof-path-" + waybill));
             }
-            assertNull(jdbc.sql("SELECT proof_url FROM delivery_result WHERE parcel_id=:p")
+            assertNull(jdbc.sql("SELECT legacy_proof_ref FROM delivery_action WHERE row_kind='RESULT' AND parcel_id=:p")
                     .param("p", invalidParcelId).query(String.class).optional().orElse(null));
 
             var delivered = expect(200, courier.post("/staff/parcels/" + parcelId + "/delivery-results",
@@ -153,8 +157,13 @@ class PickupCodeTtlAndProofTests {
                     courier.csrf(), "proof-ok-" + waybill));
             assertEquals("FAMILY", delivered.path("signType").asText());
             assertEquals("proof/2026/12/sign-001.jpg",
-                    jdbc.sql("SELECT proof_url FROM delivery_result WHERE parcel_id=:p AND kind='DELIVERED_TO_RECIPIENT'")
+                    jdbc.sql("SELECT legacy_proof_ref FROM delivery_action WHERE row_kind='RESULT' AND parcel_id=:p AND action_kind='DELIVERED_TO_RECIPIENT'")
                             .param("p", parcelId).query(String.class).single());
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM delivery_action WHERE parcel_id=:p AND row_kind='RESULT'
+                      AND action_kind='DELIVERED_TO_RECIPIENT' AND proof_id IS NULL
+                      AND legacy_proof_ref='proof/2026/12/sign-001.jpg' AND sign_type='FAMILY'
+                    """).param("p", parcelId).query(Integer.class).single());
             assertEquals("IDEMPOTENCY_KEY_REUSED",
                     expect(409, courier.post("/staff/parcels/" + parcelId + "/delivery-results",
                             Map.of("receivedEventId", eventId, "signType", "FAMILY", "proofUrl", "proof/2026/12/other.jpg"),
@@ -163,7 +172,7 @@ class PickupCodeTtlAndProofTests {
     }
 
     private void activateOnce(String loginName) throws Exception {
-        boolean mustChange = jdbc.sql("SELECT must_change_password FROM employee_account WHERE login_name=:login")
+        boolean mustChange = jdbc.sql("SELECT must_change_password FROM employee WHERE login_name=:login")
                 .param("login", loginName).query(Boolean.class).single();
         if (mustChange) {
             activate(port, loginName);
@@ -173,18 +182,15 @@ class PickupCodeTtlAndProofTests {
     private long outForDelivery(long network, long worker, String waybill) {
         LocalDateTime now = BeijingTime.now();
         long parcel = insert(jdbc.sql("""
-                INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_worker_id, created_at, updated_at)
+                INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_employee_id, created_at, updated_at)
                 VALUES (:network, :waybill, '+8610000000101', 'OUT_FOR_DELIVERY', 'WORKER', :worker, :now, :now)
                 """).param("network", network).param("waybill", waybill).param("worker", worker).param("now", now));
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, home_address, confirmation_source, confirmed_at)
-                VALUES (:parcel, 'HOME', '凭证测试上门地址', 'SYNTHETIC', :now)
-                """).param("parcel", parcel).param("now", now).update();
+        TaskFixtures.synthetic(jdbc, parcel, "HOME", null, null, "凭证测试上门地址", now);
         long pickedEvent = event(parcel, "COURIER_PICKED_UP", "dispatcher-zhou");
-        jdbc.sql("UPDATE parcel SET assigned_worker_id=:w, pickup_event_id=:e WHERE id=:p")
+        jdbc.sql("UPDATE parcel SET assigned_employee_id=:w, pickup_event_id=:e WHERE id=:p")
                 .param("w", worker).param("e", pickedEvent).param("p", parcel).update();
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_worker_id)
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_employee_id)
                 VALUES (:e, 'NETWORK', :n, 'WORKER', :w)
                 """).param("e", pickedEvent).param("n", network).param("w", worker).update();
         return parcel;
@@ -193,34 +199,11 @@ class PickupCodeTtlAndProofTests {
     private long atStation(String waybill, long point, long station, long network) {
         LocalDateTime now = BeijingTime.now();
         long parcel = insert(jdbc.sql("""
-                INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_point_id, created_at, updated_at)
+                INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_station_id, created_at, updated_at)
                 VALUES (:network, :waybill, '+8610000000101', 'AT_PICKUP_STATION', 'PICKUP_STATION', :point, :now, :now)
                 """).param("network", network).param("waybill", waybill).param("point", point).param("now", now));
-        jdbc.sql("""
-                INSERT INTO delivery_agreement (parcel_id, method, pickup_point_id, confirmation_source, confirmed_at)
-                VALUES (:parcel, 'PICKUP', :point, 'SYNTHETIC', :now)
-                """).param("parcel", parcel).param("point", point).param("now", now).update();
-        long receivedEvent = event(parcel, "STATION_TRANSFER_RECEIVED", "station-leader-a");
-        jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_point_id, condition_code)
-                VALUES (:event, 'NETWORK', :network, 'PICKUP_STATION', :point, 'NORMAL')
-                """).param("event", receivedEvent).param("network", network).param("point", point).update();
-        long transferBatch = insert(jdbc.sql("""
-                INSERT INTO transfer_batch (network_id, target_unit_id, batch_no, status, published_by, published_at)
-                SELECT :network, :station, :no, 'CLOSED', id, :now
-                FROM employee_account WHERE login_name='dispatcher-zhou'
-                """).param("network", network).param("station", station)
-                .param("no", "TB-" + waybill).param("now", now));
-        long item = insert(jdbc.sql("""
-                INSERT INTO transfer_item (batch_id, parcel_id, received_event_id)
-                VALUES (:batch, :parcel, :event)
-                """).param("batch", transferBatch).param("parcel", parcel).param("event", receivedEvent));
-        jdbc.sql("""
-                INSERT INTO parcel_authorization
-                    (parcel_id, kind, status, unit_id, authorized_worker_id, target_unit_id, transfer_item_id)
-                VALUES (:parcel, 'STATION_TRANSFER', 'USED', :network, NULL, :station, :item)
-                """).param("parcel", parcel).param("network", network)
-                .param("station", station).param("item", item).update();
+        TaskFixtures.synthetic(jdbc, parcel, "PICKUP", point, null, null, now);
+        TransferFixtures.received(jdbc,parcel,network,station,"TB-"+waybill);
         return parcel;
     }
 
@@ -228,12 +211,12 @@ class PickupCodeTtlAndProofTests {
         long operation = insert(jdbc.sql("""
                 INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash)
                 SELECT 'EMPLOYEE', id, 'TTL-TEST', :key, UNHEX(SHA2(:key, 256))
-                FROM employee_account WHERE login_name=:login
+                FROM employee WHERE login_name=:login
                 """).param("key", parcel + "-" + type + "-" + UUID.randomUUID()).param("login", login));
         return insert(jdbc.sql("""
                 INSERT INTO parcel_event (parcel_id, event_type, actor_employee_id, actor_unit_id, operation_receipt_id, occurred_at, details)
                 SELECT :parcel, :type, id, unit_id, :op, :now, JSON_OBJECT()
-                FROM employee_account WHERE login_name=:login
+                FROM employee WHERE login_name=:login
                 """).param("parcel", parcel).param("type", type).param("op", operation)
                 .param("now", BeijingTime.now()).param("login", login));
     }

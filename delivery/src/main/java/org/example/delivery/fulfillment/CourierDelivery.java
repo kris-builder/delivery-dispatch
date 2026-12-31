@@ -8,6 +8,7 @@ import java.util.Set;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.example.delivery.governance.BusinessMetrics;
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.identity.EmployeeAliases;
 import org.example.delivery.messaging.OutboxEventService;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
@@ -105,18 +106,18 @@ public class CourierDelivery {
             }
             Result replay = json.readValue(operation.result(), Result.class);
             if (!replay.originUnitId().equals(Long.toString(unit))
-                    || (courier != null && !replay.workerId().equals(courier.toString()))) {
+                    || (courier != null && !replay.workerId().equals(Long.toString(employee.workerId())))) {
                 throw notFound();
             }
             return replay;
         }
 
         var parcel = jdbc.sql("""
-                SELECT waybill_no, stage, holder_kind, holder_worker_id, pickup_event_id
+                SELECT waybill_no, stage, holder_kind, holder_employee_id, pickup_event_id
                 FROM parcel WHERE id = :parcel AND network_id = :unit FOR UPDATE
                 """).param("parcel", parcelId).param("unit", unit)
                 .query((row, index) -> new LockedParcel(row.getString("waybill_no"), row.getString("stage"),
-                        row.getString("holder_kind"), row.getObject("holder_worker_id", Long.class),
+                        row.getString("holder_kind"), row.getObject("holder_employee_id", Long.class),
                         row.getObject("pickup_event_id", Long.class)))
                 .optional().orElseThrow(CourierDelivery::notFound);
         if (courier != null && !Objects.equals(courier, parcel.workerId())) {
@@ -129,7 +130,7 @@ public class CourierDelivery {
         long worker = parcel.workerId();
 
         // 与领件/回库一致的锁序：包裹行锁 + 本网点有效配送员校验。
-        pickups.requireLockedActiveCourier(worker, unit);
+        pickups.requireLockedActiveCourier(worker, unit, courier == null ? null : employee.workerId());
         // 本次领取事实（复用事件 ID）；无有效领取记录不允许派送/失败。
         if (receivedEventId == null || !receivedEventId.equals(parcel.pickupEventId())) {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT", "领件记录已变化或缺失，请刷新手持清单后核实。");
@@ -138,28 +139,28 @@ public class CourierDelivery {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "DELIVERY_REVIEW_REQUIRED", "该件需网点核实，请交回网点处理。");
         }
         var agreement = jdbc.sql("""
-                SELECT id, home_address FROM delivery_agreement WHERE active_parcel_id = :parcel AND method = 'HOME'
+                SELECT active_task_event_id AS id, task_home_address AS home_address, task_revision FROM parcel
+                WHERE id=:parcel AND task_method='HOME' AND active_task_event_id IS NOT NULL
                 """).param("parcel", parcelId)
-                .query((row, index) -> new Agreement(row.getLong("id"), row.getString("home_address"))).optional();
+                .query((row, index) -> new Agreement(row.getLong("id"), row.getString("home_address"), row.getLong("task_revision"))).optional();
         if (agreement.isEmpty()) {
             throw stateConflict();
         }
 
         LocalDateTime now = BeijingTime.now();
-        var details = json.createObjectNode().put("workerId", Long.toString(worker))
+        String workerAlias = Long.toString(EmployeeAliases.workerAlias(jdbc, unit, worker));
+        var details = json.createObjectNode().put("workerId", workerAlias)
                 .put("receivedEventId", Long.toString(parcel.pickupEventId()));
         if (action == Action.DELIVERED) {
             details.put("signType", reason);
         } else if (reason != null) {
             details.put("reasonCode", reason);
         }
-        if (action == Action.DELIVERED && proofUrl != null) {
-            proofs.validateAttachable(unit, parcelId, proofUrl);
-        }
+        Long proofId = action == Action.DELIVERED ? proofs.validateAttachable(unit, parcelId, proofUrl) : null;
         long eventId = events.writeEvent(employee, parcelId, operation.id(), now, action.eventType, details);
         jdbc.sql("""
                 UPDATE parcel SET stage = :stage, holder_kind = :holder, holder_unit_id = NULL,
-                    holder_worker_id = :holderWorker, version = version + 1, updated_at = :now
+                    holder_employee_id = :holderWorker, version = version + 1, updated_at = :now
                 WHERE id = :parcel
                 """).param("stage", nextStage).param("holder", action.holder)
                 .param("holderWorker", action == Action.FAILED ? worker : null)
@@ -168,28 +169,30 @@ public class CourierDelivery {
         if (action == Action.FAILED) {
             long agreementId = agreement.orElseThrow().id();
             int attempts = jdbc.sql("""
-                    SELECT COUNT(*) FROM delivery_attempt
-                    WHERE parcel_id = :parcel AND agreement_id = :agreement AND counts_as_attempt
+                    SELECT COUNT(*) FROM delivery_action
+                    WHERE parcel_id = :parcel AND row_kind='ATTEMPT' AND task_event_id = :agreement AND counts_as_attempt
                     """).param("parcel", parcelId).param("agreement", agreementId).query(Integer.class).single();
             jdbc.sql("""
-                    INSERT INTO delivery_attempt (parcel_id, agreement_id, attempt_key, attempt_no,
-                                                  attempted_at, result_code, reason_code, counts_as_attempt, event_id)
-                    VALUES (:parcel, :agreement, :key, :number, :now, 'FAILED', :reason, TRUE, :event)
-                    """).param("parcel", parcelId).param("agreement", agreementId)
-                    .param("key", Long.toString(operation.id())).param("number", attempts + 1).param("now", now)
+                    INSERT INTO delivery_action (network_id,parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,
+                        pickup_event_id,attempt_key,attempt_no,occurred_at,reason_code,counts_as_attempt)
+                    VALUES (:network,:parcel,:event,'ATTEMPT','FAILED',:agreement,:revision,:pickup,:key,:number,:now,:reason,TRUE)
+                    """).param("network", unit).param("parcel", parcelId).param("agreement", agreementId)
+                    .param("revision", agreement.orElseThrow().revision()).param("pickup", parcel.pickupEventId()).param("key", Long.toString(operation.id())).param("number", attempts + 1).param("now", now)
                     .param("reason", reason).param("event", eventId).update();
             // 受阻仍由本人持有，可继续派送；登记未解决问题供回库分流与两岗处理。
             problems.open(employee, parcelId, unit, reason, nextStage, eventId, now);
         } else {
             problems.resolveOpenForParcel(employee, parcelId, operation.id(), now, "签收完成，自动关闭配送问题。");
             jdbc.sql("""
-                    INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, completed_at, sign_type, proof_url)
-                    VALUES (:parcel, :event, :kind, :address, :now, :signType, :proof)
-                    """).param("parcel", parcelId).param("event", eventId).param("kind", action.eventType)
-                    .param("address", agreement.orElseThrow().homeAddress()).param("now", now)
-                    .param("signType", reason).param("proof", proofUrl).update();
+                    INSERT INTO delivery_action (network_id,parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,
+                        pickup_event_id,destination_snapshot,occurred_at,sign_type,proof_id,legacy_proof_ref)
+                    VALUES (:network,:parcel,:event,'RESULT',:kind,:task,:revision,:pickup,:address,:now,:signType,:proofId,:proof)
+                    """).param("network", unit).param("parcel", parcelId).param("event", eventId).param("kind", action.eventType)
+                    .param("task", agreement.orElseThrow().id()).param("revision", agreement.orElseThrow().revision())
+                    .param("pickup", parcel.pickupEventId()).param("address", agreement.orElseThrow().homeAddress()).param("now", now)
+                    .param("signType", reason).param("proofId", proofId).param("proof", proofUrl).update();
             jdbc.sql("""
-                    INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind, to_unit_id)
+                    INSERT INTO custody_handover (event_id, from_kind, from_employee_id, to_kind, to_unit_id)
                     VALUES (:event, 'WORKER', :worker, 'RECIPIENT', NULL)
                     """).param("event", eventId).param("worker", worker).update();
             // 签收终态结束本次领取。
@@ -197,7 +200,7 @@ public class CourierDelivery {
                     .param("parcel", parcelId).update();
         }
         var result = new Result(Long.toString(parcelId), parcel.waybillNo(),
-                Long.toString(unit), Long.toString(worker), action.eventType, nextStage, action.holder,
+                Long.toString(unit), workerAlias, action.eventType, nextStage, action.holder,
                 BeijingTime.fromDatabase(now), action == Action.DELIVERED ? null : reason,
                 action == Action.DELIVERED ? reason : null);
         operations.completeOperation(operation.id(), result, now);
@@ -250,7 +253,7 @@ public class CourierDelivery {
                                @JsonInclude(JsonInclude.Include.NON_NULL) String proofUrl,
                                @JsonInclude(JsonInclude.Include.NON_NULL) Long receivedEventId) {}
     private record LockedParcel(String waybillNo, String stage, String holderKind, Long workerId, Long pickupEventId) {}
-    private record Agreement(long id, String homeAddress) {}
+    private record Agreement(long id, String homeAddress, long revision) {}
 
     public record Result(String parcelId, String waybillNo, String originUnitId, String workerId,
                          String eventType, String parcelStage, String holderKind, OffsetDateTime occurredAt,

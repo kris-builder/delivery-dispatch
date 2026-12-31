@@ -11,11 +11,9 @@ class RetentionAlertConsumer {
     static final String UNDELIVERED = "RETENTION_24H_UNDELIVERED";
 
     private final JdbcClient jdbc;
-    private final FulfillmentEventConsumer notifications;
 
-    RetentionAlertConsumer(JdbcClient jdbc, FulfillmentEventConsumer notifications) {
+    RetentionAlertConsumer(JdbcClient jdbc) {
         this.jdbc = jdbc;
-        this.notifications = notifications;
     }
 
     // The caller holds the parcel lock across the eligibility check and projection.
@@ -27,7 +25,7 @@ class RetentionAlertConsumer {
             default -> throw new IllegalArgumentException("Unknown retention check");
         };
         if (kind == null || superseded(message) || jdbc.sql("""
-                SELECT 1 FROM parcel_exception WHERE parcel_id = :parcel AND network_id = :network
+                SELECT 1 FROM issue_case WHERE reported_parcel_id=:parcel AND network_id=:network AND category='RETENTION'
                   AND kind = :kind AND status = 'OPEN' LIMIT 1
                 """).param("parcel", message.parcelId()).param("network", message.networkId())
                 .param("kind", kind).query(Integer.class).optional().isPresent()) {
@@ -37,18 +35,17 @@ class RetentionAlertConsumer {
         var now = BeijingTime.now();
         var inserted = new GeneratedKeyHolder();
         jdbc.sql("""
-                INSERT INTO parcel_exception (network_id, parcel_id, kind, discovered_phase, discovered_unit_id,
-                    handling_unit_id, status, discovered_at)
-                VALUES (:network, :parcel, :kind, 'DELAY_ALERT', :network, :network, 'OPEN', :now)
+                INSERT INTO issue_case (network_id,category,kind,reported_parcel_id,linked_parcel_id,discovered_phase,
+                    discovered_unit_id,handling_unit_id,status,discovered_at)
+                VALUES (:network,'RETENTION',:kind,:parcel,:parcel,'DELAY_ALERT',:network,:network,'OPEN',:now)
                 """).param("network", message.networkId()).param("parcel", message.parcelId())
                 .param("kind", kind).param("now", now).update(inserted, "id");
         String content = UNASSIGNED.equals(kind) ? "包裹到站已满 6 小时，仍在站内。" : "包裹领件已满 24 小时，仍未签收。";
         jdbc.sql("""
-                INSERT INTO exception_action (exception_id, action_type, acted_at, reason, details)
-                VALUES (:id, 'RETENTION_ALERT', :now, :reason, :details)
-                """).param("id", inserted.getKey().longValue()).param("now", now)
+                INSERT INTO issue_action (network_id,issue_id,action_type,acted_at,reason,details)
+                VALUES (:network,:id,'RETENTION_ALERT',:now,:reason,:details)
+                """).param("network",message.networkId()).param("id",inserted.getKey().longValue()).param("now",now)
                 .param("reason", content).param("details", message.payload()).update();
-        notifications.notify(message, "MOCK_PUSH", Long.toString(message.networkId()), content);
     }
 
     private boolean superseded(OutboxMessage message) {

@@ -12,6 +12,7 @@ import org.example.delivery.web.ApiProblems;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,6 +23,12 @@ import tools.jackson.databind.ObjectMapper;
 class InboundQuarantines {
     private static final String COMMAND = "INBOUND_QUARANTINE";
 
+    static final String REPORT_ROWS = """
+            SELECT c.quarantine_id AS id, c.inbound_batch_id AS batch_id,
+                   c.reported_waybill_no AS waybill_no, c.temp_no AS temporary_no, c.kind, c.status,
+                   c.report_note AS note, c.evidence_ref, c.reporter_employee_id AS reported_by, c.reported_at
+            FROM issue_case c WHERE c.category='INBOUND'
+            """;
     static final RowMapper<Quarantine> MAPPER = (row, index) -> new Quarantine(row.getString("id"), row.getString("batch_id"),
             row.getString("waybill_no"), row.getString("temporary_no"), Kind.valueOf(row.getString("kind")),
             row.getString("status"), row.getString("note"), row.getString("evidence_ref"), row.getString("reported_by"),
@@ -81,8 +88,8 @@ class InboundQuarantines {
         var parcel = locked != null ? locked : receipts.lockParcel(unit, report.waybill()).orElseThrow(() ->
                 new ApiProblems.Failure(HttpStatus.CONFLICT, "WAYBILL_NOT_EXPECTED", "请先核对该运单的应到批次。"));
         String brand = WaybillBrand.merge(parcel.brandCode(), inputBrand);
-        var existing = jdbc.sql("SELECT * FROM inbound_quarantine WHERE active_parcel_id = :parcel")
-                .param("parcel", parcel.id()).query(MAPPER).optional();
+        var existing = jdbc.sql(REPORT_ROWS + " AND c.network_id=:unit AND c.active_quarantine_parcel_id=:parcel")
+                .param("unit", unit).param("parcel", parcel.id()).query(MAPPER).optional();
         if (existing.isPresent()) {
             if (existing.get().kind() != report.kind()) {
                 throw new ApiProblems.Failure(HttpStatus.CONFLICT, "WAYBILL_QUARANTINED", "此件已隔离待核。");
@@ -126,16 +133,27 @@ class InboundQuarantines {
 
     private Quarantine insert(EmployeePrincipal employee, long batch, Report report, Long parcel, Long receipt,
                               String temporaryNo, long operation, LocalDateTime now) {
+        long network = employee.unitId();
+        var inserted = new GeneratedKeyHolder();
         jdbc.sql("""
-                INSERT INTO inbound_quarantine (batch_id, parcel_id, receipt_id, waybill_no, temporary_no, kind,
-                                                note, evidence_ref, reported_by, reported_at, operation_receipt_id)
-                VALUES (:batch, :parcel, :receipt, :waybill, :temporary, :kind, :note, :evidence, :employee, :now, :operation)
-                """).param("batch", batch).param("parcel", parcel).param("receipt", receipt)
+                INSERT INTO issue_case (network_id, category, kind, status, reported_parcel_id, temp_no, reported_waybill_no,
+                    inbound_batch_id, initial_receipt_id, discovered_phase, discovered_unit_id, discovered_at,
+                    reporter_employee_id, reported_at, report_operation_id, report_note, evidence_ref,
+                    linked_parcel_id, handling_unit_id)
+                VALUES (:network,'INBOUND',:kind,'UPSTREAM_REVIEW',:parcel,:temporary,:waybill,:batch,:receipt,
+                    'INBOUND',:network,:now,:employee,:now,:operation,:note,:evidence,:parcel,:network)
+                """).param("network", network).param("batch", batch).param("parcel", parcel).param("receipt", receipt)
                 .param("waybill", report.waybill()).param("temporary", temporaryNo).param("kind", report.kind().name())
                 .param("note", report.note()).param("evidence", report.evidenceRef())
-                .param("employee", employee.accountId()).param("now", now).param("operation", operation).update();
-        return jdbc.sql("SELECT * FROM inbound_quarantine WHERE operation_receipt_id = :operation")
-                .param("operation", operation).query(MAPPER).single();
+                .param("employee", employee.accountId()).param("now", now).param("operation", operation).update(inserted, "id");
+        long issueId = inserted.getKey().longValue();
+        // V54 reserves the new ID range above both old wire namespaces. Persist the alias in this transaction.
+        int updated = jdbc.sql("""
+                UPDATE issue_case SET quarantine_id=:issue WHERE id=:issue AND network_id=:network AND category='INBOUND'
+                """).param("issue", issueId).param("network", network).update();
+        if (updated != 1) throw new IllegalStateException("Failed to persist the inbound report alias");
+        return jdbc.sql(REPORT_ROWS + " AND c.network_id=:network AND c.quarantine_id=:alias")
+                .param("network", network).param("alias", issueId).query(MAPPER).single();
     }
 
     private static Report validate(Input input) {

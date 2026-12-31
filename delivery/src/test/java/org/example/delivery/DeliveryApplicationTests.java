@@ -34,7 +34,7 @@ class DeliveryApplicationTests {
 
         int units = jdbc.sql("SELECT COUNT(*) FROM org_unit").query(Integer.class).single();
         assertEquals(0, units);
-        assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM employee_account").query(Integer.class).single());
+        assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM employee").query(Integer.class).single());
 
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/system/health"))
                 .timeout(Duration.ofSeconds(5))

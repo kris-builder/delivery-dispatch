@@ -25,19 +25,18 @@ class SortCredits {
         InboundReceipts.requireOperator(employee);
         LocalDate day = date == null ? BeijingTime.now().toLocalDate() : date;
         return jdbc.sql("""
-                SELECT c.receipt_id, p.waybill_no, c.credited_at, e.event_type, r.voided_at,
+                SELECT r.id AS receipt_id, p.waybill_no, r.credited_at, e.event_type, r.voided_at,
                        v.details->>'$.reason' AS void_reason
-                FROM sort_credit c
-                JOIN inbound_receipt r ON r.id = c.receipt_id
+                FROM inbound_receipt r
                 JOIN parcel p ON p.id = r.parcel_id
-                JOIN parcel_event e ON e.id = c.source_event_id
-                LEFT JOIN parcel_event v ON v.id = c.void_event_id AND v.id = r.void_event_id
+                JOIN parcel_event e ON e.id = r.credit_event_id
+                LEFT JOIN parcel_event v ON v.id = r.credit_void_event_id AND v.id = r.void_event_id
                   AND v.event_type = 'INBOUND_VOIDED'
-                WHERE c.unit_id = :unit AND c.employee_id = :employee
-                  AND c.credited_at >= :start AND c.credited_at < :end
-                  AND ((c.void_event_id IS NULL AND r.voided_at IS NULL)
+                WHERE r.network_id = :unit AND r.credited_employee_id = :employee
+                  AND r.credited_at >= :start AND r.credited_at < :end
+                  AND ((r.credit_void_event_id IS NULL AND r.voided_at IS NULL)
                        OR (v.id IS NOT NULL AND r.voided_at IS NOT NULL))
-                ORDER BY c.credited_at DESC, c.receipt_id DESC
+                ORDER BY r.credited_at DESC, r.id DESC
                 """).param("unit", employee.unitId()).param("employee", employee.accountId())
                 .param("start", day.atStartOfDay()).param("end", day.plusDays(1).atStartOfDay())
                 .query(rows -> {
