@@ -63,14 +63,14 @@ class ShowcaseAccessTests {
                 jdbc.sql("UPDATE delivery_area SET active=TRUE WHERE id=:area").param("area", area).update();
             }
             long worker = jdbc.sql("""
-                    SELECT assigned_worker_id FROM parcel WHERE waybill_no=:bill
+                    SELECT assigned_employee_id FROM parcel WHERE waybill_no=:bill
                     """).param("bill", lines.get(0).path("waybillNo").asText()).query(Long.class).single();
             try {
-                jdbc.sql("UPDATE worker_profile SET active=FALSE WHERE id=:worker").param("worker", worker).update();
+                jdbc.sql("UPDATE employee SET employment_active=FALSE WHERE id=:worker").param("worker", worker).update();
                 var unavailable = expect(200, dispatcher.get("/staff/inbound-batches/" + id));
                 assertEquals("IN_STATION", unavailable.path("expected").get(0).path("progress").asText());
             } finally {
-                jdbc.sql("UPDATE worker_profile SET active=TRUE WHERE id=:worker").param("worker", worker).update();
+                jdbc.sql("UPDATE employee SET employment_active=TRUE WHERE id=:worker").param("worker", worker).update();
             }
             assertNotEquals(id, expect(201, dispatcher.post(path, Map.of("requestId", "012345678902"),
                     dispatcher.csrf())).path("id").asText());

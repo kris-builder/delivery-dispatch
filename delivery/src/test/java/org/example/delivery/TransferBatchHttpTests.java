@@ -46,12 +46,7 @@ class TransferBatchHttpTests {
         for (String account : List.of("dispatcher-zhou", "dispatcher-other", "station-leader-a", "operator-xu")) {
             activate(port, account);
         }
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, login_name, password_hash, role_code, worker_id, must_change_password)
-                SELECT a.unit_id, 'transfer-test-courier', a.password_hash, 'NETWORK_COURIER', w.id, FALSE
-                FROM employee_account a JOIN worker_profile w ON w.unit_id = a.unit_id AND w.worker_no = 'courier-chen'
-                WHERE a.login_name = 'operator-xu'
-                """).update();
+        EmployeeFixtures.bindDemoCourier(jdbc, "courier-chen", "transfer-test-courier");
         try (var dispatcher = login(port, "dispatcher-zhou"); var foreign = login(port, "dispatcher-other");
              var leader = login(port, "station-leader-a"); var courier = login(port, "transfer-test-courier");
              var operator = login(port, "operator-xu")) {

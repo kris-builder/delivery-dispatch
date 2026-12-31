@@ -51,7 +51,7 @@ class TransferReceivingHttpTests {
                     .param("point", point).param("area", area).update();
             jdbc.sql("""
                     INSERT INTO area_rule(network_id,street,community,area_id,updated_by)
-                    SELECT :network,'江岸配送街','西区直派小区',:area,id FROM employee_account
+                    SELECT :network,'江岸配送街','西区直派小区',:area,id FROM employee
                     WHERE login_name='dispatcher-zhou'
                     ON DUPLICATE KEY UPDATE area_id=:area,active=TRUE
                     """).param("network", network).param("area", area).update();
@@ -126,7 +126,7 @@ class TransferReceivingHttpTests {
                     .path("pickupPointId").asText();
             assertEquals("station:" + station, publicPoint);
             String point = station;
-            account("receiving-sorter", "PICKUP_STATION_SORTER", station, null);
+            account("receiving-sorter", "PICKUP_STATION_SORTER", station);
             try (var sorter = login(port, "receiving-sorter")) {
                 var items = IntStream.rangeClosed(1, 23).mapToObj(i -> parcel(network, point, waybill(i))).toList();
                 String direct = parcel(network, null, "DIRECT-ONLY").get("parcelId");
@@ -160,7 +160,7 @@ class TransferReceivingHttpTests {
                 assertEquals("20", value("SELECT COUNT(*) FROM custody_handover WHERE from_kind='NETWORK' AND to_kind='NETWORK'"));
                 assertEquals("NETWORK", value("SELECT holder_kind FROM parcel WHERE waybill_no='" + waybill(21) + "'"));
                 assertEquals("NETWORK", value("SELECT holder_kind FROM parcel WHERE id=" + direct));
-                assertEquals("1", value("SELECT COUNT(*) FROM parcel WHERE id=" + direct + " AND assigned_worker_id IS NOT NULL"));
+                assertEquals("1", value("SELECT COUNT(*) FROM parcel WHERE id=" + direct + " AND assigned_employee_id IS NOT NULL"));
 
                 var lines = new ArrayList<Map<String, String>>();
                 IntStream.rangeClosed(1, 18).forEach(i -> lines.add(line("RECEIVE", waybill(i))));
@@ -195,7 +195,7 @@ class TransferReceivingHttpTests {
                 assertEquals("18", value("""
                         SELECT COUNT(*) FROM parcel p JOIN org_unit pp ON pp.id=p.holder_station_id
                         WHERE p.holder_kind='PICKUP_STATION' AND p.holder_unit_id IS NULL
-                          AND p.holder_worker_id IS NULL AND pp.id=
+                          AND p.holder_employee_id IS NULL AND pp.id=
                         """ + station));
                 assertEquals("2", value("""
                         SELECT COUNT(*) FROM transfer_check c JOIN transfer_item i ON i.id=c.item_id
@@ -236,7 +236,7 @@ class TransferReceivingHttpTests {
     }
 
     private void activateIfNeeded(String account) throws Exception {
-        if (jdbc.sql("SELECT must_change_password FROM employee_account WHERE login_name=:account")
+        if (jdbc.sql("SELECT must_change_password FROM employee WHERE login_name=:account")
                 .param("account", account).query(Boolean.class).single()) activate(port, account);
     }
 
@@ -272,12 +272,13 @@ class TransferReceivingHttpTests {
         return "000PS%02d".formatted(i);
     }
 
-    private void account(String name, String role, String unit, String worker) {
+    private void account(String name, String role, String unit) {
         jdbc.sql("""
-                INSERT INTO employee_account (unit_id, login_name, password_hash, role_code, worker_id, must_change_password)
-                SELECT :unit, :name, password_hash, :role, :worker, FALSE
-                FROM employee_account WHERE login_name='operator-xu'
-                """).param("unit", unit).param("name", name).param("role", role).param("worker", worker).update();
+                INSERT INTO employee (network_id, unit_id, login_name, password_hash, role_code,
+                                      login_status, must_change_password, session_version)
+                SELECT COALESCE(u.parent_id, u.id), u.id, :name, a.password_hash, :role, 'ACTIVE', FALSE, 0
+                FROM employee a CROSS JOIN org_unit u WHERE a.login_name = 'operator-xu' AND u.id = :unit
+                """).param("unit", unit).param("name", name).param("role", role).update();
     }
 
     private Map<String, String> parcel(String network, String point, String waybill) {
@@ -297,13 +298,13 @@ class TransferReceivingHttpTests {
     }
 
     private void authorizeDirectPickup(String network, String inbound, String parcel) {
-        // 新模型：上门件直接记现任负责人（assigned_worker_id），不再走草案/班次/上门授权链。
+        // 新模型：上门件直接记现任负责人（assigned_employee_id），不再走草案/班次/上门授权链。
         jdbc.sql("""
-                UPDATE parcel p JOIN worker_profile w ON w.unit_id = p.network_id AND w.worker_no = 'courier-chen'
-                SET p.assigned_worker_id = w.id
+                UPDATE parcel p JOIN employee w ON w.unit_id = p.network_id AND w.employee_no = 'courier-chen'
+                SET p.assigned_employee_id = w.id
                 WHERE p.id = :parcel
                 """).param("parcel", parcel).update();
-        assertEquals("1", value("SELECT COUNT(*) FROM parcel WHERE id=" + parcel + " AND assigned_worker_id IS NOT NULL"));
+        assertEquals("1", value("SELECT COUNT(*) FROM parcel WHERE id=" + parcel + " AND assigned_employee_id IS NOT NULL"));
     }
 
     private String approval(String network, String parcel) {
@@ -317,7 +318,7 @@ class TransferReceivingHttpTests {
                 INSERT INTO exception_action (exception_id, action_type, actor_id, acted_at, reason, details)
                 SELECT :id, 'RECIPIENT_APPROVED_CONTINUE', id, NOW(6), '收件人同意继续配送',
                        JSON_OBJECT('evidenceRef', '照片 A', 'damageScope', 'OUTER_PACKAGING')
-                FROM employee_account WHERE login_name='operator-xu'
+                FROM employee WHERE login_name='operator-xu'
                 """).param("id", id).update();
         return id;
     }

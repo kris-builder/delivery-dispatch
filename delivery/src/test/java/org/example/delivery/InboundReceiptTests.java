@@ -815,14 +815,14 @@ class InboundReceiptTests {
             assertEquals(originalCredits + 1, expect(200, operator.get(credits)).path("effectiveCount").asInt());
 
             assertEquals(1, jdbc.sql("""
-                    UPDATE parcel p JOIN worker_profile w ON w.unit_id=p.network_id AND w.kind='NETWORK_COURIER'
+                    UPDATE parcel p JOIN employee w ON w.unit_id=p.network_id AND w.role_code='NETWORK_COURIER' AND w.employee_no='courier-chen'
                     JOIN parcel_event e ON e.parcel_id=p.id AND e.event_type='INBOUND_RECEIVED'
-                    SET p.assigned_worker_id=w.id, p.assigned_event_id=e.id WHERE p.waybill_no=:wb
+                    SET p.assigned_employee_id=w.id, p.assigned_event_id=e.id WHERE p.waybill_no=:wb
                     """).param("wb", waybill).update());
             var result = expect(200, dispatcher.post(path, input, dispatcher.csrf(), "void-correct"));
             assertEquals(0, jdbc.sql("""
                     SELECT COUNT(*) FROM parcel WHERE waybill_no=:wb
-                    AND (assigned_worker_id IS NOT NULL OR assigned_event_id IS NOT NULL)
+                    AND (assigned_employee_id IS NOT NULL OR assigned_event_id IS NOT NULL)
                     """).param("wb", waybill).query(Integer.class).single());
             assertEquals(result, expect(200, dispatcher.post(path, input, dispatcher.csrf(), "void-correct")));
             assertEquals("IDEMPOTENCY_KEY_REUSED", expect(409, dispatcher.post(path,
@@ -847,7 +847,7 @@ class InboundReceiptTests {
                     SELECT COUNT(*) FROM inbound_receipt r
                     JOIN sort_credit c ON c.receipt_id = r.id AND c.void_event_id = r.void_event_id
                     JOIN parcel_event e ON e.id = r.void_event_id
-                    JOIN employee_account a ON a.id = e.actor_employee_id
+                    JOIN employee a ON a.id = e.actor_employee_id
                     WHERE r.id = :receipt AND e.event_type = 'INBOUND_VOIDED'
                       AND r.voided_at = e.occurred_at AND a.login_name = 'dispatcher-zhou'
                       AND e.details->>'$.reason' = '误录运单号'
@@ -1094,8 +1094,10 @@ class InboundReceiptTests {
 
     private void addEmployee(String name, String unit, String role) {
         jdbc.sql("""
-                INSERT INTO employee_account (unit_id, login_name, password_hash, role_code, must_change_password)
-                SELECT u.id, :name, a.password_hash, :role, FALSE FROM employee_account a
+                INSERT INTO employee (network_id, unit_id, login_name, password_hash, role_code,
+                                      login_status, must_change_password, session_version)
+                SELECT COALESCE(u.parent_id, u.id), u.id, :name, a.password_hash, :role, 'ACTIVE', FALSE, 0
+                FROM employee a
                 CROSS JOIN org_unit u WHERE a.login_name = 'operator-xu' AND u.code = :unit
                 """).param("name", name).param("role", role).param("unit", unit).update();
     }

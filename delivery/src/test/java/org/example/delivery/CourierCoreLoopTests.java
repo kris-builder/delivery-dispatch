@@ -21,6 +21,7 @@ import static org.example.delivery.InboundBatchTests.activate;
 import static org.example.delivery.InboundBatchTests.login;
 import static org.example.delivery.InboundBatchTests.manifest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -44,7 +45,8 @@ class CourierCoreLoopTests {
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
     @Autowired OutboxRelay outbox;
-    private long chenWorkerId;
+    private static final long CHEN_PUBLIC_WORKER = 34005;
+    private long chenEmployeeId;
     private String eastAreaId;
 
     @BeforeAll
@@ -65,18 +67,14 @@ class CourierCoreLoopTests {
             expect(201, dispatcher.post("/staff/area-rules",
                     Map.of("street", "江岸配送街", "community", "东区直派小区", "areaId", east), dispatcher.csrf()));
         }
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, must_change_password)
-                SELECT u.id, w.id, 'courier-chen-acc', a.password_hash, 'NETWORK_COURIER', FALSE
-                FROM org_unit u
-                JOIN worker_profile w ON w.unit_id = u.id AND w.worker_no = 'courier-chen'
-                CROSS JOIN employee_account a
-                WHERE u.code = 'JIANGAN-DEMO' AND a.login_name = 'operator-xu'
-                """).update();
-        chenWorkerId = jdbc.sql("""
-                SELECT w.id FROM worker_profile w JOIN org_unit u ON u.id = w.unit_id
-                WHERE u.code = 'JIANGAN-DEMO' AND w.worker_no = 'courier-chen'
+        EmployeeFixtures.bindDemoCourier(jdbc, "courier-chen", "courier-chen-acc");
+        chenEmployeeId = jdbc.sql("""
+                SELECT w.id FROM employee w JOIN org_unit u ON u.id = w.unit_id
+                WHERE u.code = 'JIANGAN-DEMO' AND w.employee_no = 'courier-chen'
                 """).query(Long.class).single();
+        assertNotEquals(CHEN_PUBLIC_WORKER, chenEmployeeId);
+        assertEquals(1, jdbc.sql("UPDATE employee SET legacy_worker_id=:alias WHERE id=:id")
+                .param("alias", CHEN_PUBLIC_WORKER).param("id", chenEmployeeId).update());
     }
 
     private String receiveHome(String waybill, String sourceBatch) throws Exception {
@@ -122,21 +120,31 @@ class CourierCoreLoopTests {
             assertEquals(1, agreements(parcelId));
             assertEquals(1, jdbc.sql("""
                     SELECT COUNT(*) FROM delivery_agreement a JOIN parcel p ON p.id=a.parcel_id
-                    JOIN employee_account e ON e.id=a.confirmed_by
+                    JOIN employee e ON e.id=a.confirmed_by
                     WHERE p.id=:parcel AND a.method='HOME' AND a.home_address=:address
                       AND a.confirmation_source='NETWORK_DEFAULT' AND e.login_name='operator-xu'
                       AND a.consent_reference IS NULL AND p.preference_home_only=FALSE
                     """).param("parcel", parcelId).param("address", address).query(Integer.class).single());
         }
-        assertEquals(chenWorkerId, jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE id=:id")
+        assertEquals(chenEmployeeId, jdbc.sql("SELECT assigned_employee_id FROM parcel WHERE id=:id")
                 .param("id", parcelId).query(Long.class).single());
         try (var courier = login(port, "courier-chen-acc")) {
+            var session = expect(200, courier.get("/auth/session"));
+            assertEquals(chenEmployeeId, session.path("employeeId").asLong());
+            assertEquals(CHEN_PUBLIC_WORKER, session.path("workerId").asLong());
             var items = expect(200, courier.get(PICKUP_ITEMS)).path("items");
             assertTrue(items.toString().contains(waybill));
             var pickupInput = Map.of("waybillNo", waybill);
             var pickup = expect(201, courier.post(PICKUPS, pickupInput, courier.csrf(), "pick-" + waybill));
             assertEquals(pickup, expect(201, courier.post(PICKUPS, pickupInput, courier.csrf(), "pick-" + waybill)));
             assertEquals(address, pickup.path("homeAddress").asText());
+            assertEquals(CHEN_PUBLIC_WORKER, pickup.path("workerId").asLong());
+            assertEquals(chenEmployeeId, jdbc.sql("SELECT holder_employee_id FROM parcel WHERE id=:id")
+                    .param("id", parcelId).query(Long.class).single());
+            assertEquals(CHEN_PUBLIC_WORKER, jdbc.sql("""
+                    SELECT JSON_UNQUOTE(JSON_EXTRACT(result, '$.result.workerId')) FROM operation_receipt
+                    WHERE actor_id=:employee AND command='COURIER_PICKUP' AND operation_key=:key
+                    """).param("employee", chenEmployeeId).param("key", "pick-" + waybill).query(Long.class).single());
             assertEquals("WORKER", jdbc.sql("SELECT holder_kind FROM parcel WHERE id=:id").param("id", parcelId)
                     .query(String.class).single());
             var work = expect(200, courier.get(CURRENT_WORK)).path("work");
@@ -145,6 +153,8 @@ class CourierCoreLoopTests {
             var signInput = Map.of("receivedEventId", pickup.path("receivedEventId").asText(), "signType", "SELF");
             var sign = expect(200, courier.post(signPath, signInput, courier.csrf(), "sign-" + waybill));
             assertEquals(sign, expect(200, courier.post(signPath, signInput, courier.csrf(), "sign-" + waybill)));
+            // A delayed retry must return the stored v1 receipt, not reinterpret its worker alias as an FK.
+            assertEquals(pickup, expect(201, courier.post(PICKUPS, pickupInput, courier.csrf(), "pick-" + waybill)));
             assertEquals("DELIVERED", jdbc.sql("SELECT stage FROM parcel WHERE id=:id").param("id", parcelId)
                     .query(String.class).single());
             assertNull(jdbc.sql("SELECT pickup_event_id FROM parcel WHERE id=:id").param("id", parcelId)
@@ -153,8 +163,8 @@ class CourierCoreLoopTests {
         assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM delivery_result d JOIN custody_handover h ON h.event_id=d.event_id
                 WHERE d.parcel_id=:parcel AND d.kind='DELIVERED_TO_RECIPIENT' AND d.destination_snapshot=:address
-                  AND h.from_kind='WORKER' AND h.from_worker_id=:worker AND h.to_kind='RECIPIENT'
-                """).param("parcel", parcelId).param("address", address).param("worker", chenWorkerId)
+                  AND h.from_kind='WORKER' AND h.from_employee_id=:worker AND h.to_kind='RECIPIENT'
+                """).param("parcel", parcelId).param("address", address).param("worker", chenEmployeeId)
                 .query(Integer.class).single());
         // The relay sends no more than one ready event per waybill per pass to preserve order.
         for (int pass = 0; pass < 4; pass++) {
@@ -164,8 +174,8 @@ class CourierCoreLoopTests {
                 .param("parcel", parcelId).query(String.class).single());
         assertEquals("1.50", jdbc.sql("""
                 SELECT l.amount FROM settlement_ledger l JOIN delivery_result d ON d.event_id=l.source_event_id
-                WHERE l.parcel_id=:parcel AND l.biz_type='DELIVERY_FEE' AND l.account_id=:worker
-                """).param("parcel", parcelId).param("worker", chenWorkerId)
+                WHERE l.parcel_id=:parcel AND l.biz_type='DELIVERY_FEE' AND l.beneficiary_employee_id=:worker
+                """).param("parcel", parcelId).param("worker", chenEmployeeId)
                 .query(java.math.BigDecimal.class).single().toPlainString());
     }
 
@@ -187,7 +197,7 @@ class CourierCoreLoopTests {
             assertEquals("ALREADY_RECEIVED", replay.path("status").asText());
             assertEquals(receipt.path("receiptId"), replay.path("receiptId"));
             assertEquals(0, agreements(parcelId));
-            assertNull(jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE id=:id").param("id", parcelId)
+            assertNull(jdbc.sql("SELECT assigned_employee_id FROM parcel WHERE id=:id").param("id", parcelId)
                     .query(Long.class).optional().orElse(null));
         }
     }
@@ -217,7 +227,7 @@ class CourierCoreLoopTests {
             assertEquals("Original accepted address", jdbc.sql(
                     "SELECT home_address FROM delivery_agreement WHERE active_parcel_id=:parcel")
                     .param("parcel", parcelId).query(String.class).single());
-            assertNull(jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE id=:id").param("id", parcelId)
+            assertNull(jdbc.sql("SELECT assigned_employee_id FROM parcel WHERE id=:id").param("id", parcelId)
                     .query(Long.class).optional().orElse(null));
         }
     }
@@ -237,7 +247,7 @@ class CourierCoreLoopTests {
             expect(200, operator.post("/staff/parcels/" + id + "/area-assignments", Map.of("areaId", eastAreaId),
                     operator.csrf(), "confirm-manual-area"));
             assertEquals(1, agreements(id));
-            assertEquals(chenWorkerId, jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE id=:id")
+            assertEquals(chenEmployeeId, jdbc.sql("SELECT assigned_employee_id FROM parcel WHERE id=:id")
                     .param("id", id).query(Long.class).single());
         }
     }
@@ -269,10 +279,10 @@ class CourierCoreLoopTests {
                     Map.of("waybillNo", waybill, "reasonCode", "LOAD_RETURN", "receivedEventId", pickup.path("receivedEventId").asText()), courier.csrf(), "ret-" + waybill));
             assertEquals("IN_STATION", returned.path("parcelStage").asText(), "普通回库直接回到在库可领状态");
             assertTrue(returned.path("restorable").asBoolean(), "本人在岗且无拦截应可再领");
-            assertEquals(Long.toString(chenWorkerId), returned.path("assignedWorkerId").asText());
+            assertEquals(Long.toString(chenEmployeeId), returned.path("assignedWorkerId").asText());
             assertEquals("IN_STATION", jdbc.sql("SELECT stage FROM parcel WHERE id = :id")
                     .param("id", id).query(String.class).single());
-            assertEquals(chenWorkerId, jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE id = :id")
+            assertEquals(chenEmployeeId, jdbc.sql("SELECT assigned_employee_id FROM parcel WHERE id = :id")
                     .param("id", id).query(Long.class).single(), "回库应保留负责人");
             assertNull(jdbc.sql("SELECT pickup_event_id FROM parcel WHERE id = :id").param("id", id)
                     .query(Long.class).optional().orElse(null), "回库应结束本次领取");

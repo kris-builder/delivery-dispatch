@@ -68,7 +68,7 @@ class EmployeeSessionTests {
             assertNotEquals(limited, client.sessionId());
             assertNotEquals(csrf.path("token"), client.csrf().path("token"));
             assertFalse(mustChange("dispatcher-zhou"));
-            String hash = jdbc.sql("SELECT password_hash FROM employee_account WHERE login_name = 'dispatcher-zhou'")
+            String hash = jdbc.sql("SELECT password_hash FROM employee WHERE login_name = 'dispatcher-zhou'")
                     .query(String.class).single();
             assertTrue(hash.startsWith("$2"));
             assertFalse(hash.contains(UPDATED));
@@ -107,27 +107,18 @@ class EmployeeSessionTests {
 
     @Test
     void retiredStationCourierCannotLogInOrReuseAnExistingSession() throws Exception {
-        int insertedWorkers = jdbc.sql("""
-                INSERT INTO worker_profile (unit_id, worker_no, kind, display_name)
-                SELECT id, 'legacy-station-courier', 'PICKUP_STATION_COURIER', 'Legacy courier'
-                FROM org_unit WHERE code = 'PICKUP-DEMO-A'
-                """).update();
-        assertEquals(1, insertedWorkers);
+        long station = jdbc.sql("SELECT id FROM org_unit WHERE code = 'PICKUP-DEMO-A'").query(Long.class).single();
+        long id = EmployeeFixtures.profile(jdbc, station, "legacy-station-courier", "PICKUP_STATION_COURIER",
+                "Legacy courier", true);
+        EmployeeFixtures.bind(jdbc, id, "legacy-station-courier", EmployeeFixtures.operatorHash(jdbc), "ACTIVE");
         try {
-            jdbc.sql("""
-                    INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code,
-                                                  must_change_password)
-                    SELECT w.unit_id, w.id, w.worker_no, a.password_hash, w.kind, FALSE
-                    FROM worker_profile w JOIN employee_account a ON a.login_name = 'operator-xu'
-                    WHERE w.worker_no = 'legacy-station-courier'
-                    """).update();
             var legacy = jdbc.sql("""
-                    SELECT a.id, a.role_code, u.id AS unit_id, u.name, u.timezone, u.parent_id, a.worker_id
-                    FROM employee_account a JOIN org_unit u ON a.unit_id = u.id
+                    SELECT a.id, a.role_code, u.id AS unit_id, u.name, u.timezone, u.parent_id, a.legacy_worker_id
+                    FROM employee a JOIN org_unit u ON a.unit_id = u.id
                     WHERE a.login_name = 'legacy-station-courier'
                     """).query((row, index) -> new EmployeePrincipal(row.getLong("id"), row.getString("role_code"),
                     row.getLong("unit_id"), row.getString("name"), row.getString("timezone"),
-                    row.getLong("parent_id"), row.getLong("worker_id"), false, 0)).single();
+                    row.getLong("parent_id"), row.getLong("legacy_worker_id"), false, 0)).single();
             try (var client = new AuthHttpClient(port)) {
                 assertEquals("INVALID_CREDENTIALS",
                         expect(401, client.login("legacy-station-courier", TEMP)).path("code").asText());
@@ -140,11 +131,10 @@ class EmployeeSessionTests {
                     new SecurityContextImpl(authentication));
             mvc.perform(get("/api/v1/auth/session").session(session)).andExpect(status().isUnauthorized());
             assertTrue(session.isInvalid());
-            assertEquals("ACTIVE", jdbc.sql("SELECT status FROM employee_account WHERE id = :id")
+            assertEquals("ACTIVE", jdbc.sql("SELECT login_status FROM employee WHERE id = :id")
                     .param("id", legacy.accountId()).query(String.class).single());
         } finally {
-            jdbc.sql("DELETE FROM employee_account WHERE login_name = 'legacy-station-courier'").update();
-            jdbc.sql("DELETE FROM worker_profile WHERE worker_no = 'legacy-station-courier'").update();
+            jdbc.sql("DELETE FROM employee WHERE employee_no = 'legacy-station-courier'").update();
         }
     }
 
@@ -161,7 +151,7 @@ class EmployeeSessionTests {
         mvc.perform(post("/api/v1/staff/accounts").session(session)
                         .header(csrf.path("headerName").asText(), csrf.path("token").asText()))
                 .andExpect(status().isForbidden());
-        assertEquals(5, jdbc.sql("SELECT COUNT(*) FROM employee_account").query(Integer.class).single());
+        assertEquals(5, jdbc.sql("SELECT COUNT(*) FROM employee WHERE login_status <> 'NO_LOGIN'").query(Integer.class).single());
     }
 
     @Test
@@ -187,7 +177,7 @@ class EmployeeSessionTests {
             int firstStatus = a.get();
             int secondStatus = b.get();
             assertEquals(List.of(200, 401), java.util.stream.Stream.of(firstStatus, secondStatus).sorted().toList());
-            assertEquals(1L, jdbc.sql("SELECT session_version FROM employee_account WHERE login_name = 'station-leader-b'")
+            assertEquals(1L, jdbc.sql("SELECT session_version FROM employee WHERE login_name = 'station-leader-b'")
                     .query(Long.class).single());
             try (var verification = new AuthHttpClient(port)) {
                 expect(200, verification.login("station-leader-b", firstStatus == 200 ? "Demo-Change-A" : "Demo-Change-B"));
@@ -196,7 +186,7 @@ class EmployeeSessionTests {
     }
 
     private boolean mustChange(String login) {
-        return jdbc.sql("SELECT must_change_password FROM employee_account WHERE login_name = :login")
+        return jdbc.sql("SELECT must_change_password FROM employee WHERE login_name = :login")
                 .param("login", login).query(Boolean.class).single();
     }
 }

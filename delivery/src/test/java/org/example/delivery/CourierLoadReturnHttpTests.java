@@ -50,12 +50,7 @@ class CourierLoadReturnHttpTests {
             expect(201, dispatcher.post("/staff/area-rules",
                     Map.of("street", "江岸配送街", "community", "东区直派小区", "areaId", east), dispatcher.csrf()));
         }
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, must_change_password)
-                SELECT u.id, w.id, 'courier-chen-acc', a.password_hash, 'NETWORK_COURIER', FALSE
-                FROM org_unit u JOIN worker_profile w ON w.unit_id=u.id AND w.worker_no='courier-chen'
-                CROSS JOIN employee_account a WHERE u.code='JIANGAN-DEMO' AND a.login_name='operator-xu'
-                """).update();
+        EmployeeFixtures.bindDemoCourier(jdbc, "courier-chen", "courier-chen-acc");
     }
 
     @Test

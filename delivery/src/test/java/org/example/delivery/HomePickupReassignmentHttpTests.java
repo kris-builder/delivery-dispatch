@@ -110,7 +110,7 @@ class HomePickupReassignmentHttpTests {
             assertTrue(expect(200, dispatcher.get("/staff/parcels?onLeaveUncollected=true")).toString().contains(old));
             assertEquals(0, expect(200, courier.get("/staff/me/pickup-items")).path("items").size());
             String unassigned = receiveHome("000RA00005", "RA-UNASSIGNED");
-            assertTrue(jdbc.sql("SELECT assigned_worker_id IS NULL FROM parcel WHERE waybill_no=:wb")
+            assertTrue(jdbc.sql("SELECT assigned_employee_id IS NULL FROM parcel WHERE waybill_no=:wb")
                     .param("wb", unassigned).query(Boolean.class).single());
             // Historic station home request is audit-only; it must not hide an otherwise unassigned parcel.
             jdbc.sql("""
@@ -177,7 +177,7 @@ class HomePickupReassignmentHttpTests {
             assertEquals(liu, assigned(unassigned));
         } finally {
             jdbc.sql("DELETE FROM area_substitute WHERE area_id=:area").param("area", area).update();
-            jdbc.sql("UPDATE courier_leave SET status='CANCELLED' WHERE worker_id=:worker").param("worker", chen).update();
+            jdbc.sql("UPDATE courier_leave SET status='CANCELLED' WHERE employee_id=(SELECT id FROM employee WHERE legacy_worker_id=:worker)").param("worker", chen).update();
         }
     }
 
@@ -226,20 +226,15 @@ class HomePickupReassignmentHttpTests {
     }
 
     private long assigned(String wb) {
-        return jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE waybill_no=:w").param("w", wb).query(Long.class).single();
+        return jdbc.sql("SELECT e.legacy_worker_id FROM parcel p JOIN employee e ON e.id=p.assigned_employee_id WHERE p.waybill_no=:w").param("w", wb).query(Long.class).single();
     }
 
     private long workerId(String no) {
-        return jdbc.sql("SELECT w.id FROM worker_profile w JOIN org_unit u ON u.id=w.unit_id "
-                + "WHERE u.code='JIANGAN-DEMO' AND w.worker_no=:n").param("n", no).query(Long.class).single();
+        return jdbc.sql("SELECT w.legacy_worker_id FROM employee w JOIN org_unit u ON u.id=w.unit_id "
+                + "WHERE u.code='JIANGAN-DEMO' AND w.employee_no=:n").param("n", no).query(Long.class).single();
     }
 
     private void addCourier(String workerNo, String loginName) {
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, must_change_password)
-                SELECT u.id, w.id, :login, a.password_hash, 'NETWORK_COURIER', FALSE
-                FROM org_unit u JOIN worker_profile w ON w.unit_id=u.id AND w.worker_no=:no
-                CROSS JOIN employee_account a WHERE u.code='JIANGAN-DEMO' AND a.login_name='operator-xu'
-                """).param("login", loginName).param("no", workerNo).update();
+        EmployeeFixtures.bindDemoCourier(jdbc, workerNo, loginName);
     }
 }

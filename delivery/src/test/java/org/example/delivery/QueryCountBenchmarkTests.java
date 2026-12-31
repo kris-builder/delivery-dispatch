@@ -55,12 +55,7 @@ class QueryCountBenchmarkTests {
                         Map.of("temporaryPassword", TEMP, "newPassword", UPDATED), client.csrf()));
             }
         }
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, status, must_change_password)
-                SELECT u.id, w.id, 'bench-chen', :hash, 'NETWORK_COURIER', 'ACTIVE', FALSE
-                FROM org_unit u JOIN worker_profile w ON w.unit_id = u.id
-                WHERE u.code = 'JIANGAN-DEMO' AND w.worker_no = 'courier-chen'
-                """).param("hash", passwords.encode(UPDATED)).update();
+        EmployeeFixtures.bindDemoCourier(jdbc, "courier-chen", "bench-chen", passwords.encode(UPDATED));
         try (var dispatcher = login("dispatcher-zhou")) {
             String eastId = jdbc.sql("""
                     SELECT CAST(a.id AS CHAR) FROM delivery_area a JOIN org_unit u ON u.id = a.network_id
@@ -142,16 +137,16 @@ class QueryCountBenchmarkTests {
             System.out.println("=== BENCHMARK_METRICS_END ===");
 
             // Verify disabled account immediately fails next protected request while history remains queryable.
-            jdbc.sql("UPDATE employee_account SET status = 'DISABLED' WHERE login_name = 'bench-chen'").update();
+            jdbc.sql("UPDATE employee SET login_status = 'DISABLED' WHERE login_name = 'bench-chen'").update();
             try {
                 expect(401, chen.get("/staff/me/pickup-items"));
                 var trace = expect(200, operator.get("/staff/parcels?waybillNo=" + waybills.get(100)));
                 assertEquals("DELIVERED", trace.path("displayState").asText());
             } finally {
-                jdbc.sql("UPDATE employee_account SET status = 'ACTIVE' WHERE login_name = 'bench-chen'").update();
+                jdbc.sql("UPDATE employee SET login_status = 'ACTIVE' WHERE login_name = 'bench-chen'").update();
             }
 
-            // Verify inactive worker_profile is rejected with 403 even on different-key duplicate pickup.
+            // Verify inactive employee is rejected with 403 even on different-key duplicate pickup.
             expect(200, chen.login("bench-chen", UPDATED));
             String wbDup = "000726099901";
             String dupBatch = expect(201, dispatcher.post(BATCHES, Map.of(
@@ -162,11 +157,11 @@ class QueryCountBenchmarkTests {
             expect(201, operator.post(BATCHES + "/" + dupBatch + "/receipts",
                     Map.of("waybillNo", wbDup), operator.csrf(), "bench-dup-in"));
             expect(201, chen.post(PICKUPS, Map.of("waybillNo", wbDup), chen.csrf(), "bench-dup-p1"));
-            jdbc.sql("UPDATE worker_profile SET active = FALSE WHERE worker_no = 'courier-chen'").update();
+            jdbc.sql("UPDATE employee SET employment_active = FALSE WHERE employee_no = 'courier-chen'").update();
             try {
                 expect(403, chen.post(PICKUPS, Map.of("waybillNo", wbDup), chen.csrf(), "bench-dup-p2-inactive"));
             } finally {
-                jdbc.sql("UPDATE worker_profile SET active = TRUE WHERE worker_no = 'courier-chen'").update();
+                jdbc.sql("UPDATE employee SET employment_active = TRUE WHERE employee_no = 'courier-chen'").update();
             }
         }
     }
@@ -179,34 +174,30 @@ class QueryCountBenchmarkTests {
 
     static final class SqlCounter {
         final AtomicInteger total = new AtomicInteger();
-        final AtomicInteger employeeAccount = new AtomicInteger();
+        final AtomicInteger employeeQueries = new AtomicInteger();
         final AtomicInteger passwordHashSelected = new AtomicInteger();
-        final AtomicInteger workerProfileCheck = new AtomicInteger();
 
         void reset() {
             total.set(0);
-            employeeAccount.set(0);
+            employeeQueries.set(0);
             passwordHashSelected.set(0);
-            workerProfileCheck.set(0);
         }
 
         void record(String sql) {
             if (sql == null) return;
-            String lower = sql.toLowerCase();
+            String lower = sql.toLowerCase(java.util.Locale.ROOT);
             total.incrementAndGet();
-            if (lower.contains("from employee_account")) {
-                employeeAccount.incrementAndGet();
+            if (lower.matches("(?s).*\\b(?:from|join|update|into)\\s+employee\\b.*")) {
+                employeeQueries.incrementAndGet();
                 if (lower.contains("password_hash")) {
                     passwordHashSelected.incrementAndGet();
                 }
-            } else if (lower.contains("worker_profile")) {
-                workerProfileCheck.incrementAndGet();
             }
         }
 
         String snapshot(String scenario, int httpCalls) {
-            return String.format("%s | http=%d | totalSql=%d | accountSql=%d (withPasswordHash=%d) | workerProfileSql=%d",
-                    scenario, httpCalls, total.get(), employeeAccount.get(), passwordHashSelected.get(), workerProfileCheck.get());
+            return String.format("%s | http=%d | totalSql=%d | employeeSql=%d (withPasswordHash=%d)",
+                    scenario, httpCalls, total.get(), employeeQueries.get(), passwordHashSelected.get());
         }
     }
 

@@ -60,7 +60,7 @@ class SettlementAutoAccrualTests {
                 .single().toPlainString());
         assertEquals(1, jdbc.sql("""
                 SELECT COUNT(*) FROM settlement_ledger
-                WHERE account_id=1 AND source_event_id=1 AND operator_account_id IS NULL
+                WHERE beneficiary_employee_id=2 AND source_event_id=1 AND operator_employee_id IS NULL
                 """).query(Integer.class).single());
         assertEquals("IGNORED", jdbc.sql("SELECT status FROM settlement_reconcile_diff").query(String.class).single());
         ledger.accrueDeliveredParcel(1, 1, "AUTO-001");
@@ -74,10 +74,16 @@ class SettlementAutoAccrualTests {
 
     private void seed(LocalDateTime now) {
         jdbc.sql("INSERT INTO org_unit(id,code,name,kind,timezone) VALUES (1,'AUTO','Test','NETWORK','Asia/Shanghai')").update();
-        jdbc.sql("INSERT INTO worker_profile(id,unit_id,worker_no,kind,display_name) VALUES (1,1,'auto','NETWORK_COURIER','Courier')").update();
         jdbc.sql("""
-                INSERT INTO employee_account(id,unit_id,worker_id,login_name,password_hash,role_code)
-                VALUES (1,1,NULL,'dispatcher','x','NETWORK_DISPATCHER'),(2,1,1,'courier','x','NETWORK_COURIER')
+                INSERT INTO employee (id, network_id, unit_id, role_code, login_name, password_hash,
+                                      login_status, must_change_password, session_version, legacy_account_id)
+                VALUES (1,1,1,'NETWORK_DISPATCHER','dispatcher','x','ACTIVE',FALSE,0,1)
+                """).update();
+        jdbc.sql("""
+                INSERT INTO employee (id, network_id, unit_id, role_code, login_name, password_hash, login_status,
+                                      must_change_password, session_version, legacy_account_id, employee_no, display_name,
+                                      employment_active, legacy_worker_id, legacy_worker_kind)
+                VALUES (2,1,1,'NETWORK_COURIER','courier','x','ACTIVE',FALSE,0,2,'auto','Courier',TRUE,1,'NETWORK_COURIER')
                 """).update();
         jdbc.sql("""
                 INSERT INTO parcel(id,network_id,waybill_no,stage,holder_kind,created_at,updated_at)
@@ -93,11 +99,11 @@ class SettlementAutoAccrualTests {
                 INSERT INTO delivery_result(parcel_id,event_id,kind,destination_snapshot,completed_at)
                 VALUES (1,1,'DELIVERED_TO_RECIPIENT','Test address',:now)
                 """).param("now", now).update();
-        jdbc.sql("INSERT INTO custody_handover(event_id,from_kind,from_worker_id,to_kind) VALUES (1,'WORKER',1,'RECIPIENT')").update();
+        jdbc.sql("INSERT INTO custody_handover(event_id,from_kind,from_employee_id,to_kind) VALUES (1,'WORKER',2,'RECIPIENT')").update();
         jdbc.sql("""
-                INSERT INTO settlement_reconcile_diff(network_id,parcel_id,waybill_no,account_id,business_date,diff_type,
+                INSERT INTO settlement_reconcile_diff(network_id,parcel_id,waybill_no,beneficiary_employee_id,business_date,diff_type,
                     expected_amount,actual_amount,status,detected_at)
-                VALUES (1,1,'AUTO-001',1,:day,'MISSING_DELIVERY_FEE',1.50,0,'OPEN',:now)
+                VALUES (1,1,'AUTO-001',2,:day,'MISSING_DELIVERY_FEE',1.50,0,'OPEN',:now)
                 """).param("day", now.toLocalDate()).param("now", now).update();
         outbox.append(1, 1, "AUTO-001", 1, "PARCEL_DELIVERED", 0);
     }

@@ -45,12 +45,7 @@ class ParcelTraceHttpTests {
         for (String account : List.of("dispatcher-zhou", "operator-xu", "dispatcher-other", "station-leader-a")) {
             activate(port, account);
         }
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, must_change_password)
-                SELECT a.unit_id, w.id, 'trace-courier', a.password_hash, 'NETWORK_COURIER', FALSE
-                FROM employee_account a JOIN worker_profile w ON w.unit_id=a.unit_id AND w.worker_no='courier-chen'
-                WHERE a.login_name='operator-xu'
-                """).update();
+        EmployeeFixtures.bindDemoCourier(jdbc, "courier-chen", "trace-courier");
     }
 
     @Test
@@ -67,7 +62,7 @@ class ParcelTraceHttpTests {
             receive(dispatcher, operator, waybill);
             String parcel = expect(200, dispatcher.get("/staff/parcels?waybillNo=" + waybill)).path("parcelId").asText();
             String path = "/staff/parcels/" + parcel;
-            String worker = jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE id=:id").param("id", parcel)
+            String worker = jdbc.sql("SELECT e.legacy_worker_id FROM parcel p JOIN employee e ON e.id=p.assigned_employee_id WHERE p.id=:id").param("id", parcel)
                     .query(String.class).single();
             var before = expect(200, dispatcher.get(path + "/trace"));
             assertEquals(parcel, before.path("parcelId").asText());

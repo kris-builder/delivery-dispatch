@@ -88,9 +88,9 @@ try {
   // for this acceptance scenario.
   sql(`
     SET @network = (SELECT id FROM org_unit WHERE code='JIANGAN-DEMO');
-    INSERT INTO employee_account (unit_id,login_name,password_hash,role_code,worker_id,must_change_password)
-    SELECT ${stationId},'ps04-sorter',password_hash,'PICKUP_STATION_SORTER',NULL,FALSE
-      FROM employee_account WHERE login_name='dispatcher-zhou';
+    INSERT INTO employee (network_id,unit_id,login_name,password_hash,role_code,login_status,must_change_password,session_version)
+    SELECT @network,${stationId},'ps04-sorter',password_hash,'PICKUP_STATION_SORTER','ACTIVE',FALSE,0
+      FROM employee WHERE login_name='dispatcher-zhou';
     INSERT INTO parcel (network_id,waybill_no,recipient_phone,stage,holder_kind,holder_unit_id,created_at,updated_at)
     VALUES ${ways.map(way => `(@network,'${way}','${phone}','IN_STATION','NETWORK',@network,NOW(6),NOW(6))`).join(',')};
     INSERT INTO delivery_agreement (parcel_id,method,pickup_station_id,confirmation_source,confirmed_at)
@@ -236,8 +236,8 @@ try {
   await operation(leader, '/shelvings', () => button(leader, '确认可取').click())
   const snapshot = `
     SELECT a.id,a.method,a.pickup_station_id,p.version,p.stage,p.holder_kind,
-      COALESCE(CAST(p.holder_unit_id AS CHAR),'NULL'),COALESCE(CAST(p.holder_worker_id AS CHAR),'NULL'),p.holder_station_id,
-      pa.kind,pa.status,pa.version,pa.unit_id,pa.authorized_worker_id,pa.target_unit_id,pa.transfer_item_id
+      COALESCE(CAST(p.holder_unit_id AS CHAR),'NULL'),COALESCE(CAST(p.holder_employee_id AS CHAR),'NULL'),p.holder_station_id,
+      pa.kind,pa.status,pa.version,pa.unit_id,pa.authorized_employee_id,pa.target_unit_id,pa.transfer_item_id
     FROM parcel p JOIN delivery_agreement a ON a.active_parcel_id=p.id
       JOIN parcel_authorization pa ON pa.parcel_id=p.id WHERE p.waybill_no='${home}';
   `

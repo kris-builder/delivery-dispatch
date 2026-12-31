@@ -43,9 +43,10 @@ class DispatchOverviewTests {
     @Test
     void overviewAndDrilldownsReadTheSameNetworkFactsAcrossPagesAndDays() throws Exception {
         jdbc.sql("""
-                INSERT INTO employee_account (unit_id, login_name, password_hash, role_code)
-                SELECT other.unit_id, 'c-other-operator', own.password_hash, 'NETWORK_OPERATOR'
-                FROM employee_account own JOIN employee_account other ON other.login_name='dispatcher-other'
+                INSERT INTO employee (network_id, unit_id, login_name, password_hash, role_code,
+                                      login_status, must_change_password, session_version)
+                SELECT other.network_id, other.unit_id, 'c-other-operator', own.password_hash, 'NETWORK_OPERATOR', 'ACTIVE', TRUE, 0
+                FROM employee own JOIN employee other ON other.login_name='dispatcher-other'
                 WHERE own.login_name='operator-xu'
                 """).update();
         for (String account : List.of("dispatcher-zhou", "operator-xu", "dispatcher-other", "station-leader-a",
@@ -118,9 +119,9 @@ class DispatchOverviewTests {
             String futureHome = parcelId(dispatcher, "C-0-9");
             String unknown = parcelId(dispatcher, "C-0-10");
             jdbc.sql("""
-                    UPDATE parcel p JOIN worker_profile w ON w.unit_id=p.network_id AND w.worker_no='courier-chen'
+                    UPDATE parcel p JOIN employee w ON w.unit_id=p.network_id AND w.employee_no='courier-chen'
                     SET p.stage='PENDING_STATION_RETURN', p.holder_kind='WORKER', p.holder_unit_id=NULL,
-                        p.holder_worker_id=w.id
+                        p.holder_employee_id=w.id
                     WHERE p.id IN (:ids)
                     """).param("ids", List.of(pending, newerPending)).update();
             jdbc.sql("UPDATE parcel SET stage='PENDING_STATION_RETURN' WHERE id=:id").param("id", unknown).update();
@@ -148,9 +149,9 @@ class DispatchOverviewTests {
             String problemReturned = parcelId(dispatcher, "C-0-12");
             String resolved = parcelId(dispatcher, "C-0-13");
             jdbc.sql("""
-                    UPDATE parcel p JOIN worker_profile w ON w.unit_id=p.network_id AND w.worker_no='courier-chen'
+                    UPDATE parcel p JOIN employee w ON w.unit_id=p.network_id AND w.employee_no='courier-chen'
                     SET p.stage='OUT_FOR_DELIVERY', p.holder_kind='WORKER', p.holder_unit_id=NULL,
-                        p.holder_worker_id=w.id, p.assigned_worker_id=w.id WHERE p.id=:id
+                        p.holder_employee_id=w.id, p.assigned_employee_id=w.id WHERE p.id=:id
                     """).param("id", blocked).update();
             jdbc.sql("UPDATE parcel_event SET occurred_at=:when WHERE parcel_id=:id")
                     .param("when", today.minusDays(1).atTime(20, 0)).param("id", blocked).update();
@@ -257,14 +258,14 @@ class DispatchOverviewTests {
         jdbc.sql("""
                 INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash, committed_at)
                 SELECT 'EMPLOYEE', id, 'OVERVIEW-TEST', :key, UNHEX(SHA2(:key, 256)), :when
-                FROM employee_account WHERE login_name=:actor
+                FROM employee WHERE login_name=:actor
                 """).param("key", key).param("actor", actor).param("when", when).update(operation, "id");
         var event = new GeneratedKeyHolder();
         jdbc.sql("""
                 INSERT INTO parcel_event (parcel_id, event_type, actor_employee_id, actor_unit_id,
                                           operation_receipt_id, occurred_at, details)
                 SELECT :parcel, :type, id, unit_id, :operation, :when, JSON_OBJECT()
-                FROM employee_account WHERE login_name=:actor
+                FROM employee WHERE login_name=:actor
                 """).param("parcel", parcel).param("type", type).param("actor", actor).param("when", when)
                 .param("operation", operation.getKey().longValue()).update(event, "id");
         return event.getKey().longValue();

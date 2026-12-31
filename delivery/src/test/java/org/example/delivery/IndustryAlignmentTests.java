@@ -59,7 +59,7 @@ class IndustryAlignmentTests {
     @BeforeEach
     void prepareAccounts() throws Exception {
         for (String login : List.of("dispatcher-other", "station-leader-a")) {
-            if (jdbc.sql("SELECT must_change_password FROM employee_account WHERE login_name=:login")
+            if (jdbc.sql("SELECT must_change_password FROM employee WHERE login_name=:login")
                     .param("login", login).query(Boolean.class).single()) {
                 activate(port, login);
             }
@@ -354,28 +354,28 @@ class IndustryAlignmentTests {
     private long event(String parcel, String type, String login) {
         long operation = insert(jdbc.sql("""
                 INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash)
-                SELECT 'EMPLOYEE', id, 'S9-TEST', :key, UNHEX(SHA2(:key, 256)) FROM employee_account WHERE login_name=:login
+                SELECT 'EMPLOYEE', id, 'S9-TEST', :key, UNHEX(SHA2(:key, 256)) FROM employee WHERE login_name=:login
                 """).param("key", parcel + "-" + type).param("login", login));
         return insert(jdbc.sql("""
                 INSERT INTO parcel_event (parcel_id, event_type, actor_employee_id, actor_unit_id,
                                           operation_receipt_id, occurred_at, details)
                 SELECT :parcel, :type, id, unit_id, :operation, NOW(6), JSON_OBJECT()
-                FROM employee_account WHERE login_name=:login
+                FROM employee WHERE login_name=:login
                 """).param("parcel", parcel).param("type", type).param("operation", operation).param("login", login));
     }
 
     private void routeFixture(String parcel) {
         jdbc.sql("""
-                UPDATE parcel p JOIN worker_profile w ON w.unit_id=p.network_id AND w.worker_no='courier-chen'
-                SET p.stage='OUT_FOR_DELIVERY', p.holder_kind='WORKER', p.holder_worker_id=w.id,
-                    p.assigned_worker_id=w.id, p.address_area_id=:area, p.address_area_name='S9 测试片区', p.updated_at=NOW(6)
+                UPDATE parcel p JOIN employee w ON w.unit_id=p.network_id AND w.employee_no='courier-chen'
+                SET p.stage='OUT_FOR_DELIVERY', p.holder_kind='WORKER', p.holder_employee_id=w.id,
+                    p.assigned_employee_id=w.id, p.address_area_id=:area, p.address_area_name='S9 测试片区', p.updated_at=NOW(6)
                 WHERE p.id=:id
                 """).param("id", parcel).param("area", area()).update();
         long event = event(parcel, "COURIER_PICKED_UP", "courier-chen");
         jdbc.sql("UPDATE parcel SET pickup_event_id=:e WHERE id=:id").param("e", event).param("id", parcel).update();
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_worker_id)
-                SELECT :e, 'NETWORK', network_id, 'WORKER', holder_worker_id FROM parcel WHERE id=:id
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_employee_id)
+                SELECT :e, 'NETWORK', network_id, 'WORKER', holder_employee_id FROM parcel WHERE id=:id
                 """).param("e", event).param("id", parcel).update();
     }
 
@@ -396,13 +396,13 @@ class IndustryAlignmentTests {
         long batch = insert(jdbc.sql("""
                 INSERT INTO transfer_batch (network_id, target_unit_id, batch_no, status, published_by, published_at)
                 SELECT unit_id, :station, :waybill, 'CLOSED', id, NOW(6)
-                FROM employee_account WHERE login_name='dispatcher-zhou'
+                FROM employee WHERE login_name='dispatcher-zhou'
                 """).param("station", station).param("waybill", waybill));
         long item = insert(jdbc.sql("""
                 INSERT INTO transfer_item (batch_id, parcel_id, received_event_id) VALUES (:batch, :id, :event)
                 """).param("batch", batch).param("id", parcel).param("event", event));
         jdbc.sql("""
-                INSERT INTO parcel_authorization (parcel_id, kind, status, unit_id, authorized_worker_id,
+                INSERT INTO parcel_authorization (parcel_id, kind, status, unit_id, authorized_employee_id,
                                                   target_unit_id, transfer_item_id)
                 SELECT id, 'STATION_TRANSFER', 'USED', network_id, NULL, :station, :item
                 FROM parcel WHERE id=:id

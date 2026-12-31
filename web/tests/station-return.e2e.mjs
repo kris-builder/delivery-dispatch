@@ -49,12 +49,12 @@ function sql(query) {
 // 回库事实数以 COURIER_LOAD_RETURNED 事件与操作回执为准。
 function snapshot(label) {
   const facts = sql(`
-    SELECT p.waybill_no,p.stage,p.holder_kind,COALESCE(u.code,'-'),COALESCE(w.worker_no,'-'),
+    SELECT p.waybill_no,p.stage,p.holder_kind,COALESCE(u.code,'-'),COALESCE(w.employee_no,'-'),
            p.version,
            (SELECT COUNT(*) FROM delivery_attempt a WHERE a.parcel_id=p.id AND a.counts_as_attempt),
            (SELECT COUNT(*) FROM parcel_event e WHERE e.parcel_id=p.id AND e.event_type='COURIER_LOAD_RETURNED')
     FROM parcel p
-    LEFT JOIN org_unit u ON u.id=p.holder_unit_id LEFT JOIN worker_profile w ON w.id=p.holder_worker_id
+    LEFT JOIN org_unit u ON u.id=p.holder_unit_id LEFT JOIN employee w ON w.id=p.holder_employee_id
     WHERE p.waybill_no IN ('${signed}','${target}','${other}') ORDER BY p.waybill_no;
     SELECT event_type,occurred_at,COALESCE(c.from_kind,'-'),COALESCE(c.to_kind,'-'),
            (o.committed_at IS NOT NULL),e.id
@@ -256,11 +256,13 @@ try {
   assert.equal(stateOf(snapshot('after-retries')), stateOf(committed), '重复/改体不新增实物交接')
 
   // 越权：对照网点配送员（绑定 courier-wang 工号）扫本网点件 → 403 LOAD_RETURN_NOT_AUTHORIZED。
-  sql(`INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, status, must_change_password)
-    SELECT u.id, w.id, 'e-foreign-courier', a.password_hash, 'NETWORK_COURIER', 'ACTIVE', FALSE
-    FROM org_unit u
-    JOIN worker_profile w ON w.unit_id=u.id AND w.worker_no='courier-wang'
-    CROSS JOIN employee_account a WHERE u.code='OTHER-DEMO' AND a.login_name='courier-chen';`)
+  sql(`UPDATE employee w
+    JOIN org_unit u ON u.id=w.unit_id AND u.code='OTHER-DEMO'
+    JOIN employee a ON a.login_name='courier-chen'
+    SET w.login_name='e-foreign-courier', w.password_hash=a.password_hash,
+        w.login_status='ACTIVE', w.must_change_password=FALSE, w.session_version=0
+    WHERE w.employee_no='courier-wang' AND w.legacy_worker_kind='NETWORK_COURIER'
+      AND w.login_status='NO_LOGIN';`)
   const foreign = await staff('e-foreign-courier', mobile)
   const denied = await post(foreign, 'cross-network return', loadReturnPath,
     { waybillNo: target, reasonCode: 'RECIPIENT_UNREACHABLE' }, 403, randomUUID())

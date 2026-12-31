@@ -31,7 +31,7 @@ class ShowcaseDefaultsTests {
                     SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
                       AND table_name IN ('recipient_account','recipient_login_challenge')
                     """).query(Integer.class).single());
-            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM employee_account").query(Integer.class).single());
+            assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM employee").query(Integer.class).single());
         }
     }
 }

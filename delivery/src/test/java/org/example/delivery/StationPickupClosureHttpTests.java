@@ -50,8 +50,8 @@ class StationPickupClosureHttpTests {
                     "address", "驿站取件测试地址"), dispatcher.csrf())).path("pickupPointId").asText();
             assertEquals("station:" + station, publicPoint);
             String point = station;
-            account("closure-sorter", "PICKUP_STATION_SORTER", station, null);
-            account("closure-foreign-operator", "NETWORK_OPERATOR", foreignNetwork, null);
+            account("closure-sorter", "PICKUP_STATION_SORTER", station);
+            account("closure-foreign-operator", "NETWORK_OPERATOR", foreignNetwork);
             try (var sorter = login(port, "closure-sorter");
                  var foreign = login(port, "closure-foreign-operator")) {
                 var items = List.of("000A", "000B", "000Damaged", "000Missing", "000Expected", "000WrongIn").stream()
@@ -177,7 +177,7 @@ class StationPickupClosureHttpTests {
                 jdbc.sql("""
                         INSERT INTO exception_action (exception_id,action_type,actor_id,acted_at,reason,details)
                         SELECT x.id,'HOME_DELIVERY_REQUESTED',a.id,NOW(6),'历史诉求',JSON_OBJECT()
-                        FROM parcel_exception x JOIN employee_account a ON a.login_name='station-leader-a'
+                        FROM parcel_exception x JOIN employee a ON a.login_name='station-leader-a'
                         WHERE x.parcel_id=:parcel AND x.kind='HOME_DELIVERY_REQUESTED'
                         """).param("parcel", parcel).update();
                 var trace = expect(200, dispatcher.get("/staff/parcels/" + parcel + "/trace"));
@@ -243,11 +243,13 @@ class StationPickupClosureHttpTests {
         return Map.of("outcome", outcome, "waybillNo", waybill);
     }
 
-    private void account(String name, String role, String unit, String worker) {
+    private void account(String name, String role, String unit) {
         jdbc.sql("""
-                INSERT INTO employee_account (unit_id,login_name,password_hash,role_code,worker_id,must_change_password)
-                SELECT :unit,:name,password_hash,:role,:worker,FALSE FROM employee_account WHERE login_name='operator-xu'
-                """).param("unit", unit).param("name", name).param("role", role).param("worker", worker).update();
+                INSERT INTO employee (network_id, unit_id, login_name, password_hash, role_code,
+                                      login_status, must_change_password, session_version)
+                SELECT COALESCE(u.parent_id, u.id), u.id, :name, a.password_hash, :role, 'ACTIVE', FALSE, 0
+                FROM employee a CROSS JOIN org_unit u WHERE a.login_name = 'operator-xu' AND u.id = :unit
+                """).param("unit", unit).param("name", name).param("role", role).update();
     }
 
     private Map<String, String> parcel(String network, String point, String waybill) {

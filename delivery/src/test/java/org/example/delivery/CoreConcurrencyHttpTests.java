@@ -217,11 +217,11 @@ class CoreConcurrencyHttpTests {
 
         assertEquals(1L, jdbc.sql("SELECT COUNT(*) FROM parcel_event WHERE parcel_id=:p AND event_type='COURIER_PICKED_UP'")
                 .param("p", parcelId).query(Long.class).single());
-        var state = jdbc.sql("SELECT stage, holder_kind, holder_worker_id FROM parcel WHERE id=:p")
+        var state = jdbc.sql("SELECT stage, holder_kind, holder_employee_id FROM parcel WHERE id=:p")
                 .param("p", parcelId).query().singleRow();
         assertEquals("OUT_FOR_DELIVERY", state.get("stage"));
         assertEquals("WORKER", state.get("holder_kind"));
-        assertEquals(authCourier.workerId(), ((Number) state.get("holder_worker_id")).longValue());
+        assertEquals(authCourier.workerId(), ((Number) state.get("holder_employee_id")).longValue());
     }
 
     @Test
@@ -264,7 +264,7 @@ class CoreConcurrencyHttpTests {
         }
 
         long succeeded = statuses.stream().filter(s -> s == 200).count();
-        // Once the winner delivers, holder_worker_id becomes NULL so waiting threads fail ownership check with 404.
+        // Once the winner delivers, holder_employee_id becomes NULL so waiting threads fail ownership check with 404.
         long rejected = statuses.stream().filter(s -> s == 404 || s == 409).count();
         assertEquals(1, succeeded, "Statuses: " + statuses);
         assertEquals(7, rejected, "Statuses: " + statuses);
@@ -290,7 +290,7 @@ class CoreConcurrencyHttpTests {
         activateOnce("station-leader-a");
         long network = jdbc.sql("SELECT id FROM org_unit WHERE code='JIANGAN-DEMO'").query(Long.class).single();
         long station = jdbc.sql("SELECT id FROM org_unit WHERE code='PICKUP-DEMO-A'").query(Long.class).single();
-        long leaderAccount = jdbc.sql("SELECT id FROM employee_account WHERE login_name='station-leader-a'")
+        long leaderAccount = jdbc.sql("SELECT id FROM employee WHERE login_name='station-leader-a'")
                 .query(Long.class).single();
         attempts.reset(network, station, leaderAccount);
 
@@ -373,17 +373,8 @@ class CoreConcurrencyHttpTests {
     }
 
     private CourierFixture createCourier(long network, String loginName) {
-        LocalDateTime now = BeijingTime.now();
-        long worker = insert(jdbc.sql("""
-                INSERT INTO worker_profile (unit_id, worker_no, kind, display_name)
-                VALUES (:u, :no, 'NETWORK_COURIER', :name)
-                """).param("u", network).param("no", "W-" + shortId()).param("name", "并发配送员-" + loginName));
-        jdbc.sql("""
-                INSERT INTO employee_account (unit_id, worker_id, login_name, password_hash, role_code, status,
-                    must_change_password)
-                VALUES (:u, :w, :login, :hash, 'NETWORK_COURIER', 'ACTIVE', FALSE)
-                """).param("u", network).param("w", worker).param("login", loginName)
-                .param("hash", passwords.encode("Conc-Pass-001")).update();
+        long worker = EmployeeFixtures.createCourier(jdbc, network, "W-" + shortId(), loginName,
+                passwords.encode("Conc-Pass-001"));
         return new CourierFixture(loginName, worker);
     }
 
@@ -395,7 +386,7 @@ class CoreConcurrencyHttpTests {
                 """).param("n", network).param("c", "PKA-" + shortId()));
         long parcel = insert(jdbc.sql("""
                 INSERT INTO parcel (network_id, waybill_no, recipient_phone, address_area_id, stage,
-                    holder_kind, holder_unit_id, assigned_worker_id, created_at, updated_at)
+                    holder_kind, holder_unit_id, assigned_employee_id, created_at, updated_at)
                 VALUES (:n, :w, '+8610000000101', :a, 'IN_STATION', 'NETWORK', :n, :worker, :now, :now)
                 """).param("n", network).param("w", waybill).param("a", area).param("worker", workerId).param("now", now));
         jdbc.sql("""
@@ -405,13 +396,13 @@ class CoreConcurrencyHttpTests {
         long batch = insert(jdbc.sql("""
                 INSERT INTO inbound_batch (network_id, source_system, source_batch_no, source_fingerprint, imported_by, imported_at)
                 SELECT :n, 'SYNTHETIC', :src, UNHEX(SHA2(:src, 256)), id, :now
-                FROM employee_account WHERE login_name='dispatcher-zhou'
+                FROM employee WHERE login_name='dispatcher-zhou'
                 """).param("n", network).param("src", "CB-" + waybill).param("now", now));
         long scanEvent = event(parcel, "INBOUND_RECEIVED", "dispatcher-zhou");
         jdbc.sql("""
                 INSERT INTO inbound_receipt (batch_id, parcel_id, scan_event_id, received_by, received_at, matched_area_id)
                 SELECT :b, :p, :e, id, :now, :a
-                FROM employee_account WHERE login_name='dispatcher-zhou'
+                FROM employee WHERE login_name='dispatcher-zhou'
                 """).param("b", batch).param("p", parcel).param("e", scanEvent).param("now", now).param("a", area).update();
         return parcel;
     }
@@ -419,7 +410,7 @@ class CoreConcurrencyHttpTests {
     private long outForDelivery(long network, long worker, String waybill) {
         LocalDateTime now = BeijingTime.now();
         long parcel = insert(jdbc.sql("""
-                INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_worker_id, created_at, updated_at)
+                INSERT INTO parcel (network_id, waybill_no, recipient_phone, stage, holder_kind, holder_employee_id, created_at, updated_at)
                 VALUES (:n, :w, '+8610000000101', 'OUT_FOR_DELIVERY', 'WORKER', :worker, :now, :now)
                 """).param("n", network).param("w", waybill).param("worker", worker).param("now", now));
         jdbc.sql("""
@@ -427,10 +418,10 @@ class CoreConcurrencyHttpTests {
                 VALUES (:p, 'HOME', '并发签收测试地址', 'SYNTHETIC', :now)
                 """).param("p", parcel).param("now", now).update();
         long pickedEvent = event(parcel, "COURIER_PICKED_UP", "dispatcher-zhou");
-        jdbc.sql("UPDATE parcel SET assigned_worker_id=:w, pickup_event_id=:e WHERE id=:p")
+        jdbc.sql("UPDATE parcel SET assigned_employee_id=:w, pickup_event_id=:e WHERE id=:p")
                 .param("w", worker).param("e", pickedEvent).param("p", parcel).update();
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_worker_id)
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_employee_id)
                 VALUES (:e, 'NETWORK', :n, 'WORKER', :w)
                 """).param("e", pickedEvent).param("n", network).param("w", worker).update();
         return parcel;
@@ -454,7 +445,7 @@ class CoreConcurrencyHttpTests {
         long transferBatch = insert(jdbc.sql("""
                 INSERT INTO transfer_batch (network_id, target_unit_id, batch_no, status, published_by, published_at)
                 SELECT :n, :st, :no, 'CLOSED', id, :now
-                FROM employee_account WHERE login_name='dispatcher-zhou'
+                FROM employee WHERE login_name='dispatcher-zhou'
                 """).param("n", network).param("st", station)
                 .param("no", "TB-" + waybill).param("now", now));
         long item = insert(jdbc.sql("""
@@ -463,7 +454,7 @@ class CoreConcurrencyHttpTests {
                 """).param("b", transferBatch).param("p", parcel).param("e", receivedEvent));
         jdbc.sql("""
                 INSERT INTO parcel_authorization
-                    (parcel_id, kind, status, unit_id, authorized_worker_id, target_unit_id, transfer_item_id)
+                    (parcel_id, kind, status, unit_id, authorized_employee_id, target_unit_id, transfer_item_id)
                 VALUES (:p, 'STATION_TRANSFER', 'USED', :n, NULL, :st, :i)
                 """).param("p", parcel).param("n", network)
                 .param("st", station).param("i", item).update();
@@ -474,18 +465,18 @@ class CoreConcurrencyHttpTests {
         long operation = insert(jdbc.sql("""
                 INSERT INTO operation_receipt (actor_type, actor_id, command, operation_key, request_hash)
                 SELECT 'EMPLOYEE', id, 'CONC-TEST', :key, UNHEX(SHA2(:key, 256))
-                FROM employee_account WHERE login_name=:login
+                FROM employee WHERE login_name=:login
                 """).param("key", parcel + "-" + type + "-" + UUID.randomUUID()).param("login", loginName));
         return insert(jdbc.sql("""
                 INSERT INTO parcel_event (parcel_id, event_type, actor_employee_id, actor_unit_id, operation_receipt_id, occurred_at, details)
                 SELECT :p, :t, id, unit_id, :op, :now, JSON_OBJECT()
-                FROM employee_account WHERE login_name=:login
+                FROM employee WHERE login_name=:login
                 """).param("p", parcel).param("t", type).param("op", operation)
                 .param("now", BeijingTime.now()).param("login", loginName));
     }
 
     private void activateOnce(String loginName) throws Exception {
-        boolean mustChange = jdbc.sql("SELECT must_change_password FROM employee_account WHERE login_name=:login")
+        boolean mustChange = jdbc.sql("SELECT must_change_password FROM employee WHERE login_name=:login")
                 .param("login", loginName).query(Boolean.class).single();
         if (mustChange) {
             activate(port, loginName);
