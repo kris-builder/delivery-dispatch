@@ -133,12 +133,26 @@ class GovernanceTests {
         }
     }
 
+    private static Runnable blockingTask(CountDownLatch started, CountDownLatch release, CountDownLatch drained) {
+        return () -> {
+            if (started != null) {
+                started.countDown();
+            }
+            try {
+                release.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                drained.countDown();
+            }
+        };
+    }
+
     @Test
     void boundedExecutorsApplyTheirOwnRejectionPolicyAndRestoreMdc() throws Exception {
         for (String name : List.of("batchInboundExecutor", "externalWebhookExecutor", "crossLanguageExecutor")) {
             var pool = pools.get(name);
-            // 等待前序测试的异步任务排空，确保池空闲后再按 max+capacity 计算可提交上限。
-            // CI 调度较慢时残留任务会占用线程/队列，使 limit 超计触发 RejectedExecution（测试隔离）。
+            // Wait until earlier asynchronous work has finished before saturating the pool.
             long idleDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while ((pool.getActiveCount() > 0 || !pool.getQueue().isEmpty()) && System.nanoTime() < idleDeadline) {
                 Thread.sleep(20);
@@ -149,18 +163,24 @@ class GovernanceTests {
             int limit = pool.getMaximumPoolSize() + capacity;
             var release = new CountDownLatch(1);
             var drained = new CountDownLatch(limit);
+            // Idle workers may not have dequeued submitted tasks yet. Occupy the
+            // existing workers first, then fill the queue and start non-core workers.
+            pool.prestartAllCoreThreads();
+            int existingWorkers = pool.getPoolSize();
+            var initialStarted = new CountDownLatch(existingWorkers);
+            var extraStarted = new CountDownLatch(pool.getMaximumPoolSize() - existingWorkers);
             try {
-                for (int i = 0; i < limit; i++) {
-                    pool.execute(() -> {
-                        try {
-                            release.await(10, TimeUnit.SECONDS);
-                        } catch (InterruptedException interrupted) {
-                            Thread.currentThread().interrupt();
-                        } finally {
-                            drained.countDown();
-                        }
-                    });
+                for (int i = 0; i < existingWorkers; i++) {
+                    pool.execute(blockingTask(initialStarted, release, drained));
                 }
+                assertTrue(initialStarted.await(10, TimeUnit.SECONDS), name + " initial workers did not start");
+                for (int i = 0; i < capacity; i++) {
+                    pool.execute(blockingTask(null, release, drained));
+                }
+                for (int i = existingWorkers; i < pool.getMaximumPoolSize(); i++) {
+                    pool.execute(blockingTask(extraStarted, release, drained));
+                }
+                assertTrue(extraStarted.await(10, TimeUnit.SECONDS), name + " extra workers did not start");
                 assertEquals(capacity, pool.getQueue().size());
                 if (name.equals("batchInboundExecutor")) {
                     var thread = new AtomicReference<Thread>();
