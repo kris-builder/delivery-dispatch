@@ -205,7 +205,7 @@ class InboundReceipts {
     }
 
     void lockAuthorization(long parcel) {
-        jdbc.sql("SELECT parcel_id FROM parcel_authorization WHERE parcel_id = :parcel FOR UPDATE")
+        jdbc.sql("SELECT parcel_id FROM transfer_item WHERE active_parcel_id = :parcel FOR UPDATE")
                 .param("parcel", parcel).query(Long.class).optional();
     }
 

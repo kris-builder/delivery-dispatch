@@ -60,7 +60,7 @@ class InboundReceiptVoids {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "VERSION_CONFLICT", "包裹已更新，请刷新后核对。");
         }
         String stage = ParcelStateMachine.advance(locked.stage(), ParcelStateMachine.Action.VOID_RECEIPT);
-        String status = jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :parcel FOR UPDATE")
+        String status = jdbc.sql("SELECT authorization_status FROM transfer_item WHERE active_parcel_id = :parcel FOR UPDATE")
                 .param("parcel", parcel).query(String.class).optional().orElse("");
         if (!locked.inNetwork() || "ACTIVE".equals(status) || jdbc.sql("""
                 SELECT EXISTS (

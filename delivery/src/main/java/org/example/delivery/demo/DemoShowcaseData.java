@@ -80,20 +80,28 @@ class DemoShowcaseData {
                 """).param("parcels", parcels).update();
 
         var ready = jdbc.sql("""
-                SELECT r.id, pt.parent_id AS network_id, pt.id AS site_unit_id
-                FROM delivery_action r JOIN org_unit pt ON pt.id = r.actual_station_id AND pt.kind='PICKUP_STATION'
-                WHERE r.parcel_id IN (:parcels) AND r.row_kind='RESULT' AND r.action_kind = 'STATION_PICKUP_READY'
-                  AND pt.parent_id IS NOT NULL AND NULLIF(TRIM(r.pickup_code), '') IS NULL
-                ORDER BY pt.id, r.id
-                """).param("parcels", parcels).query((row, index) -> new Ready(row.getLong("id"),
-                        row.getLong("network_id"), row.getLong("site_unit_id"))).list();
+                SELECT r.id,i.id AS item_id,i.network_id,i.target_station_id
+                FROM transfer_item i JOIN delivery_action r ON r.id=i.ready_action_id
+                WHERE i.parcel_id IN (:parcels) AND i.authorization_status='USED' AND i.active_parcel_id IS NOT NULL
+                  AND r.parcel_id=i.parcel_id AND r.network_id=i.network_id AND r.actual_station_id=i.target_station_id
+                  AND r.row_kind='RESULT' AND r.action_kind='STATION_PICKUP_READY'
+                  AND i.ready_code IS NULL AND NULLIF(TRIM(r.pickup_code),'') IS NULL
+                ORDER BY i.target_station_id,r.id
+                """).param("parcels",parcels).query((row,index)->new Ready(row.getLong("id"),row.getLong("item_id"),
+                    row.getLong("network_id"),row.getLong("target_station_id"))).list();
         for (var record : ready) {
-            codes.lockStation(record.network(), record.station());
-            jdbc.sql("UPDATE delivery_action SET pickup_code = :code WHERE id = :id AND row_kind='RESULT' AND action_kind='STATION_PICKUP_READY'")
-                    .param("code", codes.availableCode(record.network(), record.station()))
-                    .param("id", record.id()).update();
+            codes.lockStation(record.network(),record.station());
+            String code=codes.availableCode(record.network(),record.station());
+            int action=jdbc.sql("""
+                    UPDATE delivery_action SET pickup_code=:code WHERE id=:id AND NULLIF(TRIM(pickup_code),'') IS NULL
+                    """).param("code",code).param("id",record.id()).update();
+            int item=jdbc.sql("""
+                    UPDATE transfer_item SET ready_code=:code WHERE id=:id AND authorization_status='USED'
+                       AND ready_action_id=:action AND ready_code IS NULL
+                    """).param("code",code).param("id",record.item()).param("action",record.id()).update();
+            if(action!=1 || item!=1) throw new IllegalStateException("Demo pickup code backfill lost its active item");
         }
     }
 
-    private record Ready(long id, long network, long station) {}
+    private record Ready(long id,long item,long network,long station) {}
 }

@@ -7,6 +7,7 @@ import java.util.TreeMap;
 
 import org.example.delivery.fulfillment.ExternalIntercepts;
 import org.example.delivery.fulfillment.ContractedStations;
+import org.example.delivery.fulfillment.TransferAuthority;
 import org.example.delivery.governance.TraceContext;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
@@ -61,13 +62,13 @@ class TransferBatches {
         var parcels = new LinkedHashMap<Long, String>();
         request.items().forEach((id, version) -> parcels.put(id, lockParcel(unit, id, version)));
         for (long parcel : parcels.keySet()) {
-            // 上门链已退出 parcel_authorization：已分配配送员上门的件拦截分拨；驿站分拨授权仅防重复分拨。
+            // 上门链已退出 transfer_item：已分配配送员上门的件拦截分拨；驿站分拨授权仅防重复分拨。
             if (jdbc.sql("SELECT EXISTS(SELECT 1 FROM parcel WHERE id = :id AND assigned_employee_id IS NOT NULL)")
                     .param("id", parcel).query(Boolean.class).single()) {
                 throw conflict(parcels.get(parcel), "已分配配送员上门，请先核对原安排。");
             }
-            if (jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id = :id AND kind = 'STATION_TRANSFER' FOR UPDATE")
-                    .param("id", parcel).query(String.class).optional().filter(status -> !"REVOKED".equals(status)).isPresent()) {
+            if (jdbc.sql("SELECT id FROM transfer_item WHERE active_parcel_id = :id FOR UPDATE")
+                    .param("id", parcel).query(Long.class).optional().isPresent()) {
                 throw conflict(parcels.get(parcel), "已有驿站分拨授权，请先核对原安排。");
             }
         }
@@ -132,7 +133,7 @@ class TransferBatches {
                   AND p.holder_employee_id IS NULL AND p.holder_station_id IS NULL
                   AND pt.parent_id=:unit AND pt.kind='PICKUP_STATION' AND pt.active AND pt.station_pickup_active
                   AND p.assigned_employee_id IS NULL
-                  AND NOT EXISTS (SELECT 1 FROM parcel_authorization pa WHERE pa.parcel_id=p.id AND pa.kind='STATION_TRANSFER' AND pa.status <> 'REVOKED')
+                  AND NOT EXISTS (SELECT 1 FROM transfer_item i WHERE i.active_parcel_id=p.id)
                   AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id=p.id)
                 """).param("unit", employee.unitId()).param("station", station)
                 .param("waybill", waybill)
@@ -181,30 +182,8 @@ class TransferBatches {
 
     private void authorize(EmployeePrincipal employee, Request request, long batch, long parcel,
                            long operation, LocalDateTime now) {
-        var key = new GeneratedKeyHolder();
-        jdbc.sql("INSERT INTO transfer_item (batch_id, parcel_id) VALUES (:batch, :parcel)")
-                .param("batch", batch).param("parcel", parcel).update(key, "id");
-        long item = key.getKey().longValue();
-        jdbc.sql("""
-                INSERT INTO parcel_authorization
-                    (parcel_id, kind, status, unit_id, authorized_employee_id, target_unit_id, transfer_item_id)
-                VALUES (:parcel, 'STATION_TRANSFER', 'ACTIVE', :unit, NULL, :target, :item)
-                ON DUPLICATE KEY UPDATE kind = 'STATION_TRANSFER', status = 'ACTIVE', unit_id = :unit,
-                    authorized_employee_id = NULL, target_unit_id = :target, transfer_item_id = :item,
-                    valid_until = NULL,
-                    earliest_pickup_date = NULL, version = parcel_authorization.version + 1
-                """).param("parcel", parcel).param("unit", employee.unitId())
-                .param("target", request.targetUnitId()).param("item", item).update();
-        var details = json.createObjectNode().put("batchId", Long.toString(batch))
-                .put("transferItemId", Long.toString(item))
-                .put("targetUnitId", Long.toString(request.targetUnitId()));
-        jdbc.sql("""
-                INSERT INTO parcel_event
-                    (parcel_id, event_type, actor_employee_id, actor_unit_id, operation_receipt_id, occurred_at, details, trace_id)
-                VALUES (:parcel, 'STATION_TRANSFER_AUTHORIZED', :actor, :unit, :operation, :now, :details, :traceId)
-                """).param("parcel", parcel).param("actor", employee.accountId()).param("unit", employee.unitId())
-                .param("operation", operation).param("now", now).param("traceId", TraceContext.current())
-                .param("details", details.toString()).update();
+        TransferAuthority.publish(jdbc,employee.unitId(),batch,request.targetUnitId(),parcel,
+                employee.accountId(),operation,now,TraceContext.current());
         cache.invalidateAfterCommit("parcel:" + parcel);
     }
 

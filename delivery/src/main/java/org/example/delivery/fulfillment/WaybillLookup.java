@@ -37,10 +37,10 @@ class WaybillLookup {
             """ + HOLDER_JOINS + " WHERE p.network_id = :unit ";
     private static final String READY = """
             p.stage = 'AT_PICKUP_STATION' AND EXISTS (
-                SELECT 1 FROM delivery_action d
-                JOIN parcel_authorization a ON a.parcel_id = p.id AND a.kind = 'STATION_TRANSFER' AND a.status = 'USED'
-                JOIN transfer_item i ON i.id = a.transfer_item_id
-                WHERE d.parcel_id = p.id AND d.actual_station_id = p.holder_station_id
+                SELECT 1 FROM transfer_item i JOIN delivery_action d ON d.id=i.ready_action_id
+                WHERE i.active_parcel_id=p.id AND i.authorization_status='USED' AND i.network_id=p.network_id
+                  AND i.target_station_id=p.holder_station_id AND d.parcel_id=p.id
+                  AND d.network_id=p.network_id AND d.actual_station_id=p.holder_station_id
                   AND d.row_kind='RESULT' AND d.action_kind = 'STATION_PICKUP_READY' AND d.event_id > i.received_event_id
                     AND (d.station_receipt_event_id=i.received_event_id OR
                          (d.legacy_source='DELIVERY_RESULT' AND d.station_receipt_event_id IS NULL))
@@ -84,7 +84,7 @@ class WaybillLookup {
                 WHERE station.id = e.actor_unit_id AND station.parent_id = p.network_id
                   AND station.kind = 'PICKUP_STATION'
             )) AND e.event_type NOT IN ('INTERCEPT_REFUND', 'REROUTE_REQUEST',
-                'TASK_SNAPSHOT_MIGRATED','TASK_RECORDED','TASK_SNAPSHOT_SYNTHETIC')
+                'TASK_SNAPSHOT_MIGRATED','TASK_RECORDED','TASK_SNAPSHOT_SYNTHETIC','AUTHORIZATION_SNAPSHOT_MIGRATED')
             """;
     private static final String LATEST_EVENT = """
             SELECT e.event_type, e.occurred_at FROM parcel_event e FORCE INDEX (ix_parcel_event_timeline)

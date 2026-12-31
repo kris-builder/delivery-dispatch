@@ -8,6 +8,7 @@ import java.util.stream.Collectors;
 
 import org.example.delivery.fulfillment.ParcelStateMachine;
 import org.example.delivery.fulfillment.TransferCustody;
+import org.example.delivery.fulfillment.TransferAuthority;
 import org.example.delivery.fulfillment.TransferCustody.Approval;
 import org.example.delivery.fulfillment.TransferCustody.Audit;
 import org.example.delivery.fulfillment.TransferCustody.CheckedParcel;
@@ -109,16 +110,15 @@ class TransferHandoverRecords {
     }
 
     void lockAuthorization(Batch batch, Item item, Phase phase) {
-        // Use the parcel primary key to lock the authorization before reading its current scope.
+        // The parcel is locked first; this exact item must own the unique live authorization.
         var authorization = jdbc.sql("""
-                SELECT kind, status, unit_id, target_unit_id, transfer_item_id
-                FROM parcel_authorization WHERE parcel_id=:parcel FOR UPDATE
-                """).param("parcel", item.parcel()).query((row, index) -> new Authorization(
-                row.getString("kind"), row.getString("status"), row.getLong("unit_id"),
-                row.getLong("target_unit_id"), row.getLong("transfer_item_id")))
+                SELECT authorization_status, network_id, target_station_id, id
+                FROM transfer_item WHERE id=:item AND active_parcel_id=:parcel FOR UPDATE
+                """).param("item",item.id()).param("parcel", item.parcel()).query((row, index) -> new Authorization(
+                row.getString("authorization_status"), row.getLong("network_id"),
+                row.getLong("target_station_id"), row.getLong("id")))
                 .optional().orElseThrow(() -> conflict("运单缺少有效分拨授权。"));
-        if (!"STATION_TRANSFER".equals(authorization.kind())
-                || !(phase == Phase.LOAD ? "ACTIVE" : "USED").equals(authorization.status())
+        if (!(phase == Phase.LOAD ? "ACTIVE" : "USED").equals(authorization.status())
                 || authorization.unit() != batch.network()
                 || authorization.target() != batch.target() || authorization.item() != item.id()) {
             throw conflict("运单 " + item.waybill() + " 的分拨授权已变化。");
@@ -195,16 +195,19 @@ class TransferHandoverRecords {
 
     void send(Action action, Prepared entry) {
         long event = custody.send(audit(action), checked(entry));
-        jdbc.sql("UPDATE transfer_item SET sent_event_id=:event WHERE id=:item")
-                .param("event", event).param("item", entry.item().id()).update();
-        jdbc.sql("UPDATE parcel_authorization SET status='USED', version=version+1 WHERE parcel_id=:parcel")
-                .param("parcel", entry.item().parcel()).update();
+        TransferAuthority.requireOne(jdbc.sql("""
+                UPDATE transfer_item SET sent_event_id=:event,authorization_status='USED',
+                    authorization_version=authorization_version+1
+                WHERE id=:item AND authorization_status='ACTIVE' AND sent_event_id IS NULL
+                """).param("event",event).param("item",entry.item().id()).update());
     }
 
     void receive(Action action, Prepared entry) {
         long event = custody.receive(audit(action), checked(entry), entry.station());
-        jdbc.sql("UPDATE transfer_item SET received_event_id=:event WHERE id=:item")
-                .param("event", event).param("item", entry.item().id()).update();
+        TransferAuthority.requireOne(jdbc.sql("""
+                UPDATE transfer_item SET received_event_id=:event WHERE id=:item
+                  AND authorization_status='USED' AND received_event_id IS NULL AND returned_event_id IS NULL
+                """).param("event",event).param("item",entry.item().id()).update());
     }
 
     void difference(Action action, Prepared entry) {
@@ -293,6 +296,6 @@ class TransferHandoverRecords {
     record Item(long id, long parcel, String waybill) {}
     record Action(Batch batch, long actor, long unit, long operation, LocalDateTime now) {}
     private record Custody(String stage, String kind, Long unit, Long worker, Long station) {}
-    private record Authorization(String kind, String status, long unit, long target, long item) {}
+    private record Authorization(String status, long unit, long target, long item) {}
     private record Progress(Long sent, Long received, Long returned, String approval) {}
 }

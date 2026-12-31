@@ -5,6 +5,7 @@ import java.util.Objects;
 
 import org.example.delivery.fulfillment.ParcelStateMachine;
 import org.example.delivery.fulfillment.TransferCustody;
+import org.example.delivery.fulfillment.TransferAuthority;
 import org.example.delivery.identity.EmployeePrincipal;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.station.TransferRoster;
@@ -95,8 +96,13 @@ class TransferReturns {
         Long event = null;
         if (item != null) {
             event = custody.returnToNetwork(actor, item.parcel(), operation.id(), now, details, difference.type());
-            jdbc.sql("UPDATE transfer_item SET returned_event_id=:event WHERE id=:item")
-                    .param("event", event).param("item", item.id()).update();
+            TransferAuthority.linkEvent(jdbc,item.id(),item.parcel(),event);
+            TransferAuthority.requireOne(jdbc.sql("""
+                    UPDATE transfer_item SET returned_event_id=:event,release_event_id=:event,
+                        authorization_status='RELEASED',authorization_version=authorization_version+1
+                    WHERE id=:item AND authorization_status='USED' AND received_event_id IS NULL
+                      AND returned_event_id IS NULL
+                    """).param("event",event).param("item",item.id()).update());
         }
         jdbc.sql("""
                 INSERT INTO exception_action (exception_id,event_id,action_type,actor_id,acted_at,reason,details)

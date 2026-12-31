@@ -30,8 +30,9 @@ public class ContractedStations {
     }
 
     void route(EmployeePrincipal actor, long parcel, long operation, LocalDateTime now) {
-        if (jdbc.sql("SELECT status FROM parcel_authorization WHERE parcel_id=:parcel FOR UPDATE")
-                .param("parcel", parcel).query(String.class).optional().filter(s -> !"REVOKED".equals(s)).isPresent()) return;
+        if (jdbc.sql("SELECT id FROM transfer_item WHERE active_parcel_id=:parcel FOR UPDATE")
+                .param("parcel", parcel).query(Long.class).optional().isPresent()
+                || TransferAuthority.historicalHomeVeto(jdbc,parcel)) return;
         // 保留已登记的上门约定：包干片区也不自动分拨入驿站。
         if (jdbc.sql("SELECT preference_home_only FROM parcel WHERE id=:parcel")
                 .param("parcel", parcel).query(Boolean.class).optional().orElse(false)) return;
@@ -61,26 +62,7 @@ public class ContractedStations {
                 .param("number", "AUTO-" + operation + "-" + parcel).param("actor", actor.accountId()).param("now", now)
                 .update(key, "id");
         long batch = key.getKey().longValue();
-        var itemKey = new GeneratedKeyHolder();
-        jdbc.sql("INSERT INTO transfer_item(batch_id,parcel_id) VALUES (:batch,:parcel)")
-                .param("batch", batch).param("parcel", parcel).update(itemKey, "id");
-        long item = itemKey.getKey().longValue();
-        jdbc.sql("""
-                INSERT INTO parcel_authorization(parcel_id,kind,status,unit_id,authorized_employee_id,target_unit_id,transfer_item_id)
-                VALUES (:parcel,'STATION_TRANSFER','ACTIVE',:unit,NULL,:station,:item)
-                ON DUPLICATE KEY UPDATE kind='STATION_TRANSFER',status='ACTIVE',unit_id=:unit,
-                    authorized_employee_id=NULL,target_unit_id=:station,transfer_item_id=:item,
-                    valid_until=NULL,earliest_pickup_date=NULL,version=version+1
-                """).param("parcel", parcel).param("unit", actor.unitId())
-                .param("station", target.get()).param("item", item).update();
-        jdbc.sql("""
-                INSERT INTO parcel_event(parcel_id,event_type,actor_employee_id,actor_unit_id,operation_receipt_id,occurred_at,details)
-                VALUES (:parcel,'STATION_TRANSFER_AUTHORIZED',:actor,:unit,:operation,:now,
-                        JSON_OBJECT('batchId',:batch,'transferItemId',:item,'targetUnitId',:station))
-                """).param("parcel", parcel).param("actor", actor.accountId()).param("unit", actor.unitId())
-                .param("operation", operation).param("now", now).param("batch", Long.toString(batch))
-                .param("item", Long.toString(item))
-                .param("station", Long.toString(target.get())).update();
+        TransferAuthority.publish(jdbc,actor.unitId(),batch,target.get(),parcel,actor.accountId(),operation,now,null);
         cache.invalidateAfterCommit("parcel:" + parcel);
     }
 

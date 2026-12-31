@@ -126,8 +126,7 @@ class HomePickupReassignments {
                 continue;
             }
             boolean stationTransfer = jdbc.sql("""
-                    SELECT EXISTS (SELECT 1 FROM parcel_authorization
-                                   WHERE parcel_id = :parcel AND kind = 'STATION_TRANSFER' AND status <> 'REVOKED')
+                    SELECT EXISTS (SELECT 1 FROM transfer_item WHERE active_parcel_id = :parcel)
                     """).param("parcel", parcelId).query(Boolean.class).single();
             if (stationTransfer) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_IN_STATION_TRANSFER",

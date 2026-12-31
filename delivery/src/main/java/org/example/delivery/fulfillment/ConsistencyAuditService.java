@@ -235,17 +235,20 @@ public class ConsistencyAuditService {
 
     private void checkAuthorizationCustodyInvariants(Map<String, Object> scope, List<Anomaly> out) {
         var rows = jdbc.sql("""
-                SELECT p.id, p.waybill_no, p.stage, p.holder_kind, a.kind AS auth_kind, a.status AS auth_status
-                FROM parcel_authorization a
-                JOIN parcel p ON p.id = a.parcel_id AND p.network_id = a.unit_id
-                WHERE a.unit_id = :network
-                  AND (:waybill IS NULL OR p.waybill_no = :waybill)
-                  AND a.status = 'ACTIVE'
-                  AND a.kind = 'STATION_TRANSFER'
+                SELECT p.id,p.waybill_no,p.stage,p.holder_kind,'STATION_TRANSFER' AS auth_kind,
+                    i.authorization_status AS auth_status
+                FROM transfer_item i JOIN parcel p ON p.id=i.active_parcel_id AND p.network_id=i.network_id
+                WHERE i.network_id=:network AND (:waybill IS NULL OR p.waybill_no=:waybill)
                   AND (
-                    p.stage = 'DELIVERED'
-                    OR NOT COALESCE((p.stage = 'IN_STATION' AND p.holder_kind <=> 'NETWORK'), FALSE)
-                  )
+                    (i.authorization_status='ACTIVE' AND NOT COALESCE(
+                        p.stage='IN_STATION' AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id
+                          AND p.holder_employee_id IS NULL AND p.holder_station_id IS NULL,FALSE))
+                    OR (i.authorization_status='USED' AND NOT COALESCE(
+                        (i.received_event_id IS NULL AND p.stage='IN_TRANSFER' AND p.holder_kind='NETWORK'
+                            AND p.holder_unit_id=p.network_id AND p.holder_employee_id IS NULL AND p.holder_station_id IS NULL)
+                        OR (i.received_event_id IS NOT NULL AND p.stage='AT_PICKUP_STATION' AND p.holder_kind='PICKUP_STATION'
+                            AND p.holder_station_id=i.target_station_id AND p.holder_unit_id IS NULL
+                            AND p.holder_employee_id IS NULL),FALSE)))
                 ORDER BY p.id DESC LIMIT :limit
                 """).params(scope).query((rs, i) -> new Anomaly(
                 "AUTHORIZATION_CUSTODY_MISMATCH", "ERROR", rs.getString("id"), rs.getString("waybill_no"),

@@ -60,7 +60,8 @@ public class ExternalIntercepts {
         }
 
         ParcelStateMachine.requireInterceptable(parcel.stage());
-        boolean revoked = revokeUncollectedAuthorization(network, parcel);
+        Long revokedItem = uncollectedAuthorization(network, parcel);
+        boolean revoked = revokedItem != null;
         var now = BeijingTime.now();
         var exception = jdbc.sql("""
                 SELECT id FROM parcel_exception
@@ -76,8 +77,20 @@ public class ExternalIntercepts {
                   AND JSON_UNQUOTE(JSON_EXTRACT(details, '$.requestHash'))=:fingerprint
                 ORDER BY id LIMIT 1
                 """).param("exception", exceptionId).param("fingerprint", fingerprint).query(Long.class).optional();
+        if (revoked && previous.isPresent()) {
+            // A previous open intercept must have prevented a new publication. Do not bind an unrelated event.
+            throw new IllegalStateException("Active transfer authority appeared during an open intercept");
+        }
         long eventId = previous.orElseGet(() ->
                 recordRequest(network, parcel, input, operation.id(), exceptionId, fingerprint, revoked, now));
+        if (revokedItem != null) {
+            TransferAuthority.linkEvent(jdbc,revokedItem,parcel.id(),eventId);
+            TransferAuthority.requireOne(jdbc.sql("""
+                    UPDATE transfer_item SET authorization_status='REVOKED',earliest_pickup_date=NULL,
+                      authorization_version=authorization_version+1,release_event_id=:event
+                    WHERE id=:item AND authorization_status='ACTIVE' AND sent_event_id IS NULL
+                    """).param("event",eventId).param("item",revokedItem).update());
+        }
         var result = new Result(Long.toString(exceptionId), Long.toString(eventId), input.kind(), "OPEN");
         operations.completeOperation(operation.id(), result, now);
         if (previous.isEmpty() && "WORKER".equals(parcel.holderKind()) && parcel.holderWorkerId() != null) {
@@ -105,13 +118,12 @@ public class ExternalIntercepts {
         return inserted.getKey().longValue();
     }
 
-    private boolean revokeUncollectedAuthorization(long network, Parcel parcel) {
-        return "NETWORK".equals(parcel.holderKind()) && Long.valueOf(network).equals(parcel.holderUnitId())
-                && jdbc.sql("""
-                        UPDATE parcel_authorization SET status='REVOKED', earliest_pickup_date=NULL, version=version+1
-                        WHERE parcel_id=:parcel AND unit_id=:network AND status='ACTIVE'
-                        """).param("parcel", parcel.id()).param("network", network).update() == 1;
-
+    private Long uncollectedAuthorization(long network, Parcel parcel) {
+        if (!"NETWORK".equals(parcel.holderKind()) || !Long.valueOf(network).equals(parcel.holderUnitId())) return null;
+        return jdbc.sql("""
+                SELECT id FROM transfer_item WHERE active_parcel_id=:parcel AND network_id=:network
+                  AND authorization_status='ACTIVE' AND sent_event_id IS NULL FOR UPDATE
+                """).param("parcel",parcel.id()).param("network",network).query(Long.class).optional().orElse(null);
     }
 
     private long recordRequest(long network, Parcel parcel, Command input, long operationId, long exceptionId,

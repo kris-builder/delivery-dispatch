@@ -17,21 +17,21 @@ import org.springframework.stereotype.Service;
 @Service
 public class StationPickupCodes {
     private static final int CODE_SPACE = 1_000_000;
-    private static final String ACTIVE_CODES = """
-            FROM org_unit pt
-            JOIN delivery_action r ON r.actual_station_id = pt.id AND r.row_kind='RESULT'
-            JOIN parcel p ON p.id = r.parcel_id AND p.network_id = pt.parent_id AND p.holder_station_id = pt.id
-            JOIN parcel_authorization a ON a.parcel_id = p.id AND a.kind = 'STATION_TRANSFER' AND a.status = 'USED'
-                AND a.unit_id = p.network_id AND a.target_unit_id = pt.id
-            JOIN transfer_item i ON i.id = a.transfer_item_id
-            WHERE pt.kind='PICKUP_STATION' AND p.stage = 'AT_PICKUP_STATION' AND p.holder_kind = 'PICKUP_STATION'
-              AND r.action_kind = 'STATION_PICKUP_READY' AND r.event_id > i.received_event_id
-              AND (r.station_receipt_event_id=i.received_event_id OR (r.legacy_source='DELIVERY_RESULT'
-                    AND r.station_receipt_event_id IS NULL))
-              AND r.pickup_code IS NOT NULL
+    private static final String OCCUPIED = """
+            FROM transfer_item i WHERE i.network_id=:network AND i.target_station_id=:station
+              AND i.active_code IS NOT NULL
             """;
-
-    private static final String STATION_SCOPE = " AND pt.parent_id = :network AND pt.id = :station";
+    private static final String VALID_CODE = """
+            FROM transfer_item i JOIN parcel p ON p.id=i.active_parcel_id AND p.network_id=i.network_id
+            JOIN delivery_action r ON r.id=i.ready_action_id AND r.parcel_id=i.parcel_id
+                AND r.network_id=i.network_id AND r.actual_station_id=i.target_station_id
+                AND r.row_kind='RESULT' AND r.action_kind='STATION_PICKUP_READY'
+            WHERE i.network_id=:network AND i.target_station_id=:station AND i.active_code=:code
+              AND p.stage='AT_PICKUP_STATION' AND p.holder_kind='PICKUP_STATION'
+              AND p.holder_station_id=i.target_station_id AND r.event_id>i.received_event_id
+              AND (r.station_receipt_event_id=i.received_event_id
+                   OR (r.legacy_source='DELIVERY_RESULT' AND r.station_receipt_event_id IS NULL))
+            """;
 
     private final JdbcClient jdbc;
     private final SecureRandom random = new SecureRandom();
@@ -57,12 +57,12 @@ public class StationPickupCodes {
     public String availableCode(long network, long station) {
         int start = random.nextInt(CODE_SPACE);
         String candidate = String.format(Locale.ROOT, "%06d", start);
-        if (!stationQuery("SELECT EXISTS (SELECT 1 ", network, station, " AND r.pickup_code = :code)")
+        if (!stationQuery("SELECT EXISTS (SELECT 1 "+OCCUPIED+" AND i.active_code=:code)",network,station)
                 .param("code", candidate).query(Boolean.class).single()) {
             return candidate;
         }
         // A collision needs just one additional database read, even at high occupancy.
-        var occupied = new HashSet<>(stationQuery("SELECT r.pickup_code ", network, station, "")
+        var occupied = new HashSet<>(stationQuery("SELECT i.active_code "+OCCUPIED,network,station)
                 .query(String.class).list());
         for (int offset = 0; offset < CODE_SPACE; offset++) {
             String code = String.format(Locale.ROOT, "%06d", (start + offset) % CODE_SPACE);
@@ -74,13 +74,14 @@ public class StationPickupCodes {
     }
 
     Optional<String> waybillForCode(long network, long station, String code) {
-        // Keep ACTIVE_CODES unfiltered for collision checks; apply TTL only when resolving a credential for pickup.
-        // LIMIT 2 leaves a corrupt or ambiguous credential unusable.
+        // Expired but uncollected codes remain reserved by active_code; expiry affects only authentication.
         var now = BeijingTime.now();
         var cutoff = now.minusHours(ttlHours);
-        var matches = stationQuery("SELECT DISTINCT p.waybill_no ", network, station,
-                " AND r.pickup_code = :code AND ((r.code_expires_at IS NOT NULL AND r.code_expires_at>:now) OR (r.code_expires_at IS NULL AND r.occurred_at>:cutoff)) LIMIT 2")
-                .param("code", code).param("cutoff", cutoff).param("now", now).query(String.class).list();
+        var matches = stationQuery("SELECT DISTINCT p.waybill_no "+VALID_CODE+"""
+                AND ((i.code_expires_at IS NOT NULL AND i.code_expires_at>:now)
+                  OR (i.code_expires_at IS NULL AND r.occurred_at>:cutoff)) LIMIT 2
+                """,network,station).param("code",code).param("cutoff",cutoff).param("now",now)
+                .query(String.class).list();
         return matches.size() == 1 ? Optional.of(matches.getFirst()) : Optional.empty();
     }
 
@@ -92,8 +93,8 @@ public class StationPickupCodes {
         return issuedAt == null || !(expiresAt == null ? expiryAt(issuedAt) : expiresAt).isAfter(BeijingTime.now());
     }
 
-    private JdbcClient.StatementSpec stationQuery(String select, long network, long station, String suffix) {
-        return jdbc.sql(select + ACTIVE_CODES + STATION_SCOPE + suffix)
+    private JdbcClient.StatementSpec stationQuery(String select, long network, long station) {
+        return jdbc.sql(select)
                 .param("network", network).param("station", station);
     }
 

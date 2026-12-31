@@ -54,12 +54,12 @@ public class TransferCustody {
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
                 INSERT INTO parcel_event
-                    (parcel_id,event_type,actor_employee_id,actor_unit_id,operation_receipt_id,occurred_at,details, trace_id)
-                VALUES (:parcel,:type,:actor,:unit,:operation,:now,:details, :traceId)
+                    (parcel_id,event_type,actor_employee_id,actor_unit_id,operation_receipt_id,occurred_at,details, trace_id,transfer_item_id)
+                VALUES (:parcel,:type,:actor,:unit,:operation,:now,:details, :traceId,:item)
                 """).param("parcel", checked.parcel()).param("type", type).param("actor", audit.actor())
                 .param("unit", audit.unit()).param("operation", audit.operation()).param("now", audit.now())
                 .param("traceId", TraceContext.current())
-                .param("details", json.writeValueAsString(details)).update(key, "id");
+                .param("details", json.writeValueAsString(details)).param("item",checked.item()).update(key, "id");
         cache.invalidateAfterCommit("parcel:" + checked.parcel());
         long event = key.getKey().longValue();
         move(checked.parcel(), event, action, from, to,

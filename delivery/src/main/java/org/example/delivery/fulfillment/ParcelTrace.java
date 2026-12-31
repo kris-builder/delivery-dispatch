@@ -55,27 +55,23 @@ class ParcelTrace {
 
     private Authorization authorization(Map<String, Long> scope) {
         return jdbc.sql("""
-                SELECT a.kind, a.status, w.legacy_worker_id AS worker_id, w.legacy_worker_kind AS worker_kind, station.id AS target_unit_id,
+                SELECT 'STATION_TRANSFER' AS kind, i.authorization_status AS status,
+                       NULL AS worker_id,NULL AS worker_kind,station.id AS target_unit_id,
                        CASE WHEN p.stage='AT_PICKUP_STATION' THEN COALESCE(CAST(pt.legacy_point_id AS CHAR),CONCAT('station:',pt.id)) END AS point_id,
-                       a.earliest_pickup_date
-                FROM parcel_authorization a
-                JOIN parcel p ON p.id=a.parcel_id AND p.network_id=a.unit_id
-                LEFT JOIN employee w ON w.id=a.authorized_employee_id AND w.unit_id=p.network_id
-                LEFT JOIN org_unit station ON station.id=a.target_unit_id AND station.parent_id=p.network_id
+                       i.earliest_pickup_date
+                FROM transfer_item i JOIN parcel p ON p.id=i.active_parcel_id AND p.network_id=i.network_id
+                JOIN org_unit station ON station.id=i.target_station_id AND station.parent_id=p.network_id
                     AND station.kind='PICKUP_STATION'
                 LEFT JOIN org_unit pt ON pt.id=p.holder_station_id AND pt.parent_id=p.network_id AND pt.kind='PICKUP_STATION'
                     AND pt.id=station.id
-                WHERE a.parcel_id=:parcel AND a.unit_id=:unit
-                  AND a.kind='STATION_TRANSFER' AND station.id IS NOT NULL AND (
-                        (a.status='ACTIVE' AND (a.valid_until IS NULL OR a.valid_until > :now)
+                WHERE i.parcel_id=:parcel AND i.network_id=:unit AND (
+                        (i.authorization_status='ACTIVE' AND (i.valid_until IS NULL OR i.valid_until > :now)
                             AND p.stage='IN_STATION' AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id)
-                        OR (a.status='USED' AND p.stage='IN_TRANSFER'
+                        OR (i.authorization_status='USED' AND p.stage='IN_TRANSFER'
                             AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id)
-                        OR (a.status='USED' AND p.stage='AT_PICKUP_STATION'
+                        OR (i.authorization_status='USED' AND p.stage='AT_PICKUP_STATION'
                             AND p.holder_kind='PICKUP_STATION' AND pt.id IS NOT NULL AND EXISTS (
-                                SELECT 1 FROM transfer_item i
-                                JOIN custody_handover h ON h.event_id=i.received_event_id
-                                WHERE i.id=a.transfer_item_id AND i.parcel_id=p.id
+                                SELECT 1 FROM custody_handover h WHERE h.event_id=i.received_event_id
                                   AND h.to_kind='PICKUP_STATION' AND h.to_station_id=pt.id
                             ))
                   )
