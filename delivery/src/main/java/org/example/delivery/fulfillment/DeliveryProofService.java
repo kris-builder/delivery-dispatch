@@ -137,16 +137,16 @@ public class DeliveryProofService {
      * Validates an optional proof key during courier delivery confirmation.
      * Caller already holds parcel FOR UPDATE; acquiring delivery_proof FOR SHARE preserves parcel -> delivery_proof lock order.
      */
-    void validateAttachable(long networkId, long parcelId, String objectKey) {
+    Long validateAttachable(long networkId, long parcelId, String objectKey) {
         if (objectKey == null) {
-            return;
+            return null;
         }
         var ownMeta = jdbc.sql("""
-                SELECT network_id, expires_at, revoked_at FROM delivery_proof
+                SELECT id, network_id, object_key, expires_at, revoked_at FROM delivery_proof
                 WHERE parcel_id = :parcel AND object_key = :key
                 FOR SHARE
                 """).param("parcel", parcelId).param("key", objectKey)
-                .query((rs, i) -> new ProofMeta(rs.getLong("network_id"),
+                .query((rs, i) -> new ProofMeta(rs.getLong("id"), rs.getLong("network_id"), rs.getString("object_key"),
                         rs.getObject("expires_at", LocalDateTime.class),
                         rs.getObject("revoked_at", LocalDateTime.class)))
                 .optional();
@@ -159,7 +159,8 @@ public class DeliveryProofService {
                 throw new ApiProblems.Failure(HttpStatus.CONFLICT, "PROOF_EXPIRED",
                         "该签收凭证已过期或失效，请重新上传。");
             }
-            return;
+            // Preserve raw input, but link only the exact canonical metadata key.
+            return objectKey.equals(meta.objectKey()) ? meta.id() : null;
         }
         boolean belongsToOtherParcel = jdbc.sql("""
                 SELECT 1 FROM delivery_proof WHERE object_key = :key AND parcel_id <> :parcel LIMIT 1
@@ -169,6 +170,7 @@ public class DeliveryProofService {
             throw new ApiProblems.Failure(HttpStatus.BAD_REQUEST, "INVALID_PROOF_OWNER",
                     "签收凭证与当前运单不匹配，请重新上传。");
         }
+        return null;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -195,9 +197,9 @@ public class DeliveryProofService {
         }
         var metadata = new HashMap<String, StoredMeta>();
         jdbc.sql("""
-                SELECT parcel_id, object_key, content_type, expires_at, revoked_at
-                FROM delivery_proof
-                WHERE parcel_id IN (:parcels)
+                SELECT d.parcel_id,d.object_key,d.content_type,d.expires_at,d.revoked_at
+                FROM delivery_proof d JOIN parcel p ON p.id=d.parcel_id AND p.network_id=d.network_id
+                WHERE d.parcel_id IN (:parcels)
                 """).param("parcels", validEntries.keySet()).query(rs -> {
             String composite = rs.getLong("parcel_id") + ":" + rs.getString("object_key");
             metadata.put(composite, new StoredMeta(rs.getString("content_type"),
@@ -243,9 +245,9 @@ public class DeliveryProofService {
                   AND (:worker IS NULL
                        OR (p.holder_kind = 'WORKER' AND p.holder_employee_id = :worker)
                        OR EXISTS (
-                           SELECT 1 FROM delivery_result dr
+                           SELECT 1 FROM delivery_action dr
                            JOIN custody_handover ch ON ch.event_id = dr.event_id
-                           WHERE dr.parcel_id = p.id AND ch.from_kind = 'WORKER' AND ch.from_employee_id = :worker
+                           WHERE dr.parcel_id = p.id AND dr.row_kind='RESULT' AND ch.from_kind = 'WORKER' AND ch.from_employee_id = :worker
                        ))
                 """).param("parcel", parcelId).param("unit", employee.unitId()).param("worker", worker)
                 .query(Integer.class).optional().isPresent();
@@ -253,11 +255,12 @@ public class DeliveryProofService {
             throw notFound();
         }
         String proofKey = jdbc.sql("""
-                SELECT dr.proof_url FROM delivery_result dr
-                WHERE dr.parcel_id = :parcel
-                  AND dr.kind IN ('DELIVERED_TO_RECIPIENT', 'STATION_PICKED_UP')
-                  AND NOT EXISTS (SELECT 1 FROM delivery_result newer WHERE newer.supersedes_result_id = dr.id)
-                ORDER BY dr.completed_at DESC, dr.id DESC LIMIT 1
+                SELECT COALESCE(dr.legacy_proof_ref,pf.object_key) FROM delivery_action dr
+                LEFT JOIN delivery_proof pf ON pf.id=dr.proof_id AND pf.parcel_id=dr.parcel_id
+                WHERE dr.parcel_id = :parcel AND dr.row_kind='RESULT'
+                  AND dr.action_kind IN ('DELIVERED_TO_RECIPIENT', 'STATION_PICKED_UP')
+                  AND NOT EXISTS (SELECT 1 FROM delivery_action newer WHERE newer.row_kind='RESULT' AND newer.supersedes_action_id = dr.id)
+                ORDER BY dr.occurred_at DESC, dr.id DESC LIMIT 1
                 """).param("parcel", parcelId).query(String.class).optional().orElse(null);
         if (proofKey == null || proofKey.startsWith("/") || proofKey.startsWith("http://") || proofKey.startsWith("https://")) {
             throw notFound();
@@ -360,8 +363,9 @@ public class DeliveryProofService {
             return ProofDownload.missing();
         }
         var meta = jdbc.sql("""
-                SELECT content_type, expires_at, revoked_at FROM delivery_proof
-                WHERE parcel_id = :parcel AND object_key = :key
+                SELECT d.content_type,d.expires_at,d.revoked_at
+                FROM delivery_proof d JOIN parcel p ON p.id=d.parcel_id AND p.network_id=d.network_id
+                WHERE d.parcel_id=:parcel AND BINARY d.object_key=BINARY :key
                 """).param("parcel", parcelId).param("key", objectKey)
                 .query((rs, i) -> new StoredMeta(rs.getString("content_type"),
                         rs.getObject("expires_at", LocalDateTime.class),
@@ -446,7 +450,7 @@ public class DeliveryProofService {
     }
 
     record DetectedType(String mediaType, String extension) {}
-    private record ProofMeta(long networkId, LocalDateTime expiresAt, LocalDateTime revokedAt) {}
+    private record ProofMeta(long id, long networkId, String objectKey, LocalDateTime expiresAt, LocalDateTime revokedAt) {}
     private record StoredMeta(String contentType, LocalDateTime expiresAt, LocalDateTime revokedAt) {}
     private record ProofRef(long id, long parcelId, String objectKey) {}
 

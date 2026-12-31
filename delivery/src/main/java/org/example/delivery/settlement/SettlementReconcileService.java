@@ -38,7 +38,7 @@ public class SettlementReconcileService {
             throw SettlementLedgerService.invalid();
         }
         var facts = jdbc.sql(SettlementLedgerService.DELIVERY_SOURCE + """
-                 AND dr.completed_at >= :start AND dr.completed_at < :end
+                 AND dr.occurred_at >= :start AND dr.occurred_at < :end
                  AND NOT EXISTS (
                      SELECT 1 FROM settlement_ledger l
                      WHERE l.network_id = p.network_id AND l.parcel_id = p.id AND l.waybill_no = p.waybill_no

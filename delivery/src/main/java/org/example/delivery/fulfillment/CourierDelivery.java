@@ -156,9 +156,7 @@ public class CourierDelivery {
         } else if (reason != null) {
             details.put("reasonCode", reason);
         }
-        if (action == Action.DELIVERED && proofUrl != null) {
-            proofs.validateAttachable(unit, parcelId, proofUrl);
-        }
+        Long proofId = action == Action.DELIVERED ? proofs.validateAttachable(unit, parcelId, proofUrl) : null;
         long eventId = events.writeEvent(employee, parcelId, operation.id(), now, action.eventType, details);
         jdbc.sql("""
                 UPDATE parcel SET stage = :stage, holder_kind = :holder, holder_unit_id = NULL,
@@ -171,26 +169,28 @@ public class CourierDelivery {
         if (action == Action.FAILED) {
             long agreementId = agreement.orElseThrow().id();
             int attempts = jdbc.sql("""
-                    SELECT COUNT(*) FROM delivery_attempt
-                    WHERE parcel_id = :parcel AND task_event_id = :agreement AND counts_as_attempt
+                    SELECT COUNT(*) FROM delivery_action
+                    WHERE parcel_id = :parcel AND row_kind='ATTEMPT' AND task_event_id = :agreement AND counts_as_attempt
                     """).param("parcel", parcelId).param("agreement", agreementId).query(Integer.class).single();
             jdbc.sql("""
-                    INSERT INTO delivery_attempt (parcel_id, task_event_id, task_revision, attempt_key, attempt_no,
-                                                  attempted_at, result_code, reason_code, counts_as_attempt, event_id)
-                    VALUES (:parcel, :agreement, :revision, :key, :number, :now, 'FAILED', :reason, TRUE, :event)
+                    INSERT INTO delivery_action (parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,
+                        pickup_event_id,attempt_key,attempt_no,occurred_at,reason_code,counts_as_attempt)
+                    VALUES (:parcel,:event,'ATTEMPT','FAILED',:agreement,:revision,:pickup,:key,:number,:now,:reason,TRUE)
                     """).param("parcel", parcelId).param("agreement", agreementId)
-                    .param("revision", agreement.orElseThrow().revision()).param("key", Long.toString(operation.id())).param("number", attempts + 1).param("now", now)
+                    .param("revision", agreement.orElseThrow().revision()).param("pickup", parcel.pickupEventId()).param("key", Long.toString(operation.id())).param("number", attempts + 1).param("now", now)
                     .param("reason", reason).param("event", eventId).update();
             // 受阻仍由本人持有，可继续派送；登记未解决问题供回库分流与两岗处理。
             problems.open(employee, parcelId, unit, reason, nextStage, eventId, now);
         } else {
             problems.resolveOpenForParcel(employee, parcelId, operation.id(), now, "签收完成，自动关闭配送问题。");
             jdbc.sql("""
-                    INSERT INTO delivery_result (parcel_id, event_id, kind, destination_snapshot, completed_at, sign_type, proof_url)
-                    VALUES (:parcel, :event, :kind, :address, :now, :signType, :proof)
+                    INSERT INTO delivery_action (parcel_id,event_id,row_kind,action_kind,task_event_id,task_revision,
+                        pickup_event_id,destination_snapshot,occurred_at,sign_type,proof_id,legacy_proof_ref)
+                    VALUES (:parcel,:event,'RESULT',:kind,:task,:revision,:pickup,:address,:now,:signType,:proofId,:proof)
                     """).param("parcel", parcelId).param("event", eventId).param("kind", action.eventType)
-                    .param("address", agreement.orElseThrow().homeAddress()).param("now", now)
-                    .param("signType", reason).param("proof", proofUrl).update();
+                    .param("task", agreement.orElseThrow().id()).param("revision", agreement.orElseThrow().revision())
+                    .param("pickup", parcel.pickupEventId()).param("address", agreement.orElseThrow().homeAddress()).param("now", now)
+                    .param("signType", reason).param("proofId", proofId).param("proof", proofUrl).update();
             jdbc.sql("""
                     INSERT INTO custody_handover (event_id, from_kind, from_employee_id, to_kind, to_unit_id)
                     VALUES (:event, 'WORKER', :worker, 'RECIPIENT', NULL)

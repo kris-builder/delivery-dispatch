@@ -84,7 +84,7 @@ class CourierPickupQueries {
                        p.task_method AS delivery_method, p.task_home_address AS home_address,
                        p.stage, e.occurred_at AS picked_up_at, p.pickup_event_id,
                        p.recipient_phone,
-                       (SELECT COUNT(*) FROM delivery_attempt da WHERE da.parcel_id = p.id
+                       (SELECT COUNT(*) FROM delivery_action da WHERE da.parcel_id = p.id AND da.row_kind='ATTEMPT'
                         AND da.task_event_id = p.active_task_event_id AND da.counts_as_attempt) AS attempt_count,
                        (SELECT a.reason FROM parcel_exception ex JOIN exception_action a ON a.exception_id = ex.id
                         WHERE ex.parcel_id = p.id AND ex.kind = 'DELIVERY_PROBLEM' AND ex.status = 'OPEN'
@@ -124,11 +124,11 @@ class CourierPickupQueries {
                        p.stage, e.occurred_at AS processed_at,
                        e.event_type AS outcome, dr.sign_type,
                        JSON_UNQUOTE(JSON_EXTRACT(e.details, '$.receivedEventId')) AS received_event_id,
-                       (SELECT COUNT(*) FROM delivery_attempt da WHERE da.parcel_id = p.id
-                        AND da.task_event_id = p.active_task_event_id AND da.counts_as_attempt) AS attempt_count
+                       (SELECT COUNT(*) FROM delivery_action da WHERE da.parcel_id = p.id AND da.row_kind='ATTEMPT'
+                        AND da.task_event_id = COALESCE(dr.task_event_id,p.active_task_event_id) AND da.counts_as_attempt) AS attempt_count
                 FROM parcel_event e
                 JOIN parcel p ON p.id = e.parcel_id
-                LEFT JOIN delivery_result dr ON dr.event_id = e.id AND dr.kind = 'DELIVERED_TO_RECIPIENT'
+                LEFT JOIN delivery_action dr ON dr.event_id = e.id AND dr.row_kind='RESULT' AND dr.action_kind = 'DELIVERED_TO_RECIPIENT'
                 WHERE p.network_id = :unit
                   AND e.event_type IN ('DELIVERED_TO_RECIPIENT', 'STATION_RETURN_RECEIVED', 'COURIER_LOAD_RETURNED')
                   AND JSON_UNQUOTE(JSON_EXTRACT(e.details, '$.workerId')) = :worker

@@ -81,15 +81,15 @@ class DemoShowcaseData {
 
         var ready = jdbc.sql("""
                 SELECT r.id, pt.parent_id AS network_id, pt.id AS site_unit_id
-                FROM delivery_result r JOIN org_unit pt ON pt.id = r.actual_station_id AND pt.kind='PICKUP_STATION'
-                WHERE r.parcel_id IN (:parcels) AND r.kind = 'STATION_PICKUP_READY'
+                FROM delivery_action r JOIN org_unit pt ON pt.id = r.actual_station_id AND pt.kind='PICKUP_STATION'
+                WHERE r.parcel_id IN (:parcels) AND r.row_kind='RESULT' AND r.action_kind = 'STATION_PICKUP_READY'
                   AND pt.parent_id IS NOT NULL AND NULLIF(TRIM(r.pickup_code), '') IS NULL
                 ORDER BY pt.id, r.id
                 """).param("parcels", parcels).query((row, index) -> new Ready(row.getLong("id"),
                         row.getLong("network_id"), row.getLong("site_unit_id"))).list();
         for (var record : ready) {
             codes.lockStation(record.network(), record.station());
-            jdbc.sql("UPDATE delivery_result SET pickup_code = :code WHERE id = :id")
+            jdbc.sql("UPDATE delivery_action SET pickup_code = :code WHERE id = :id AND row_kind='RESULT' AND action_kind='STATION_PICKUP_READY'")
                     .param("code", codes.availableCode(record.network(), record.station()))
                     .param("id", record.id()).update();
         }

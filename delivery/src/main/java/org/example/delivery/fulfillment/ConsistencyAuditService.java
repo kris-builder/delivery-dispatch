@@ -108,11 +108,11 @@ public class ConsistencyAuditService {
     private void checkDeliveredResultInvariants(Map<String, Object> scope, List<Anomaly> out) {
         var deliveredMismatch = jdbc.sql("""
                 SELECT p.id, p.waybill_no,
-                       (SELECT COUNT(*) FROM delivery_result dr
+                       (SELECT COUNT(*) FROM delivery_action dr
                         WHERE dr.parcel_id = p.id
-                          AND dr.kind IN ('DELIVERED_TO_RECIPIENT', 'STATION_PICKED_UP')
+                          AND dr.row_kind='RESULT' AND dr.action_kind IN ('DELIVERED_TO_RECIPIENT', 'STATION_PICKED_UP')
                           AND NOT EXISTS (
-                              SELECT 1 FROM delivery_result newer WHERE newer.supersedes_result_id = dr.id
+                              SELECT 1 FROM delivery_action newer WHERE newer.row_kind='RESULT' AND newer.supersedes_action_id = dr.id
                           )) AS result_count
                 FROM parcel p
                 WHERE p.network_id = :network
@@ -133,11 +133,11 @@ public class ConsistencyAuditService {
                   AND (:waybill IS NULL OR p.waybill_no = :waybill)
                   AND p.stage <> 'DELIVERED'
                   AND EXISTS (
-                      SELECT 1 FROM delivery_result dr
+                      SELECT 1 FROM delivery_action dr
                       WHERE dr.parcel_id = p.id
-                        AND dr.kind IN ('DELIVERED_TO_RECIPIENT', 'STATION_PICKED_UP')
+                        AND dr.row_kind='RESULT' AND dr.action_kind IN ('DELIVERED_TO_RECIPIENT', 'STATION_PICKED_UP')
                         AND NOT EXISTS (
-                            SELECT 1 FROM delivery_result newer WHERE newer.supersedes_result_id = dr.id
+                            SELECT 1 FROM delivery_action newer WHERE newer.row_kind='RESULT' AND newer.supersedes_action_id = dr.id
                         )
                   )
                 ORDER BY p.id DESC LIMIT :limit
@@ -156,14 +156,14 @@ public class ConsistencyAuditService {
                            WHERE o.network_id = p.network_id AND o.parcel_id = p.id
                              AND o.event_type = 'PARCEL_DELIVERED' AND o.status = 'PENDING'
                        ) AS has_pending_outbox
-                FROM delivery_result dr
+                FROM delivery_action dr
                 JOIN parcel p ON p.id = dr.parcel_id
                 JOIN custody_handover ch ON ch.event_id = dr.event_id
                 WHERE p.network_id = :network
                   AND (:waybill IS NULL OR p.waybill_no = :waybill)
                   AND p.stage = 'DELIVERED'
-                  AND dr.kind = 'DELIVERED_TO_RECIPIENT'
-                  AND NOT EXISTS (SELECT 1 FROM delivery_result newer WHERE newer.supersedes_result_id = dr.id)
+                  AND dr.row_kind='RESULT' AND dr.action_kind = 'DELIVERED_TO_RECIPIENT'
+                  AND NOT EXISTS (SELECT 1 FROM delivery_action newer WHERE newer.row_kind='RESULT' AND newer.supersedes_action_id = dr.id)
                   AND ch.from_kind = 'WORKER' AND ch.from_employee_id IS NOT NULL
                   AND NOT EXISTS (
                       SELECT 1 FROM settlement_ledger l

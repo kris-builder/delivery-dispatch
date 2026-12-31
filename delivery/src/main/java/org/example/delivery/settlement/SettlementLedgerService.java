@@ -28,11 +28,11 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class SettlementLedgerService {
     static final String DELIVERY_SOURCE = """
-            SELECT p.id, p.waybill_no, ch.from_employee_id AS from_employee_id, dr.event_id, dr.completed_at
-            FROM delivery_result dr
+            SELECT p.id, p.waybill_no, ch.from_employee_id AS from_employee_id, dr.event_id, dr.occurred_at AS completed_at
+            FROM delivery_action dr
             JOIN parcel p ON p.id = dr.parcel_id
             JOIN custody_handover ch ON ch.event_id = dr.event_id
-            WHERE p.network_id = :network AND dr.kind = 'DELIVERED_TO_RECIPIENT'
+            WHERE p.network_id = :network AND dr.row_kind='RESULT' AND dr.action_kind = 'DELIVERED_TO_RECIPIENT'
               AND ch.from_kind = 'WORKER' AND ch.from_employee_id IS NOT NULL
             """;
 

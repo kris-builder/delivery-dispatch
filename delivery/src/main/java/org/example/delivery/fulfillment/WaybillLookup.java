@@ -37,11 +37,13 @@ class WaybillLookup {
             """ + HOLDER_JOINS + " WHERE p.network_id = :unit ";
     private static final String READY = """
             p.stage = 'AT_PICKUP_STATION' AND EXISTS (
-                SELECT 1 FROM delivery_result d
+                SELECT 1 FROM delivery_action d
                 JOIN parcel_authorization a ON a.parcel_id = p.id AND a.kind = 'STATION_TRANSFER' AND a.status = 'USED'
                 JOIN transfer_item i ON i.id = a.transfer_item_id
                 WHERE d.parcel_id = p.id AND d.actual_station_id = p.holder_station_id
-                  AND d.kind = 'STATION_PICKUP_READY' AND d.event_id > i.received_event_id
+                  AND d.row_kind='RESULT' AND d.action_kind = 'STATION_PICKUP_READY' AND d.event_id > i.received_event_id
+                    AND (d.station_receipt_event_id=i.received_event_id OR
+                         (d.legacy_source='DELIVERY_RESULT' AND d.station_receipt_event_id IS NULL))
             )
             """;
     private static final String DISPLAY_STATE = """
@@ -92,10 +94,10 @@ class WaybillLookup {
             "b.id IS NOT NULL AND r.received_at >= :start AND r.received_at < :end";
     private static final String DELIVERED_DURING_DAY = """
             EXISTS (
-                SELECT 1 FROM delivery_result d JOIN parcel_event e ON e.id = d.event_id AND e.parcel_id = p.id
-                WHERE d.parcel_id = p.id AND d.kind IN ('DELIVERED_TO_RECIPIENT', 'STATION_PICKED_UP')
-                  AND e.event_type = d.kind AND d.completed_at >= :start AND d.completed_at < :end
-                  AND NOT EXISTS (SELECT 1 FROM delivery_result newer WHERE newer.supersedes_result_id = d.id)
+                SELECT 1 FROM delivery_action d JOIN parcel_event e ON e.id = d.event_id AND e.parcel_id = p.id
+                WHERE d.parcel_id = p.id AND d.row_kind='RESULT' AND d.action_kind IN ('DELIVERED_TO_RECIPIENT', 'STATION_PICKED_UP')
+                  AND e.event_type = d.action_kind AND d.occurred_at >= :start AND d.occurred_at < :end
+                  AND NOT EXISTS (SELECT 1 FROM delivery_action newer WHERE newer.row_kind='RESULT' AND newer.supersedes_action_id = d.id)
                   AND %s
             )
             """.formatted(EVENT_SCOPE);
@@ -154,10 +156,10 @@ class WaybillLookup {
                 """),
         SIGNED("""
                 SELECT p.id, h.from_employee_id AS worker_id FROM parcel p
-                JOIN delivery_result d ON d.parcel_id=p.id AND d.kind='DELIVERED_TO_RECIPIENT'
+                JOIN delivery_action d ON d.parcel_id=p.id AND d.row_kind='RESULT' AND d.action_kind='DELIVERED_TO_RECIPIENT'
                 JOIN custody_handover h ON h.event_id=d.event_id
-                WHERE p.network_id=:unit AND d.completed_at>=:signedStart AND d.completed_at<:signedEnd
-                  AND NOT EXISTS (SELECT 1 FROM delivery_result newer WHERE newer.supersedes_result_id=d.id)
+                WHERE p.network_id=:unit AND d.occurred_at>=:signedStart AND d.occurred_at<:signedEnd
+                  AND NOT EXISTS (SELECT 1 FROM delivery_action newer WHERE newer.row_kind='RESULT' AND newer.supersedes_action_id=d.id)
                 """);
         final String sql;
         Workload(String sql) { this.sql = sql; }

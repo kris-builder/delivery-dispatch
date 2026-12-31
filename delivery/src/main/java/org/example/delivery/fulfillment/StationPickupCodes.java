@@ -19,13 +19,15 @@ public class StationPickupCodes {
     private static final int CODE_SPACE = 1_000_000;
     private static final String ACTIVE_CODES = """
             FROM org_unit pt
-            JOIN delivery_result r ON r.actual_station_id = pt.id
+            JOIN delivery_action r ON r.actual_station_id = pt.id AND r.row_kind='RESULT'
             JOIN parcel p ON p.id = r.parcel_id AND p.network_id = pt.parent_id AND p.holder_station_id = pt.id
             JOIN parcel_authorization a ON a.parcel_id = p.id AND a.kind = 'STATION_TRANSFER' AND a.status = 'USED'
                 AND a.unit_id = p.network_id AND a.target_unit_id = pt.id
             JOIN transfer_item i ON i.id = a.transfer_item_id
             WHERE pt.kind='PICKUP_STATION' AND p.stage = 'AT_PICKUP_STATION' AND p.holder_kind = 'PICKUP_STATION'
-              AND r.kind = 'STATION_PICKUP_READY' AND r.event_id > i.received_event_id
+              AND r.action_kind = 'STATION_PICKUP_READY' AND r.event_id > i.received_event_id
+              AND (r.station_receipt_event_id=i.received_event_id OR (r.legacy_source='DELIVERY_RESULT'
+                    AND r.station_receipt_event_id IS NULL))
               AND r.pickup_code IS NOT NULL
             """;
 
@@ -74,15 +76,20 @@ public class StationPickupCodes {
     Optional<String> waybillForCode(long network, long station, String code) {
         // Keep ACTIVE_CODES unfiltered for collision checks; apply TTL only when resolving a credential for pickup.
         // LIMIT 2 leaves a corrupt or ambiguous credential unusable.
-        var cutoff = BeijingTime.now().minusHours(ttlHours);
+        var now = BeijingTime.now();
+        var cutoff = now.minusHours(ttlHours);
         var matches = stationQuery("SELECT DISTINCT p.waybill_no ", network, station,
-                " AND r.pickup_code = :code AND r.completed_at > :cutoff LIMIT 2")
-                .param("code", code).param("cutoff", cutoff).query(String.class).list();
+                " AND r.pickup_code = :code AND ((r.code_expires_at IS NOT NULL AND r.code_expires_at>:now) OR (r.code_expires_at IS NULL AND r.occurred_at>:cutoff)) LIMIT 2")
+                .param("code", code).param("cutoff", cutoff).param("now", now).query(String.class).list();
         return matches.size() == 1 ? Optional.of(matches.getFirst()) : Optional.empty();
     }
 
-    boolean isExpired(LocalDateTime completedAt) {
-        return completedAt == null || !completedAt.isAfter(BeijingTime.now().minusHours(ttlHours));
+    LocalDateTime expiryAt(LocalDateTime issuedAt) {
+        return issuedAt.plusHours(ttlHours);
+    }
+
+    boolean isExpired(LocalDateTime issuedAt, LocalDateTime expiresAt) {
+        return issuedAt == null || !(expiresAt == null ? expiryAt(issuedAt) : expiresAt).isAfter(BeijingTime.now());
     }
 
     private JdbcClient.StatementSpec stationQuery(String select, long network, long station, String suffix) {

@@ -116,15 +116,15 @@ class ParcelTrace {
 
     private List<Failure> failures(Map<String, Long> scope) {
         return jdbc.sql("""
-                SELECT a.id, a.attempt_no, a.attempted_at,
+                SELECT a.id, a.attempt_no, a.occurred_at AS attempted_at,
                        CASE WHEN a.reason_code IN ('RECIPIENT_UNREACHABLE', 'ACCESS_BLOCKED', 'RECIPIENT_REFUSED',
                                                    'WRONG_PHONE', 'WRONG_ADDRESS', 'RECIPIENT_REQUESTED_STATION')
                             THEN a.reason_code END AS reason_code
-                FROM delivery_attempt a
+                FROM delivery_action a
                 JOIN parcel_event e ON e.id=a.event_id AND e.parcel_id=a.parcel_id
-                WHERE a.parcel_id=:parcel AND a.result_code='FAILED' AND
+                WHERE a.parcel_id=:parcel AND a.row_kind='ATTEMPT' AND a.action_kind='FAILED' AND
                 """ + EVENT_UNIT_SCOPE + """
-                ORDER BY a.attempted_at, a.id
+                ORDER BY a.occurred_at, a.id
                 """).params(scope).query((row, index) -> new Failure(row.getString("id"),
                         row.getInt("attempt_no"), time(row, "attempted_at"), row.getString("reason_code"))).list();
     }
