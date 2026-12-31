@@ -9,21 +9,19 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.jdbc.Sql;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
-import org.springframework.test.context.ActiveProfiles;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @Import(TestcontainersConfiguration.class)
-@ActiveProfiles("identity-demo")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
-        "spring.flyway.target=3", "delivery.demo.temporary-password=Demo-Temporary-001"
-})
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "spring.flyway.target=3")
 class InboundMigrationTests {
     @Autowired DataSource dataSource;
     @Autowired JdbcClient jdbc;
 
     @Test
+    @Sql({"/demo/identity-demo.sql", "/identity-legacy-account-seed.sql", "/identity-legacy-area-owner-seed.sql"})
     void preservesExpectedAndReceivedParcelsWhenUpgradingLegacyTimestamps() {
         long operatorId = jdbc.sql("SELECT id FROM employee_account WHERE login_name = 'operator-xu'").query(Long.class).single();
         long areaId = jdbc.sql("""

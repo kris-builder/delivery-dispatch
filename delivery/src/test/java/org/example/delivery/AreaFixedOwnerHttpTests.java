@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 
 import org.example.delivery.redis.ReadCache;
 import org.example.delivery.time.BeijingTime;
@@ -15,7 +16,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -52,6 +55,7 @@ class AreaFixedOwnerHttpTests {
 
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
+    @Autowired DataSource dataSource;
     @Autowired ReadCache cache;
     long network, east, west, chen, liu;
 
@@ -90,6 +94,8 @@ class AreaFixedOwnerHttpTests {
             assertNotEquals(original.path("version").asText(), result.path("version").asText());
             assertNotEquals(initialGeneration, cache.scope("areas:" + network));
             assertEquals(Long.toString(liu), listOwner(dispatcher,east));
+            new ResourceDatabasePopulator(new ClassPathResource("demo/identity-demo-fixed-owner.sql")).execute(dataSource);
+            assertEquals(result,expect(200,dispatcher.get(path(east))), "Demo restart never overwrites a configured owner");
             assertEquals(old,snapshot("FIXED-OLD"));
             assertEquals(held,snapshot("FIXED-HELD"));
 
@@ -182,7 +188,7 @@ class AreaFixedOwnerHttpTests {
                 assertEquals(a.get(20,TimeUnit.SECONDS),b.get(20,TimeUnit.SECONDS));
                 assertEquals(200,substitute.get(20,TimeUnit.SECONDS));
             }
-            assertEquals(chen,id("SELECT worker_id FROM area_duty WHERE area_id="+west));
+            assertEquals(chen,id("SELECT fixed_worker_id FROM delivery_area WHERE id="+west));
             assertEquals(1,id("SELECT COUNT(*) FROM operation_receipt WHERE command='AREA_FIXED_OWNER_CHANGE' AND operation_key='fixed-concurrent'"));
             var changed = expect(200,dispatcher.get(path(west)));
             String changeVersion = changed.path("version").asText();
@@ -199,7 +205,7 @@ class AreaFixedOwnerHttpTests {
             String afterLaterGeneration = cache.scope("areas:" + network);
             assertEquals(changed,expect(200,dispatcher.post(path(west),body,dispatcher.csrf(),"fixed-concurrent")));
             assertEquals(later,expect(200,dispatcher.get(path(west))));
-            assertEquals(liu,id("SELECT worker_id FROM area_duty WHERE area_id="+west));
+            assertEquals(liu,id("SELECT fixed_worker_id FROM delivery_area WHERE id="+west));
             assertEquals(afterLaterGeneration,cache.scope("areas:" + network));
 
             // Two distinct requests from the same non-null version, both genuinely changing it.
@@ -217,7 +223,7 @@ class AreaFixedOwnerHttpTests {
                 var rb = b.get(20,TimeUnit.SECONDS);
                 assertEquals(List.of(200,409), java.util.stream.Stream.of(ra.statusCode(),rb.statusCode()).sorted().toList());
                 assertEquals("FIXED_OWNER_VERSION_CONFLICT",expect(409,ra.statusCode()==409?ra:rb).path("code").asText());
-                assertEquals(ra.statusCode()==200?chen:third,id("SELECT worker_id FROM area_duty WHERE area_id="+west));
+                assertEquals(ra.statusCode()==200?chen:third,id("SELECT fixed_worker_id FROM delivery_area WHERE id="+west));
             }
 
             jdbc.sql("INSERT INTO delivery_area(network_id,code,name) VALUES (:n,'OWNER-UNSET','未配置片区')")
@@ -241,7 +247,7 @@ class AreaFixedOwnerHttpTests {
                 assertEquals(List.of(200,409), java.util.stream.Stream.of(ra.statusCode(), rb.statusCode()).sorted().toList());
                 long winner = ra.statusCode() == 200 ? liu : chen;
                 assertEquals("FIXED_OWNER_VERSION_CONFLICT", expect(409,ra.statusCode() == 409 ? ra : rb).path("code").asText());
-                assertEquals(winner,id("SELECT worker_id FROM area_duty WHERE area_id="+unset));
+                assertEquals(winner,id("SELECT fixed_worker_id FROM delivery_area WHERE id="+unset));
             }
         }
     }

@@ -109,7 +109,7 @@ public class CourierAttendance {
         if (substitute != null && isOnDuty(substitute, day)) {
             return substitute;
         }
-        Long fixed = jdbc.sql("SELECT worker_id FROM area_duty WHERE area_id = :areaId")
+        Long fixed = jdbc.sql("SELECT fixed_worker_id FROM delivery_area WHERE id = :areaId AND fixed_worker_id IS NOT NULL")
                 .param("areaId", areaId).query(Long.class).optional().orElse(null);
         if (fixed != null && isOnDuty(fixed, day)) {
             return fixed;

@@ -37,7 +37,7 @@ public class AreaFixedOwners {
     public Result get(EmployeePrincipal employee, long areaId) {
         requireDispatcher(employee);
         requireArea(employee.unitId(), areaId, false);
-        return result(areaId, current(areaId));
+        return result(areaId, current(employee.unitId(), areaId));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -50,12 +50,12 @@ public class AreaFixedOwners {
                 OperationReceipts.hash(json.writeValueAsBytes(request)));
 
         // Existing inbound assignment holds FOR SHARE OF area before deciding on the effective worker.
-        // Take the exclusive area lock before touching the worker or duty row; no parcel row is touched here.
+        // Take the exclusive area lock before touching the worker or fixed-owner fields; no parcel row is touched here.
         requireArea(employee.unitId(), areaId, true);
         if (operation.result() != null) {
             return json.readValue(operation.result(), Result.class);
         }
-        var old = current(areaId);
+        var old = current(employee.unitId(), areaId);
         if (!Objects.equals(expectedVersion, version(old))) {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "FIXED_OWNER_VERSION_CONFLICT",
                     "固定负责人已被修改，请核对最新负责人后再提交。");
@@ -77,13 +77,15 @@ public class AreaFixedOwners {
 
         var now = BeijingTime.now();
         if (old == null || old.workerId() != workerId) {
-            // updated_at is also our opaque comparison token; ensure it advances even with a fixed clock.
+            // fixed_owner_updated_at is also our opaque comparison token; ensure it advances even with a fixed clock.
             LocalDateTime updatedAt = old != null && !now.isAfter(old.updatedAt())
                     ? old.updatedAt().plusNanos(1_000) : now;
-            jdbc.sql("""
-                    INSERT INTO area_duty (area_id,worker_id,updated_at) VALUES (:area,:worker,:now)
-                    ON DUPLICATE KEY UPDATE worker_id=:worker, updated_at=:now
-                    """).param("area", areaId).param("worker", workerId).param("now", updatedAt).update();
+            int updated = jdbc.sql("""
+                    UPDATE delivery_area SET fixed_worker_id=:worker, fixed_owner_updated_at=:now
+                    WHERE id=:area AND network_id=:network AND active=TRUE
+                    """).param("area", areaId).param("network", employee.unitId())
+                    .param("worker", workerId).param("now", updatedAt).update();
+            if (updated != 1) throw new IllegalStateException("Locked delivery area changed unexpectedly");
             cache.invalidateAfterCommit("areas:" + employee.unitId());
             old = new Duty(workerId, updatedAt);
         }
@@ -105,10 +107,13 @@ public class AreaFixedOwners {
                 .orElseThrow(() -> new ApiProblems.Failure(HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "未找到本网点启用片区。"));
     }
 
-    private Duty current(long area) {
-        return jdbc.sql("SELECT worker_id,updated_at FROM area_duty WHERE area_id=:area")
-                .param("area", area).query((row, i) -> new Duty(row.getLong("worker_id"),
-                        row.getObject("updated_at", LocalDateTime.class))).optional().orElse(null);
+    private Duty current(long network, long area) {
+        return jdbc.sql("""
+                SELECT fixed_worker_id,fixed_owner_updated_at FROM delivery_area
+                WHERE id=:area AND network_id=:network AND fixed_worker_id IS NOT NULL
+                """).param("area", area).param("network", network)
+                .query((row, i) -> new Duty(row.getLong("fixed_worker_id"),
+                        row.getObject("fixed_owner_updated_at", LocalDateTime.class))).optional().orElse(null);
     }
 
     private static String version(Duty duty) {

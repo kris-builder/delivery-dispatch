@@ -32,7 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         INSERT INTO org_unit (id, kind, code, name, timezone)
         VALUES (101, 'NETWORK', 'JIANGAN-DEMO', '江岸网点', 'Asia/Shanghai');
         """, executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
-@Sql(scripts = "/station-query-seed.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
+@Sql(scripts = {"/station-query-seed.sql", "/station-query-fixed-owner.sql"},
+        executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @Sql(statements = """
         INSERT INTO employee_account (id, unit_id, worker_id, login_name, password_hash, role_code) VALUES
           (501, 101, NULL, 'fixture-dispatcher', 'unused', 'NETWORK_DISPATCHER'),

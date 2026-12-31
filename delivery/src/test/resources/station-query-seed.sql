@@ -17,8 +17,3 @@ INSERT INTO worker_profile (id, unit_id, worker_no, kind, display_name, active) 
     (305, 101, 'courier-zheng', 'NETWORK_COURIER', '郑宁', FALSE),
     (306, 101, 'driver-qian', 'TRANSFER_DRIVER', '钱明', TRUE),
     (307, 101, 'courier-sun', 'NETWORK_COURIER', '孙兰', TRUE);
-
-INSERT INTO area_duty (area_id, worker_id, updated_at) VALUES
-    (201, 301, '2026-11-24 00:00:00'),
-    (202, 302, '2026-11-24 00:00:00'),
-    (204, 303, '2026-11-24 00:00:00');

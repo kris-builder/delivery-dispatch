@@ -38,7 +38,8 @@ class DemoEmployeeData implements ApplicationRunner {
         if (!EmployeeAccounts.validPassword(temporaryPassword)) {
             throw new IllegalArgumentException("Set DELIVERY_DEMO_TEMPORARY_PASSWORD for the identity demo profile (1–72 UTF-8 bytes)");
         }
-        new ResourceDatabasePopulator(new ClassPathResource("demo/identity-demo.sql")).execute(dataSource);
+        new ResourceDatabasePopulator(new ClassPathResource("demo/identity-demo.sql"),
+                new ClassPathResource("demo/identity-demo-fixed-owner.sql")).execute(dataSource);
         seed("dispatcher-zhou", "JIANGAN-DEMO", "NETWORK_DISPATCHER", !showcase);
         seed("dispatcher-other", "OTHER-DEMO", "NETWORK_DISPATCHER", true);
         seed("operator-xu", "JIANGAN-DEMO", "NETWORK_OPERATOR", !showcase);

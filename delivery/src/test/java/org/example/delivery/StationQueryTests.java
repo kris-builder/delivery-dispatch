@@ -54,7 +54,8 @@ class StationQueryTests {
                 """).update();
 
         Flyway.configure().dataSource(dataSource).target("2").load().migrate();
-        new ResourceDatabasePopulator(new ClassPathResource("station-query-seed.sql")).execute(dataSource);
+        new ResourceDatabasePopulator(new ClassPathResource("station-query-seed.sql"),
+                new ClassPathResource("station-query-v2-fixed-owner.sql")).execute(dataSource);
         new ResourceDatabasePopulator(new ClassPathResource("station-query-shift-seed.sql")).execute(dataSource);
         Flyway.configure().dataSource(dataSource).target("3").load().migrate();
         jdbc.sql("""
@@ -109,7 +110,8 @@ class StationQueryTests {
         assertEquals("legacy-dispatcher", jdbc.sql("SELECT login_name FROM employee_account WHERE id = 501")
                 .query(String.class).single());
         assertEquals(1, jdbc.sql("""
-                SELECT COUNT(*) FROM area_duty WHERE area_id = 201 AND updated_at = '2026-11-24 08:00:00'
+                SELECT COUNT(*) FROM delivery_area WHERE id = 201 AND fixed_worker_id = 301
+                  AND fixed_owner_updated_at = '2026-11-24 08:00:00'
                 """).query(Integer.class).single());
         assertEquals(0, jdbc.sql("""
                 SELECT COUNT(*) FROM information_schema.tables
@@ -155,7 +157,7 @@ class StationQueryTests {
             assertEquals(example.path("areas"), responseJson(station.areas(OPERATOR, 1, 20)));
             assertEquals(example.path("workers").path("onLeave"),
                     responseJson(station.onDutyWorkers(DISPATCHER, start, 1, 20)));
-            assertEquals(301L, jdbc.sql("SELECT worker_id FROM area_duty WHERE area_id = 201")
+            assertEquals(301L, jdbc.sql("SELECT fixed_worker_id FROM delivery_area WHERE id = 201")
                     .query(Long.class).single());
         } finally {
             changeChenDutyStatus("ON_DUTY");

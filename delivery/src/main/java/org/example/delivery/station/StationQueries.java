@@ -21,8 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class StationQueries {
     private static final String AREA_FILTER = """
             FROM delivery_area a
-            LEFT JOIN area_duty d ON d.area_id = a.id
-            LEFT JOIN worker_profile w ON w.id = d.worker_id
+            LEFT JOIN worker_profile w ON w.id = a.fixed_worker_id
                 AND w.unit_id = a.network_id AND w.kind = 'NETWORK_COURIER'
             WHERE a.network_id = :unitId AND a.active = TRUE
             """;

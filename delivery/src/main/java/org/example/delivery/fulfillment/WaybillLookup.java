@@ -316,11 +316,10 @@ class WaybillLookup {
                        EXISTS (SELECT 1 FROM courier_leave l WHERE l.worker_id=w.id AND l.status='ACTIVE'
                                AND :businessDay BETWEEN l.start_date AND l.end_date) AS on_leave,
                        (SELECT GROUP_CONCAT(a.name ORDER BY a.name SEPARATOR '、') FROM delivery_area a
-                        LEFT JOIN area_duty d ON d.area_id=a.id
                         LEFT JOIN area_substitute s ON s.area_id=a.id AND s.service_date=:businessDay
                             AND NOT EXISTS (SELECT 1 FROM courier_leave l WHERE l.worker_id=s.worker_id
                                 AND l.status='ACTIVE' AND :businessDay BETWEEN l.start_date AND l.end_date)
-                        WHERE a.network_id=:unit AND a.active AND COALESCE(s.worker_id,d.worker_id)=w.id) AS areas,
+                        WHERE a.network_id=:unit AND a.active AND COALESCE(s.worker_id,a.fixed_worker_id)=w.id) AS areas,
                        COALESCE(r.n,0) AS ready, COALESCE(c.n,0) AS carrying,
                        COALESCE(b.n,0) AS blocked, COALESCE(t.n,0) AS signed_count
                 FROM worker_profile w
