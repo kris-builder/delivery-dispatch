@@ -1,18 +1,18 @@
 # 数据库设计
 
-本页与现行 Flyway 迁移（`V1`–`V45`，**共 33 张现行业务及工程表（不含 Flyway 历史与可选归档）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
+本页与现行 Flyway 迁移（`V1`–`V46`，**共 32 张现行业务及工程表（不含 Flyway 历史与可选归档）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
 
 ## 快速定位目录
 
 - 字段约定：L17–L27
 - ER 图：L28–L63
-- 表结构：L64–L123
-- 网点、运力、账号：L66–L79
-- 包裹、入站和作业计件：L80–L92
-- 授权、交接与幂等：L93–L101
-- 分拨、投递与凭证：L102–L112
-- 异常、消息、通知与结算：L113–L123
-- 落库与验收要点：L124–L153
+- 表结构：L64–L122
+- 网点、运力、账号：L66–L78
+- 包裹、入站和作业计件：L79–L91
+- 授权、交接与幂等：L92–L100
+- 分拨、投递与凭证：L101–L111
+- 异常、消息、通知与结算：L112–L122
+- 落库与验收要点：L123–L158
 
 ## 字段约定
 
@@ -35,7 +35,7 @@ erDiagram
     WORKER_PROFILE o|--o| EMPLOYEE_ACCOUNT : "档案绑定"
     ORG_UNIT ||--o{ DELIVERY_AREA : "配送片区"
     DELIVERY_AREA ||--o{ AREA_RULE : "地址规则"
-    DELIVERY_AREA ||--o| AREA_DUTY : "常规负责"
+    WORKER_PROFILE o|--o{ DELIVERY_AREA : "常规负责"
     DELIVERY_AREA ||--o{ AREA_SUBSTITUTE : "当日替班"
     WORKER_PROFILE ||--o{ COURIER_LEAVE : "请假记录"
     ORG_UNIT ||--o{ PICKUP_POINT : "自取点"
@@ -68,10 +68,9 @@ erDiagram
 | 表 · 写入模块 | 关键字段 | 核心约束与说明 |
 | --- | --- | --- |
 | `org_unit` · station | `id`, `kind`, `parent_id?`, `code`, `name`, `timezone`, `business_phone?`, `active` | `UQ(code)`；网点无上级，驿站挂派件网点。 |
-| `delivery_area` · station | `id`, `network_id`, `code`, `name`, `active` | `UQ(network_id, code)`、`UQ(network_id, id)`（V29）。 |
+| `delivery_area` · station | `id`, `network_id`, `code`, `name`, `active`, `fulfillment_mode`, `contracted_point_id?`, `fixed_worker_id?`, `fixed_owner_updated_at?` | `UQ(network_id, code)`、`UQ(network_id, id)`（V29）；V46 固定负责人字段同空同非空、同网点复合 FK，精确迁入原更新时间作为版本令牌。 |
 | `area_rule` · station | `id`, `network_id`, `street`, `community`, `area_id`, `active`, `updated_by` | `UQ(network_id, street, community)`；街道+小区/楼栋精确匹配有效片区；只忽略空白，保留期、栋。 |
 | `worker_profile` · station | `id`, `unit_id`, `worker_no`, `kind`, `display_name`, `active` | `UQ(unit_id, worker_no)`；转运司机档案仅历史引用（V38）。 |
-| `area_duty` · station | `area_id`, `worker_id`, `updated_at` | `PK(area_id)`；片区常规负责人。 |
 | `courier_leave` · station | `id`, `unit_id`, `worker_id`, `start_date`, `end_date`, `reason?`, `status`, `created_by`, `created_at`, `version` | **V39**：请假 ACTIVE/CANCELLED；`start_date <= end_date`；当天不参与新件自动分配。 |
 | `area_substitute` · station | `id`, `unit_id`, `area_id`, `service_date`, `worker_id`, `created_by`, `created_at` | **V39**：`UQ(area_id, service_date)`；当日生效负责人=替班人(在岗)→固定负责人(在岗)→待分配。 |
 | `pickup_point` · station | `id`, `network_id`, `site_unit_id?`, `area_id`, `kind`, `name`, `address`, `business_phone?`, `active` | **V19/V44**：GEO 最近/围栏 API 已退役，V44 仅在历史经纬度与围栏字段均为空时移除旧列。 |
@@ -150,3 +149,9 @@ SELECT EXISTS (SELECT 1 FROM recipient_login_challenge) AS has_login_challenges,
 - V44 使用 `delivery/src/main/java/db/migration/V44__Drop_retired_columns.java`。先检查全部 8 个退役列：`parcel.grid_code`、`pickup_point.longitude`、`latitude`、`fence_radius_meters`、`delivery_attempt.trip_parcel_id`、`parcel_authorization.shift_id`、`release_id`、`auto_operation_id`。任一历史值非空则在 V44 第一条持久 DDL 前停止；只报告列名，不读取或输出业务值。不直接清空历史值绕过保护。
 - V43/V44 升级先停写、建立可验证的完整备份；历史非空需要另行批准无损归档/迁移方案。MySQL DDL 非事务性，失败时不要盲目 repair 或手工标成功，先核对数据库状态与备份。
 - V45 不再创建模拟短信或推送；非空 `notify_record` 原子改名为 `archive_v45_mock_notifications` 完整保留，空归档删除。该归档不属于现行业务模型，现行代码不读写；不得自动清除非空归档。真实滞留工单、事务发件箱、去重、死信重放和派费仍保留。新空库仅有 33 张现行表（另有 Flyway 自己的历史表）。
+
+### V46 片区固定负责人合表
+
+- 停写并验证 V45 备份；`V46__Merge_area_fixed_owner` 在 DDL 前阻止孤儿/跨网点/错误角色的历史记录及部分执行结构。合法历史未绑定、停用配送员仍保留，不改旧事实；自动分配仍校验当前有效员工。
+- 完整复制旧 `area_duty.worker_id` 和 `updated_at` (DATETIME(6)) 至 `delivery_area.fixed_worker_id` / `fixed_owner_updated_at`，双向逐行校验、同网点复合外键与同空约束后才移除旧表。失败需停写按已验证备份恢复，不盲目修 Flyway 记录。
+- 片区固定负责人维护的 API、权限、条件版本、幂等、锁顺序及历史运单不变；演示重复启动不得覆写已配置负责人。V46 空库现行模型预计 32 张表，真实 MySQL 8.4 CI 尚待验证。
