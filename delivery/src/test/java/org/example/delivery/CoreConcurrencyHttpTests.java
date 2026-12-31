@@ -398,12 +398,16 @@ class CoreConcurrencyHttpTests {
                 SELECT :n, 'SYNTHETIC', :src, UNHEX(SHA2(:src, 256)), id, :now
                 FROM employee WHERE login_name='dispatcher-zhou'
                 """).param("n", network).param("src", "CB-" + waybill).param("now", now));
+        jdbc.sql("""
+                INSERT INTO inbound_expected(network_id,batch_id,parcel_id,imported_at)
+                VALUES (:n,:b,:p,:now)
+                """).param("n", network).param("b", batch).param("p", parcel).param("now", now).update();
         long scanEvent = event(parcel, "INBOUND_RECEIVED", "dispatcher-zhou");
         jdbc.sql("""
-                INSERT INTO inbound_receipt (batch_id, parcel_id, scan_event_id, received_by, received_at, matched_area_id)
-                SELECT :b, :p, :e, id, :now, :a
+                INSERT INTO inbound_receipt (network_id,batch_id, parcel_id, scan_event_id, received_by_employee_id, received_at, matched_area_id)
+                SELECT :n, :b, :p, :e, id, :now, :a
                 FROM employee WHERE login_name='dispatcher-zhou'
-                """).param("b", batch).param("p", parcel).param("e", scanEvent).param("now", now).param("a", area).update();
+                """).param("n", network).param("b", batch).param("p", parcel).param("e", scanEvent).param("now", now).param("a", area).update();
         return parcel;
     }
 

@@ -247,8 +247,7 @@ try {
   // Verify SQL: 3 valid sort credits & 3 DELIVERY_FEE entries totaling 4.50
   const billListA = batchA.bills.map(b => `'${b}'`).join(',')
   const creditsA = sql(`SELECT COUNT(*) FROM inbound_receipt r JOIN parcel p ON p.id=r.parcel_id
-    JOIN sort_credit sc ON sc.receipt_id=r.id AND sc.void_event_id IS NULL
-    WHERE p.waybill_no IN (${billListA}) AND r.voided_at IS NULL`)
+    WHERE r.credited_employee_id IS NOT NULL AND r.credit_void_event_id IS NULL AND p.waybill_no IN (${billListA}) AND r.voided_at IS NULL`)
   assert.equal(creditsA, '3')
   const ledgerA = await pollUntil(() => {
     const val = sql(`SELECT COUNT(*), COUNT(DISTINCT waybill_no), SUM(amount) FROM settlement_ledger

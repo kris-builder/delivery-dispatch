@@ -36,7 +36,7 @@ import tools.jackson.databind.ObjectMapper;
 class InboundReceipts {
     static final String COMMAND = "INBOUND_RECEIPT";
     private static final String RECEIPTS = """
-            SELECT r.id, r.batch_id, p.waybill_no, r.received_by, r.received_at, r.voided_at,
+            SELECT r.id, r.batch_id, p.waybill_no, r.received_by_employee_id, r.received_at, r.voided_at,
                    p.address_area_id, p.address_area_name, p.pending_area_reason, p.stage, p.version
             FROM inbound_receipt r JOIN parcel p ON p.id = r.parcel_id
             """;
@@ -50,7 +50,7 @@ class InboundReceipts {
         };
         return new Receipt(status, row.getString("id"), row.getString("batch_id"),
                 row.getString("waybill_no"), BeijingTime.fromDatabase(row.getObject("received_at", LocalDateTime.class)),
-                row.getString("received_by"), areaId == null ? null : new ReceiptArea(areaId, row.getString("address_area_name")),
+                row.getString("received_by_employee_id"), areaId == null ? null : new ReceiptArea(areaId, row.getString("address_area_name")),
                 reason == null ? null : PendingReason.valueOf(reason), row.getObject("voided_at") != null,
                 row.getString("version"));
     };
@@ -258,9 +258,9 @@ class InboundReceipts {
         long event = insertEvent(employee, batch, parcel, operation, now, areaId, pending, damaged);
         var receiptKey = new GeneratedKeyHolder();
         jdbc.sql("""
-                INSERT INTO inbound_receipt (batch_id, parcel_id, scan_event_id, received_by, received_at, matched_area_id)
-                VALUES (:batch, :parcel, :event, :employee, :now, :area)
-                """).param("batch", batch).param("parcel", parcel).param("event", event)
+                INSERT INTO inbound_receipt (network_id, batch_id, parcel_id, scan_event_id, received_by_employee_id, received_at, matched_area_id)
+                VALUES (:network, :batch, :parcel, :event, :employee, :now, :area)
+                """).param("network", employee.unitId()).param("batch", batch).param("parcel", parcel).param("event", event)
                 .param("employee", employee.accountId()).param("now", now).param("area", areaId)
                 .update(receiptKey, "id");
         long receipt = Objects.requireNonNull(receiptKey.getKey()).longValue();
@@ -320,11 +320,18 @@ class InboundReceipts {
     }
 
     private void insertSortCredit(long unit, long employee, long receipt, long event, LocalDateTime now) {
-        jdbc.sql("""
-                INSERT INTO sort_credit (receipt_id, unit_id, employee_id, source_event_id, credited_at)
-                VALUES (:receipt, :unit, :employee, :event, :now)
+        // The caller holds the parcel lock in the same transaction as the source event.
+        int updated = jdbc.sql("""
+                UPDATE inbound_receipt
+                SET credited_employee_id=:employee, credit_event_id=:event, credited_at=:now
+                WHERE id=:receipt AND network_id=:unit AND voided_at IS NULL
+                  AND credited_employee_id IS NULL AND credit_event_id IS NULL
+                  AND credited_at IS NULL AND credit_void_event_id IS NULL
                 """).param("receipt", receipt).param("unit", unit).param("employee", employee)
                 .param("event", event).param("now", now).update();
+        if (updated != 1) {
+            throw new IllegalStateException("Receipt sorting credit already exists or is not active");
+        }
     }
 
     private Match matchArea(long network, ExpectedAddress address) {

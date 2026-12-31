@@ -129,9 +129,8 @@ class InboundBatches {
                 SELECT COUNT(*) AS received_count, COUNT(p.address_area_id) AS assigned_count,
                        COUNT(CASE WHEN p.stage = 'IN_STATION' AND p.address_area_id IS NULL
                                   AND p.pending_area_reason IS NOT NULL THEN 1 END) AS pending_count,
-                       COUNT(sc.receipt_id) AS sort_credit_count
+                       COUNT(CASE WHEN r.credit_void_event_id IS NULL THEN r.credited_employee_id END) AS sort_credit_count
                 FROM inbound_receipt r JOIN parcel p ON p.id = r.parcel_id
-                LEFT JOIN sort_credit sc ON sc.receipt_id = r.id AND sc.void_event_id IS NULL
                 WHERE r.batch_id = :batch AND r.voided_at IS NULL
                 """).param("batch", batchId)
                 .query((row, index) -> new ReceiptCounts(row.getLong("received_count"), row.getLong("assigned_count"),
@@ -216,8 +215,8 @@ class InboundBatches {
             }
         }
         jdbc.sql("""
-                INSERT INTO inbound_expected (batch_id, parcel_id, recipient_phone, recipient_name, street, community, address, imported_at)
-                SELECT :batch, id, :phone, :name, :street, :community, :address, :now FROM parcel
+                INSERT INTO inbound_expected (network_id, batch_id, parcel_id, recipient_phone, recipient_name, street, community, address, imported_at)
+                SELECT network_id, :batch, id, :phone, :name, :street, :community, :address, :now FROM parcel
                 WHERE network_id = :unit AND waybill_no = :waybill
                 """).param("batch", batch).param("unit", unit).param("waybill", parcel.waybillNo())
                 .param("phone", parcel.recipientPhone()).param("name", parcel.recipientName()).param("street", parcel.street()).param("community", parcel.community())

@@ -124,5 +124,11 @@ class InboundMigrationTests {
         assertEquals(beijing, jdbc.sql("""
                 SELECT DATE_FORMAT(received_at, '%Y-%m-%d %H:%i:%s.%f') FROM inbound_receipt WHERE id = 9001
                 """).query(String.class).single());
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM inbound_receipt r JOIN inbound_expected x
+                    ON x.network_id=r.network_id AND x.batch_id=r.batch_id AND x.parcel_id=r.parcel_id
+                WHERE r.id=9001 AND r.received_by_employee_id=:actor AND r.credited_employee_id=:actor
+                  AND r.credit_event_id=9001 AND r.credited_at=:at AND r.matched_area_id IS NULL
+                """).param("actor", operatorId).param("at", beijing).query(Integer.class).single());
     }
 }

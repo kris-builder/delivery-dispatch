@@ -19,7 +19,9 @@ public class V50__Merge_inbound_sort_credit extends BaseJavaMigration {
         SELECT EXISTS (SELECT 1 FROM inbound_expected x
             LEFT JOIN inbound_batch b ON b.id=x.batch_id
             LEFT JOIN parcel p ON p.id=x.parcel_id
-            WHERE b.id IS NULL OR p.id IS NULL OR b.network_id<>p.network_id)
+            LEFT JOIN org_unit n ON n.id=b.network_id
+            WHERE b.id IS NULL OR p.id IS NULL OR n.id IS NULL OR n.kind<>'NETWORK'
+              OR b.network_id<>p.network_id)
         """,
         """
         SELECT EXISTS (SELECT 1 FROM inbound_receipt r
@@ -29,18 +31,20 @@ public class V50__Merge_inbound_sort_credit extends BaseJavaMigration {
             LEFT JOIN org_unit n ON n.id=b.network_id
             LEFT JOIN employee s ON s.id=r.received_by
             LEFT JOIN parcel_event e ON e.id=r.scan_event_id
+            LEFT JOIN operation_receipt eo ON eo.id=e.operation_receipt_id
             LEFT JOIN delivery_area a ON a.id=r.matched_area_id
             LEFT JOIN parcel_event v ON v.id=r.void_event_id
+            LEFT JOIN operation_receipt vo ON vo.id=v.operation_receipt_id
             WHERE b.id IS NULL OR p.id IS NULL OR x.batch_id IS NULL
               OR n.id IS NULL OR n.kind<>'NETWORK' OR b.network_id<>p.network_id
               OR s.id IS NULL OR s.network_id<>b.network_id OR s.unit_id<>b.network_id
-              OR e.id IS NULL OR e.parcel_id<>r.parcel_id OR e.actor_unit_id<>b.network_id
+              OR e.id IS NULL OR eo.id IS NULL OR e.parcel_id<>r.parcel_id OR e.actor_unit_id<>b.network_id
               OR NOT (e.actor_employee_id <=> r.received_by)
               OR e.event_type NOT IN ('INBOUND_RECEIVED','INBOUND_QUARANTINED')
               OR (r.matched_area_id IS NOT NULL AND (a.id IS NULL OR a.network_id<>b.network_id))
               OR ((r.void_event_id IS NULL) <> (r.voided_at IS NULL))
               OR (r.void_event_id IS NOT NULL AND
-                  (v.id IS NULL OR v.parcel_id<>r.parcel_id OR v.actor_unit_id<>b.network_id
+                  (v.id IS NULL OR vo.id IS NULL OR v.parcel_id<>r.parcel_id OR v.actor_unit_id<>b.network_id
                    OR v.event_type<>'INBOUND_VOIDED' OR v.id<=r.scan_event_id)))
         """,
         """
@@ -49,9 +53,10 @@ public class V50__Merge_inbound_sort_credit extends BaseJavaMigration {
             LEFT JOIN inbound_batch b ON b.id=r.batch_id
             LEFT JOIN employee a ON a.id=c.employee_id
             LEFT JOIN parcel_event e ON e.id=c.source_event_id
+            LEFT JOIN operation_receipt eo ON eo.id=e.operation_receipt_id
             WHERE r.id IS NULL OR b.id IS NULL OR c.unit_id<>b.network_id
               OR a.id IS NULL OR a.network_id<>b.network_id OR a.unit_id<>b.network_id
-              OR e.id IS NULL OR e.parcel_id<>r.parcel_id OR e.actor_unit_id<>b.network_id
+              OR e.id IS NULL OR eo.id IS NULL OR e.parcel_id<>r.parcel_id OR e.actor_unit_id<>b.network_id
               OR NOT (c.void_event_id <=> r.void_event_id)
               OR (r.void_event_id IS NOT NULL AND e.id>=r.void_event_id)
               OR NOT (
@@ -62,7 +67,10 @@ public class V50__Merge_inbound_sort_credit extends BaseJavaMigration {
                     SELECT 1 FROM inbound_quarantine_review q
                     JOIN inbound_quarantine o ON o.id=q.quarantine_id
                     JOIN inbound_batch qb ON qb.id=o.batch_id AND qb.network_id=b.network_id
-                    WHERE q.status='RELEASED' AND q.receipt_id=r.id AND q.parcel_id=r.parcel_id
+                    WHERE q.status='RELEASED' AND o.status='RELEASED'
+                      AND o.kind IN ('UNLISTED','MISSING_LABEL')
+                      AND (o.parcel_id IS NULL OR o.parcel_id=r.parcel_id)
+                      AND q.receipt_id=r.id AND q.parcel_id=r.parcel_id
                       AND q.target_batch_id=r.batch_id AND q.operation_receipt_id=e.operation_receipt_id
                       AND q.reviewed_by=r.received_by AND o.reported_by=c.employee_id
                   )))

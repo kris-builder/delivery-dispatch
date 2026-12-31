@@ -76,13 +76,12 @@ class InboundReceiptVoids {
                 .put("batchId", Long.toString(target.batchId())).put("reason", reason);
         long event = events.writeEvent(employee, parcel, operation.id(), now, "INBOUND_VOIDED", details);
         if (jdbc.sql("""
-                UPDATE inbound_receipt SET void_event_id = :event, voided_at = :now
+                UPDATE inbound_receipt SET void_event_id = :event, voided_at = :now,
+                    credit_void_event_id = CASE WHEN credited_employee_id IS NOT NULL THEN :event ELSE NULL END
                 WHERE id = :id AND active_parcel_id = :parcel
                 """).param("event", event).param("now", now).param("id", id).param("parcel", parcel).update() != 1) {
             throw conflict();
         }
-        jdbc.sql("UPDATE sort_credit SET void_event_id = :event WHERE receipt_id = :id AND void_event_id IS NULL")
-                .param("event", event).param("id", id).update();
         jdbc.sql("""
                 UPDATE parcel SET stage = :stage, holder_kind = NULL, holder_unit_id = NULL,
                     assigned_employee_id = NULL, assigned_event_id = NULL,

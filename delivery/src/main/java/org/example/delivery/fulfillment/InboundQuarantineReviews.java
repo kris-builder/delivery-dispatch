@@ -116,8 +116,8 @@ class InboundQuarantineReviews {
 
     private void supplementExpected(long targetBatch, long parcel, Verified request, LocalDateTime now) {
         jdbc.sql("""
-                INSERT INTO inbound_expected (batch_id, parcel_id, recipient_phone, street, community, address, imported_at)
-                SELECT :batch, id, recipient_phone, COALESCE(:street, street), COALESCE(:community, community), address, :now
+                INSERT INTO inbound_expected (network_id, batch_id, parcel_id, recipient_phone, street, community, address, imported_at)
+                SELECT network_id, :batch, id, recipient_phone, COALESCE(:street, street), COALESCE(:community, community), address, :now
                 FROM parcel WHERE id = :parcel
                 ON DUPLICATE KEY UPDATE parcel_id = inbound_expected.parcel_id
                 """).param("batch", targetBatch).param("parcel", parcel).param("street", request.street())
