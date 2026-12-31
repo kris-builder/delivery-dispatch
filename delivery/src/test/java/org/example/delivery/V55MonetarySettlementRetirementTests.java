@@ -28,6 +28,8 @@ class V55MonetarySettlementRetirementTests {
         migrateLatest(db);
         var j = JdbcClient.create(db);
         assertCutover(j);
+        migrateLatest(db);
+        assertCutover(j);
         assertEquals(0, count(j, """
                 SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
                   AND table_name LIKE 'archive%settlement%'
@@ -78,6 +80,46 @@ class V55MonetarySettlementRetirementTests {
         var amount = "settlement_ledger".equals(table) ? "amount" : "expected_amount";
         assertEquals("1.23", j.sql("SELECT CAST(" + amount + " AS CHAR) FROM " + table + " WHERE id=30")
                 .query(String.class).single());
+    }
+
+    @Test
+    void bothNonemptyTablesStopBeforeEitherDropAndKeepTheirLink() {
+        var db = v54();
+        var j = JdbcClient.create(db);
+        seedOperationalFacts(j);
+        j.sql("""
+                INSERT INTO settlement_ledger
+                    (id,network_id,parcel_id,waybill_no,beneficiary_employee_id,biz_type,amount,business_date,
+                     operator_employee_id,source_event_id,created_at)
+                VALUES (30,1,1,'00V55',11,'RECONCILE_COMPENSATION',1.23,'2026-12-31',11,2,
+                    '2026-12-31 16:00:00.123456')
+                """).update();
+        j.sql("""
+                INSERT INTO settlement_reconcile_diff
+                    (id,network_id,parcel_id,waybill_no,beneficiary_employee_id,business_date,diff_type,
+                     expected_amount,actual_amount,status,compensated_ledger_id,detected_at,resolved_at)
+                VALUES (31,1,1,'00V55',11,'2026-12-31','MISSING_DELIVERY_FEE',1.23,0,'COMPENSATED',30,
+                    '2026-12-31 15:59:00.111222','2026-12-31 16:00:00.123456')
+                """).update();
+
+        assertRefusal(db, "nonempty monetary history in settlement_reconcile_diff, settlement_ledger");
+
+        assertEquals(2, count(j, retiredTables()));
+        assertEquals(1, count(j, "SELECT COUNT(*) FROM settlement_ledger"));
+        assertEquals(1, count(j, "SELECT COUNT(*) FROM settlement_reconcile_diff"));
+        assertEquals(1, count(j, """
+                SELECT COUNT(*) FROM settlement_ledger WHERE id=30 AND network_id=1 AND parcel_id=1
+                  AND waybill_no='00V55' AND beneficiary_employee_id=11 AND biz_type='RECONCILE_COMPENSATION'
+                  AND amount=1.23 AND business_date='2026-12-31' AND operator_employee_id=11
+                  AND source_event_id=2 AND created_at='2026-12-31 16:00:00.123456'
+                """));
+        assertEquals(1, count(j, """
+                SELECT COUNT(*) FROM settlement_reconcile_diff WHERE id=31 AND network_id=1 AND parcel_id=1
+                  AND waybill_no='00V55' AND beneficiary_employee_id=11 AND business_date='2026-12-31'
+                  AND diff_type='MISSING_DELIVERY_FEE' AND expected_amount=1.23 AND actual_amount=0
+                  AND status='COMPENSATED' AND compensated_ledger_id=30
+                  AND detected_at='2026-12-31 15:59:00.111222' AND resolved_at='2026-12-31 16:00:00.123456'
+                """));
     }
 
     @ParameterizedTest
