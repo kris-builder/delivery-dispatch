@@ -51,7 +51,7 @@ class InboundReceiptVoids {
         long parcel = target.parcelId();
         var locked = jdbc.sql("""
                 SELECT stage, version, holder_kind = 'NETWORK' AND holder_unit_id = :unit
-                       AND holder_worker_id IS NULL AND holder_station_id IS NULL AS in_network
+                       AND holder_employee_id IS NULL AND holder_station_id IS NULL AS in_network
                 FROM parcel WHERE id = :parcel AND network_id = :unit FOR UPDATE
                 """).param("parcel", parcel).param("unit", unit)
                 .query((row, index) -> new LockedParcel(row.getString(1), row.getLong(2), row.getBoolean(3)))
@@ -85,7 +85,7 @@ class InboundReceiptVoids {
                 .param("event", event).param("id", id).update();
         jdbc.sql("""
                 UPDATE parcel SET stage = :stage, holder_kind = NULL, holder_unit_id = NULL,
-                    assigned_worker_id = NULL, assigned_event_id = NULL,
+                    assigned_employee_id = NULL, assigned_event_id = NULL,
                     address_area_id = NULL, address_area_name = NULL, pending_area_reason = NULL,
                     version = version + 1, updated_at = :now
                 WHERE id = :parcel

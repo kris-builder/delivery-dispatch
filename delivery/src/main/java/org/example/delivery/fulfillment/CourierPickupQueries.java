@@ -27,7 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Read-side queries, courier profile checks, and shared lock-order row mappers for courier pickup & hold operations.
- * 去趟次后：候领按 parcel.assigned_worker_id，当前手持按 parcel.holder_worker_id + pickup_event_id（本次领取事实）。
+ * 去趟次后：候领按 parcel.assigned_employee_id，当前手持按 parcel.holder_employee_id + pickup_event_id（本次领取事实）。
  */
 @Component
 class CourierPickupQueries {
@@ -94,7 +94,7 @@ class CourierPickupQueries {
                 LEFT JOIN delivery_agreement ag ON ag.active_parcel_id = p.id
                 WHERE p.network_id = :unit
                   AND p.holder_kind = 'WORKER'
-                  AND p.holder_worker_id = :worker
+                  AND p.holder_employee_id = :worker
                   AND p.pickup_event_id IS NOT NULL
                   AND p.stage IN ('OUT_FOR_DELIVERY', 'PENDING_STATION_RETURN')
                 ORDER BY e.occurred_at, p.id
@@ -136,7 +136,7 @@ class CourierPickupQueries {
                   AND JSON_UNQUOTE(JSON_EXTRACT(e.details, '$.workerId')) = :worker
                   AND e.occurred_at >= :todayStart AND e.occurred_at < :tomorrowStart
                 ORDER BY e.occurred_at DESC, e.id DESC
-                """).param("worker", Long.toString(workerId)).param("unit", unitId)
+                """).param("worker", Long.toString(employee.workerId())).param("unit", unitId)
                 .param("todayStart", todayStart).param("tomorrowStart", tomorrowStart)
                 .query((row, index) -> {
                     String areaId = row.getString("address_area_id");
@@ -171,7 +171,7 @@ class CourierPickupQueries {
             return new CurrentWorkResponse(null);
         }
         return new CurrentWorkResponse(new CurrentWorkDetail(
-                Long.toString(unitId), Long.toString(workerId),
+                Long.toString(unitId), Long.toString(employee.workerId()),
                 items.size(), items, List.copyOf(processedItems)));
     }
 
@@ -200,7 +200,7 @@ class CourierPickupQueries {
                 || employee.workerId() == null) {
             throw new SecurityException("Courier pickup operations require a network courier");
         }
-        return employee.workerId();
+        return employee.workerEmployeeId();
     }
 
     long requireNetworkCourier(EmployeePrincipal employee) {
@@ -209,11 +209,11 @@ class CourierPickupQueries {
                 SELECT EXISTS (
                     SELECT 1
                     FROM org_unit u
-                    JOIN worker_profile w ON w.unit_id = u.id
+                    JOIN employee w ON w.unit_id = u.id
                     WHERE u.id = :unit AND u.kind = 'NETWORK' AND u.active = TRUE
-                      AND w.id = :worker AND w.kind = 'NETWORK_COURIER' AND w.active = TRUE
+                      AND w.id=:worker AND w.network_id=:unit AND w.legacy_worker_id=:alias AND w.legacy_worker_kind='NETWORK_COURIER' AND w.role_code='NETWORK_COURIER' AND w.employment_active=TRUE AND w.login_status='ACTIVE'
                 )
-                """).param("unit", employee.unitId()).param("worker", workerId)
+                """).param("unit", employee.unitId()).param("worker", workerId).param("alias", employee.workerId())
                 .query(Boolean.class).single();
         if (!active) {
             throw new SecurityException("Active network courier profile is required");
@@ -223,9 +223,9 @@ class CourierPickupQueries {
 
     Optional<LockedParcel> lockParcelForUpdate(long unitId, String waybillNo) {
         return jdbc.sql("""
-                SELECT id, waybill_no, stage, holder_kind, holder_unit_id, holder_worker_id,
+                SELECT id, waybill_no, stage, holder_kind, holder_unit_id, holder_employee_id,
                        address_area_id, address_area_name, pending_area_reason, version,
-                       assigned_worker_id, pickup_event_id
+                       assigned_employee_id, pickup_event_id
                 FROM parcel
                 WHERE network_id = :unit AND waybill_no = :waybill
                 FOR UPDATE
@@ -236,24 +236,25 @@ class CourierPickupQueries {
                         row.getString("stage"),
                         row.getString("holder_kind"),
                         row.getObject("holder_unit_id", Long.class),
-                        row.getObject("holder_worker_id", Long.class),
+                        row.getObject("holder_employee_id", Long.class),
                         row.getObject("address_area_id", Long.class),
                         row.getString("address_area_name"),
                         row.getString("pending_area_reason"),
                         row.getLong("version"),
-                        row.getObject("assigned_worker_id", Long.class),
+                        row.getObject("assigned_employee_id", Long.class),
                         row.getObject("pickup_event_id", Long.class)))
                 .optional();
     }
 
-    void requireLockedActiveCourier(long workerId, long unitId) {
+    void requireLockedActiveCourier(long workerId, long unitId, Long workerAlias) {
         boolean activeWorker = jdbc.sql("""
                 SELECT w.id
-                FROM worker_profile w
+                FROM employee w
                 JOIN org_unit u ON u.id = w.unit_id AND u.kind = 'NETWORK' AND u.active = TRUE
-                WHERE w.id = :worker AND w.unit_id = :unit AND w.kind = 'NETWORK_COURIER' AND w.active = TRUE
+                WHERE w.id = :worker AND w.unit_id = :unit AND w.network_id=:unit AND w.legacy_worker_id IS NOT NULL AND w.legacy_worker_kind='NETWORK_COURIER' AND w.role_code='NETWORK_COURIER' AND w.employment_active=TRUE
+                  AND (:alias IS NULL OR w.legacy_worker_id=:alias)
                 FOR UPDATE OF w
-                """).param("worker", workerId).param("unit", unitId).query(Long.class).optional().isPresent();
+                """).param("worker", workerId).param("unit", unitId).param("alias", workerAlias).query(Long.class).optional().isPresent();
         if (!activeWorker) {
             throw new SecurityException("Active network courier profile is required");
         }
@@ -262,14 +263,15 @@ class CourierPickupQueries {
     int countHeldParcels(long unitId, long workerId) {
         return jdbc.sql("""
                 SELECT COUNT(*) FROM parcel
-                WHERE network_id = :unit AND holder_kind = 'WORKER' AND holder_worker_id = :worker
+                WHERE network_id = :unit AND holder_kind = 'WORKER' AND holder_employee_id = :worker
                   AND stage IN ('OUT_FOR_DELIVERY', 'PENDING_STATION_RETURN')
                 """).param("unit", unitId).param("worker", workerId).query(Integer.class).single();
     }
 
     static void verifyOwnership(EmployeePrincipal employee, long workerId, String originUnitId, String ownerWorkerId) {
         if (!Long.toString(employee.unitId()).equals(originUnitId)
-                || !Long.toString(workerId).equals(ownerWorkerId)) {
+                || !java.util.Objects.equals(employee.workerEmployeeId(), workerId)
+                || !Long.toString(employee.workerId()).equals(ownerWorkerId)) {
             throw new SecurityException("Operation receipt does not belong to the current unit or worker");
         }
     }

@@ -26,14 +26,14 @@ import org.springframework.transaction.annotation.Transactional;
 class WaybillLookup {
     private static final String HOLDER_JOINS = """
             LEFT JOIN org_unit hu ON hu.id = p.holder_unit_id AND hu.id = p.network_id
-            LEFT JOIN worker_profile hw ON hw.id = p.holder_worker_id AND hw.unit_id = p.network_id
+            LEFT JOIN employee hw ON hw.id = p.holder_employee_id AND hw.unit_id = p.network_id
             LEFT JOIN org_unit hp ON hp.id = p.holder_station_id AND hp.parent_id = p.network_id AND hp.kind='PICKUP_STATION'
             """;
     private static final String PARCELS = """
             FROM parcel p
             LEFT JOIN inbound_receipt r ON r.active_parcel_id = p.id
             LEFT JOIN inbound_batch b ON b.id = r.batch_id AND b.network_id = p.network_id
-            LEFT JOIN worker_profile aw ON aw.id = p.assigned_worker_id AND aw.unit_id = p.network_id
+            LEFT JOIN employee aw ON aw.id = p.assigned_employee_id AND aw.unit_id = p.network_id
             """ + HOLDER_JOINS + " WHERE p.network_id = :unit ";
     private static final String READY = """
             p.stage = 'AT_PICKUP_STATION' AND EXISTS (
@@ -51,7 +51,7 @@ class WaybillLookup {
                     WHEN %s THEN 'AWAITING_PICKUP'
                     ELSE 'AT_PICKUP_STATION' END
                 WHEN p.stage = 'PENDING_STATION_RETURN' THEN CASE
-                    WHEN p.holder_kind = 'WORKER' AND hw.kind = 'NETWORK_COURIER' THEN p.stage
+                    WHEN p.holder_kind = 'WORKER' AND hw.legacy_worker_kind = 'NETWORK_COURIER' THEN p.stage
                     ELSE 'UNKNOWN' END
                 WHEN p.stage IN ('EXPECTED', 'IN_STATION', 'STATION_RETURNED', 'OUT_FOR_DELIVERY',
                                  'IN_TRANSFER', 'QUARANTINED', 'DELIVERED', 'RETURNED_UPSTREAM', 'DAMAGED_CLOSED') THEN p.stage
@@ -69,10 +69,10 @@ class WaybillLookup {
             SELECT p.id, p.waybill_no, p.version AS parcel_version, p.address_area_id, p.address_area_name,
                    p.pending_area_reason, p.stage, r.received_at, b.id AS batch_id, b.source_batch_no,
                    p.recipient_name, p.recipient_phone,
-                   p.assigned_worker_id AS assignee_worker_id, aw.display_name AS assignee_worker_name,
+                   aw.legacy_worker_id AS assignee_worker_id, aw.display_name AS assignee_worker_name,
                    EXISTS (
                        SELECT 1 FROM courier_leave l
-                       WHERE l.worker_id = p.assigned_worker_id AND l.status = 'ACTIVE'
+                       WHERE l.employee_id = p.assigned_employee_id AND l.status = 'ACTIVE'
                          AND l.start_date <= :businessDay AND l.end_date >= :businessDay
                    ) AS assignee_on_leave,
             """ + DISPLAY_STATE + " AS display_state, " + HOLDER + ", " + ParcelReadFields.ADDRESS;
@@ -112,7 +112,7 @@ class WaybillLookup {
             LEFT JOIN LATERAL (%s) last_event ON TRUE
             WHERE p.network_id = :unit AND (
                 p.stage='QUARANTINED' OR (
-                    ((p.stage='OUT_FOR_DELIVERY' AND p.holder_kind='WORKER' AND hw.kind='NETWORK_COURIER')
+                    ((p.stage='OUT_FOR_DELIVERY' AND p.holder_kind='WORKER' AND hw.legacy_worker_kind='NETWORK_COURIER')
                      OR (p.stage='IN_STATION' AND p.holder_kind='NETWORK' AND p.holder_unit_id=p.network_id))
                     AND EXISTS (
                         SELECT 1 FROM parcel_exception x
@@ -129,12 +129,12 @@ class WaybillLookup {
             DisplayState.AT_PICKUP_STATION, DisplayState.AWAITING_PICKUP, DisplayState.QUARANTINED);
     private static final String ON_LEAVE = """
             p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK' AND p.holder_unit_id = :unit
-            AND EXISTS (SELECT 1 FROM courier_leave l WHERE l.worker_id = p.assigned_worker_id
+            AND EXISTS (SELECT 1 FROM courier_leave l WHERE l.employee_id = p.assigned_employee_id
                         AND l.status = 'ACTIVE' AND :businessDay BETWEEN l.start_date AND l.end_date)
             """;
     private static final String UNASSIGNED = """
             p.stage = 'IN_STATION' AND p.holder_kind = 'NETWORK' AND p.holder_unit_id = :unit
-            AND p.address_area_id IS NOT NULL AND p.assigned_worker_id IS NULL
+            AND p.address_area_id IS NOT NULL AND p.assigned_employee_id IS NULL
             AND EXISTS (SELECT 1 FROM delivery_agreement ag WHERE ag.active_parcel_id=p.id AND ag.method='HOME')
             AND NOT EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id=p.id AND x.status='OPEN'
                 AND x.kind <> 'HOME_DELIVERY_REQUESTED')
@@ -145,14 +145,14 @@ class WaybillLookup {
 
     // 统计和明细复用同一查询。签收归属看实际交接，不按现任负责人推算。
     enum Workload {
-        READY("SELECT p.id, p.assigned_worker_id AS worker_id " + CourierPickups.ELIGIBLE_PICKUP_BASE),
-        CARRYING("SELECT p.id, p.holder_worker_id AS worker_id " + HELD),
-        BLOCKED("SELECT p.id, p.holder_worker_id AS worker_id " + HELD + """
+        READY("SELECT p.id, p.assigned_employee_id AS worker_id " + CourierPickups.ELIGIBLE_PICKUP_BASE),
+        CARRYING("SELECT p.id, p.holder_employee_id AS worker_id " + HELD),
+        BLOCKED("SELECT p.id, p.holder_employee_id AS worker_id " + HELD + """
                 AND EXISTS (SELECT 1 FROM parcel_exception x WHERE x.parcel_id=p.id
                             AND x.kind='DELIVERY_PROBLEM' AND x.status='OPEN')
                 """),
         SIGNED("""
-                SELECT p.id, h.from_worker_id AS worker_id FROM parcel p
+                SELECT p.id, h.from_employee_id AS worker_id FROM parcel p
                 JOIN delivery_result d ON d.parcel_id=p.id AND d.kind='DELIVERED_TO_RECIPIENT'
                 JOIN custody_handover h ON h.event_id=d.event_id
                 WHERE p.network_id=:unit AND d.completed_at>=:signedStart AND d.completed_at<:signedEnd
@@ -231,7 +231,7 @@ class WaybillLookup {
             params.put("area", area);
         }
         if (assigneeWorkerId != null) {
-            filter.append(" AND p.assigned_worker_id = :assigneeWorkerId");
+            filter.append(" AND aw.legacy_worker_id = :assigneeWorkerId");
             params.put("assigneeWorkerId", assigneeWorkerId);
         }
         var today = BeijingTime.today();
@@ -246,7 +246,7 @@ class WaybillLookup {
         }
         if (workload != null) {
             filter.append(" AND p.id IN (SELECT job.id FROM (").append(workload.sql)
-                    .append(") job WHERE job.worker_id=:workerId)");
+                    .append(") job JOIN employee je ON je.id=job.worker_id AND je.unit_id=:unit WHERE je.legacy_worker_id=:workerId)");
             params.put("workerId", workerId);
             params.put("signedStart", today.atStartOfDay());
             params.put("signedEnd", today.plusDays(1).atStartOfDay());
@@ -312,25 +312,24 @@ class WaybillLookup {
         params.put("signedStart", date.atStartOfDay());
         params.put("signedEnd", date.plusDays(1).atStartOfDay());
         var loads = "NETWORK_DISPATCHER".equals(employee.role()) ? jdbc.sql("""
-                SELECT w.id, w.display_name,
-                       EXISTS (SELECT 1 FROM courier_leave l WHERE l.worker_id=w.id AND l.status='ACTIVE'
+                SELECT w.legacy_worker_id AS id, w.display_name,
+                       EXISTS (SELECT 1 FROM courier_leave l WHERE l.employee_id=w.id AND l.status='ACTIVE'
                                AND :businessDay BETWEEN l.start_date AND l.end_date) AS on_leave,
                        (SELECT GROUP_CONCAT(a.name ORDER BY a.name SEPARATOR '、') FROM delivery_area a
                         LEFT JOIN area_substitute s ON s.area_id=a.id AND s.service_date=:businessDay
-                            AND NOT EXISTS (SELECT 1 FROM courier_leave l WHERE l.worker_id=s.worker_id
+                            AND NOT EXISTS (SELECT 1 FROM courier_leave l WHERE l.employee_id=s.employee_id
                                 AND l.status='ACTIVE' AND :businessDay BETWEEN l.start_date AND l.end_date)
-                        WHERE a.network_id=:unit AND a.active AND COALESCE(s.worker_id,a.fixed_worker_id)=w.id) AS areas,
+                        WHERE a.network_id=:unit AND a.active AND COALESCE(s.employee_id,a.fixed_employee_id)=w.id) AS areas,
                        COALESCE(r.n,0) AS ready, COALESCE(c.n,0) AS carrying,
                        COALESCE(b.n,0) AS blocked, COALESCE(t.n,0) AS signed_count
-                FROM worker_profile w
+                FROM employee w
                 LEFT JOIN (%s) r ON r.worker_id=w.id
                 LEFT JOIN (%s) c ON c.worker_id=w.id
                 LEFT JOIN (%s) b ON b.worker_id=w.id
                 LEFT JOIN (%s) t ON t.worker_id=w.id
-                WHERE w.unit_id=:unit AND w.kind='NETWORK_COURIER' AND w.active
-                  AND EXISTS (SELECT 1 FROM employee_account a WHERE a.worker_id=w.id AND a.unit_id=:unit
-                              AND a.status='ACTIVE' AND a.role_code='NETWORK_COURIER')
-                ORDER BY w.display_name, w.id
+                WHERE w.unit_id=:unit AND w.legacy_worker_kind='NETWORK_COURIER' AND w.employment_active
+                  AND w.login_status='ACTIVE' AND w.role_code='NETWORK_COURIER'
+                ORDER BY w.display_name, w.legacy_worker_id
                 """.formatted(countByWorker(Workload.READY), countByWorker(Workload.CARRYING),
                         countByWorker(Workload.BLOCKED), countByWorker(Workload.SIGNED)))
                 .params(params).query((row, i) -> new WorkerLoad(row.getString("id"), row.getString("display_name"),

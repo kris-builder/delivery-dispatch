@@ -62,7 +62,7 @@ class TransferBatches {
         request.items().forEach((id, version) -> parcels.put(id, lockParcel(unit, id, version)));
         for (long parcel : parcels.keySet()) {
             // 上门链已退出 parcel_authorization：已分配配送员上门的件拦截分拨；驿站分拨授权仅防重复分拨。
-            if (jdbc.sql("SELECT EXISTS(SELECT 1 FROM parcel WHERE id = :id AND assigned_worker_id IS NOT NULL)")
+            if (jdbc.sql("SELECT EXISTS(SELECT 1 FROM parcel WHERE id = :id AND assigned_employee_id IS NOT NULL)")
                     .param("id", parcel).query(Boolean.class).single()) {
                 throw conflict(parcels.get(parcel), "已分配配送员上门，请先核对原安排。");
             }
@@ -130,9 +130,9 @@ class TransferBatches {
                 JOIN delivery_area da ON da.id=pt.station_area_id AND da.network_id=:unit AND da.active
                 WHERE p.network_id=:unit AND p.waybill_no=:waybill AND p.stage='IN_STATION'
                   AND p.holder_kind='NETWORK' AND p.holder_unit_id=:unit
-                  AND p.holder_worker_id IS NULL AND p.holder_station_id IS NULL
+                  AND p.holder_employee_id IS NULL AND p.holder_station_id IS NULL
                   AND pt.parent_id=:unit AND pt.kind='PICKUP_STATION' AND pt.active AND pt.station_pickup_active
-                  AND p.assigned_worker_id IS NULL
+                  AND p.assigned_employee_id IS NULL
                   AND NOT EXISTS (SELECT 1 FROM parcel_authorization pa WHERE pa.parcel_id=p.id AND pa.kind='STATION_TRANSFER' AND pa.status <> 'REVOKED')
                   AND NOT EXISTS (SELECT 1 FROM inbound_quarantine q WHERE q.active_parcel_id=p.id)
                 """).param("unit", employee.unitId()).param("station", station)
@@ -145,13 +145,13 @@ class TransferBatches {
 
     private String lockParcel(long unit, long parcel, long version) {
         var current = jdbc.sql("""
-                SELECT waybill_no, version, stage, holder_kind, holder_unit_id, holder_worker_id, holder_station_id,
+                SELECT waybill_no, version, stage, holder_kind, holder_unit_id, holder_employee_id, holder_station_id,
                        preference_home_only
                 FROM parcel WHERE id = :id AND network_id = :unit FOR UPDATE
                 """).param("id", parcel).param("unit", unit).query((row, index) -> new Parcel(
                 row.getString("waybill_no"), row.getLong("version"), row.getString("stage"),
                 row.getString("holder_kind"), row.getObject("holder_unit_id", Long.class),
-                row.getObject("holder_worker_id", Long.class), row.getObject("holder_station_id", Long.class), row.getBoolean("preference_home_only")))
+                row.getObject("holder_employee_id", Long.class), row.getObject("holder_station_id", Long.class), row.getBoolean("preference_home_only")))
                 .optional().orElseThrow(TransferRoster::notFound);
         if (current.homeOnly()) {
             throw homeOnly();
@@ -188,10 +188,10 @@ class TransferBatches {
         long item = key.getKey().longValue();
         jdbc.sql("""
                 INSERT INTO parcel_authorization
-                    (parcel_id, kind, status, unit_id, authorized_worker_id, target_unit_id, transfer_item_id)
+                    (parcel_id, kind, status, unit_id, authorized_employee_id, target_unit_id, transfer_item_id)
                 VALUES (:parcel, 'STATION_TRANSFER', 'ACTIVE', :unit, NULL, :target, :item)
                 ON DUPLICATE KEY UPDATE kind = 'STATION_TRANSFER', status = 'ACTIVE', unit_id = :unit,
-                    authorized_worker_id = NULL, target_unit_id = :target, transfer_item_id = :item,
+                    authorized_employee_id = NULL, target_unit_id = :target, transfer_item_id = :item,
                     valid_until = NULL,
                     earliest_pickup_date = NULL, version = parcel_authorization.version + 1
                 """).param("parcel", parcel).param("unit", employee.unitId())

@@ -28,7 +28,7 @@ public class DeliveryOutcomes {
     private static final String AUTHORIZED = """
             SELECT p.id, p.stage FROM parcel p
             WHERE p.id IN (:parcels) AND p.network_id = :unit
-              AND (:worker IS NULL OR (p.holder_kind = 'WORKER' AND p.holder_worker_id = :worker
+              AND (:worker IS NULL OR (p.holder_kind = 'WORKER' AND p.holder_employee_id = :worker
                 AND p.pickup_event_id IS NOT NULL))
             """;
     private static final String COMPLETED = """

@@ -73,33 +73,33 @@ public class ConsistencyAuditService {
     private void checkStageHolderInvariants(Map<String, Object> scope, List<Anomaly> out) {
         // Use NULL-safe <=> and COALESCE(..., FALSE) to prevent SQL three-valued logic from hiding NULL holder anomalies.
         var rows = jdbc.sql("""
-                SELECT p.id, p.waybill_no, p.stage, p.holder_kind, p.holder_unit_id, p.holder_worker_id, p.holder_station_id
+                SELECT p.id, p.waybill_no, p.stage, p.holder_kind, p.holder_unit_id, p.holder_employee_id, p.holder_station_id
                 FROM parcel p
                 WHERE p.network_id = :network
                   AND (:waybill IS NULL OR p.waybill_no = :waybill)
                   AND NOT COALESCE((
                     (p.stage IN ('EXPECTED', 'RETURNED_UPSTREAM', 'DAMAGED_CLOSED')
                         AND p.holder_kind IS NULL AND p.holder_unit_id IS NULL
-                        AND p.holder_worker_id IS NULL AND p.holder_station_id IS NULL)
+                        AND p.holder_employee_id IS NULL AND p.holder_station_id IS NULL)
                     OR (p.stage IN ('IN_STATION', 'STATION_RETURNED', 'QUARANTINED')
                         AND p.holder_kind <=> 'NETWORK' AND p.holder_unit_id <=> p.network_id
-                        AND p.holder_worker_id IS NULL AND p.holder_station_id IS NULL)
+                        AND p.holder_employee_id IS NULL AND p.holder_station_id IS NULL)
                     OR (p.stage IN ('OUT_FOR_DELIVERY', 'PENDING_STATION_RETURN', 'IN_TRANSFER')
-                        AND p.holder_kind <=> 'WORKER' AND p.holder_worker_id IS NOT NULL
+                        AND p.holder_kind <=> 'WORKER' AND p.holder_employee_id IS NOT NULL
                         AND p.holder_unit_id IS NULL AND p.holder_station_id IS NULL)
                     OR (p.stage = 'AT_PICKUP_STATION'
                         AND p.holder_kind <=> 'PICKUP_STATION' AND p.holder_station_id IS NOT NULL
-                        AND p.holder_unit_id IS NULL AND p.holder_worker_id IS NULL)
+                        AND p.holder_unit_id IS NULL AND p.holder_employee_id IS NULL)
                     OR (p.stage = 'DELIVERED'
                         AND p.holder_kind <=> 'RECIPIENT'
-                        AND p.holder_unit_id IS NULL AND p.holder_worker_id IS NULL AND p.holder_station_id IS NULL)
+                        AND p.holder_unit_id IS NULL AND p.holder_employee_id IS NULL AND p.holder_station_id IS NULL)
                   ), FALSE)
                 ORDER BY p.id DESC LIMIT :limit
                 """).params(scope).query((rs, i) -> new Anomaly(
                 "STAGE_HOLDER_MISMATCH", "ERROR", rs.getString("id"), rs.getString("waybill_no"),
                 "stage=" + rs.getString("stage") + ", holder_kind=" + rs.getString("holder_kind")
                         + ", unit=" + rs.getObject("holder_unit_id")
-                        + ", worker=" + rs.getObject("holder_worker_id")
+                        + ", employee_id=" + rs.getObject("holder_employee_id")
                         + ", point=" + rs.getObject("holder_station_id")))
                 .list();
         out.addAll(rows);
@@ -164,11 +164,11 @@ public class ConsistencyAuditService {
                   AND p.stage = 'DELIVERED'
                   AND dr.kind = 'DELIVERED_TO_RECIPIENT'
                   AND NOT EXISTS (SELECT 1 FROM delivery_result newer WHERE newer.supersedes_result_id = dr.id)
-                  AND ch.from_kind = 'WORKER' AND ch.from_worker_id IS NOT NULL
+                  AND ch.from_kind = 'WORKER' AND ch.from_employee_id IS NOT NULL
                   AND NOT EXISTS (
                       SELECT 1 FROM settlement_ledger l
                       WHERE l.network_id = p.network_id AND l.parcel_id = p.id AND l.waybill_no = p.waybill_no
-                        AND l.account_id = ch.from_worker_id
+                        AND l.beneficiary_employee_id = ch.from_employee_id
                         AND l.biz_type IN ('DELIVERY_FEE', 'RECONCILE_COMPENSATION')
                   )
                 ORDER BY p.id DESC LIMIT :limit
@@ -203,16 +203,16 @@ public class ConsistencyAuditService {
 
     private void checkTripCustodyInvariants(Map<String, Object> scope, List<Anomaly> out) {
         var missingPickup = jdbc.sql("""
-                SELECT p.id, p.waybill_no, p.stage, p.holder_worker_id
+                SELECT p.id, p.waybill_no, p.stage, p.holder_employee_id
                 FROM parcel p
                 WHERE p.network_id = :network
                   AND (:waybill IS NULL OR p.waybill_no = :waybill)
                   AND p.stage = 'OUT_FOR_DELIVERY'
-                  AND (p.pickup_event_id IS NULL OR p.holder_kind <> 'WORKER' OR p.holder_worker_id IS NULL)
+                  AND (p.pickup_event_id IS NULL OR p.holder_kind <> 'WORKER' OR p.holder_employee_id IS NULL)
                 ORDER BY p.id DESC LIMIT :limit
                 """).params(scope).query((rs, i) -> new Anomaly(
                 "TRIP_CUSTODY_MISMATCH", "ERROR", rs.getString("id"), rs.getString("waybill_no"),
-                rs.getString("stage") + " 包裹缺少本次领件事件或实际手持配送员（worker=" + rs.getObject("holder_worker_id")
+                rs.getString("stage") + " 包裹缺少本次领件事件或实际手持配送员（worker=" + rs.getObject("holder_employee_id")
                         + "）。"))
                 .list();
         out.addAll(missingPickup);

@@ -43,7 +43,7 @@ class CourierBatchScans {
     }
 
     ReceiptLookup receipt(EmployeePrincipal employee, String key) {
-        long workerId = pickups.requireNetworkCourier(employee);
+        pickups.requireNetworkCourier(employee);
         OperationReceipts.requireOperationKey(key);
         String raw = jdbc.sql("""
                 SELECT result FROM operation_receipt
@@ -58,7 +58,7 @@ class CourierBatchScans {
         String originUnitId = textOrNull(payload.get("originUnitId"));
         String recordedWorkerId = textOrNull(payload.get("workerId"));
         if (!Long.toString(employee.unitId()).equals(originUnitId)
-                || !Long.toString(workerId).equals(recordedWorkerId)) {
+                || !Long.toString(employee.workerId()).equals(recordedWorkerId)) {
             throw new ApiProblems.Failure(HttpStatus.NOT_FOUND, "OPERATION_NOT_FOUND",
                     "未查到这次离线扫码的已提交结果。");
         }

@@ -33,11 +33,11 @@ public class CourierAttendance {
         if (reason != null && reason.length() > 200) {
             throw new IllegalArgumentException("Leave reason must be at most 200 characters");
         }
-        lockCourier(staff, workerId);
+        long employeeId = lockCourier(staff, workerId);
         jdbc.sql("""
-                INSERT INTO courier_leave (unit_id, worker_id, start_date, end_date, reason, status, created_by, created_at)
+                INSERT INTO courier_leave (unit_id, employee_id, start_date, end_date, reason, status, created_by, created_at)
                 VALUES (:unitId, :workerId, :start, :end, :reason, 'ACTIVE', :actor, NOW(6))
-                """).param("unitId", staff.unitId()).param("workerId", workerId)
+                """).param("unitId", staff.unitId()).param("workerId", employeeId)
                 .param("start", startDate).param("end", endDate).param("reason", reason)
                 .param("actor", actorId).update();
         return jdbc.sql("SELECT LAST_INSERT_ID()").query(Long.class).single();
@@ -73,16 +73,16 @@ public class CourierAttendance {
             throw new IllegalArgumentException("A service date is required");
         }
         requireArea(staff, areaId);
-        lockCourier(staff, workerId);
-        if (!isOnDuty(workerId, serviceDate)) {
+        long employeeId = lockCourier(staff, workerId);
+        if (!isEmployeeOnDuty(employeeId, serviceDate)) {
             throw new IllegalArgumentException("该配送员当天请假或账号不可用，请选择在岗配送员。");
         }
         jdbc.sql("""
-                INSERT INTO area_substitute (unit_id, area_id, service_date, worker_id, created_by, created_at)
+                INSERT INTO area_substitute (unit_id, area_id, service_date, employee_id, created_by, created_at)
                 VALUES (:unitId, :areaId, :day, :workerId, :actor, NOW(6))
-                ON DUPLICATE KEY UPDATE worker_id = :workerId, created_by = :actor, created_at = NOW(6)
+                ON DUPLICATE KEY UPDATE employee_id = :workerId, created_by = :actor, created_at = NOW(6)
                 """).param("unitId", staff.unitId()).param("areaId", areaId).param("day", serviceDate)
-                .param("workerId", workerId).param("actor", actorId).update();
+                .param("workerId", employeeId).param("actor", actorId).update();
     }
 
     /** 清除片区当日替班。 */
@@ -100,34 +100,33 @@ public class CourierAttendance {
      * 片区某业务日的生效负责人：当天替班人（在岗）优先，否则片区固定负责人（在岗），否则 null（待分配）。
      * 在岗 = 本网点有效配送员 + 关联账号 ACTIVE + 当日未请假。
      */
-    public Long effectiveWorkerId(long areaId, LocalDate day) {
+    public Long effectiveWorkerEmployeeId(long areaId, LocalDate day) {
         Long substitute = jdbc.sql("""
-                SELECT s.worker_id FROM area_substitute s
+                SELECT s.employee_id FROM area_substitute s
                 WHERE s.area_id = :areaId AND s.service_date = :day
                 """).param("areaId", areaId).param("day", day)
                 .query(Long.class).optional().orElse(null);
-        if (substitute != null && isOnDuty(substitute, day)) {
+        if (substitute != null && isEmployeeOnDuty(substitute, day)) {
             return substitute;
         }
-        Long fixed = jdbc.sql("SELECT fixed_worker_id FROM delivery_area WHERE id = :areaId AND fixed_worker_id IS NOT NULL")
+        Long fixed = jdbc.sql("SELECT fixed_employee_id FROM delivery_area WHERE id = :areaId AND fixed_employee_id IS NOT NULL")
                 .param("areaId", areaId).query(Long.class).optional().orElse(null);
-        if (fixed != null && isOnDuty(fixed, day)) {
+        if (fixed != null && isEmployeeOnDuty(fixed, day)) {
             return fixed;
         }
         return null;
     }
 
     /** 在岗判定：本网点有效配送员 + 关联账号 ACTIVE + 当日未请假。 */
-    public boolean isOnDuty(long workerId, LocalDate day) {
+    public boolean isEmployeeOnDuty(long workerId, LocalDate day) {
         return jdbc.sql("""
                 SELECT EXISTS(
-                    SELECT 1 FROM worker_profile w
-                    JOIN employee_account a ON a.worker_id = w.id AND a.unit_id = w.unit_id
-                        AND a.status = 'ACTIVE' AND a.role_code = 'NETWORK_COURIER'
-                    WHERE w.id = :workerId AND w.kind = 'NETWORK_COURIER' AND w.active = TRUE
+                    SELECT 1 FROM employee w
+                    WHERE w.id = :workerId AND w.role_code='NETWORK_COURIER' AND w.legacy_worker_kind='NETWORK_COURIER'
+                      AND w.employment_active=TRUE AND w.login_status='ACTIVE' AND w.network_id=w.unit_id
                       AND NOT EXISTS(
                           SELECT 1 FROM courier_leave l
-                          WHERE l.worker_id = w.id AND l.status = 'ACTIVE'
+                          WHERE l.employee_id = w.id AND l.status = 'ACTIVE'
                             AND l.start_date <= :day AND l.end_date >= :day
                       )
                 )
@@ -135,10 +134,11 @@ public class CourierAttendance {
                 .query(Boolean.class).single();
     }
 
-    private void lockCourier(StaffContext staff, long workerId) {
-        jdbc.sql("""
-                SELECT id FROM worker_profile
-                WHERE id = :workerId AND unit_id = :unitId AND kind = 'NETWORK_COURIER' AND active = TRUE
+    private long lockCourier(StaffContext staff, long workerId) {
+        return jdbc.sql("""
+                SELECT id FROM employee
+                WHERE legacy_worker_id=:workerId AND unit_id=:unitId AND network_id=:unitId
+                  AND role_code='NETWORK_COURIER' AND legacy_worker_kind='NETWORK_COURIER' AND employment_active=TRUE
                 FOR UPDATE
                 """).param("workerId", workerId).param("unitId", staff.unitId())
                 .query(Long.class).optional()

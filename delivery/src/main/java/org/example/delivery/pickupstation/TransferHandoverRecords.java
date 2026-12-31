@@ -88,11 +88,11 @@ class TransferHandoverRecords {
 
     void lockParcel(Batch batch, Item item, ParcelStateMachine.Action transition) {
         var parcel = jdbc.sql("""
-                SELECT stage, holder_kind, holder_unit_id, holder_worker_id, holder_station_id
+                SELECT stage, holder_kind, holder_unit_id, holder_employee_id, holder_station_id
                 FROM parcel WHERE id=:parcel AND network_id=:network FOR UPDATE
                 """).param("parcel", item.parcel()).param("network", batch.network())
                 .query((row, index) -> new Custody(row.getString("stage"), row.getString("holder_kind"),
-                        row.getObject("holder_unit_id", Long.class), row.getObject("holder_worker_id", Long.class),
+                        row.getObject("holder_unit_id", Long.class), row.getObject("holder_employee_id", Long.class),
                         row.getObject("holder_station_id", Long.class)))
                 .optional().orElseThrow(TransferRoster::notFound);
         ParcelStateMachine.advance(parcel.stage(), transition);

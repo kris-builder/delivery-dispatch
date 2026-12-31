@@ -38,8 +38,11 @@ class DemoEmployeeData implements ApplicationRunner {
         if (!EmployeeAccounts.validPassword(temporaryPassword)) {
             throw new IllegalArgumentException("Set DELIVERY_DEMO_TEMPORARY_PASSWORD for the identity demo profile (1–72 UTF-8 bytes)");
         }
-        new ResourceDatabasePopulator(new ClassPathResource("demo/identity-demo.sql"),
-                new ClassPathResource("demo/identity-demo-fixed-owner.sql")).execute(dataSource);
+        new ResourceDatabasePopulator(new ClassPathResource("demo/identity-demo.sql")).execute(dataSource);
+        seedProfile("JIANGAN-DEMO", "courier-chen", "\u9648\u7acb");
+        seedProfile("JIANGAN-DEMO", "courier-liu", "\u5218\u6d0b");
+        seedProfile("OTHER-DEMO", "courier-wang", "\u738b\u5e73");
+        new ResourceDatabasePopulator(new ClassPathResource("demo/identity-demo-fixed-owner.sql")).execute(dataSource);
         seed("dispatcher-zhou", "JIANGAN-DEMO", "NETWORK_DISPATCHER", !showcase);
         seed("dispatcher-other", "OTHER-DEMO", "NETWORK_DISPATCHER", true);
         seed("operator-xu", "JIANGAN-DEMO", "NETWORK_OPERATOR", !showcase);
@@ -50,24 +53,50 @@ class DemoEmployeeData implements ApplicationRunner {
         }
     }
 
-    private void seedWorkerAccount(String loginName, String role) {
+    private void seedProfile(String unitCode, String number, String name) {
+        var unit = jdbc.sql("SELECT id FROM org_unit WHERE code=:code AND kind='NETWORK' FOR UPDATE")
+                .param("code", unitCode).query(Long.class).single();
+        var existing = jdbc.sql("""
+                SELECT legacy_worker_id FROM employee WHERE unit_id=:unit AND employee_no=:number
+                  AND network_id=:unit AND role_code='NETWORK_COURIER' AND legacy_worker_kind='NETWORK_COURIER'
+                  AND legacy_worker_id IS NOT NULL
+                """).param("unit", unit).param("number", number).query(Long.class).optional();
+        if (existing.isPresent()) return;
+
+        // The migration reserves the entire historic worker namespace below AUTO_INCREMENT.
+        // Only a newly inserted identity may claim its allocated canonical ID as a new v1 alias.
         jdbc.sql("""
-                INSERT INTO employee_account
-                    (unit_id, worker_id, login_name, password_hash, role_code, status, must_change_password)
-                SELECT u.id, w.id, :loginName, :hash, :role, 'ACTIVE', FALSE
-                FROM org_unit u
-                JOIN worker_profile w ON w.unit_id = u.id AND w.worker_no = :loginName
-                WHERE u.code = 'JIANGAN-DEMO'
-                ON DUPLICATE KEY UPDATE login_name = employee_account.login_name
+                INSERT INTO employee(network_id,unit_id,role_code,employee_no,display_name,employment_active,login_status)
+                VALUES (:unit,:unit,'NETWORK_COURIER',:number,:name,TRUE,'NO_LOGIN')
+                """).param("unit", unit).param("number", number).param("name", name).update();
+        long id = jdbc.sql("SELECT LAST_INSERT_ID()").query(Long.class).single();
+        int changed = jdbc.sql("""
+                UPDATE employee SET legacy_worker_id=id,legacy_worker_kind='NETWORK_COURIER'
+                WHERE id=:id AND legacy_worker_id IS NULL AND legacy_worker_kind IS NULL
+                """).param("id", id).update();
+        if (changed != 1) throw new IllegalStateException("Could not bind new demo worker alias");
+    }
+
+    private void seedWorkerAccount(String loginName, String role) {
+        // The demo profile has an explicit worker number binding. Never overwrite a migrated login.
+        jdbc.sql("""
+                UPDATE employee e JOIN org_unit u ON u.id=e.unit_id AND u.code='JIANGAN-DEMO'
+                SET e.login_name=:loginName,e.password_hash=:hash,e.login_status='ACTIVE',
+                    e.must_change_password=FALSE,e.session_version=0
+                WHERE e.employee_no=:loginName AND e.role_code=:role AND e.legacy_worker_kind=:role
+                  AND e.network_id=u.id AND e.legacy_worker_id IS NOT NULL AND e.login_status='NO_LOGIN'
+                  AND e.legacy_account_id IS NULL
                 """).param("loginName", loginName).param("hash", passwords.encode(temporaryPassword))
                 .param("role", role).update();
     }
 
     private void seed(String loginName, String unitCode, String role, boolean mustChangePassword) {
         jdbc.sql("""
-                INSERT INTO employee_account (unit_id, login_name, password_hash, role_code, must_change_password)
-                SELECT id, :loginName, :hash, :role, :mustChangePassword FROM org_unit WHERE code = :unitCode
-                ON DUPLICATE KEY UPDATE login_name = employee_account.login_name
+                INSERT INTO employee(network_id,unit_id,login_name,password_hash,role_code,login_status,
+                                     must_change_password,session_version)
+                SELECT COALESCE(parent_id,id),id,:loginName,:hash,:role,'ACTIVE',:mustChangePassword,0
+                FROM org_unit WHERE code=:unitCode
+                ON DUPLICATE KEY UPDATE login_name=employee.login_name
                 """).param("loginName", loginName).param("hash", passwords.encode(temporaryPassword))
                 .param("role", role).param("unitCode", unitCode).param("mustChangePassword", mustChangePassword).update();
     }

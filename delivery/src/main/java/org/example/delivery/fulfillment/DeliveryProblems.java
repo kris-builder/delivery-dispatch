@@ -152,11 +152,11 @@ public class DeliveryProblems {
         requireDispatcherOrOperator(employee);
         return jdbc.sql("""
                 SELECT e.id, p.waybill_no, e.status, e.discovered_phase, e.discovered_at,
-                       p.assigned_worker_id, w.display_name AS worker_name,
+                       w.legacy_worker_id AS assigned_worker_id, w.display_name AS worker_name,
                        (SELECT a.reason FROM exception_action a WHERE a.exception_id = e.id
                           ORDER BY a.id DESC LIMIT 1) AS last_reason
                 FROM parcel_exception e JOIN parcel p ON p.id = e.parcel_id
-                LEFT JOIN worker_profile w ON w.id = p.assigned_worker_id
+                LEFT JOIN employee w ON w.id = p.assigned_employee_id AND w.unit_id=p.network_id
                 WHERE e.network_id = :unit AND e.kind = :kind AND e.status = 'OPEN'
                   AND p.network_id=:unit AND p.stage='IN_STATION' AND p.holder_kind='NETWORK' AND p.holder_unit_id=:unit
                 ORDER BY e.discovered_at DESC, e.id DESC

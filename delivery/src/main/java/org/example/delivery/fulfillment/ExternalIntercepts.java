@@ -47,12 +47,12 @@ public class ExternalIntercepts {
         var operation = operations.reserveOperation(OperationReceipts.ActorType.WEBHOOK, network, COMMAND, key, hash);
 
         var parcel = jdbc.sql("""
-                SELECT id, stage, holder_kind, holder_unit_id, holder_worker_id FROM parcel
+                SELECT id, stage, holder_kind, holder_unit_id, holder_employee_id FROM parcel
                 WHERE network_id=:network AND waybill_no=:waybill FOR UPDATE
                 """).param("network", network).param("waybill", input.waybillNo())
                 .query((row, index) -> new Parcel(row.getLong("id"), row.getString("stage"),
                         row.getString("holder_kind"), row.getObject("holder_unit_id", Long.class),
-                        row.getObject("holder_worker_id", Long.class)))
+                        row.getObject("holder_employee_id", Long.class)))
                 .optional().orElseThrow(() ->
                         new ApiProblems.Failure(HttpStatus.NOT_FOUND, "WAYBILL_NOT_FOUND", "查不到该网点的运单。"));
         if (operation.result() != null) {

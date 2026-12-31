@@ -68,10 +68,10 @@ public class ContractedStations {
                 .param("batch", batch).param("parcel", parcel).update(itemKey, "id");
         long item = itemKey.getKey().longValue();
         jdbc.sql("""
-                INSERT INTO parcel_authorization(parcel_id,kind,status,unit_id,authorized_worker_id,target_unit_id,transfer_item_id)
+                INSERT INTO parcel_authorization(parcel_id,kind,status,unit_id,authorized_employee_id,target_unit_id,transfer_item_id)
                 VALUES (:parcel,'STATION_TRANSFER','ACTIVE',:unit,NULL,:station,:item)
                 ON DUPLICATE KEY UPDATE kind='STATION_TRANSFER',status='ACTIVE',unit_id=:unit,
-                    authorized_worker_id=NULL,target_unit_id=:station,transfer_item_id=:item,
+                    authorized_employee_id=NULL,target_unit_id=:station,transfer_item_id=:item,
                     valid_until=NULL,earliest_pickup_date=NULL,version=version+1
                 """).param("parcel", parcel).param("unit", actor.unitId())
                 .param("station", target.get()).param("item", item).update();

@@ -28,12 +28,18 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class SettlementLedgerService {
     static final String DELIVERY_SOURCE = """
-            SELECT p.id, p.waybill_no, ch.from_worker_id, dr.event_id, dr.completed_at
+            SELECT p.id, p.waybill_no, ch.from_employee_id AS from_employee_id, dr.event_id, dr.completed_at
             FROM delivery_result dr
             JOIN parcel p ON p.id = dr.parcel_id
             JOIN custody_handover ch ON ch.event_id = dr.event_id
             WHERE p.network_id = :network AND dr.kind = 'DELIVERED_TO_RECIPIENT'
-              AND ch.from_kind = 'WORKER' AND ch.from_worker_id IS NOT NULL
+              AND ch.from_kind = 'WORKER' AND ch.from_employee_id IS NOT NULL
+            """;
+
+    private static final String ENTRY_SELECT = """
+            SELECT *, (SELECT e.legacy_worker_id FROM employee e
+                       WHERE e.id=settlement_ledger.beneficiary_employee_id
+                         AND e.network_id=settlement_ledger.network_id) AS beneficiary_worker_alias
             """;
 
     private final JdbcClient jdbc;
@@ -65,7 +71,7 @@ public class SettlementLedgerService {
                     .param("network", network).param("parcel", parcel).query(Fact.class).optional();
             if (fact.isEmpty()) return null;
             var delivered = fact.get();
-            paid(network, delivered).orElseGet(() -> append(network, parcel, waybill, delivered.fromWorkerId(),
+            paid(network, delivered).orElseGet(() -> append(network, parcel, waybill, delivered.fromEmployeeId(),
                     "DELIVERY_FEE", defaultFee, delivered.completedAt().toLocalDate(), null,
                     delivered.eventId(), null, null));
             jdbc.sql("""
@@ -82,15 +88,16 @@ public class SettlementLedgerService {
     public Entry approveAppealReversal(EmployeePrincipal employee, long penaltyLedgerId, String key) {
         long network = dispatcher(employee);
         var penalty = jdbc.sql("""
-                SELECT * FROM settlement_ledger
+                SELECT waybill_no, beneficiary_employee_id, amount FROM settlement_ledger
                 WHERE network_id = :network AND id = :id AND biz_type = 'PENALTY_DEDUCTION'
                 """).param("network", network).param("id", penaltyLedgerId)
-                .query(SettlementLedgerService::entry).optional().orElseThrow(SettlementLedgerService::missing);
+                .query((row, i) -> new Penalty(row.getString("waybill_no"), row.getLong("beneficiary_employee_id"),
+                        row.getBigDecimal("amount"))).optional().orElseThrow(SettlementLedgerService::missing);
         return locked(penalty.waybillNo(), () -> {
             var receipt = reserve(employee, "SETTLEMENT_APPEAL", key, penaltyLedgerId);
             long parcel = lockParcel(network, penalty.waybillNo());
-            return complete(receipt, () -> append(network, parcel, penalty.waybillNo(), Long.parseLong(penalty.accountId()),
-                    "APPEAL_REVERSAL", new BigDecimal(penalty.amount()).abs(), BeijingTime.now().toLocalDate(),
+            return complete(receipt, () -> append(network, parcel, penalty.waybillNo(), penalty.beneficiaryEmployeeId(),
+                    "APPEAL_REVERSAL", penalty.amount().abs(), BeijingTime.now().toLocalDate(),
                     penaltyLedgerId, null, employee.accountId(), null));
         });
     }
@@ -129,20 +136,20 @@ public class SettlementLedgerService {
     }
 
     java.util.Optional<Entry> paid(long network, Fact fact) {
-        return jdbc.sql("""
-                SELECT * FROM settlement_ledger
-                WHERE network_id = :network AND parcel_id = :parcel AND account_id = :worker
+        return jdbc.sql(ENTRY_SELECT + """
+                FROM settlement_ledger
+                WHERE network_id = :network AND parcel_id = :parcel AND beneficiary_employee_id = :worker
                   AND waybill_no = :waybill AND biz_type IN ('DELIVERY_FEE', 'RECONCILE_COMPENSATION')
-                """).param("network", network).param("parcel", fact.id()).param("worker", fact.fromWorkerId())
+                """).param("network", network).param("parcel", fact.id()).param("worker", fact.fromEmployeeId())
                 .param("waybill", fact.waybillNo()).query(SettlementLedgerService::entry).optional();
     }
 
     Entry append(long network, long parcel, String waybill, long worker, String type, BigDecimal amount,
             LocalDate day, Long reference, Long event, Long operator, String remark) {
-        var existing = jdbc.sql("""
-                SELECT * FROM settlement_ledger
+        var existing = jdbc.sql(ENTRY_SELECT + """
+                FROM settlement_ledger
                 WHERE network_id = :network AND parcel_id = :parcel AND waybill_no = :waybill
-                  AND account_id = :worker AND biz_type = :type
+                  AND beneficiary_employee_id = :worker AND biz_type = :type
                 """).param("network", network).param("parcel", parcel).param("waybill", waybill)
                 .param("worker", worker).param("type", type);
         var previous = existing.query(SettlementLedgerService::entry).optional();
@@ -151,8 +158,8 @@ public class SettlementLedgerService {
         }
         try {
             jdbc.sql("""
-                    INSERT INTO settlement_ledger (network_id, parcel_id, waybill_no, account_id, biz_type, amount,
-                        business_date, ref_ledger_id, source_event_id, operator_account_id, remark, created_at)
+                    INSERT INTO settlement_ledger (network_id, parcel_id, waybill_no, beneficiary_employee_id, biz_type, amount,
+                        business_date, ref_ledger_id, source_event_id, operator_employee_id, remark, created_at)
                     VALUES (:network, :parcel, :waybill, :worker, :type, :amount,
                         :day, :reference, :event, :operator, :remark, :now)
                     """).param("network", network).param("parcel", parcel).param("waybill", waybill)
@@ -175,7 +182,7 @@ public class SettlementLedgerService {
             String waybill, int page, int pageSize) {
         checkPage(page, pageSize);
         var filter = filter(employee, worker, start, end, waybill);
-        var rows = selection("SELECT *", filter, " ORDER BY business_date DESC, id DESC LIMIT :size OFFSET :offset")
+        var rows = selection(ENTRY_SELECT, filter, " ORDER BY business_date DESC, id DESC LIMIT :size OFFSET :offset")
                 .param("size", pageSize).param("offset", (page - 1L) * pageSize)
                 .query(SettlementLedgerService::entry).list();
         long total = selection("SELECT COUNT(*)", filter, "").query(Long.class).single();
@@ -204,12 +211,14 @@ public class SettlementLedgerService {
             if (self == null || worker != null && !worker.equals(self)) {
                 throw forbidden();
             }
-            worker = self;
+            long mapped = requireWorker(employee.unitId(), self);
+            if (!java.util.Objects.equals(employee.workerEmployeeId(), mapped)) {
+                throw forbidden();
+            }
+            worker = mapped;
         } else {
             dispatcher(employee);
-        }
-        if (worker != null) {
-            requireWorker(employee.unitId(), worker);
+            if (worker != null) worker = requireWorker(employee.unitId(), worker);
         }
         if (waybill != null && (waybill.isBlank() || waybill.codePointCount(0, waybill.length()) > 64)) {
             throw invalid();
@@ -229,7 +238,7 @@ public class SettlementLedgerService {
     private JdbcClient.StatementSpec selection(String select, Filter filter, String tail) {
         var statement = jdbc.sql(select + " FROM settlement_ledger WHERE network_id = :network"
                 + (filter.start() == null ? "" : " AND business_date BETWEEN :start AND :end")
-                + (filter.worker() == null ? "" : " AND account_id = :worker")
+                + (filter.worker() == null ? "" : " AND beneficiary_employee_id = :worker")
                 + (filter.waybill() == null ? "" : " AND waybill_no = :waybill") + tail)
                 .param("network", filter.network());
         if (filter.start() != null) {
@@ -244,11 +253,10 @@ public class SettlementLedgerService {
         return statement;
     }
 
-    private void requireWorker(long network, long worker) {
-        if (jdbc.sql("SELECT id FROM worker_profile WHERE id = :worker AND unit_id = :network")
-                .param("worker", worker).param("network", network).query(Long.class).optional().isEmpty()) {
-            throw missing();
-        }
+    private long requireWorker(long network, long worker) {
+        return jdbc.sql("SELECT id FROM employee WHERE legacy_worker_id = :worker AND unit_id = :network AND legacy_worker_kind IS NOT NULL")
+                .param("worker", worker).param("network", network).query(Long.class).optional()
+                .orElseThrow(SettlementLedgerService::missing);
     }
 
     private static boolean role(EmployeePrincipal employee, String role) {
@@ -299,13 +307,14 @@ public class SettlementLedgerService {
     }
 
     private static Entry entry(java.sql.ResultSet row, int index) throws java.sql.SQLException {
-        return new Entry(id(row, "id"), id(row, "parcel_id"), row.getString("waybill_no"), id(row, "account_id"),
+        return new Entry(id(row, "id"), id(row, "parcel_id"), row.getString("waybill_no"), id(row, "beneficiary_worker_alias"),
                 row.getString("biz_type"), row.getBigDecimal("amount").toPlainString(), row.getString("currency"),
                 row.getObject("business_date", LocalDate.class), id(row, "ref_ledger_id"), id(row, "source_event_id"),
-                id(row, "operator_account_id"), row.getString("remark"), time(row, "created_at"));
+                id(row, "operator_employee_id"), row.getString("remark"), time(row, "created_at"));
     }
 
-    record Fact(long id, String waybillNo, long fromWorkerId, long eventId, LocalDateTime completedAt) {}
+    record Fact(long id, String waybillNo, long fromEmployeeId, long eventId, LocalDateTime completedAt) {}
+    private record Penalty(String waybillNo, long beneficiaryEmployeeId, BigDecimal amount) {}
     private record Filter(long network, Long worker, LocalDate start, LocalDate end, String waybill) {}
     public record Entry(String id, String parcelId, String waybillNo, String accountId, String bizType, String amount,
             String currency, LocalDate businessDate, String refLedgerId, String sourceEventId,

@@ -83,14 +83,14 @@ public class TransferCustody {
     private void move(long parcel, long event, Action action, Holder from, Holder to,
                       String condition, LocalDateTime now) {
         jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, from_worker_id, from_station_id, to_kind, to_unit_id,
-                    to_worker_id, to_station_id, condition_code)
+                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, from_employee_id, from_station_id, to_kind, to_unit_id,
+                    to_employee_id, to_station_id, condition_code)
                 VALUES (:event,:fromKind,:fromUnit,:fromWorker,:fromPoint,:toKind,:toUnit,:toWorker,:toPoint,:condition)
                 """).param("event", event).param("fromKind", from.kind()).param("fromUnit", from.unit())
                 .param("fromWorker", from.worker()).param("fromPoint", from.station()).param("toKind", to.kind()).param("toUnit", to.unit())
                 .param("toWorker", to.worker()).param("toPoint", to.station()).param("condition", condition).update();
         jdbc.sql("""
-                UPDATE parcel SET stage=:stage, holder_kind=:kind, holder_unit_id=:unit, holder_worker_id=:worker,
+                UPDATE parcel SET stage=:stage, holder_kind=:kind, holder_unit_id=:unit, holder_employee_id=:worker,
                                   holder_station_id=:point, updated_at=:now, version=version+1 WHERE id=:parcel
                 """).param("stage", ParcelStateMachine.target(action)).param("kind", to.kind()).param("unit", to.unit()).param("worker", to.worker())
                 .param("point", to.station()).param("now", now).param("parcel", parcel).update();
@@ -100,7 +100,7 @@ public class TransferCustody {
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
                 INSERT INTO parcel_exception (network_id,parcel_id,transfer_batch_id,kind,discovered_phase,
-                    discovered_unit_id,last_handover_event_id,responsible_unit_id,responsible_worker_id,
+                    discovered_unit_id,last_handover_event_id,responsible_unit_id,responsible_employee_id,
                     handling_unit_id,status,discovered_at)
                 VALUES (:network,:parcel,:batch,:type,'STATION_ARRIVAL',:unit,:handover,:network,NULL,:network,'OPEN',:now)
                 """).param("network", audit.network()).param("parcel", parcel).param("batch", audit.batch())

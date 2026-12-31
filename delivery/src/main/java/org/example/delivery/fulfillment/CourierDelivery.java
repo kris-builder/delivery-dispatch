@@ -8,6 +8,7 @@ import java.util.Set;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.example.delivery.governance.BusinessMetrics;
 import org.example.delivery.identity.EmployeePrincipal;
+import org.example.delivery.identity.EmployeeAliases;
 import org.example.delivery.messaging.OutboxEventService;
 import org.example.delivery.operation.OperationReceipts;
 import org.example.delivery.time.BeijingTime;
@@ -105,18 +106,18 @@ public class CourierDelivery {
             }
             Result replay = json.readValue(operation.result(), Result.class);
             if (!replay.originUnitId().equals(Long.toString(unit))
-                    || (courier != null && !replay.workerId().equals(courier.toString()))) {
+                    || (courier != null && !replay.workerId().equals(Long.toString(employee.workerId())))) {
                 throw notFound();
             }
             return replay;
         }
 
         var parcel = jdbc.sql("""
-                SELECT waybill_no, stage, holder_kind, holder_worker_id, pickup_event_id
+                SELECT waybill_no, stage, holder_kind, holder_employee_id, pickup_event_id
                 FROM parcel WHERE id = :parcel AND network_id = :unit FOR UPDATE
                 """).param("parcel", parcelId).param("unit", unit)
                 .query((row, index) -> new LockedParcel(row.getString("waybill_no"), row.getString("stage"),
-                        row.getString("holder_kind"), row.getObject("holder_worker_id", Long.class),
+                        row.getString("holder_kind"), row.getObject("holder_employee_id", Long.class),
                         row.getObject("pickup_event_id", Long.class)))
                 .optional().orElseThrow(CourierDelivery::notFound);
         if (courier != null && !Objects.equals(courier, parcel.workerId())) {
@@ -129,7 +130,7 @@ public class CourierDelivery {
         long worker = parcel.workerId();
 
         // 与领件/回库一致的锁序：包裹行锁 + 本网点有效配送员校验。
-        pickups.requireLockedActiveCourier(worker, unit);
+        pickups.requireLockedActiveCourier(worker, unit, courier == null ? null : employee.workerId());
         // 本次领取事实（复用事件 ID）；无有效领取记录不允许派送/失败。
         if (receivedEventId == null || !receivedEventId.equals(parcel.pickupEventId())) {
             throw new ApiProblems.Failure(HttpStatus.CONFLICT, "PARCEL_STATE_CONFLICT", "领件记录已变化或缺失，请刷新手持清单后核实。");
@@ -146,7 +147,8 @@ public class CourierDelivery {
         }
 
         LocalDateTime now = BeijingTime.now();
-        var details = json.createObjectNode().put("workerId", Long.toString(worker))
+        String workerAlias = Long.toString(EmployeeAliases.workerAlias(jdbc, unit, worker));
+        var details = json.createObjectNode().put("workerId", workerAlias)
                 .put("receivedEventId", Long.toString(parcel.pickupEventId()));
         if (action == Action.DELIVERED) {
             details.put("signType", reason);
@@ -159,7 +161,7 @@ public class CourierDelivery {
         long eventId = events.writeEvent(employee, parcelId, operation.id(), now, action.eventType, details);
         jdbc.sql("""
                 UPDATE parcel SET stage = :stage, holder_kind = :holder, holder_unit_id = NULL,
-                    holder_worker_id = :holderWorker, version = version + 1, updated_at = :now
+                    holder_employee_id = :holderWorker, version = version + 1, updated_at = :now
                 WHERE id = :parcel
                 """).param("stage", nextStage).param("holder", action.holder)
                 .param("holderWorker", action == Action.FAILED ? worker : null)
@@ -189,7 +191,7 @@ public class CourierDelivery {
                     .param("address", agreement.orElseThrow().homeAddress()).param("now", now)
                     .param("signType", reason).param("proof", proofUrl).update();
             jdbc.sql("""
-                    INSERT INTO custody_handover (event_id, from_kind, from_worker_id, to_kind, to_unit_id)
+                    INSERT INTO custody_handover (event_id, from_kind, from_employee_id, to_kind, to_unit_id)
                     VALUES (:event, 'WORKER', :worker, 'RECIPIENT', NULL)
                     """).param("event", eventId).param("worker", worker).update();
             // 签收终态结束本次领取。
@@ -197,7 +199,7 @@ public class CourierDelivery {
                     .param("parcel", parcelId).update();
         }
         var result = new Result(Long.toString(parcelId), parcel.waybillNo(),
-                Long.toString(unit), Long.toString(worker), action.eventType, nextStage, action.holder,
+                Long.toString(unit), workerAlias, action.eventType, nextStage, action.holder,
                 BeijingTime.fromDatabase(now), action == Action.DELIVERED ? null : reason,
                 action == Action.DELIVERED ? reason : null);
         operations.completeOperation(operation.id(), result, now);

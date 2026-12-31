@@ -93,7 +93,7 @@ public class DeliveryProofService {
         boolean owned = jdbc.sql("""
                 SELECT 1 FROM parcel
                 WHERE id = :parcel AND network_id = :unit
-                  AND stage = 'OUT_FOR_DELIVERY' AND holder_kind = 'WORKER' AND holder_worker_id = :worker
+                  AND stage = 'OUT_FOR_DELIVERY' AND holder_kind = 'WORKER' AND holder_employee_id = :worker
                 """).param("parcel", parcelId).param("unit", employee.unitId()).param("worker", worker)
                 .query(Integer.class).optional().isPresent();
         if (!owned) {
@@ -241,11 +241,11 @@ public class DeliveryProofService {
                 SELECT 1 FROM parcel p
                 WHERE p.id = :parcel AND p.network_id = :unit
                   AND (:worker IS NULL
-                       OR (p.holder_kind = 'WORKER' AND p.holder_worker_id = :worker)
+                       OR (p.holder_kind = 'WORKER' AND p.holder_employee_id = :worker)
                        OR EXISTS (
                            SELECT 1 FROM delivery_result dr
                            JOIN custody_handover ch ON ch.event_id = dr.event_id
-                           WHERE dr.parcel_id = p.id AND ch.from_kind = 'WORKER' AND ch.from_worker_id = :worker
+                           WHERE dr.parcel_id = p.id AND ch.from_kind = 'WORKER' AND ch.from_employee_id = :worker
                        ))
                 """).param("parcel", parcelId).param("unit", employee.unitId()).param("worker", worker)
                 .query(Integer.class).optional().isPresent();

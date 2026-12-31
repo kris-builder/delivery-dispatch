@@ -148,7 +148,7 @@ class InboundQuarantineReviews {
             String nextStage = ParcelStateMachine.advance(parcel.stage(), action);
             jdbc.sql("""
                     UPDATE parcel SET stage = :stage, holder_kind = NULL, holder_unit_id = NULL,
-                                      holder_worker_id = NULL, holder_station_id = NULL,
+                                      holder_employee_id = NULL, holder_station_id = NULL,
                                       version = version + 1, updated_at = :now WHERE id = :id
                     """).param("stage", nextStage).param("now", now).param("id", parcel.id()).update();
             var details = json.createObjectNode();

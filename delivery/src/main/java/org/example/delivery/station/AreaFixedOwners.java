@@ -62,16 +62,12 @@ public class AreaFixedOwners {
         }
 
         // Use the same curation as attendance, but a fixed owner may legitimately be on leave today.
-        jdbc.sql("""
-                SELECT id FROM worker_profile
-                WHERE id=:worker AND unit_id=:network AND kind='NETWORK_COURIER' AND active=TRUE
+        long workerEmployeeId = jdbc.sql("""
+                SELECT id FROM employee
+                WHERE legacy_worker_id=:worker AND unit_id=:network AND network_id=:network
+                  AND legacy_worker_kind='NETWORK_COURIER' AND role_code='NETWORK_COURIER'
+                  AND employment_active=TRUE AND login_status='ACTIVE'
                 FOR SHARE
-                """).param("worker", workerId).param("network", employee.unitId()).query(Long.class).optional()
-                .orElseThrow(AreaFixedOwners::invalidWorker);
-        jdbc.sql("""
-                SELECT id FROM employee_account
-                WHERE worker_id=:worker AND unit_id=:network AND role_code='NETWORK_COURIER' AND status='ACTIVE'
-                ORDER BY id LIMIT 1 FOR SHARE
                 """).param("worker", workerId).param("network", employee.unitId()).query(Long.class).optional()
                 .orElseThrow(AreaFixedOwners::invalidWorker);
 
@@ -81,10 +77,10 @@ public class AreaFixedOwners {
             LocalDateTime updatedAt = old != null && !now.isAfter(old.updatedAt())
                     ? old.updatedAt().plusNanos(1_000) : now;
             int updated = jdbc.sql("""
-                    UPDATE delivery_area SET fixed_worker_id=:worker, fixed_owner_updated_at=:now
+                    UPDATE delivery_area SET fixed_employee_id=:worker, fixed_owner_updated_at=:now
                     WHERE id=:area AND network_id=:network AND active=TRUE
                     """).param("area", areaId).param("network", employee.unitId())
-                    .param("worker", workerId).param("now", updatedAt).update();
+                    .param("worker", workerEmployeeId).param("now", updatedAt).update();
             if (updated != 1) throw new IllegalStateException("Locked delivery area changed unexpectedly");
             cache.invalidateAfterCommit("areas:" + employee.unitId());
             old = new Duty(workerId, updatedAt);
@@ -109,10 +105,11 @@ public class AreaFixedOwners {
 
     private Duty current(long network, long area) {
         return jdbc.sql("""
-                SELECT fixed_worker_id,fixed_owner_updated_at FROM delivery_area
-                WHERE id=:area AND network_id=:network AND fixed_worker_id IS NOT NULL
+                SELECT e.legacy_worker_id,a.fixed_owner_updated_at FROM delivery_area a
+                JOIN employee e ON e.id=a.fixed_employee_id AND e.network_id=a.network_id
+                WHERE a.id=:area AND a.network_id=:network AND a.fixed_employee_id IS NOT NULL
                 """).param("area", area).param("network", network)
-                .query((row, i) -> new Duty(row.getLong("fixed_worker_id"),
+                .query((row, i) -> new Duty(row.getLong("legacy_worker_id"),
                         row.getObject("fixed_owner_updated_at", LocalDateTime.class))).optional().orElse(null);
     }
 
