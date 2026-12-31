@@ -6,6 +6,8 @@
 
 **现行迁移基线：`V54__Unify_issue_cases_and_actions.java`（PR #62 已合入 main，`cceeddc`）。** PR #60 已完成网点 B2B 业务收口，PR #61 已完成页面收口与固定负责人入口；PR #62 将 V45 的 33 张活动表收敛到 V54 的 23 张。远程 CI #134 后端 285/285、前端 66/66、Linux Compose 均通过；现有用户数据库未迁移、完整真实浏览器闭环待验。新 Thread 以 [STATE.md](../tickets/STATE.md) 和现行 DATABASE/Spec 为准。
 
+**本分支候选：V55（尚未合入）。** 保留快递员、轻量驿站和滞留链；加无金额的工作量只读查询，退役金额两个表（23→21）。最终全量 CI 仍待确认，现有库不迁移。
+
 ## MVP 过关后怎么补
 
 > 下表为历史交付里程碑，原能力不等于当前入口（已归档票据见 `.archive/tickets/`）。
@@ -16,8 +18,8 @@
 | **Stage 2 · 驿站轻量协作** | 分拨批次、批签/差异（20/18/1/1）、拒收回交、备货与自取核销、改上门诉求 | 历史已交付；后经 ADR-050 去转运司机、ADR-051 退役新改上门诉求和货架展示，保留确认可取和实际核销 |
 | **Stage 3 · 基础动态 ETA** | 停靠顺序、基础估时与回放 | **已移除**（ADR-048 / V36） |
 | **Stage 4 · FSM / 多品牌 / 拦截 / 批量离线** | 显式状态机、`BrandWaybillAdapter`、电商拦截 Webhook、入站作废、离线/批量扫码与 `homeOnly` 拦截 | 历史已交付（V20–V22）；段码路由已由 ADR-051 退役 |
-| **Stage 5 · Redis 治理** | GEO 驿站电子围栏、热点只读缓存（代际失效）、Redisson 分布式锁、拦截 SSE 提醒 | 历史已交付（V24，在途位置已随 V36 移除；GEO 最近/围栏入口 ADR-051 退役） |
-| **Stage 6 · Outbox / RocketMQ / 派费对账** | `outbox_event`、`mq_consume_dedup`、滞留预警、DLQ 重放、只追加 `settlement_ledger`、T+1 对账 | 已交付（V25–V26）；新人工任意入账/扣减由 ADR-051 退役 |
+| **Stage 5 · Redis 治理** | GEO 驿站电子围栏、热点只读缓存（代际失效）、Redisson 分布式锁、拦截 SSE 提醒 | 历史已交付（V24，在途位置已随 V36 移除；GEO 最近/围栏入口 ADR-051 退役；Redisson 锁在 V55 候选中退役） |
+| **Stage 6 · Outbox / RocketMQ / 派费对账** | `outbox_event`、`mq_consume_dedup`、滞留预警、DLQ 重放、只追加 `settlement_ledger`、T+1 对账 | 已交付（V25–V26）；派费与对账由 V55 候选退役，滞留检查与可靠消息保留 |
 | **Stage 7 · 工程治理与压测** | 隔离线程池、`sentinel-core` 限流熔断、`X-Trace-Id` MDC 透传、JMeter 基准报告 | 已交付（V27，PR #32） |
 | **Stage 8 · Python AI 智能客服** | `FastAPI + LangGraph` 客服与 120 用例 Eval | **已移除**（ADR-049；独立收件人查件后由 ADR-051 退役） |
 | **V28–V34 · 体验与工程打磨** | 全量运单分页、脱敏姓名/电话/时间线操作人、6 位取件码（Redis Lua 防爆破）、真实本地签收凭证、Prometheus 与 6 场景性能实验报告 | 已交付（PR #34–#50） |
@@ -34,8 +36,8 @@
 
 | 类别 | 内容 |
 | --- | --- |
-| 外部联调未验证 | 真实硬件扫码枪、真实承运商签名密钥、外部 RocketMQ Broker、外部 XXL-JOB 管理端、对象存储（当前为本地私有卷）。 |
-| 待确认 / 待复跑 | 当前 V54 的真实浏览器多角色闭环、实际库停机升级恢复演练与审批；当前 HTTP/数据库回归和 Compose 已通过，不将这些证据等同浏览器或生产验证。 |
+| 外部联调未验证 | 真实硬件扫码枪、真实承运商签名密钥、外部 RocketMQ Broker、对象存储（当前为本地私有卷）。 |
+| 待确认 / 待复跑 | V55 候选全量 CI、真实浏览器多角色闭环，以及实际库停机升级恢复演练与单独审批；V54 的 HTTP、数据库与 Compose 证据不可当作 V55 验收。 |
 | 延后二期切片 | 见 `tickets/backlog/`（入站破损/延迟/作废增量、员工开户/重置/停用、片区/驿站管理写入口）。 |
 | 文档与性能复测 | 历史性能实验见 [PERFORMANCE_EXPERIMENTS.md](PERFORMANCE_EXPERIMENTS.md)；旧套件已归档；现行 B2B 业务和员工查询应独立建立/复测可比基准，不直接复用旧趟次脚本。 |
 

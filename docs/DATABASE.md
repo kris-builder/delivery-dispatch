@@ -1,18 +1,18 @@
 # 数据库设计
 
-本页与现行 Flyway 迁移（`V1`–`V54`，**共 23 张现行业务及工程表（不含 Flyway 历史与可选归档）**）严格对齐。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
+本页描述本分支 Flyway `V1`–`V55` 的目标模型：**成功应用 V55 后为 21 张现行业务及工程表（18 张业务表 + 3 张可靠性表，不含 Flyway 历史与可选归档）**。主线已合入的是 V54（23 张）。业务流程见[项目手册](PROJECT.md)，写入归属见[模块设计](MODULES.md)，事务与锁边界见[架构设计](ARCHITECTURE.md)。
 
 ## 快速定位目录
 
 - 字段约定：L17–L27
-- ER 图：L28–L55
-- 表结构：L56–L105
-- 网点、运力、账号：L58–L68
-- 包裹、入站和作业计件：L69–L77
-- 授权、交接与幂等：L78–L85
-- 分拨、投递与凭证：L86–L94
-- 异常、消息、通知与结算：L95–L105
-- 落库与验收要点：L106–L183
+- ER 图：L28–L53
+- 表结构：L54–L101
+- 网点、运力、账号：L56–L66
+- 包裹、入站和作业计件：L67–L75
+- 授权、交接与幂等：L76–L83
+- 分拨、投递与凭证：L84–L92
+- 异常与消息：L93–L101
+- 落库与验收要点：L102–L186
 
 ## 字段约定
 
@@ -20,8 +20,8 @@
 | --- | --- |
 | 主键及版本 | `id` 为 `BIGINT` 自增主键，`*_id` 与被引用主键一致。`version` 为 `BIGINT NOT NULL DEFAULT 0`，业务更新时递增。 |
 | 约束与编码 | InnoDB、`utf8mb4`；`waybill_no VARCHAR(64)` 使用 `utf8mb4_0900_bin` 保前导零与大小写精确匹配。默认 `NOT NULL`，`?` 表示可空，`UQ` 唯一键，`IX` 普通索引。 |
-| 时间与金额 | 业务时间全链路为北京时间 `+08:00` 的 `DATETIME(6)`，业务日期为 `DATE`。金额 `DECIMAL(12,2)`、币种 `CHAR(3)`。 |
-| 数据边界 | MySQL 持有全部履约、保管、交接、异步发件箱与只追加派费账务；Redis 承接热点只读缓存、取件码 Lua 防爆破与分布式锁。 |
+| 时间与业务日期 | 业务时间全链路为北京时间 `+08:00` 的 `DATETIME(6)`，业务日期为 `DATE`。 |
+| 数据边界 | MySQL 记录全部履约、保管、交接、作业事实与异步发件箱；Redis 承接热点只读缓存与取件码 Lua 防爆破。工作量只读派生，无写入账本、金额或统计表。 |
 
 > 已随前向迁移删除的历史表（15 张）：`V36` 删除 `eta_estimate`、`trip_stop_item`、`trip_stop`；`V41` 删除 `plan_release_item`、`plan_adjustment`、`plan_item`、`plan_release`、`delivery_plan`、`shift_member`、`trip_parcel`、`delivery_trip`、`duty_shift`；`V43` 仅在三张退役表全空时删除 `recipient_login_challenge`、`recipient_account`、`area_grid_rule`。
 
@@ -49,8 +49,6 @@ erDiagram
     PARCEL o|--o{ ISSUE_CASE : "异常待办"
     ISSUE_CASE ||--o{ ISSUE_ACTION : "处置与复核"
     PARCEL ||--o{ OUTBOX_EVENT : "事务发件箱"
-    PARCEL ||--o{ SETTLEMENT_LEDGER : "派费流水"
-    PARCEL ||--o{ SETTLEMENT_RECONCILE_DIFF : "对账差异"
 ```
 
 ## 表结构
@@ -92,7 +90,7 @@ erDiagram
 | `delivery_action` · fulfillment | `id`, `network_id`, `parcel_id`, `event_id`, `row_kind`, `action_kind`, `task_event_id?`, `task_revision?`, `pickup_event_id?`, `station_receipt_event_id?`, `attempt_key?`, `attempt_no?`, `counts_as_attempt?`, `reason_code?`, `occurred_at`, `sign_type?`, `actual_station_id?`, `station_name_snapshot?`, `destination_snapshot?`, `pickup_reference?`, `pickup_code?`, `code_expires_at?`, `verification_method?`, `proof_id?`, `legacy_proof_ref?`, `related_attempt_action_id?`, `supersedes_action_id?`, `legacy_source?`, `legacy_id?` | V52 统一尝试/结果，由 `row_kind` 区分；同票同网点和类型外键约束真实关联；两种旧 ID 分别保留来源与别名。当前 READY 必须匹配同票实收证据；历史到期规则兼容，不补造凭证、核销或收费。 |
 | `delivery_proof` · fulfillment | `id`, `network_id`, `parcel_id`, `object_key`, `content_type`, `size_bytes`, `sha256_hex`, `uploaded_by`, `uploaded_at`, `expires_at`, `revoked_at?`, `purged_at?` | **V34**：`UK(parcel_id, object_key)`；本地私有卷签收凭证元数据，支持作废与过期清理。 |
 
-### 异常、消息、通知与结算
+### 异常与消息
 
 | 表 · 写入模块 | 关键字段 | 核心约束与说明 |
 | --- | --- | --- |
@@ -100,8 +98,6 @@ erDiagram
 | `issue_action` · fulfillment/pickupstation | `id`, `network_id`, `issue_id`, `action_type`, `event_id?`, `actor_employee_id?`, `acted_at`, `operation_receipt_id?`, `reason?`, `details?`, `result_status?`, `decision?`, `review_evidence?`, `verified_at?`, `resolved_parcel_id?`, `resolved_waybill_no?`, `resolved_receipt_id?`, `target_batch_id?`, `resolved_transfer_batch_id?`, `resolved_transfer_item_id?`, `legacy_*?` | 只追加真实核实、处置、拦截与回收动作；复核一次且原回执可重放。实际错件 B 与原应到 A 分开，缺件无虚假回交。历史改上门动作保持只读。 |
 | `outbox_event` · messaging | `id`, `network_id`, `parcel_id?`, `waybill_no`, `event_type`, `topic`, `sharding_key`, `delay_seconds`, `deliver_after`, `payload_json`, `status`, `retry_count`, `last_error?`, `trace_id?`, `created_at`, `sent_at?` | **V25/V27**：与履约同事务写入，`PENDING/SENT/FAILED`；含 `ix_outbox_poll` 与 `ix_outbox_waybill`。 |
 | `mq_consume_dedup` · messaging | `id`, `biz_key`, `consumer_group`, `topic`, `waybill_no`, `consume_status`, `attempt_count`, `last_error?`, `payload_json`, `created_at`, `updated_at`, `completed_at?` | **V25**：`UQ(biz_key)`；`PROCESSING/DONE/DLQ` 状态隔离，支持 3 次重试进死信与重放。 |
-| `settlement_ledger` · settlement | `id`, `network_id`, `parcel_id`, `waybill_no`, `beneficiary_employee_id`, `biz_type`, `amount`, `currency`, `business_date`, `ref_ledger_id?`, `source_event_id?`, `operator_employee_id?`, `remark?`, `created_at` | **V26**：严格只追加（禁改删）。`UQ(waybill_no, biz_type, beneficiary_employee_id)`；`CHECK` 约束 `PENALTY_DEDUCTION < 0`，其余 `> 0`。新妥投按配置费入账，旧扣减仅保留/红冲，不开放新扣减。 |
-| `settlement_reconcile_diff` · settlement | `id`, `network_id`, `parcel_id`, `waybill_no`, `beneficiary_employee_id`, `business_date`, `diff_type`, `expected_amount`, `actual_amount`, `status`, `compensated_ledger_id?`, `detected_at`, `resolved_at?` | **V26**：`UQ(network_id, business_date, waybill_no, diff_type)`；T+1 漏账对账与补差追溯；`AMOUNT_MISMATCH` 为历史表预留类型，当前不宣称金额差异校验。 |
 
 ## 落库与验收要点
 
@@ -110,7 +106,7 @@ erDiagram
 | 固定加锁顺序（防死锁） | 写事务统一用 `READ_COMMITTED`（员工逐票追溯等一致性只读查询用 `REPEATABLE_READ`）。严格按：`operation_receipt`（`ON DUPLICATE KEY` + `FOR UPDATE`）→ `parcel` → `transfer_item`（同票当前驿站授权）→ `inbound_receipt` / `delivery_area` / `org_unit`（实际驿站）（`FOR SHARE`）→ `issue_case`（`FOR UPDATE`，按网点和类别范围）→ `employee` → `transfer_batch`（`FOR UPDATE`）。禁持 `employee` 锁后再反锁 `parcel`。 |
 | 领取、签收与回库 | 领取校验 `assigned_employee_id` 与在岗状态，写入 `pickup_event_id`；签收、受阻、回库均校验当前保管与 `pickup_event_id`（防重领前延迟请求误操作）。普通回库清空 `pickup_event_id` 即可复领；问题回库记开放 `DELIVERY_PROBLEM` 异常待处理。 |
 | 幂等与 MQ 去重 | `operation_receipt` 校验 `request_hash`；`mq_consume_dedup` 用 `INSERT ... ON DUPLICATE KEY UPDATE id = id` + `FOR UPDATE` + `PROPAGATION_NESTED`，禁 `INSERT IGNORE` 后直接 `FOR UPDATE`。 |
-| 不可变派费 | `settlement_ledger` 严禁 `UPDATE`/`DELETE`；申诉通过插正数 `APPEAL_REVERSAL`；Redisson 分布式锁 `settlement:waybill:{waybill}` 须在 `@Transactional` 外层获取与释放。 |
+| 只读作业量 | 有效分拣按 `inbound_receipt.credited_employee_id` 和有效计件/作废证据；配送员妥投按有效且未被替代的 `delivery_action` 结果和同一事件 `custody_handover.from_employee_id`，不记入驿站核销；明确归属员工的开放异常按 `issue_case` 当前状态，不归责，不用查询日期回放。 |
 | 迁移验收 | 任何新迁移以 MySQL 8.4 验空库与历史升级（断言目标 `version = '<target>' AND success = 1`）。V42 已修复旧版 `PENDING_STATION_RETURN` 与 `assigned_event_id` 回执误写问题。 |
 
 ### V43 升级保护
@@ -180,3 +176,10 @@ SELECT EXISTS (SELECT 1 FROM recipient_login_challenge) AS has_login_challenges,
 - 停写并验证 V53 备份。入站隔离/复核、配送问题/处置、转运差异的五张旧表按明确来源与唯一关联归为 `issue_case` 与 `issue_action`。不同源编号空间分别保留，只有真实同一差异关联才能合并；原请求哈希、已发事件、原回执和业务微秒时间保持。
 - 原始应到 A 的报告、观察到的错件 B、复核事实及真实 B 的回收事件分别记录。缺件不产生虚假实物交接，未决工单不因批次关闭或回收擅自结案；历史缺证不生成新许可。校验后才退役原表。
 - V54 新空库真实 MySQL 8.4 验证恰为 23 张活动表（20 张业务，3 张可靠性），不含 Flyway 历史与可选旧通知归档。最终隔离数据库迁移与 HTTP 81/81、非容器后端 44/44、前端 66/66、TypeScript/Vite 构建与文档检查通过。独立审查与一致性审计正确区分网点在途保管、缺有效交接授权、当前任务及取件码投影。PR #62 已合入 main（`cceeddc`），完整远程 CI [#134](https://github.com/kris-builder/delivery-dispatch/actions/runs/52941979089) 后端 285/285、前端 66/66、Linux Compose smoke 通过。既有用户数据库未迁移；完整真实浏览器闭环未验证。
+
+### V55 金额结算退役
+
+- `V55__Retire_monetary_settlement.java` 只移除 `settlement_reconcile_diff`、`settlement_ledger`，先核对两表为预期 V54 InnoDB 结构、外键检查已启用且无额外视图/触发器/外键依赖，再确认两表全空；任何非空、部分执行或不一致状态均在首条 DDL 前拒绝。无金额归档表，无自动清空、迁移绕过或 `repair` 通道。历史迁移仍按原版本执行，原历史测试继续验证其当时契约。
+- 非空旧库保持停写，先确认数据性质和保留义务。恢复实测通过的完整备份不可省略；需要留存的金额明细另行验证外部归档，不提交仓库或写入现行业务表。处理方案与真实库上线均须单独批准，不能为了使预检通过而擅自清空。
+- 停止所有旧实例、后台任务和消费者，由单一迁移进程按 `settlement_reconcile_diff` → `settlement_ledger` 顺序退役。MySQL DDL 自动提交，非在线滚动升级；失败维持停写并基于已验证备份恢复、核对 Flyway 历史和结构，禁止盲目 `repair`、手动标记成功或只回退应用。
+- 验收目标：新库及 V54 空账本升级均到 21 张活动表；任一结算表非空或部分执行结构时没有 DDL，业务事实、历史迁移、Outbox/去重和滞留工单保持正确。实际用户数据库未迁移；最终全量 CI 与真实浏览器联调证据待补。
