@@ -47,6 +47,7 @@ public class V54__Unify_issue_cases_and_actions extends BaseJavaMigration {
               LEFT JOIN org_unit n ON n.id=b.network_id AND n.kind='NETWORK' AND n.parent_id IS NULL
               LEFT JOIN parcel p ON p.id=q.parcel_id
               LEFT JOIN inbound_receipt i ON i.id=q.receipt_id
+              LEFT JOIN parcel_event scan ON scan.id=i.scan_event_id
               LEFT JOIN employee a ON a.id=q.reported_by
               LEFT JOIN operation_receipt o ON o.id=q.operation_receipt_id
               LEFT JOIN inbound_quarantine_review r ON r.quarantine_id=q.id
@@ -55,7 +56,10 @@ public class V54__Unify_issue_cases_and_actions extends BaseJavaMigration {
                  OR (q.parcel_id IS NOT NULL AND
                      (p.id IS NULL OR p.network_id<>b.network_id OR NOT (BINARY q.waybill_no<=>BINARY p.waybill_no)))
                  OR (q.receipt_id IS NOT NULL AND
-                     (i.id IS NULL OR i.network_id<>b.network_id OR i.batch_id<>q.batch_id OR NOT (i.parcel_id<=>q.parcel_id)))
+                     (i.id IS NULL OR i.network_id<>b.network_id OR i.batch_id<>q.batch_id OR NOT (i.parcel_id<=>q.parcel_id)
+                      OR i.received_by_employee_id<>q.reported_by OR scan.id IS NULL
+                      OR NOT (scan.actor_employee_id<=>q.reported_by) OR NOT (scan.actor_unit_id<=>b.network_id)
+                      OR NOT (scan.operation_receipt_id<=>q.operation_receipt_id) OR BINARY scan.event_type<>'INBOUND_QUARANTINED'))
                  OR NOT ((BINARY q.kind='MISSING_LABEL' AND q.parcel_id IS NULL AND q.receipt_id IS NULL
                               AND q.waybill_no IS NULL AND q.temporary_no IS NOT NULL)
                       OR (BINARY q.kind='UNLISTED' AND q.parcel_id IS NOT NULL AND q.receipt_id IS NULL)
@@ -86,7 +90,8 @@ public class V54__Unify_issue_cases_and_actions extends BaseJavaMigration {
                            AND r.parcel_id IS NOT NULL AND r.waybill_no IS NOT NULL
                            AND r.receipt_id IS NOT NULL AND r.target_batch_id IS NOT NULL
                            AND (q.parcel_id IS NULL OR q.parcel_id=r.parcel_id)
-                           AND i.batch_id=r.target_batch_id AND e.id IS NOT NULL
+                           AND i.batch_id=r.target_batch_id AND i.received_by_employee_id=r.reviewed_by AND e.id IS NOT NULL
+                           AND e.actor_employee_id=r.reviewed_by AND e.actor_unit_id=b.network_id
                            AND e.parcel_id=r.parcel_id AND e.operation_receipt_id=r.operation_receipt_id
                            AND BINARY e.event_type='INBOUND_RECEIVED')
                       OR (BINARY r.status IN ('RETURNED','DAMAGED_CLOSED') AND r.target_batch_id IS NULL
@@ -147,6 +152,12 @@ public class V54__Unify_issue_cases_and_actions extends BaseJavaMigration {
               LEFT JOIN transfer_item i ON i.batch_id=c.batch_id AND i.parcel_id=e.parcel_id
               LEFT JOIN custody_handover h ON h.event_id=e.id
               LEFT JOIN employee driver ON driver.id=h.from_employee_id
+              LEFT JOIN operation_receipt op ON op.id=CASE
+                  WHEN JSON_TYPE(JSON_EXTRACT(a.details,'$.operationReceiptId')) IN ('STRING','INTEGER')
+                    AND REGEXP_LIKE(JSON_UNQUOTE(JSON_EXTRACT(a.details,'$.operationReceiptId')),'^[1-9][0-9]{0,18}$','c')
+                  THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(a.details,'$.operationReceiptId')) AS DECIMAL(19,0)) END
+                AND BINARY JSON_UNQUOTE(JSON_EXTRACT(a.details,'$.operationReceiptId'))=BINARY CAST(op.id AS CHAR)
+                AND BINARY op.actor_type='EMPLOYEE' AND op.actor_id=a.actor_id AND BINARY op.command=BINARY a.action_type
               WHERE a.id<=0 OR x.id IS NULL
                  OR (a.actor_id IS NOT NULL AND (actor.id IS NULL OR actor.network_id<>x.network_id))
                  OR (a.event_id IS NOT NULL AND (e.id IS NULL OR p.id IS NULL OR p.network_id<>x.network_id
@@ -159,14 +170,12 @@ public class V54__Unify_issue_cases_and_actions extends BaseJavaMigration {
                      AND NOT (BINARY JSON_UNQUOTE(JSON_EXTRACT(a.details,'$.waybillNo'))<=>
                          BINARY CASE WHEN e.id IS NOT NULL THEN p.waybill_no ELSE c.observed_waybill_no END))
                  OR (BINARY a.action_type IN ('TRANSFER_RETURN_RECEIVED','TRANSFER_RETURN_CARRIED') AND
-                     ((c.id IS NOT NULL AND BINARY c.difference_type IN ('DAMAGED','WRONG')
+                     ((op.id IS NOT NULL AND c.id IS NOT NULL AND BINARY c.difference_type IN ('DAMAGED','WRONG')
                       AND ((a.event_id IS NULL AND BINARY c.difference_type='WRONG' AND NOT EXISTS (
                             SELECT 1 FROM transfer_item actual JOIN parcel dp ON dp.id=actual.parcel_id
                             WHERE actual.batch_id=c.batch_id AND BINARY dp.waybill_no=BINARY c.observed_waybill_no))
                         OR (e.id IS NOT NULL AND BINARY e.event_type=BINARY a.action_type AND i.id IS NOT NULL
-                           AND (JSON_EXTRACT(a.details,'$.operationReceiptId') IS NULL OR
-                                BINARY JSON_UNQUOTE(JSON_EXTRACT(a.details,'$.operationReceiptId'))
-                                =BINARY CAST(e.operation_receipt_id AS CHAR))
+                           AND e.operation_receipt_id=op.id AND e.actor_employee_id=a.actor_id
                            AND i.network_id=x.network_id AND i.sent_event_id IS NOT NULL AND i.sent_event_id<e.id
                            AND (BINARY c.difference_type='DAMAGED' AND i.id=c.item_id
                              OR BINARY c.difference_type='WRONG' AND BINARY p.waybill_no=BINARY c.observed_waybill_no)
@@ -580,7 +589,9 @@ public class V54__Unify_issue_cases_and_actions extends BaseJavaMigration {
     private static long number(Statement sql,String query) throws SQLException {
         try (var r=sql.executeQuery(query)) {
             if (!r.next()) throw failure("verification query returned no data");
-            try { return r.getBigDecimal(1).longValueExact(); }
+            var value=r.getBigDecimal(1);
+            if (value==null) throw failure("verification query returned NULL");
+            try { return value.longValueExact(); }
             catch (ArithmeticException tooLarge) { throw failure("source ID namespace exhausted"); }
         }
     }

@@ -126,6 +126,7 @@ class V54IssueCaseMigrationTests {
         "UPDATE transfer_check SET observed_waybill_no='00EXPECTED' WHERE id=7",
         "UPDATE inbound_quarantine_review SET status='RETURNED' WHERE quarantine_id=7",
         "UPDATE exception_action SET exception_id=8 WHERE id=41",
+        "UPDATE exception_action SET details=JSON_SET(details,'$.operationReceiptId','1017') WHERE id=51",
         "UPDATE parcel_exception SET discovered_unit_id=99 WHERE id=15"
     })
     void rejectsConflictingOldEvidenceBeforeAnyDdl(String corrupt) {
