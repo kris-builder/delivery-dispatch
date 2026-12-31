@@ -75,6 +75,10 @@ class PickupCodeTtlAndProofTests {
             LocalDateTime expiredAt = BeijingTime.now().minusHours(73);
             jdbc.sql("UPDATE delivery_action SET occurred_at=:at, code_expires_at=DATE_ADD(:at, INTERVAL 72 HOUR) WHERE parcel_id=:parcel AND row_kind='RESULT' AND action_kind='STATION_PICKUP_READY'")
                     .param("at", expiredAt).param("parcel", parcelId).update();
+            jdbc.sql("UPDATE transfer_item SET code_expires_at=DATE_ADD(:at, INTERVAL 72 HOUR) WHERE active_parcel_id=:parcel")
+                    .param("at",expiredAt).param("parcel",parcelId).update();
+            assertEquals(code,jdbc.sql("SELECT active_code FROM transfer_item WHERE active_parcel_id=:parcel")
+                    .param("parcel",parcelId).query(String.class).single());
 
             // Both code-only and waybillNo+code pickup must reject the expired code.
             assertEquals("PICKUP_CODE_MISMATCH", expect(409, leader.post(base + "/pickup-confirmations",
@@ -199,27 +203,7 @@ class PickupCodeTtlAndProofTests {
                 VALUES (:network, :waybill, '+8610000000101', 'AT_PICKUP_STATION', 'PICKUP_STATION', :point, :now, :now)
                 """).param("network", network).param("waybill", waybill).param("point", point).param("now", now));
         TaskFixtures.synthetic(jdbc, parcel, "PICKUP", point, null, null, now);
-        long receivedEvent = event(parcel, "STATION_TRANSFER_RECEIVED", "station-leader-a");
-        jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_station_id, condition_code)
-                VALUES (:event, 'NETWORK', :network, 'PICKUP_STATION', :point, 'NORMAL')
-                """).param("event", receivedEvent).param("network", network).param("point", point).update();
-        long transferBatch = insert(jdbc.sql("""
-                INSERT INTO transfer_batch (network_id, target_unit_id, batch_no, status, published_by, published_at)
-                SELECT :network, :station, :no, 'CLOSED', id, :now
-                FROM employee WHERE login_name='dispatcher-zhou'
-                """).param("network", network).param("station", station)
-                .param("no", "TB-" + waybill).param("now", now));
-        long item = insert(jdbc.sql("""
-                INSERT INTO transfer_item (batch_id, parcel_id, received_event_id)
-                VALUES (:batch, :parcel, :event)
-                """).param("batch", transferBatch).param("parcel", parcel).param("event", receivedEvent));
-        jdbc.sql("""
-                INSERT INTO parcel_authorization
-                    (parcel_id, kind, status, unit_id, authorized_employee_id, target_unit_id, transfer_item_id)
-                VALUES (:parcel, 'STATION_TRANSFER', 'USED', :network, NULL, :station, :item)
-                """).param("parcel", parcel).param("network", network)
-                .param("station", station).param("item", item).update();
+        TransferFixtures.received(jdbc,parcel,network,station,"TB-"+waybill);
         return parcel;
     }
 

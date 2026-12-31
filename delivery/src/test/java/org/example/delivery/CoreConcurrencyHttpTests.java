@@ -356,7 +356,7 @@ class CoreConcurrencyHttpTests {
                     .param("p", parcelId).query(Long.class).single());
             assertEquals("DELIVERED", jdbc.sql("SELECT stage FROM parcel WHERE id=:p")
                     .param("p", parcelId).query(String.class).single());
-            assertEquals(0L, jdbc.sql("SELECT COUNT(*) FROM parcel_authorization WHERE parcel_id=:p")
+            assertEquals(0L, jdbc.sql("SELECT COUNT(*) FROM transfer_item WHERE active_parcel_id=:p")
                     .param("p", parcelId).query(Long.class).single());
         } finally {
             attempts.reset(network, station, leaderAccount);
@@ -432,27 +432,7 @@ class CoreConcurrencyHttpTests {
                 VALUES (:n, :w, '+8610000000101', 'AT_PICKUP_STATION', 'PICKUP_STATION', :pt, :now, :now)
                 """).param("n", network).param("w", waybill).param("pt", point).param("now", now));
         TaskFixtures.synthetic(jdbc, parcel, "PICKUP", point, null, null, now);
-        long receivedEvent = event(parcel, "STATION_TRANSFER_RECEIVED", "station-leader-a");
-        jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_station_id, condition_code)
-                VALUES (:e, 'NETWORK', :n, 'PICKUP_STATION', :pt, 'NORMAL')
-                """).param("e", receivedEvent).param("n", network).param("pt", point).update();
-        long transferBatch = insert(jdbc.sql("""
-                INSERT INTO transfer_batch (network_id, target_unit_id, batch_no, status, published_by, published_at)
-                SELECT :n, :st, :no, 'CLOSED', id, :now
-                FROM employee WHERE login_name='dispatcher-zhou'
-                """).param("n", network).param("st", station)
-                .param("no", "TB-" + waybill).param("now", now));
-        long item = insert(jdbc.sql("""
-                INSERT INTO transfer_item (batch_id, parcel_id, received_event_id)
-                VALUES (:b, :p, :e)
-                """).param("b", transferBatch).param("p", parcel).param("e", receivedEvent));
-        jdbc.sql("""
-                INSERT INTO parcel_authorization
-                    (parcel_id, kind, status, unit_id, authorized_employee_id, target_unit_id, transfer_item_id)
-                VALUES (:p, 'STATION_TRANSFER', 'USED', :n, NULL, :st, :i)
-                """).param("p", parcel).param("n", network)
-                .param("st", station).param("i", item).update();
+        TransferFixtures.received(jdbc,parcel,network,station,"TB-"+waybill);
         return parcel;
     }
 

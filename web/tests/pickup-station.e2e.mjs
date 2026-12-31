@@ -218,11 +218,14 @@ try {
   await operation(leader, '/pickup-confirmations', () => button(leader, '核销自取').click(), 404)
   assert.equal(sql(`SELECT COUNT(*) FROM custody_handover ch JOIN delivery_action r ON r.event_id=ch.event_id
     JOIN parcel p ON p.id=r.parcel_id WHERE p.waybill_no='${pickup}' AND r.row_kind='RESULT' AND r.action_kind='STATION_PICKED_UP';`), '1')
+  assert.equal(sql(`SELECT COUNT(*) FROM transfer_item i JOIN parcel p ON p.id=i.parcel_id
+    WHERE p.waybill_no='${pickup}' AND i.authorization_status='RELEASED'
+      AND i.ready_action_id IS NOT NULL AND i.pickup_action_id IS NOT NULL AND i.active_code IS NULL;`), '1')
   assert.equal(sql(`
     SELECT p.holder_kind,ch.to_kind,COUNT(*) FROM parcel p JOIN delivery_action r ON r.parcel_id=p.id
     JOIN custody_handover ch ON ch.event_id=r.event_id AND ch.from_station_id=${site.id}
     WHERE p.waybill_no='${pickup}' AND r.row_kind='RESULT' AND r.action_kind='STATION_PICKED_UP' GROUP BY p.holder_kind,ch.to_kind;
-    SELECT COUNT(*) FROM parcel_authorization a JOIN parcel p ON a.parcel_id=p.id WHERE p.waybill_no='${pickup}';
+    SELECT COUNT(*) FROM transfer_item i JOIN parcel p ON i.active_parcel_id=p.id WHERE p.waybill_no='${pickup}';
   `), 'RECIPIENT\tRECIPIENT\t1\n0')
   console.log('分拣员扫码确认可取取得六位取件码；站长核销后库存减一、保管转收件人并释放授权，重复核销拒绝且仅一条交接')
 
@@ -246,9 +249,9 @@ try {
   const snapshot = `
     SELECT p.active_task_event_id,p.task_method,p.task_station_id,p.version,p.stage,p.holder_kind,
       COALESCE(CAST(p.holder_unit_id AS CHAR),'NULL'),COALESCE(CAST(p.holder_employee_id AS CHAR),'NULL'),p.holder_station_id,
-      pa.kind,pa.status,pa.version,pa.unit_id,pa.authorized_employee_id,pa.target_unit_id,pa.transfer_item_id
+      'STATION_TRANSFER',i.authorization_status,i.authorization_version,i.network_id,NULL,i.target_station_id,i.id
     FROM parcel p
-      JOIN parcel_authorization pa ON pa.parcel_id=p.id WHERE p.waybill_no='${home}';
+      JOIN transfer_item i ON i.active_parcel_id=p.id WHERE p.waybill_no='${home}';
   `
   const before = sql(snapshot)
   assert.match(before, /\tPICKUP\t/)

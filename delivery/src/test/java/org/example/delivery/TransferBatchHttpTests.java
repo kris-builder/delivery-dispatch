@@ -99,7 +99,7 @@ class TransferBatchHttpTests {
             expect(404, foreign.get(candidatePath));
             assertEquals("PREFERENCE_HOME_ONLY", expect(409, dispatcher.post(BATCHES, selected,
                     dispatcher.csrf(), "publish")).path("code").asText());
-            assertEquals("0", id("SELECT COUNT(*) FROM parcel_authorization"));
+            assertEquals("0", id("SELECT COUNT(*) FROM transfer_item"));
             assertEquals("0", id("SELECT COUNT(*) FROM transfer_batch"));
             jdbc.sql("UPDATE parcel SET preference_home_only = FALSE WHERE id = :id").param("id", first).update();
             expect(200, dispatcher.get(candidatePath));
@@ -111,7 +111,7 @@ class TransferBatchHttpTests {
             assertEquals(result, expect(200, dispatcher.get(BATCHES + "/" + result.path("id").asText())));
             expect(404, foreign.get(BATCHES + "/" + result.path("id").asText()));
             assertEquals(custody, jdbc.sql("SELECT * FROM parcel ORDER BY id").query().listOfRows());
-            assertEquals("2", id("SELECT COUNT(*) FROM parcel_authorization WHERE kind = 'STATION_TRANSFER'"));
+            assertEquals("2", id("SELECT COUNT(*) FROM transfer_item WHERE active_parcel_id IS NOT NULL"));
             assertEquals("2", id("SELECT COUNT(*) FROM parcel_event WHERE event_type = 'STATION_TRANSFER_AUTHORIZED'"));
             assertEquals("0", id("SELECT COUNT(*) FROM custody_handover"));
             assertEquals("1", id("SELECT COUNT(*) FROM operation_receipt WHERE command = 'STATION_TRANSFER_PUBLISH'"));
@@ -182,12 +182,18 @@ class TransferBatchHttpTests {
                     Map.of("expectedVersion", version, "reason", "误录运单号"), dispatcher.csrf(), "void-transfer-active"));
             assertFalse(expect(200, dispatcher.get(receiptPath)).path("voided").asBoolean());
 
-            jdbc.sql("UPDATE parcel_authorization SET status = 'REVOKED', version = 1 WHERE parcel_id = :parcel")
+            jdbc.sql("UPDATE transfer_item SET authorization_status='REVOKED', authorization_version=1 WHERE active_parcel_id=:parcel")
                     .param("parcel", first).update();
             expect(200, dispatcher.get(BATCHES + "/candidates?waybillNo=V19-PICKUP1&targetUnitId=" + station));
             expect(201, dispatcher.post(BATCHES, request(station,first), dispatcher.csrf(), "republish-revoked"));
-            assertEquals("2", jdbc.sql("SELECT version FROM parcel_authorization WHERE parcel_id = :parcel AND status = 'ACTIVE'")
+            assertEquals("2", jdbc.sql("SELECT authorization_version FROM transfer_item WHERE active_parcel_id = :parcel AND authorization_status='ACTIVE'")
                     .param("parcel", first).query(String.class).single());
+            assertEquals(1,jdbc.sql("""
+                    SELECT COUNT(*) FROM transfer_item WHERE parcel_id=:parcel AND authorization_status='REVOKED'
+                      AND authorization_version=1 AND active_parcel_id IS NULL
+                    """).param("parcel",first).query(Integer.class).single());
+            assertEquals(2,jdbc.sql("SELECT COUNT(*) FROM transfer_item WHERE parcel_id=:parcel")
+                    .param("parcel",first).query(Integer.class).single());
         }
     }
 
@@ -215,7 +221,7 @@ class TransferBatchHttpTests {
         assertEquals(batches, id("SELECT COUNT(*) FROM transfer_batch"));
         assertEquals(batches, id("SELECT COUNT(*) FROM operation_receipt WHERE command = 'STATION_TRANSFER_PUBLISH'"));
         assertEquals(items, id("SELECT COUNT(*) FROM transfer_item"));
-        assertEquals(items, id("SELECT COUNT(*) FROM parcel_authorization WHERE kind = 'STATION_TRANSFER'"));
+        assertEquals(items, id("SELECT COUNT(*) FROM transfer_item WHERE active_parcel_id IS NOT NULL"));
         assertEquals(items, id("SELECT COUNT(*) FROM parcel_event WHERE event_type = 'STATION_TRANSFER_AUTHORIZED'"));
     }
 

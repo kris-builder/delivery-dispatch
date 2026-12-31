@@ -201,16 +201,14 @@ class IndustryAlignmentTests {
             String a = atStation("S9-CODE-A", point, station);
             String b = atStation("S9-CODE-B", station, station);
             String stale = atStation("S9-CODE-STALE", point, station);
-            long priorReady = event(stale, "STATION_PICKUP_READY", "station-leader-a");
-            jdbc.sql("""
-                    INSERT INTO delivery_action (network_id, parcel_id, event_id, row_kind, action_kind, actual_station_id, occurred_at,
-                                                 legacy_source, legacy_id)
-                    SELECT network_id, id, :event, 'RESULT', 'STATION_PICKUP_READY', :point, NOW(6), 'DELIVERY_RESULT', :event
-                    FROM parcel WHERE id=:id
-                    """).param("id", stale).param("event", priorReady).param("point", point).update();
-            long currentReceipt = event(stale, "STATION_TRANSFER_RECEIVED", "dispatcher-zhou");
-            jdbc.sql("UPDATE transfer_item SET received_event_id=:event WHERE parcel_id=:id")
-                    .param("id", stale).param("event", currentReceipt).update();
+            long staleParcel=Long.parseLong(stale);
+            long network=jdbc.sql("SELECT network_id FROM parcel WHERE id=:id").param("id",stale).query(Long.class).single();
+            long priorItem=jdbc.sql("SELECT id FROM transfer_item WHERE active_parcel_id=:id")
+                    .param("id",stale).query(Long.class).single();
+            TransferFixtures.legacyReady(jdbc,staleParcel,priorItem,network,Long.parseLong(station));
+            TransferFixtures.historicPickup(jdbc,staleParcel,priorItem,network,Long.parseLong(station));
+            // Seed a separate current receipt cycle. A previous READY result must not become its readiness.
+            TransferFixtures.received(jdbc,staleParcel,network,Long.parseLong(station),"TB-S9-CODE-STALE-NEW");
             var before = expect(200, dispatcher.get(PARCELS + "?waybillNo=S9-CODE-A"));
             assertEquals("AT_PICKUP_STATION", before.path("displayState").asText());
             assertEquals("PICKUP_STATION", before.at("/holder/kind").asText());
@@ -247,7 +245,8 @@ class IndustryAlignmentTests {
             assertEquals(1, expect(200, dispatcher.get(PARCELS + "?q=S9-CODE&displayState=AT_PICKUP_STATION"))
                     .path("total").asInt());
             var event = expect(200, dispatcher.get(PARCELS + "?waybillNo=S9-CODE-A"))
-                    .path("events").get(1);
+                    .path("events").valueStream().filter(e->"STATION_PICKUP_READY".equals(e.path("type").asText()))
+                    .findFirst().orElseThrow();
             assertEquals("STATION_PICKUP_READY", event.path("type").asText());
             assertEquals("PICKUP_STATION_LEADER", event.path("actorRole").asText());
             assertTrue(event.path("actorName").asText().matches(".[*]{2}"));
@@ -276,13 +275,9 @@ class IndustryAlignmentTests {
             assertEquals("RECIPIENT", pickedUp.at("/holder/kind").asText());
 
             String legacy = atStation("S9-LEGACY-READY", point, station);
-            long ready = event(legacy, "STATION_PICKUP_READY", "station-leader-a");
-            jdbc.sql("""
-                    INSERT INTO delivery_action (network_id, parcel_id, event_id, row_kind, action_kind, actual_station_id, occurred_at,
-                                                 legacy_source, legacy_id)
-                    SELECT network_id, id, :event, 'RESULT', 'STATION_PICKUP_READY', :point, NOW(6), 'DELIVERY_RESULT', :event
-                    FROM parcel WHERE id=:id
-                    """).param("id", legacy).param("event", ready).param("point", point).update();
+            long legacyNetwork=jdbc.sql("SELECT network_id FROM parcel WHERE id=:id").param("id",legacy).query(Long.class).single();
+            long legacyItem=jdbc.sql("SELECT id FROM transfer_item WHERE active_parcel_id=:id").param("id",legacy).query(Long.class).single();
+            TransferFixtures.legacyReady(jdbc,Long.parseLong(legacy),legacyItem,legacyNetwork,Long.parseLong(station));
             String inventory = base + "/inventory?waybillNo=S9-LEGACY-READY";
             assertTrue(expect(200, leader.get(inventory)).at("/items/0/pickupCode").isNull());
             var showcase = context.getBean("demoShowcaseData");
@@ -390,26 +385,9 @@ class IndustryAlignmentTests {
         jdbc.sql("UPDATE parcel SET holder_kind='PICKUP_STATION', holder_station_id=:point WHERE id=:id")
                 .param("point", point).param("id", parcel).update();
         TaskFixtures.synthetic(jdbc, parcel, "PICKUP", point, null, null, null);
-        long event = event(parcel, "STATION_TRANSFER_RECEIVED", "station-leader-a");
-        jdbc.sql("""
-                INSERT INTO custody_handover (event_id, from_kind, from_unit_id, to_kind, to_station_id, condition_code)
-                SELECT :event, 'NETWORK', network_id, 'PICKUP_STATION', :point, 'NORMAL'
-                FROM parcel WHERE id=:id
-                """).param("event", event).param("point", point).param("id", parcel).update();
-        long batch = insert(jdbc.sql("""
-                INSERT INTO transfer_batch (network_id, target_unit_id, batch_no, status, published_by, published_at)
-                SELECT unit_id, :station, :waybill, 'CLOSED', id, NOW(6)
-                FROM employee WHERE login_name='dispatcher-zhou'
-                """).param("station", station).param("waybill", waybill));
-        long item = insert(jdbc.sql("""
-                INSERT INTO transfer_item (batch_id, parcel_id, received_event_id) VALUES (:batch, :id, :event)
-                """).param("batch", batch).param("id", parcel).param("event", event));
-        jdbc.sql("""
-                INSERT INTO parcel_authorization (parcel_id, kind, status, unit_id, authorized_employee_id,
-                                                  target_unit_id, transfer_item_id)
-                SELECT id, 'STATION_TRANSFER', 'USED', network_id, NULL, :station, :item
-                FROM parcel WHERE id=:id
-                """).param("id", parcel).param("station", station).param("item", item).update();
+        long network=jdbc.sql("SELECT network_id FROM parcel WHERE id=:parcel")
+                .param("parcel",parcel).query(Long.class).single();
+        TransferFixtures.received(jdbc,Long.parseLong(parcel),network,Long.parseLong(station),"TB-"+waybill);
         return parcel;
     }
 

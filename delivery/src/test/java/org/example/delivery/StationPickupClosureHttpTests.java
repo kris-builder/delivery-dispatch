@@ -156,8 +156,8 @@ class StationPickupClosureHttpTests {
 
                 String agreementSql = "SELECT CONCAT(active_task_event_id, ':', task_method, ':', task_station_id) FROM parcel "
                         + "WHERE id=" + parcel;
-                String authSql = "SELECT CONCAT(status, ':', version, ':', transfer_item_id) FROM parcel_authorization "
-                        + "WHERE parcel_id=" + parcel;
+                String authSql = "SELECT CONCAT(authorization_status, ':', authorization_version, ':', id) FROM transfer_item "
+                        + "WHERE active_parcel_id=" + parcel;
                 var agreement = value(agreementSql);
                 var authorization = value(authSql);
                 var requestHome = Map.of("waybillNo", "000A", "reason", "收件人来电希望改上门");
@@ -204,7 +204,10 @@ class StationPickupClosureHttpTests {
                         + " AND kind='HOME_DELIVERY_REQUESTED'"));
                 assertEquals("1", value("SELECT COUNT(*) FROM exception_action WHERE exception_id=" + legacy.path("id").asText()
                         + " AND action_type='HOME_DELIVERY_REQUESTED'"));
-                assertEquals("0", value("SELECT COUNT(*) FROM parcel_authorization WHERE parcel_id=" + parcel));
+                assertEquals("0", value("SELECT COUNT(*) FROM transfer_item WHERE active_parcel_id=" + parcel));
+                assertEquals("1",value("SELECT COUNT(*) FROM transfer_item WHERE parcel_id="+parcel+
+                    " AND authorization_status='RELEASED' AND ready_action_id IS NOT NULL AND pickup_action_id IS NOT NULL"
+                    +" AND release_event_id IS NOT NULL AND active_code IS NULL"));
                 // READY and PICKED_UP are distinct actions with the same physical station receipt and task.
                 assertEquals(1, jdbc.sql("""
                         SELECT COUNT(*) FROM delivery_action ready JOIN delivery_action picked
