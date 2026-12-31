@@ -36,8 +36,8 @@ function Invoke-ShowcaseSeed {
                    WHERE r.parcel_id = p.id AND b.source_batch_no = '$batchNo' AND r.voided_at IS NULL),
            (p.active_task_event_id IS NOT NULL AND p.task_method='HOME' AND p.task_source='SYNTHETIC'),
            COALESCE((SELECT w.employee_no FROM employee w WHERE w.id = p.assigned_employee_id), '-'),
-           COALESCE((SELECT IF(a.status = 'ACTIVE', 'ACTIVE', 'INACTIVE')
-                     FROM parcel_authorization a WHERE a.parcel_id = p.id AND a.kind = 'STATION_TRANSFER'), '-'),
+           COALESCE((SELECT IF(a.authorization_status = 'ACTIVE', 'ACTIVE', 'INACTIVE')
+                     FROM transfer_item a WHERE a.active_parcel_id = p.id), '-'),
            COALESCE((SELECT GROUP_CONCAT(e.event_type ORDER BY e.id) FROM parcel_event e WHERE e.parcel_id = p.id AND e.task_revision IS NULL AND e.occurred_at IS NOT NULL AND e.event_type<>'AUTHORIZATION_SNAPSHOT_MIGRATED'), '-'),
            EXISTS (SELECT 1 FROM delivery_action r WHERE r.parcel_id = p.id
                    AND r.row_kind='RESULT' AND r.action_kind='DELIVERED_TO_RECIPIENT'
