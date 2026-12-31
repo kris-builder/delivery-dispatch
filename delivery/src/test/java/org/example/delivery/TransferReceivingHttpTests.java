@@ -55,9 +55,9 @@ class TransferReceivingHttpTests {
                     """).param("network", network).param("area", area).update();
             String waybill = "CONTRACT-HOME-001";
             String inbound = expect(201, dispatcher.post("/staff/inbound-batches", manifest("CONTRACT-HOME",
-                    List.of(Map.of("waybillNo", waybill, "street", "江岸配送街", "community", "西区直派小区"))),
+                    List.of(Map.of("waybillNo", waybill, "street", "江岸配送街", "community", "西区直派小区",
+                            "address", "Contracted area, test building 12"))),
                     dispatcher.csrf())).path("id").asText();
-            InboundBatchTests.confirmHome(jdbc, waybill);
             String receipts = "/staff/inbound-batches/" + inbound + "/receipts";
             var scan = Map.of("waybillNo", waybill);
             var received = concurrentReplay(operator, receipts, scan, "contract-scan", 201);
@@ -92,9 +92,9 @@ class TransferReceivingHttpTests {
             // 包干片区收件人要求上门：不自动分拨入驿站，留网点待上门（统一偏好规则）。
             String homeOnlyWaybill = "CONTRACT-HOME-002";
             String inbound2 = expect(201, dispatcher.post("/staff/inbound-batches", manifest("CONTRACT-HOME2",
-                    List.of(Map.of("waybillNo", homeOnlyWaybill, "street", "江岸配送街", "community", "西区直派小区"))),
+                    List.of(Map.of("waybillNo", homeOnlyWaybill, "street", "江岸配送街", "community", "西区直派小区",
+                            "address", "Contracted area, test building 12"))),
                     dispatcher.csrf())).path("id").asText();
-            InboundBatchTests.confirmHome(jdbc, homeOnlyWaybill);
             jdbc.sql("UPDATE parcel SET preference_home_only=TRUE WHERE waybill_no=:w")
                     .param("w", homeOnlyWaybill).update();
             expect(201, operator.post("/staff/inbound-batches/" + inbound2 + "/receipts",

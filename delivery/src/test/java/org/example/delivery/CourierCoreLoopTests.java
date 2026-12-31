@@ -3,6 +3,8 @@ package org.example.delivery;
 import java.util.List;
 import java.util.Map;
 
+import org.example.delivery.messaging.OutboxRelay;
+import org.example.delivery.time.BeijingTime;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -30,7 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Import(TestcontainersConfiguration.class)
 @ActiveProfiles("identity-demo")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"delivery.demo.temporary-password=Demo-Temporary-001"})
+        properties = {"delivery.demo.temporary-password=Demo-Temporary-001",
+                "delivery.rocketmq.enabled=false", "delivery.redis.distributed-lock.enabled=false"})
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CourierCoreLoopTests {
     private static final String PICKUP_ITEMS = "/staff/me/pickup-items";
@@ -40,7 +43,9 @@ class CourierCoreLoopTests {
 
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
+    @Autowired OutboxRelay outbox;
     private long chenWorkerId;
+    private String eastAreaId;
 
     @BeforeAll
     void setup() throws Exception {
@@ -56,6 +61,7 @@ class CourierCoreLoopTests {
                 }
             }
             assertNotNull(east);
+            eastAreaId = east;
             expect(201, dispatcher.post("/staff/area-rules",
                     Map.of("street", "江岸配送街", "community", "东区直派小区", "areaId", east), dispatcher.csrf()));
         }
@@ -90,28 +96,167 @@ class CourierCoreLoopTests {
     }
 
     @Test
-    void inboundAutoAssignsThenCourierPickupsAndSigns() throws Exception {
-        String waybill = receiveHome("000CORE0001", "CORE-SIGN");
-        assertEquals(chenWorkerId, jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE waybill_no = :w")
-                .param("w", waybill).query(Long.class).single(), "入库应按片区固定负责人自动分配");
+    void ordinaryManifestWithNoSeededAgreementClosesToOneDeliveryFee() throws Exception {
+        String waybill = "000CORE0001";
+        String address = "Core Loop Road, Building 12";
+        String batchId;
+        long parcelId;
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
+            importWaybill(dispatcher, "CORE-SIGN-EARLIER", waybill, "Older pre-alert address");
+            var inputManifest = manifest("CORE-SIGN", List.of(directLine(waybill, address)));
+            expect(403, operator.post(BATCHES, inputManifest, operator.csrf()));
+            batchId = expect(201, dispatcher.post(BATCHES, inputManifest, dispatcher.csrf())).path("id").asText();
+            assertEquals(batchId, expect(200, dispatcher.post(BATCHES, inputManifest, dispatcher.csrf())).path("id").asText());
+            expect(409, dispatcher.post(BATCHES,
+                    manifest("CORE-SIGN", List.of(directLine(waybill, "Rejected fingerprint change"))), dispatcher.csrf()));
+            parcelId = parcelId(waybill);
+            assertEquals(0, agreements(parcelId));
+            String scans = BATCHES + "/" + batchId + "/receipts";
+            var input = Map.of("waybillNo", waybill);
+            var receipt = expect(201, operator.post(scans, input, operator.csrf(), "recv-" + waybill));
+            assertEquals(receipt, expect(201, operator.post(scans, input, operator.csrf(), "recv-" + waybill)));
+            assertEquals(receipt.path("receiptId"),
+                    expect(200, operator.post(scans, input, operator.csrf(), "recv-duplicate")).path("receiptId"));
+            assertEquals("READY", expect(200, dispatcher.get(BATCHES + "/" + batchId))
+                    .path("expected").get(0).path("progress").asText());
+            assertEquals(1, agreements(parcelId));
+            assertEquals(1, jdbc.sql("""
+                    SELECT COUNT(*) FROM delivery_agreement a JOIN parcel p ON p.id=a.parcel_id
+                    JOIN employee_account e ON e.id=a.confirmed_by
+                    WHERE p.id=:parcel AND a.method='HOME' AND a.home_address=:address
+                      AND a.confirmation_source='NETWORK_DEFAULT' AND e.login_name='operator-xu'
+                      AND a.consent_reference IS NULL AND p.preference_home_only=FALSE
+                    """).param("parcel", parcelId).param("address", address).query(Integer.class).single());
+        }
+        assertEquals(chenWorkerId, jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE id=:id")
+                .param("id", parcelId).query(Long.class).single());
         try (var courier = login(port, "courier-chen-acc")) {
             var items = expect(200, courier.get(PICKUP_ITEMS)).path("items");
-            assertTrue(items.toString().contains(waybill), "本人待领清单应含该件");
-            var pickup = expect(201, courier.post(PICKUPS, Map.of("waybillNo", waybill), courier.csrf(), "pick-" + waybill));
-            long id = parcelId(waybill);
-            assertEquals("WORKER", jdbc.sql("SELECT holder_kind FROM parcel WHERE id = :id").param("id", id)
+            assertTrue(items.toString().contains(waybill));
+            var pickupInput = Map.of("waybillNo", waybill);
+            var pickup = expect(201, courier.post(PICKUPS, pickupInput, courier.csrf(), "pick-" + waybill));
+            assertEquals(pickup, expect(201, courier.post(PICKUPS, pickupInput, courier.csrf(), "pick-" + waybill)));
+            assertEquals(address, pickup.path("homeAddress").asText());
+            assertEquals("WORKER", jdbc.sql("SELECT holder_kind FROM parcel WHERE id=:id").param("id", parcelId)
                     .query(String.class).single());
-            assertNotNull(jdbc.sql("SELECT pickup_event_id FROM parcel WHERE id = :id").param("id", id)
-                    .query(Long.class).optional().orElse(null), "领取应记录本次领件事件");
             var work = expect(200, courier.get(CURRENT_WORK)).path("work");
-            assertTrue(work.path("items").toString().contains(waybill), "当前手持应含该件");
-            expect(200, courier.post("/staff/parcels/" + id + "/delivery-results",
-                    Map.of("receivedEventId", pickup.path("receivedEventId").asText(), "signType", "SELF"), courier.csrf(), "sign-" + waybill));
-            assertEquals("DELIVERED", jdbc.sql("SELECT stage FROM parcel WHERE id = :id").param("id", id)
+            assertTrue(work.path("items").toString().contains(waybill));
+            String signPath = "/staff/parcels/" + parcelId + "/delivery-results";
+            var signInput = Map.of("receivedEventId", pickup.path("receivedEventId").asText(), "signType", "SELF");
+            var sign = expect(200, courier.post(signPath, signInput, courier.csrf(), "sign-" + waybill));
+            assertEquals(sign, expect(200, courier.post(signPath, signInput, courier.csrf(), "sign-" + waybill)));
+            assertEquals("DELIVERED", jdbc.sql("SELECT stage FROM parcel WHERE id=:id").param("id", parcelId)
                     .query(String.class).single());
-            assertNull(jdbc.sql("SELECT pickup_event_id FROM parcel WHERE id = :id").param("id", id)
-                    .query(Long.class).optional().orElse(null), "签收终态应结束本次领取");
+            assertNull(jdbc.sql("SELECT pickup_event_id FROM parcel WHERE id=:id").param("id", parcelId)
+                    .query(Long.class).optional().orElse(null));
         }
+        assertEquals(1, jdbc.sql("""
+                SELECT COUNT(*) FROM delivery_result d JOIN custody_handover h ON h.event_id=d.event_id
+                WHERE d.parcel_id=:parcel AND d.kind='DELIVERED_TO_RECIPIENT' AND d.destination_snapshot=:address
+                  AND h.from_kind='WORKER' AND h.from_worker_id=:worker AND h.to_kind='RECIPIENT'
+                """).param("parcel", parcelId).param("address", address).param("worker", chenWorkerId)
+                .query(Integer.class).single());
+        // The relay sends no more than one ready event per waybill per pass to preserve order.
+        for (int pass = 0; pass < 4; pass++) {
+            outbox.relayPending(BeijingTime.now().plusSeconds(1));
+        }
+        assertEquals("SENT", jdbc.sql("SELECT status FROM outbox_event WHERE parcel_id=:parcel AND event_type='PARCEL_DELIVERED'")
+                .param("parcel", parcelId).query(String.class).single());
+        assertEquals("1.50", jdbc.sql("""
+                SELECT l.amount FROM settlement_ledger l JOIN delivery_result d ON d.event_id=l.source_event_id
+                WHERE l.parcel_id=:parcel AND l.biz_type='DELIVERY_FEE' AND l.account_id=:worker
+                """).param("parcel", parcelId).param("worker", chenWorkerId)
+                .query(java.math.BigDecimal.class).single().toPlainString());
+    }
+
+    @Test
+    void laterManifestAndDuplicateScanDoNotBackfillAnAlreadyReceivedWaybill() throws Exception {
+        String waybill = "000CORE0010";
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
+            String firstBatch = importWaybill(dispatcher, "CORE-NO-DESTINATION", waybill, null);
+            var input = Map.of("waybillNo", waybill);
+            var receipt = expect(201, operator.post(BATCHES + "/" + firstBatch + "/receipts", input,
+                    operator.csrf(), "no-destination"));
+            long parcelId = parcelId(waybill);
+            assertEquals("PENDING_DELIVERY_TASK", expect(200, dispatcher.get(BATCHES + "/" + firstBatch))
+                    .path("expected").get(0).path("progress").asText());
+            assertEquals(0, agreements(parcelId));
+            String later = importWaybill(dispatcher, "CORE-LATE-ADDRESS", waybill, "Later pre-alert address");
+            var replay = expect(200, operator.post(BATCHES + "/" + later + "/receipts", input,
+                    operator.csrf(), "no-destination-duplicate"));
+            assertEquals("ALREADY_RECEIVED", replay.path("status").asText());
+            assertEquals(receipt.path("receiptId"), replay.path("receiptId"));
+            assertEquals(0, agreements(parcelId));
+            assertNull(jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE id=:id").param("id", parcelId)
+                    .query(Long.class).optional().orElse(null));
+        }
+    }
+
+    @Test
+    void conflictingAddressAfterReceiptVoidDoesNotReplaceExistingTaskOrAllowManualAreaAssignment() throws Exception {
+        String waybill = "000CORE0011";
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
+            String firstBatch = importWaybill(dispatcher, "CORE-VOID-ORIGINAL", waybill, "Original accepted address");
+            var input = Map.of("waybillNo", waybill);
+            var first = expect(201, operator.post(BATCHES + "/" + firstBatch + "/receipts", input,
+                    operator.csrf(), "origin-receipt"));
+            String receipt = first.path("receiptId").asText();
+            expect(200, dispatcher.post("/staff/inbound-receipts/" + receipt + "/voids",
+                    Map.of("reason", "Verify corrected manifest", "expectedVersion", first.path("parcelVersion").asText()),
+                    dispatcher.csrf(), "void-origin-receipt"));
+            String later = importWaybill(dispatcher, "CORE-VOID-CONFLICT", waybill, "Conflicting address");
+            var second = expect(201, operator.post(BATCHES + "/" + later + "/receipts", input,
+                    operator.csrf(), "conflicting-address-receipt"));
+            assertEquals("PENDING_AREA", second.path("status").asText());
+            assertEquals("DELIVERY_ADDRESS_CONFLICT", second.path("pendingAreaReason").asText());
+            long parcelId = parcelId(waybill);
+            var bad = expect(409, operator.post("/staff/parcels/" + parcelId + "/area-assignments",
+                    Map.of("areaId", eastAreaId), operator.csrf(), "conflicting-address-patch"));
+            assertEquals("DELIVERY_ADDRESS_CONFLICT", bad.path("code").asText());
+            assertEquals(1, agreements(parcelId));
+            assertEquals("Original accepted address", jdbc.sql(
+                    "SELECT home_address FROM delivery_agreement WHERE active_parcel_id=:parcel")
+                    .param("parcel", parcelId).query(String.class).single());
+            assertNull(jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE id=:id").param("id", parcelId)
+                    .query(Long.class).optional().orElse(null));
+        }
+    }
+
+    @Test
+    void unknownAreaCanBeConfirmedManuallyWithoutRecreatingTheHomeTask() throws Exception {
+        String waybill = "000CORE0012";
+        try (var dispatcher = login(port, "dispatcher-zhou"); var operator = login(port, "operator-xu")) {
+            String batch = expect(201, dispatcher.post(BATCHES, manifest("CORE-MANUAL-AREA", List.of(
+                    Map.of("waybillNo", waybill, "street", "Unmapped street", "community", "Unmapped estate",
+                            "address", "Unmapped estate, Building 12"))), dispatcher.csrf())).path("id").asText();
+            var scanned = expect(201, operator.post(BATCHES + "/" + batch + "/receipts", Map.of("waybillNo", waybill),
+                    operator.csrf(), "manual-area-receipt"));
+            assertEquals("PENDING_AREA", scanned.path("status").asText());
+            long id = parcelId(waybill);
+            assertEquals(1, agreements(id));
+            expect(200, operator.post("/staff/parcels/" + id + "/area-assignments", Map.of("areaId", eastAreaId),
+                    operator.csrf(), "confirm-manual-area"));
+            assertEquals(1, agreements(id));
+            assertEquals(chenWorkerId, jdbc.sql("SELECT assigned_worker_id FROM parcel WHERE id=:id")
+                    .param("id", id).query(Long.class).single());
+        }
+    }
+
+    private String importWaybill(AuthHttpClient dispatcher, String source, String waybill, String address) throws Exception {
+        return expect(201, dispatcher.post(BATCHES, manifest(source, List.of(directLine(waybill, address))),
+                dispatcher.csrf())).path("id").asText();
+    }
+
+    private static Map<String, String> directLine(String waybill, String address) {
+        var line = new java.util.HashMap<>(Map.of("waybillNo", waybill, "street", "江岸配送街",
+                "community", "东区直派小区"));
+        if (address != null) line.put("address", address);
+        return line;
+    }
+
+    private int agreements(long parcelId) {
+        return jdbc.sql("SELECT COUNT(*) FROM delivery_agreement WHERE parcel_id=:parcel")
+                .param("parcel", parcelId).query(Integer.class).single();
     }
 
     @Test

@@ -113,6 +113,7 @@ const stageSegments = computed(() => {
     { key: 'stationReturned', label: '网点已收回', count: countStage('STATION_RETURNED'), color: '#0f766e', core: true },
     { key: 'quarantined', label: '隔离待处理', count: countStage('QUARANTINED'), color: '#b45309', core: true },
     { key: 'pendingArea', label: '待补分', count: countStage('PENDING_AREA'), color: '#f59e0b', core: false },
+    { key: 'pendingDeliveryTask', label: '待核对派送资料', count: countStage('PENDING_DELIVERY_TASK'), color: '#b45309', core: false },
     { key: 'inStation', label: '在站待处理', count: countStage('IN_STATION'), color: '#38bdf8', core: false },
     { key: 'transfer', label: '驿站/转运', count: countStage('IN_TRANSFER') + countStage('AT_PICKUP_STATION'), color: '#7c3aed', core: false },
     {
@@ -238,6 +239,7 @@ function clearLiveRequest() {
   if (retryKey) sessionStorage.removeItem(retryKey)
 }
 const progressLabels: Record<string, string> = {
+  PENDING_DELIVERY_TASK: '待核对派送资料',
   EXPECTED: '待实收', PENDING_AREA: '待补分', IN_STATION: '在站待处理', READY: '待领件',
   OUT_FOR_DELIVERY: '配送中', DELIVERED: '已签收', PENDING_STATION_RETURN: '待返站',
   STATION_RETURNED: '网点已收回', IN_TRANSFER: '转运中', AT_PICKUP_STATION: '驿站保管',

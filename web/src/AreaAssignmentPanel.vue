@@ -20,6 +20,7 @@ const areas = ref<Area[]>([])
 const selectedParcel = ref('')
 const areaId = ref('')
 const selected = computed(() => pending.value.find(parcel => parcel.parcelId === selectedParcel.value))
+const upstreamConflict = computed(() => selected.value?.pendingAreaReason === 'DELIVERY_ADDRESS_CONFLICT')
 const loading = ref(false)
 const saving = ref(false)
 const attempt = ref<Attempt | null>(null)
@@ -62,7 +63,7 @@ async function refresh() {
 }
 
 async function assign() {
-  if (saving.value) return
+  if (saving.value || upstreamConflict.value) return
   if (!attempt.value && selected.value && areaId.value) {
     attempt.value = { parcelId: selected.value.parcelId, areaId: areaId.value, key: crypto.randomUUID() }
   }
@@ -128,7 +129,7 @@ watch(() => props.scanning, scanning => { if (!scanning) void refresh() })
         </select>
       </label>
       <button v-if="attempt" type="button" :disabled="loading || saving" @click="assign">重试原补分</button>
-      <button v-else :disabled="loading || saving || !selected || !areaId">确认补分</button>
+      <button v-else :disabled="loading || saving || !selected || !areaId || upstreamConflict">确认补分</button>
       <p v-if="selected" class="assignment-reason">待分区原因 · {{ pendingAreaReasons[selected.pendingAreaReason] }}</p>
     </form>
     <p v-if="confirmation" role="status">{{ confirmation }}</p>

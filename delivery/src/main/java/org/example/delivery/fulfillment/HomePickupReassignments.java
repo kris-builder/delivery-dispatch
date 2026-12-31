@@ -76,7 +76,7 @@ class HomePickupReassignments {
         for (long parcelId : selected.keySet()) {
             jdbc.sql("""
                     SELECT id, waybill_no, stage, holder_kind, holder_unit_id, holder_worker_id,
-                           assigned_worker_id, pickup_event_id, version
+                           assigned_worker_id, pickup_event_id, version, pending_area_reason
                     FROM parcel
                     WHERE id = :parcel AND network_id = :unit
                     FOR UPDATE
@@ -90,7 +90,8 @@ class HomePickupReassignments {
                             row.getObject("holder_worker_id", Long.class),
                             row.getObject("assigned_worker_id", Long.class),
                             row.getObject("pickup_event_id", Long.class),
-                            row.getLong("version")))
+                            row.getLong("version"),
+                            row.getString("pending_area_reason")))
                     .optional().ifPresent(p -> lockedParcels.put(parcelId, p));
         }
 
@@ -143,6 +144,11 @@ class HomePickupReassignments {
                     || parcel.holderWorkerId() != null) {
                 failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), "PARCEL_STATE_CONFLICT",
                         "该运单当前状态或实际保管方不支持改派。"));
+                continue;
+            }
+            if (InboundAreaMatcher.PendingReason.DELIVERY_ADDRESS_CONFLICT.name().equals(parcel.pendingAreaReason())) {
+                var conflict = ManifestHomeTasks.addressConflict();
+                failed.add(new FailedItem(Long.toString(parcelId), parcel.waybillNo(), conflict.code(), conflict.getMessage()));
                 continue;
             }
             boolean homeAgreement = jdbc.sql("""
@@ -288,7 +294,7 @@ class HomePickupReassignments {
                                Map<Long, SelectionExpectation> items) {}
     private record LockedParcel(long id, String waybillNo, String stage, String holderKind,
                                 Long holderUnitId, Long holderWorkerId, Long assignedWorkerId,
-                                Long pickupEventId, long version) {}
+                                Long pickupEventId, long version, String pendingAreaReason) {}
     record ReassignedItem(String parcelId, String waybillNo, String previousWorkerId, String newWorkerId,
                           String newWorkerName, String parcelVersion, String eventId) {}
     record FailedItem(String parcelId, String waybillNo, String code, String message) {}

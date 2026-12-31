@@ -61,12 +61,13 @@ class InboundReceipts {
     private final ObjectMapper json;
     private final ReadCache cache;
     private final InboundBatches batches;
+    private final ManifestHomeTasks homeTasks;
     private final Optional<InboundAreaMatcher> matcher;
     private final HomeAssignments homeAssignments;
     private final ContractedStations contractedStations;
     private final BusinessMetrics metrics;
 
-    InboundReceipts(JdbcClient jdbc, ObjectMapper json, InboundBatches batches,
+    InboundReceipts(JdbcClient jdbc, ObjectMapper json, InboundBatches batches, ManifestHomeTasks homeTasks,
                     Optional<InboundAreaMatcher> matcher, OperationReceipts operations,
                     ReadCache cache, OutboxEventService outbox,
                     @Lazy HomeAssignments homeAssignments,
@@ -77,6 +78,7 @@ class InboundReceipts {
         this.operations = operations;
         this.json = json;
         this.batches = batches;
+        this.homeTasks = homeTasks;
         this.matcher = matcher;
         this.homeAssignments = homeAssignments;
         this.contractedStations = contractedStations;
@@ -230,7 +232,12 @@ class InboundReceipts {
         String nextStage = ParcelStateMachine.advance(locked.stage(), action);
         String brand = WaybillBrand.merge(locked.brandCode(), inputBrand);
         boolean damaged = action == Action.QUARANTINE;
-        Match match = damaged ? null : matchArea(employee.unitId(), expected);
+        Match match = null;
+        if (!damaged) {
+            match = homeTasks.conflictsWithNetworkDefault(parcel, expected.address())
+                    ? new Match(null, PendingReason.DELIVERY_ADDRESS_CONFLICT)
+                    : matchArea(employee.unitId(), expected);
+        }
         Long areaId = match == null || match.area() == null ? null : match.area().id();
         String name = areaId == null ? null : match.area().name();
         PendingReason pending = match == null ? null : match.pendingReason();
@@ -257,6 +264,10 @@ class InboundReceipts {
                 .param("employee", employee.accountId()).param("now", now).param("area", areaId)
                 .update(receiptKey, "id");
         long receipt = Objects.requireNonNull(receiptKey.getKey()).longValue();
+        if (!damaged && expected.address() != null && pending != PendingReason.DELIVERY_ADDRESS_CONFLICT) {
+            // Use the accepted batch's address snapshot, not an earlier pre-alert for the same waybill.
+            homeTasks.recordNetworkDefault(employee, batch, parcel, now);
+        }
         if (areaId != null) {
             insertSortCredit(employee.unitId(), creditedEmployee, receipt, event, now);
             if (action == Action.RECEIVE) authorizeRegularCourier(employee, batch, parcel, operation, now);

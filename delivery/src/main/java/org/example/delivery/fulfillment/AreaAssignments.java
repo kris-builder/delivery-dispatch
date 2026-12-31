@@ -78,6 +78,9 @@ class AreaAssignments {
         if (!parcel.inStation()) {
             throw conflict();
         }
+        if (PendingReason.DELIVERY_ADDRESS_CONFLICT.name().equals(parcel.pendingReason())) {
+            throw ManifestHomeTasks.addressConflict();
+        }
         long receipt = jdbc.sql("SELECT id FROM inbound_receipt WHERE active_parcel_id = :parcel")
                 .param("parcel", parcelId).query(Long.class).optional().orElseThrow(AreaAssignments::conflict);
         var now = BeijingTime.now();
