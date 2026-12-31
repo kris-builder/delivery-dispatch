@@ -45,12 +45,12 @@ public class MessagingController {
             throw invalid();
         }
         String from = """
-                FROM parcel_exception e JOIN parcel p ON p.id = e.parcel_id AND p.network_id = e.network_id
+                FROM issue_case e JOIN parcel p ON p.id=e.reported_parcel_id AND p.network_id=e.network_id
                 WHERE e.network_id = :network AND e.handling_unit_id = :network
-                  AND e.kind IN ('RETENTION_6H_UNASSIGNED', 'RETENTION_24H_UNDELIVERED')
+                  AND e.category='RETENTION' AND e.kind IN ('RETENTION_6H_UNASSIGNED', 'RETENTION_24H_UNDELIVERED')
                   AND (:filter IS NULL OR e.kind = :filter) AND (:status IS NULL OR e.status = :status)
                 """;
-        return queryPage("e.id, e.parcel_id, p.waybill_no, e.kind, e.status, e.discovered_at",
+        return queryPage("e.id, e.reported_parcel_id, p.waybill_no, e.kind, e.status, e.discovered_at",
                 from, "e.discovered_at DESC, e.id DESC", page, pageSize,
                 statement -> statement.param("network", employee.unitId()).param("filter", kind).param("status", status),
                 (row, index) -> new Alert(row.getString(1), row.getString(2), row.getString(3), row.getString(4),

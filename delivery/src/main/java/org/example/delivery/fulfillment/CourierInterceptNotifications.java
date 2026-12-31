@@ -27,9 +27,9 @@ class CourierInterceptNotifications {
     private static final Logger LOG = LoggerFactory.getLogger(CourierInterceptNotifications.class);
     private static final long STREAM_TIMEOUT_MS = 45_000;
     private static final String OPEN_FOR_COURIER = """
-            FROM parcel p JOIN parcel_exception e ON e.parcel_id=p.id AND e.network_id=p.network_id
+            FROM parcel p JOIN issue_case e ON e.reported_parcel_id=p.id AND e.network_id=p.network_id
             WHERE p.network_id=:network AND p.holder_kind='WORKER' AND p.holder_employee_id=:worker
-              AND e.status='OPEN' AND e.kind IN ('INTERCEPT_REFUND','REROUTE_REQUEST')
+              AND e.category='INTERCEPT' AND e.status='OPEN' AND e.kind IN ('INTERCEPT_REFUND','REROUTE_REQUEST')
             """;
 
     private final Set<Subscription> subscribers = ConcurrentHashMap.newKeySet();
