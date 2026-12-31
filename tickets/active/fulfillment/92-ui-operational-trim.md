@@ -27,3 +27,10 @@
 - 保留紧凑 16px checkbox 图标，通过 36px 标签扩大点击范围，并维持原授权/禁用与行点击隔离。
 - 返修回归验证：SSR 确认 required 日期在折叠区之外；空日期无请求，填入日期后真实请求参数匹配 `activity=DELIVERED&businessDate=2026-12-31`。已有历史状态、选择改派等回归仍通过。
 - 同一完整 frontend Node 命令最终 65/65，0 失败、0 跳过；`npm run build` 与驿站 E2E 脚本语法、`git diff --check` 均退出 0。未启动 Docker/真实 E2E，待协调者独立复审。本次返修提交同时包含记录，不修改后端或权限。
+
+## 2026-12-31 集成验收
+
+- Integration Branch: `scope-20261231/integration`；应用、测试及源票据的验证提交 `03f37de81f3f66b6b362d821f7cdfad0699fae43`。独立复查通过，整合保留 `cherry-pick -x` 来源。
+- 集成离线：Node 66/66（14 个测试文件），`npm ci --offline`、`npm run build`（Vue 类型检查与 Vite）、6 个改动 MJS 的 `node --check`、文档 TOC 校验、`git diff --check` 均通过。Corretto 21 / Maven 3.9.16 离线 11 个非容器测试类、28/28，101 个生产源码和 64 个测试源码编译通过。
+- 使用独立合成 API 的当前实际前端浏览器渲染验收，已确认调度概览、运单、派费、固定负责人编辑入口、操作员、配送员与驿站显示；非真实数据库 E2E。
+- `AreaFixedOwnerHttpTests` 仅编译；全量真实 MySQL/Redis、Compose 与浏览器闭环未运行。本机 Docker 未启动。用户尚未批准本轮远程 CI，PR/合并均待确认，不标记 batch-verified。

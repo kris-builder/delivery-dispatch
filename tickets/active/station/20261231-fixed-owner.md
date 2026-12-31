@@ -29,3 +29,10 @@
 
 - 独立静态 Review 对实现 SHA PASS；补充两键同非空旧版本并发仅 1 次 200 + 1 次 409（另有首次 null 版本争抢），以及后续新键生效后旧键返回其原结果、当前 DB/Redis 版本保持新值的测试，见上述 Review SHA（真实库待跑）。
 - 集成协调者补 `Integration Branch / Integration Commit / Integration Tests / PR / Merge Commit`；主文档 README/PROJECT/STATE/ENGINEERING 的范围和入口列表由协调者更新，若改含行号目录文档需 `node scripts/sync-doc-toc.mjs`。无需扩展人事、地址或履约状态。
+
+## 2026-12-31 集成验收
+
+- Integration Branch: `scope-20261231/integration`；应用、测试及源票据的验证提交 `03f37de81f3f66b6b362d821f7cdfad0699fae43`。独立复查通过，整合保留 `cherry-pick -x` 来源。
+- 集成离线：Node 66/66（14 个测试文件），`npm ci --offline`、`npm run build`（Vue 类型检查与 Vite）、6 个改动 MJS 的 `node --check`、文档 TOC 校验、`git diff --check` 均通过。Corretto 21 / Maven 3.9.16 离线 11 个非容器测试类、28/28，101 个生产源码和 64 个测试源码编译通过。
+- 使用独立合成 API 的当前实际前端浏览器渲染验收，已确认调度概览、运单、派费、固定负责人编辑入口、操作员、配送员与驿站显示；非真实数据库 E2E。
+- `AreaFixedOwnerHttpTests` 仅编译；全量真实 MySQL/Redis、Compose 与浏览器闭环未运行。本机 Docker 未启动。用户尚未批准本轮远程 CI，PR/合并均待确认，不标记 batch-verified。
