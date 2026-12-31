@@ -2,7 +2,7 @@
   "title": "末端配送核心业务与故障监控面板",
   "uid": "delivery-dispatch-biz",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "10s",
   "panels": [
     {
@@ -64,9 +64,9 @@
     {
       "id": 9,
       "type": "stat",
-      "title": "结算未结差异数量",
+      "title": "死信消息数量（DLQ）",
       "gridPos": { "x": 0, "y": 8, "w": 12, "h": 4 },
-      "targets": [{ "expr": "delivery_settlement_open_diffs" }]
+      "targets": [{ "expr": "delivery_outbox_dlq_messages" }]
     },
     {
       "id": 10,
