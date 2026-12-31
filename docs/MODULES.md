@@ -1,6 +1,6 @@
 # 模块设计
 
-本页对齐当前 Java 源码包（`delivery/src/main/java/org/example/delivery/*`）与现行 `V1`–`V43` 数据模型。业务范围见[项目手册](PROJECT.md)，事务/锁与取舍见[架构设计](ARCHITECTURE.md)，表结构见[数据库设计](DATABASE.md)，接口契约见[工程规范](ENGINEERING.md)，阶段进度见[路线图](ROADMAP.md#当前阶段与开工入口)。
+本页对齐当前 Java 源码包（`delivery/src/main/java/org/example/delivery/*`）与现行 `V1`–`V45` 数据模型。业务范围见[项目手册](PROJECT.md)，事务/锁与取舍见[架构设计](ARCHITECTURE.md)，表结构见[数据库设计](DATABASE.md)，接口契约见[工程规范](ENGINEERING.md)，阶段进度见[路线图](ROADMAP.md#当前阶段与开工入口)。
 
 ## 业务实体和归属
 
@@ -11,7 +11,7 @@
 | `fulfillment` | 入站批次/应到/实收/隔离/复核/分拣计件、包裹根表与显式 FSM、投递约定、交接事件（`parcel_event`、`custody_handover`）、异常与跟进（`parcel_exception`、`exception_action`）、电商拦截 Webhook、签收凭证（`delivery_proof`）、批量/离线同步、调度概览与逐票追溯。 |
 | `courier` | 配送员本人待领、当前未处理/今日已处理工作台、扫码领件、本人扫码一次回库（普通/问题）、上门/代收签收、受阻登记与网点问题件核实处理。 |
 | `pickupstation` | 网点直送驿站单交接（ADR-050，无转运司机）：分拨批次、实发、站长批签与差异（`transfer_batch`、`transfer_item`、`transfer_check`）、网点操作员收回拒收件、本站实物查询、确认可取（签发 6 位码）、领取核销；历史货架值及改上门诉求保留但不新开诉求。 |
-| `messaging` | 事务发件箱（`outbox_event`）、消费去重与死信重放（`mq_consume_dedup`）、滞留预警与模拟通知（`notify_record`）；离线/演示默认进程内 `LocalRocketMqTransport`。 |
+| `messaging` | 事务发件箱（`outbox_event`）、消费去重与死信重放（`mq_consume_dedup`）、真实滞留异常工单、妥投派费事件消费（模拟通知已退役）；离线/演示默认进程内 `LocalRocketMqTransport`。 |
 | `settlement` | 只追加派费流水账（`settlement_ledger`）、妥投自动默认费、历史扣减红冲、T+1 漏账对账与差异表（`settlement_reconcile_diff`）；当前由 Spring `@Scheduled` 默认关闭执行（目标 XXL-JOB）。 |
 | `redis` / `governance` | Redis 缓存/取件码 Lua 防爆破/Redisson 锁；三类隔离线程池、纯 `sentinel-core` 限流熔断、`TraceIdFilter` MDC 透传与可观测面板。 |
 | `operation` / `time` / `demo` / `web` | 幂等操作回执（`operation_receipt`）、北京时间工具 `BeijingTime`、演示初始化与隔离辅助、全局 `ApiProblems` 异常映射。 |
