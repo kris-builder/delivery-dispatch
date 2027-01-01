@@ -4,12 +4,12 @@
 
 ## 当前基线
 
-- **最新主线迁移**：`V54__Unify_issue_cases_and_actions.java`（PR #62 已合入 main，`cceeddc`）。成功应用 V54 后为 23 张活动表（20 张业务表 + 3 张可靠性表；不含 Flyway 历史及可选归档）。完整远程 CI [#134](https://github.com/kris-builder/delivery-dispatch/actions/runs/52941979089) 基于 PR head `ba82424`：后端 285/285、前端 66/66、Linux Compose smoke 通过；合并树与验收树一致。
-- **当前交接入口**：共配网点业务收口 PR #60（`6b737e9`）、界面与片区负责人 PR #61（`3ee6c07`）、数据库收敛 PR #62（`cceeddc`）均已合入主线。已交付总票见 `tickets/active/fulfillment/08-b2b-scope-final.md` 与 `tickets/active/fulfillment/20261231-s5-issue-cases-and-final-verification.md`，历史基线与中间阶段不作为新 Thread 起点；待办见本页及 `tickets/backlog/`。
-- **本分支候选（未合入）**：`V55__Retire_monetary_settlement.java` 退役金额结算且不迁移既有用户库，成功后为 21 张活动表（18 张业务表、3 张可靠性表）；保留网点履约、快递员和轻量驿站。服务对象仍是多品牌共配网点老板，上游数据仍为模拟导入；全量 CI 与真实浏览器闭环待验。
+- **最新主线迁移**：`V55__Retire_monetary_settlement.java`（[PR #63](https://github.com/kris-builder/delivery-dispatch/pull/63) 已合入 main，`4073a8a`）。成功应用 V55 后为 21 张活动表（18 张业务表 + 3 张可靠性表；不含 Flyway 历史及可选归档）。PR CI [#136](https://github.com/kris-builder/delivery-dispatch/actions/runs/53003260938)（head `2b01795`）与主线 CI [#137](https://github.com/kris-builder/delivery-dispatch/actions/runs/53005564788) 均通过：后端 292/292、前端 65/65、Linux Compose smoke；合并树与验收树一致。
+- **当前交接入口**：业务收口 PR #60、界面与片区负责人 PR #61、数据库收敛 PR #62、金额结算退役 PR #63 均已合入主线。交付证据见 `tickets/active/fulfillment/08-b2b-scope-final.md`、`tickets/active/fulfillment/20261231-s5-issue-cases-and-final-verification.md` 和 [V55 执行票据](active/settlement/02-v55-retire-settlement.md)。历史基线与中间阶段不作为新 Thread 起点；待办见本页及 `tickets/backlog/`。
+- **当前产品边界（已合入，冻结）**：金额结算整体退役，保留网点履约、快递员和轻量驿站；服务对象仍是多品牌共配网点老板，上游数据仍为模拟导入。已有用户数据库未迁移；完整真实浏览器多角色闭环、真实 JMeter 性能实测待验。
   - 保留：入站扫码精确地址分区与补分、片区负责人/请假/替班自动分配、调度逐票/批量改派、本人扫码领件/签收（含代收与本地签收凭证）/受阻/一次回库（免二次收货确认）、驿站直送分拨单交接与 6 位取件码核销、员工运单追溯与凭证核验、Outbox 异步投递与 6 小时/24 小时滞留检查、只读有效分拣/实际妥投/当前明确归属未结异常工作量、Prometheus 指标与故障演练面板（仅 `demo-showcase` 开启）。
-  - 已退役移除：AI 客服（ADR-049）、ETA 与在途位置（ADR-048 / V36）、扩展偏好时间窗/放门口/联系偏好（V37）、转运司机角色（ADR-050 / V38）、配送草案/精确班次/趟次及人工关趟（V41）、独立收件人端/专用身份与公开查询、三段码分区、任意人工派费/新扣减、驿站货架展示与新改上门诉求、GEO 最近/围栏入口（ADR-051）。V43–V54 已按受保护迁移退出退役结构及合并旧表，历史来源、事件、凭证和回执按 DATABASE.md 保留，不应将旧表列当现行写入模型。
-- **最新关键变化（V43–V54）**：V43–V45 清理退役空表、空列与模拟通知；V46–V49 合并片区固定负责人、驿站与取件点、员工主体；V50 实收与计件统一；V51–V52 当前任务入 `parcel`、版本化快照入 `parcel_event`、投递尝试与结果归入 `delivery_action`；V53 活动驿站授权并入 `transfer_item`；V54 异常归 `issue_case`/`issue_action`。现行字段、锁序和表清单以 [DATABASE.md](../docs/DATABASE.md) 为准。
+  - 已退役移除：AI 客服（ADR-049）、ETA 与在途位置（ADR-048 / V36）、扩展偏好时间窗/放门口/联系偏好（V37）、转运司机角色（ADR-050 / V38）、配送草案/精确班次/趟次及人工关趟（V41）、独立收件人端/专用身份与公开查询、三段码分区、金额结算（派费、定价、入账、红冲、对账，V55）、驿站货架展示与新改上门诉求、GEO 最近/围栏入口（ADR-051）。V43–V55 已按受保护迁移退出退役结构及合并旧表，历史来源、事件、凭证和回执按 DATABASE.md 保留，不应将旧表列当现行写入模型。
+- **最新关键变化（V43–V55）**：V43–V45 清理退役空表、空列与模拟通知；V46–V49 合并片区固定负责人、驿站与取件点、员工主体；V50 实收与计件统一；V51–V52 当前任务入 `parcel`、版本化快照入 `parcel_event`、投递尝试与结果归入 `delivery_action`；V53 活动驿站授权并入 `transfer_item`；V54 异常归 `issue_case`/`issue_action`；V55 退出两张金额表，零金额工作量从履约事实只读派生。现行字段、锁序和表清单以 [DATABASE.md](../docs/DATABASE.md) 为准。
 
 ## 已生效的长期硬约束
 
@@ -33,4 +33,4 @@
 
 - **架构演进边界（ADR-047）**：保留 `JdbcClient + Flyway` 与现有锁序演进；MQ 演示/离线默认 `LocalRocketMqTransport`（目标外部 RocketMQ）；签收凭证为本地卷存储（非对象存储）。
 - **外部联调未验证项**：真实硬件扫码枪、真实承运商签名密钥、外部 RocketMQ Broker。
-- **待确认 / 待补测**：当前版本完整真实浏览器多角色业务闭环（包括地址补分、本人领件/回库、跨网点/跨站拒绝、人员作业量及滞留工单）；现有数据库停机升级必须另获授权与备份验证。CI/隔离 MySQL 与 Compose 证据不是生产部署或真实外部联调。
+- **待确认 / 待补测**：当前版本完整真实浏览器多角色业务闭环（包括地址补分、本人领件/回库、跨网点/跨站拒绝、人员作业量及滞留工单）；真实 JMeter 性能实测；现有数据库停机升级必须另获授权与备份验证。CI/隔离 MySQL 与 Compose 证据不是生产部署或真实外部联调。
